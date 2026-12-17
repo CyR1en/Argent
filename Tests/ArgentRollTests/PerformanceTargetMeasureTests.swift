@@ -5,24 +5,11 @@ import ImageIO
 import Testing
 @testable import ArgentRoll
 
-/// The SPEC performance targets the engine answers for alone (docs/SPEC.md#performance-targets, M5):
-/// T4 a frame developed to JPEG, T5 and T6 a roll's throughput and the develop's peak footprint, and
-/// T8 the output's stability across builds. Each develops through `RollDeveloper` set up as the app
-/// sets it up, its defaults with the six stocks, and with the app's default render: Portra 400,
-/// Natural grain, capture sharpening, sRGB at full size. The raws are linked into a scratch roll so
-/// no recipe lands beside the originals. They need the samples (and the corpus for the gate roll) and
-/// build/stocks, and run only with ARGENT_MEASURE=1, in a release build with testing on, one process
-/// a test; scripts/measure/m5/engine.zsh runs them all:
-///
-///     ARGENT_MEASURE=1 [ARGENT_REPEATS=20] swift test -c release -Xswiftc -enable-testing --skip-build --filter PerformanceTargetMeasureTests/singleFrame
-///     ARGENT_MEASURE=1 ARGENT_ROLL=<folder> [ARGENT_FORMAT=0|1|2] swift test ... --filter PerformanceTargetMeasureTests/roll
-///     ARGENT_MEASURE=1 ARGENT_OUTPUT_REFERENCE=<folder> [ARGENT_RECORD=1] swift test ... --filter PerformanceTargetMeasureTests/outputStability
 @Suite(.serialized) struct PerformanceTargetMeasureTests {
     typealias M = FrameViewMeasureTests
     static var enabled: Bool { M.enabled }
     static var environment: [String: String] { ProcessInfo.processInfo.environment }
 
-    /// The six stocks, as the app's developer gets them, and the one the app's develops default to.
     static func stocks() throws -> (all: [Stock], used: Stock) {
         let all = StockLibrary.load(from: DecoderSwitchMeasureTests.stocks).stocks
         return (all, try #require(all.first { $0.id == "kodak-portra-400" }))
@@ -42,8 +29,6 @@ import Testing
         return await RollScanner.scan(folder).frames
     }
 
-    /// Each frame's job as the app's Develop makes it with nothing changed, less the auto measurement:
-    /// the print aim is the default one, which costs the render nothing more or less.
     static func jobs(_ frames: [Frame], stock: Stock) throws -> [RollDeveloper.Job] {
         try frames.map { frame in
             RollDeveloper.Job(frame: frame, recipe: try Recipe.make(
@@ -52,16 +37,10 @@ import Testing
         }
     }
 
-    /// The raws' SHA-256 put in the shared digests, as the sheet's previews put them there before a
-    /// develop, each read in a pool of its own: `SourceDigests.read` leaves its chunks to the calling
-    /// thread's pool, and the develop's check holds them until it ends (480 MB for ten lossless L raws,
-    /// measured), which would raise the gate's floor for the whole develop.
     static func hash(_ frames: [Frame]) throws {
         for frame in frames { _ = try autoreleasepool { try SourceDigests.shared.digest(of: frame.url) } }
     }
 
-    /// How many frames the run's route gives each decoder by their headers, RAW 9, the in-house decoder
-    /// and RAW 8, and how many of those RAW 9 or the in-house decoder took fell back to RAW 8 during the run.
     static func decoders(_ frames: [Frame], _ choices: DecoderChoices) -> String {
         let byHeader = frames.map { DecoderChoice.of($0.url, route: choices.route) }
         func count(_ decoder: DecoderChoice) -> Int { byHeader.filter { $0 == decoder }.count }
@@ -75,9 +54,6 @@ import Testing
         outcomes.compactMap { if case .failed(let reason) = $0 { reason } else { nil } }
     }
 
-    /// T4: the CC0 lossless L sample (or ARGENT_FRAME) developed alone to a full-size JPEG, decode to
-    /// file, ARGENT_REPEATS times (20) after one develop that compiles the shaders. Each is a develop of
-    /// a one-frame roll into a new folder, trimmed after as the app trims, with the raw's SHA-256 known.
     @Test(.enabled(if: enabled))
     func singleFrame() async throws {
         let repeats = Self.environment["ARGENT_REPEATS"].flatMap(Int.init) ?? 20
@@ -110,11 +86,6 @@ import Testing
                      InHouseDecoderMeasureTests.loadAverage()))
     }
 
-    /// T5 and T6: the roll in ARGENT_ROLL developed at full size to JPEG, or HEIC or 16-bit TIFF with
-    /// ARGENT_FORMAT 1 or 2, with the raws' SHA-256 known (`hash`, timed apart), or with none known and
-    /// read in the develop's check with ARGENT_UNHASHED=1. The frames a second over the whole develop,
-    /// after the raws' check (the first frame let in), from the first frame written to the last, and
-    /// over the slowest run of 30 frames written; and the process's peak footprint during the develop.
     @Test(.enabled(if: enabled && environment["ARGENT_ROLL"] != nil))
     func roll() async throws {
         let index = Self.environment["ARGENT_FORMAT"].flatMap(Int.init) ?? 0
@@ -130,8 +101,6 @@ import Testing
         let hashing = clock.now
         if !unhashed { try Self.hash(frames) }
         let hashed = M.ms(clock.now - hashing) / 1000
-        // ARGENT_DECODE_TILE replaces RAW 9's decode tile, 0 for decodes rendered whole, for measuring.
-        // Left unset, RollDeveloper picks the tile from each develop's memory target.
         let explicitTile: Int?? = Self.environment["ARGENT_DECODE_TILE"].flatMap(Int.init).map { $0 > 0 ? $0 : nil }
         let developer = try RollDeveloper(stocks: stocks, software: "Argent measure", library: root.appendingPathComponent("library"),
                                           digests: unhashed ? SourceDigests() : .shared, learnedDecodeTile: explicitTile)
@@ -165,11 +134,6 @@ import Testing
         #expect(failed.isEmpty, "\(failed.count) of \(jobs.count) frames failed")
     }
 
-    /// T8: the five CC0 samples, one in each raw mode, RAW 9's three and RAW 8's two, developed to full-size 16-bit
-    /// TIFF and compared with the TIFFs a build recorded in ARGENT_OUTPUT_REFERENCE, pixel by pixel
-    /// in CIEDE2000 against D65; with ARGENT_RECORD=1 this build records them there instead, into a
-    /// folder with no TIFFs. A frame is within the target when its mean is under 0.5; a frame not
-    /// compared leaves the verdict INCOMPLETE, with the frames compared of the frames developed.
     @Test(.enabled(if: enabled && environment["ARGENT_OUTPUT_REFERENCE"] != nil))
     func outputStability() async throws {
         let reference = URL(fileURLWithPath: Self.environment["ARGENT_OUTPUT_REFERENCE"]!)
@@ -217,7 +181,6 @@ import Testing
         print("MEASURE T8 decoders: \(decoders); RAW 9 decode tile \(developer.lastLearnedDecodeTile.map(String.init) ?? "whole"), budget \((developer.lastMemoryTarget ?? developer.memoryTarget) >> 20) MB")
     }
 
-    /// A 16-bit file's pixels as stored, drawn into its own colour space: RGBA, 16 bits a channel.
     static func pixels(_ url: URL) -> (width: Int, height: Int, space: String, values: [UInt16])? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil), let space = image.colorSpace else { return nil }
@@ -234,14 +197,11 @@ import Testing
         return drawn ? (width, height, (space.name as String?) ?? "unnamed", values) : nil
     }
 
-    /// CIEDE2000 per pixel between two sRGB pictures: the mean, the 95th and 99th percentiles (to
-    /// 0.01), the largest, and the shares of pixels over 0.5 and identical.
     static func deltaE(_ a: [UInt16], _ b: [UInt16]) -> (mean: Double, p95: Double, p99: Double, max: Double, over: Double, same: Double) {
         let linear = (0...65535).map { v -> Double in
             let c = Double(v) / 65535
             return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
         }
-        // Linear sRGB into linear Rec. 2020, which `Colour.lab` takes.
         func lab(_ p: [UInt16], _ i: Int) -> SIMD3<Double> {
             let r = linear[Int(p[i])], g = linear[Int(p[i + 1])], b = linear[Int(p[i + 2])]
             return Colour.lab(SIMD3(0.627404 * r + 0.329283 * g + 0.043313 * b,
@@ -275,7 +235,6 @@ import Testing
     }
 }
 
-/// Times in seconds noted from several threads, in order.
 final class Stamps: @unchecked Sendable {
     private let lock = NSLock()
     private var stamps: [Double] = []

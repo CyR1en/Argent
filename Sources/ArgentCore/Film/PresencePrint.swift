@@ -1,18 +1,6 @@
 import Foundation
 
-/// Saturation then Vibrance on the print, inside the Print LUT pass: after the Print LUT, so after Auto's balance and the print
-/// exposure, and before the old compiler's print mapping and the tone curves (`manual_print(presence_print(rgb, …))` in both print
-/// kernels and, through their generator, the toned ones). Pointwise, so it needs no field, and the preview and the develop differ
-/// only by their decodes.
-///
-///     Saturation  c' = max(0, Y + (1 + s)(c - Y)),  Y = luma · c,  s = v / 100            (F3's S-A, linear Rec. 2020)
-///     Vibrance    HSV S and V in linear ProPhoto moved by F3's V-A at s, the stock's strength per sign
-///
-/// With both at 0 `presence_print` returns its input: a branch on `active`, and one on each control. The block's layout is fixed
-/// (`PresencePrintParameters`); this file writes what fills it and what reads it.
 enum PresencePrint {
-    /// The block for `presence` printed on the stock `stockID`, `.bypass` when neither control is set: Saturation's gain and luma,
-    /// Vibrance's side, the matrices, and every slider-dependent term resolved at the value with the stock's strength.
     static func parameters(_ presence: Presence, constants: PresenceConstants, stockID: String) throws -> PresencePrintParameters {
         guard presence.acts(in: .print) else { return .bypass }
         var q = PresencePrintParameters()
@@ -43,7 +31,6 @@ enum PresencePrint {
                 q.gainAmplitude = strength.positive * (p.a1 * s + p.a2 * s * s + p.a3 * s * s * s)
                 q.fallOff = max(p.x0 + p.x0v * (1 - s), p.minimumFallOff)
                 q.skinDepth = p.d
-                // Put both angles in atan2's signed range so their distance needs at most one wrap.
                 q.skinCentre = p.hueCentre.remainder(dividingBy: 360)
                 q.skinWidth = p.hueWidth
                 q.lightnessCentre = p.l0
@@ -56,8 +43,6 @@ enum PresencePrint {
                 var scale = strength.negative
                 q.keepPower = n.q
                 if t > 0.5, measured != nil, let limit = v.negativeLimit {
-                    // Match the measured response at −50 and −100, with no slope change
-                    // at the joins. Resolve both coefficients once for the whole print.
                     let u = 2 * t - 1, w = u * u * (3 - 2 * u)
                     scale *= 1 + w * (limit.strengthMultiplier - 1)
                     q.keepPower += w * (limit.power - n.q)
@@ -74,7 +59,6 @@ enum PresencePrint {
         return q
     }
 
-    /// The CPU reference of `presence_print` for one print pixel, display-linear Rec. 2020, in the kernel's order of operations.
     static func applying(to rgb: SIMD3<Float>, parameters q: PresencePrintParameters) -> SIMD3<Float> {
         guard q.active != 0 else { return rgb }
         var c = rgb
@@ -133,7 +117,6 @@ enum PresencePrint {
 }
 
 extension ShaderSource {
-    /// Saturation then Vibrance on the print (`PresencePrint`), compiled into `lut3D` after the blocks and before the print kernels.
     static let presencePrint = """
 
     static inline float3 presence_print_matrix(constant float *m, float3 v) {

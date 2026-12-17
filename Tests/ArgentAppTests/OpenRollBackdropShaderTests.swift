@@ -4,28 +4,19 @@ import Metal
 import Testing
 @testable import ArgentApp
 
-/// The Open roll backdrop's shader, drawn on the Mac's own Metal device into an offscreen texture
-/// and read back: the pipeline and its uniforms, the intro, the clear column, the field's grain and
-/// its colour, the pointer's pool, a drop and a read, and that a frame is drawn the same twice.
-/// Without a Metal device the GPU tests fail on their first line.
 @MainActor @Suite struct OpenRollBackdropShaderTests {
     private typealias Motion = OpenRollBackdropMotion
     private typealias Renderer = OpenRollBackdropRenderer
 
-    /// A field as on the page: 1200 by 800 points, a 408-point column in the middle, and the drop
-    /// zone at the column's top.
     private static let size = CGSize(width: 1200, height: 800)
     private static let column = CGRect(x: 396, y: 220, width: 408, height: 360)
     private static let heroZone = CGRect(x: 396, y: 220, width: 408, height: 160)
-    /// The column grown as the shader keeps it clear.
     private static let grownColumn = column.insetBy(dx: -Renderer.columnMargin, dy: -Renderer.columnMargin)
-    /// A place in the open field, well past the clear zone's falloff.
     private static let openPlace = CGPoint(x: 180, y: 400)
 
     private static let darkPalette = ThemeCatalog.theme(id: "github").darkVersion(id: "dark").palette
     private static let lightPalette = ThemeCatalog.theme(id: "github").light!.palette
 
-    /// One frame read back: its texels in BGRA order, row by row.
     private struct Picture {
         let width: Int, height: Int
         let bytes: [UInt8]
@@ -35,7 +26,6 @@ import Testing
             return (bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3])
         }
 
-        /// The centre in points of each cell, with its coordinates, that `include` keeps.
         func cells(where include: (CGPoint) -> Bool) -> [(x: Int, y: Int)] {
             var out: [(x: Int, y: Int)] = []
             for y in 0..<height {
@@ -103,7 +93,6 @@ import Testing
         #expect(Motion.trailCapacity == 20)
     }
 
-    /// Each uniform starts where the source's own does: two of one size swapped would keep the size.
     @Test func everyUniformStartsWhereTheSourcesDoes() throws {
         let renderer = try Renderer(device: Self.device())
         typealias Uniforms = Renderer.Uniforms
@@ -131,7 +120,6 @@ import Testing
         #expect(Renderer.cells(for: CGSize(width: -10, height: CGFloat.nan)) == (1, 1))
     }
 
-    /// The clear zone's falloff is 110 points, narrower in a narrow field but never under 48.
     @Test func theFalloffNarrowsWithTheRoom() {
         #expect(Renderer.falloff(column: Self.grownColumn, width: 1200) == 110)
         #expect(abs(Renderer.falloff(column: CGRect(x: 100, y: 0, width: 428, height: 100), width: 628) - 60) < 1e-9)
@@ -144,8 +132,6 @@ import Testing
         #expect(picture.bytes.allSatisfy { $0 == 0 })
     }
 
-    /// After the intro and with no pointer the grown column is clear, and about a tenth of the open
-    /// field is lit.
     @Test func theColumnIsClearAndTheOpenFieldIsGrained() throws {
         let renderer = try Renderer(device: Self.device())
         let picture = try Self.render(Self.frame(Self.motion(for: 2)), with: renderer)
@@ -156,7 +142,6 @@ import Testing
         #expect(open > 0.03 && open < 0.30, "open field lit fraction \(open)")
     }
 
-    /// Far from any light a lit texel is the ink at the palette's strength, premultiplied.
     @Test(arguments: [true, false]) func aLitTexelIsTheInkAtTheStrength(isDark: Bool) throws {
         let renderer = try Renderer(device: Self.device())
         let palette = isDark ? Self.darkPalette : Self.lightPalette
@@ -174,8 +159,6 @@ import Testing
         }
     }
 
-    /// A pointer that rests in the open field brings the grain up round it and moves its colour
-    /// toward the accent.
     @Test func aRestingPointerRaisesTheGrainInTheAccent() throws {
         let renderer = try Renderer(device: Self.device())
         let palette = Self.darkPalette
@@ -201,7 +184,6 @@ import Testing
         #expect(distanceToAccent < distanceToInk)
     }
 
-    /// A drop and a read each change the field outside the column and leave the column clear.
     @Test(arguments: [RollModel.OpenRollHero.dropTargeted, .reading])
     func theHeroChangesTheFieldButNotTheColumn(hero: RollModel.OpenRollHero) throws {
         let renderer = try Renderer(device: Self.device())

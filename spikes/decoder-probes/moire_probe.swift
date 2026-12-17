@@ -1,26 +1,3 @@
-// Argent spike, decoder-probes. Measurement probe, not shipped code.
-//
-// moire_probe measures what CIRAWFilter's moireReductionAmount changes. It decodes
-// one raw at several amounts with the pinned settings and reports, per amount, the
-// 3 by 3 Laplacian high-pass energy of Y, R-G and B-G, and per pair of amounts the
-// RMS of the difference in Y and chroma and of the 8 by 8 and 64 by 64 block means,
-// which says how much of the change is low-frequency. With --time N it also times N
-// decodes at amount 0 and 1, alternating, rendered to a Metal texture, and prints
-// medians.
-//
-// Build: swiftc -O -framework CoreImage -framework CoreGraphics -framework Metal -framework ImageIO moire_probe.swift -o moire_probe
-// Run:   ./moire_probe [--scale 1.0] [--no-lens] [--levels 0,0.05,0.5,1] [--time N] FILE
-
-// moire_probe: characterise what moireReductionAmount changes.
-//
-// Decodes one raw at several moireReductionAmount levels with the project's pinned
-// settings and reports, per level: high-pass (3x3 Laplacian) energy of Y, R-G, B-G;
-// and, per pair of levels: RMS of the difference in Y and chroma, and the RMS of the
-// block-mean difference at 8x8 and 64x64 (low-frequency content of the change).
-// With --time N it also times N decodes at moire 0 and 1, alternating, and prints medians.
-//
-// Usage: moire_probe [--scale 1.0] [--no-lens] [--levels 0,0.05,0.5,1] [--time N] file.ARW
-
 import CoreGraphics
 import CoreImage
 import Foundation
@@ -72,7 +49,6 @@ func pinned(_ url: URL, moire: Float) -> CIRAWFilter {
     return f
 }
 
-// Y, C1 = R-G, C2 = B-G planes.
 struct Planes {
     var w: Int, h: Int
     var y: [Float], c1: [Float], c2: [Float]
@@ -112,7 +88,6 @@ func rmsDiff(_ a: [Float], _ b: [Float]) -> Double {
     return (s / Double(a.count)).squareRoot()
 }
 
-// RMS of a 3x3 Laplacian (4-neighbour) of the plane: high-pass energy.
 func hpRMS(_ p: [Float], _ w: Int, _ h: Int) -> Double {
     var s = 0.0
     var n = 0
@@ -127,7 +102,6 @@ func hpRMS(_ p: [Float], _ w: Int, _ h: Int) -> Double {
     return (s / Double(n)).squareRoot()
 }
 
-// RMS of the block-mean of (b - a) over k x k blocks.
 func blockRMS(_ a: [Float], _ b: [Float], _ w: Int, _ h: Int, _ k: Int) -> Double {
     let bw = w / k, bh = h / k
     var s = 0.0

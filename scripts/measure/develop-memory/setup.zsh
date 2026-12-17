@@ -1,11 +1,4 @@
 #!/bin/zsh
-# Prepares the develop-memory runs once the measuring app is built: writes the rolls, fills each
-# roll's disk cache (a first launch decodes and analyses every frame), gives every frame of mixed-b
-# the 2026-10-15 Light and Curve edit (docs/manual-development-validation.md, "The edit"), then opens
-# each roll again to check that its sheet fills from the disk cache and that frames 11, 14 and 15 are
-# the portrait, the uncompressed CC0 sample and the ISO 100 copy.
-#
-#   scripts/measure/develop-memory/setup.zsh EVIDENCE
 set -uo pipefail
 EVIDENCE=${1:?usage: setup.zsh EVIDENCE}
 here=${0:A:h}
@@ -13,15 +6,12 @@ source $here/lib.zsh
 [[ -x $APP/Contents/MacOS/Argent ]] || { print "error: build the measuring app first (build-measure-app.sh)"; exit 1 }
 [[ -d $EVIDENCE/rolls ]] || python3 $here/make-rolls.py ${here:h:h:h} $EVIDENCE/rolls || exit 1
 [[ -n ${ARGENT_LOCK_HELD:-} ]] || { lock_acquire; trap lock_release EXIT }
-# A saved ArgentDevelopMemoryMB would replace the develop target.
 if defaults read $ARGENT_ID ArgentDevelopMemoryMB > /dev/null 2>&1; then
   print "error: ArgentDevelopMemoryMB is set for $ARGENT_ID"; exit 1
 fi
 
 fail() { print "error: $1"; quit_app; log_end; exit 1 }
 
-# The edit on frame 0, then on every frame. `adjust` prepares the frame's manual adjustments itself and
-# answers that Auto is not ready until the frame view's Auto picture is up, so the first is retried.
 edit() {
   local start=$EPOCHREALTIME reply control value
   print "frame 0: $(drive frame 0)"

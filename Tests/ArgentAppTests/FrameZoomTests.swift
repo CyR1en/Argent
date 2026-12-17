@@ -4,12 +4,9 @@ import Testing
 @testable import ArgentApp
 
 @MainActor @Suite struct FrameZoomTests {
-    /// A landscape frame in a 14-inch MacBook Pro's frame view: 1320 by 880 points, 2640 pixels long,
-    /// of a full-frame raw 7008 pixels long.
     private static let room = FrameZoom.Room(area: CGSize(width: 1464, height: 880), fitted: CGSize(width: 1320, height: 880),
                                              fitPixels: 2640, fullPixels: 7008, displayScale: 2)
 
-    /// The point of the picture under `point`, as fractions of the picture from its centre.
     private func spot(_ point: CGPoint, _ zoom: FrameZoom, _ room: FrameZoom.Room = room) -> CGPoint {
         CGPoint(x: (point.x - room.area.width / 2 - zoom.offset.width) / (room.fitted.width * zoom.scale),
                 y: (point.y - room.area.height / 2 - zoom.offset.height) / (room.fitted.height * zoom.scale))
@@ -33,11 +30,9 @@ import Testing
     }
 
     @Test func aZoomedPictureCoversTheAreaAndASmallerSideIsCentred() {
-        // Toward the top left corner, as far as the picture goes.
         let corner = FrameZoom().zoomed(to: 1.5, around: .zero, in: Self.room).panned(by: CGSize(width: 5000, height: 5000), in: Self.room)
         #expect(corner.offset.width == (1320 * 1.5 - 1464) / 2)
         #expect(corner.offset.height == (880 * 1.5 - 880) / 2)
-        // 1.05 times is still narrower than the area: centred across, free up and down.
         let narrow = FrameZoom().zoomed(to: 1.05, around: CGPoint(x: 0, y: 0), in: Self.room)
         #expect(narrow.offset.width == 0)
         #expect(abs(narrow.offset.height - 22) < 1e-9)
@@ -46,10 +41,8 @@ import Testing
     @Test func actualSizeRendersTheRawOneToOne() {
         let actual = FrameZoom().stepped(.actualSize, in: Self.room)
         #expect(actual.pixels(in: Self.room) == 7008)
-        // The picture's scale is the render's, so its box shows unscaled.
         #expect(actual.scale == CGFloat(7008) / CGFloat(2640))
         #expect(actual.renderedScale == actual.scale)
-        // On whole device pixels.
         #expect((actual.offset.width * 2).rounded() == actual.offset.width * 2)
     }
 
@@ -73,7 +66,6 @@ import Testing
             zoom = zoom.stepped(.zoomIn, in: Self.room)
             scales.append(zoom.scale)
         }
-        // Half of Actual Size, Actual Size, twice and four times it, which is the most.
         #expect(abs(scales[0] - actual / 2) < 0.001)
         #expect(abs(scales[1] - actual) < 1e-12)
         #expect(abs(scales[2] - 2 * actual) < 1e-12)
@@ -89,7 +81,6 @@ import Testing
         let anchor = CGPoint(x: 1000, y: 600)
         let zoomed = FrameZoom().toggled(around: anchor, in: Self.room)
         #expect(zoomed.pixels(in: Self.room) == 7008)
-        // The point tapped stays within a device pixel of the pointer.
         let tapped = spot(anchor, FrameZoom())
         let now = spot(anchor, zoomed)
         #expect(abs(now.x - tapped.x) * 1320 * zoomed.scale < 0.5)
@@ -119,7 +110,6 @@ import Testing
         #expect(FrameZoom().stepped(.zoomOut, in: small) == actual)
         #expect(actual.stepped(.zoomOut, in: small) == actual)
         #expect(actual.stepped(.zoomIn, in: small) == FrameZoom())
-        // A pinch can reach the smaller native size and springs back if taken past it.
         let pinched = actual.zoomed(to: 0.1, around: .zero, in: small, floor: FrameZoom.pinchFloor)
         #expect(pinched.settled(in: small) == actual)
     }
@@ -185,7 +175,6 @@ import Testing
         let before = spot(anchor, pending, unknown), after = spot(anchor, ready, known)
         #expect(abs(before.x - after.x) * known.fitted.width * ready.scale < 0.5)
         #expect(abs(before.y - after.y) * known.fitted.height * ready.scale < 0.5)
-        // A known RAW already at native size still uses the intentional 2x smart zoom.
         unknown.fullPixelsKnown = true
         #expect(FrameZoom().toggled(around: .zero, in: unknown).scale == 2)
     }
@@ -222,10 +211,8 @@ import Testing
         let ended = continued.settled(in: known)
         #expect(ended.pixels(in: known) == 3168)
         #expect(ended.scale == CGFloat(3168) / 2640)
-        // The fit boundary still springs back after the dimensions become known.
         let below = FrameZoom().zoomed(to: 0.8, around: anchor, in: unknown, floor: FrameZoom.pinchFloor)
         #expect(below.reframed(from: unknown, to: known).settled(in: known) == FrameZoom())
-        // An ordinary menu zoom also keeps its displayed size when metadata arrives.
         let menu = FrameZoom().stepped(.zoomIn, in: unknown)
         let resolved = menu.reframed(from: unknown, to: known)
         #expect(resolved.scale == menu.scale)
@@ -240,7 +227,6 @@ import Testing
         #expect(continued.scale == pinched.scale)
         #expect(continued.offset == pinched.offset)
         #expect(continued.renderedScale == pinched.renderedScale)
-        // The old placeholder minimum must not force this gesture back to Fit.
         #expect(continued.settled(in: small).scale == 0.8)
         let below = continued.zoomed(to: 0.1, around: .zero, in: small, floor: FrameZoom.pinchFloor)
         #expect(below.settled(in: small) == FrameZoom().stepped(.actualSize, in: small))
@@ -255,7 +241,6 @@ import Testing
                               recipeLibrary: folder, previewCache: folder.appendingPathComponent("Linear Previews"), digestsFile: nil,
                               presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         model.frameZoomRoom = Self.room
-        // A fitted frame leaves scrolls to others.
         #expect(!model.panFrame(by: CGSize(width: 10, height: 0), ended: true))
         model.zoomFrame(.actualSize)
         #expect(model.frameZoom.pixels(in: Self.room) == 7008)

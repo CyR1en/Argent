@@ -1,30 +1,4 @@
 #!/usr/bin/env python3
-"""Print where skin sits in the decode's colour under the reference light, for auto lab balance's
-skin estimate (`SkinBalance` in Sources/ArgentRoll/RollControls.swift).
-
-The decode pins a CIE D55 neutral, so a gray lit by D55 decodes to equal red, green and blue in
-linear Rec. 2020. A skin's colour there is its reflectance under D55 through the CIE 1931 observer,
-adapted from D55's white to D65's (Bradford) and taken into Rec. 2020; the camera and Apple's matrix
-stand in for the observer (inference). Each colour is given as auto lab balance's axes: red against
-blue and green against magenta, in stops (`AutoBalance.axes`).
-
-The reflectances are NIST's Reference Data Set of Human Skin Reflectance (Cooksey, Allen and Tsai,
-J. Res. NIST 122:26, 2017, https://doi.org/10.6028/jres.122.026; data https://doi.org/10.18434/M38597):
-100 subjects, the inside of the right forearm, 8/h reflectance factor, 250 to 2500 nm every 3 nm, no
-selection by skin tone. Data of the National Institute of Standards and Technology, not subject to
-copyright in the United States (https://www.nist.gov/open/license, read 2026-10-07). Here the
-average of each subject's three scans is resampled to 380 to 780 nm every 5 nm; nothing else in the
-data is changed. The set is light-skewed, so the ColorChecker's light and dark skin (BabelColor's
-published averages, CIELAB under D50: 65.71, 18.13, 17.81 and 37.99, 13.56, 14.06) are given beside
-it, adapted from D50 the same way.
-
-A first try darkened each NIST skin with melanin's published absorption, (lambda / 500 nm)^-3.5
-(Jacques, Phys. Med. Biol. 58 R37, 2013), through the epidermis twice: it carried red against blue
-to +4 stops for 2.6 stops darker, against +1.18 for the ColorChecker's dark skin, so a bare
-Beer-Lambert layer does not describe skin and is not used (docs/M3-auto.md section 16).
-
-    cd bake && PYTHONPATH=. ../.venv/bin/python tools/skin_locus.py [path to skinrefl_v3.txt]
-"""
 
 import math
 import sys
@@ -41,7 +15,6 @@ D50_WHITE = np.array([0.9642, 1.0, 0.8251])
 
 
 def load_nist(path: Path) -> np.ndarray:
-    """Each subject's average reflectance on the bake grid, (subjects, wavelengths)."""
     rows = []
     for line in path.read_bytes().decode("latin-1").splitlines():
         fields = line.split(",")
@@ -52,12 +25,11 @@ def load_nist(path: Path) -> np.ndarray:
         rows.append([wavelength] + [float(v) if v.strip() else math.nan for v in fields[1:401]])
     table = np.asarray(rows)
     wl, scans = table[:, 0], table[:, 1:]
-    averages = scans[:, 3::4]  # R1, R2, R3, Average for each subject
+    averages = scans[:, 3::4]
     return np.stack([np.interp(WAVELENGTHS, wl, averages[:, s]) for s in range(averages.shape[1])])
 
 
 def decode_rgb(reflectance: np.ndarray) -> np.ndarray:
-    """Linear Rec. 2020 of reflectances under D55 in a D55-pinned decode, a D55 gray of 1 at (1, 1, 1)."""
     cmf = cie_1931()
     xyz = (reflectance * D55) @ cmf / (D55 @ cmf)[1]
     adapted = xyz @ adaptation_matrix(white_point(D55), xy_to_xyz(*D65_XY)).T
@@ -65,7 +37,6 @@ def decode_rgb(reflectance: np.ndarray) -> np.ndarray:
 
 
 def lab_d50_rgb(lab) -> np.ndarray:
-    """Linear Rec. 2020 of a CIELAB colour under D50, adapted to D65's white."""
     lightness, a, b = lab
     fy = (lightness + 16) / 116
     f = [fy + a / 500, fy, fy - b / 200]
@@ -74,7 +45,6 @@ def lab_d50_rgb(lab) -> np.ndarray:
 
 
 def axes(rgb: np.ndarray) -> np.ndarray:
-    """Red against blue and green against magenta, stops."""
     r, g, b = (np.log2(rgb[..., k]) for k in range(3))
     return np.stack([r - b, g - (r + b) / 2], axis=-1)
 

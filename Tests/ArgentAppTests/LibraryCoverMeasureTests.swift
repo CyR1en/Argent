@@ -6,7 +6,6 @@ import Observation
 import Testing
 @testable import ArgentApp
 
-/// Prepared, distinct RAW copies live in ARGENT_COVER_LIBRARY; ARGENT_COVER_STATE holds local bookmarks and covers.
 @MainActor @Suite struct LibraryCoverMeasureTests {
     private final class Scans: @unchecked Sendable {
         let lock = NSLock()

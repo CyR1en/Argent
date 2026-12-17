@@ -1,26 +1,11 @@
 import Darwin
 import Foundation
 
-/// The full-resolution raw IFD of a Sony uncompressed raw, in the detail the in-house decoder needs:
-/// where the samples lie, the CFA, the black and white levels, the crop and the valid area.
-///
-/// The a7 IV writes one strip of 14-bit samples in 16-bit little-endian words, 7040 by 4688 in full
-/// frame and 4736 by 3132 in APS-C, with the CFA, levels, crop and lens tags lossless L carries
-/// (docs/decoder.md, section 17). It writes no valid area (Sony's 0x7038): past the crop and a margin
-/// as wide as the crop's origin, the stored columns carry on the last two as a smooth ramp, no image
-/// (within 4 DN of the column two to the left in 73 to 100 percent of rows on the 16 real frames here,
-/// against 3 to 66 percent inside, measured), so the valid area is the crop with its origin's margin
-/// on every side, which is the 0x7038 lossless L writes on the same sensor (7032 by 4688; 4696 by
-/// 3132 in APS-C, verified). Everything the decode relies on is checked here, so a
-/// file this accepts can be read without further guards, and one it refuses goes to Apple's decoder.
 public struct SonyUncompressedRaw: Sendable, Equatable {
-    /// Stored size, in samples.
     public var width: Int
     public var height: Int
-    /// The strips, in file offsets and byte counts, in order: together `width * height` samples.
     public var stripOffsets: [Int]
     public var stripByteCounts: [Int]
-    /// The colour of each position of the 2 by 2 CFA repeat, as `SonyLosslessRaw.cfa`.
     public var cfa: [Int]
     public var blackLevels: [Int]
     public var whiteLevel: Int
@@ -29,7 +14,6 @@ public struct SonyUncompressedRaw: Sendable, Equatable {
     public var validSize: ARWLayout.Size
     public var lens: SonyLensCorrection? = nil
 
-    /// The mosaic the strip reads to, as the demosaic reads it.
     public var mosaicLayout: BayerMosaicLayout {
         BayerMosaicLayout(pitch: width, cropOrigin: cropOrigin, cropSize: cropSize, validSize: validSize,
                           cfa: cfa, blackLevels: blackLevels, whiteLevel: whiteLevel)
@@ -128,26 +112,18 @@ public struct SonyUncompressedRaw: Sendable, Equatable {
         return raw
     }
 
-    /// The valid area of a file that writes none: the crop and, on each side, a margin as wide as the
-    /// crop's origin, within the stored frame.
     static func validSize(cropOrigin: ARWLayout.Point, cropSize: ARWLayout.Size, width: Int, height: Int) -> ARWLayout.Size {
         ARWLayout.Size(width: min(width, cropSize.width + 2 * cropOrigin.x), height: min(height, cropSize.height + 2 * cropOrigin.y))
     }
 
-    /// The bytes the samples take, `width * height * 2`.
     public var byteCount: Int { stripByteCounts.reduce(0, +) }
 
-    /// Reads the samples of the file open as `descriptor` into `destination`, a buffer of `width` by
-    /// `height` samples: each strip read straight into place, never mapped, so a file whose volume
-    /// goes away mid-read is a read error and not a crash. Throws `ReadFailure.system` when the read
-    /// fails and `ReadFailure.short` when the file ends early.
     public func readSamples(from descriptor: Int32, into destination: UnsafeMutableRawPointer) throws {
         var at = 0
         let parallelThreshold = 4 * 1024 * 1024
         for (offset, count) in zip(stripOffsets, stripByteCounts) {
             if count >= parallelThreshold {
                 let workers = min(12, max(1, ProcessInfo.processInfo.activeProcessorCount))
-                // Each worker's share rounded up, then to whole pages: the shares cover the strip to its last byte.
                 let chunk = (((count + workers - 1) / workers) + 4095) & ~4095
                 let box = UncheckedRawTarget(pointer: destination + at)
                 let errorBox = StripFailure()
@@ -187,7 +163,6 @@ public struct SonyUncompressedRaw: Sendable, Equatable {
         }
     }
 
-    /// The samples from `file`, the whole ARW in memory, into `destination`.
     public func unpack(_ file: UnsafeRawBufferPointer, into destination: UnsafeMutableRawPointer) throws {
         var at = 0
         for (offset, count) in zip(stripOffsets, stripByteCounts) {

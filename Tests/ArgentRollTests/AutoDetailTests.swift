@@ -70,8 +70,6 @@ import Testing
             weak = link
             weak.earlierSamples.reverse()
             #expect(try dodge([weak]) == alone)
-            // The two exposures agree on the gradient, but their RMS discrepancy
-            // makes a 0.0081 contrast too weak for a four-sigma edge.
             weak = link
             let offset = SIMD3<Float>(repeating: 0.0016)
             if highFirst {
@@ -101,7 +99,6 @@ import Testing
     @Test func identicalVerifiedShadowsUseTheSameDetailTestAcrossISO() throws {
         let low = Frame(id: 0, url: URL(fileURLWithPath: "/detail/a.ARW"), info: ARWFrameInfo(iso: 800))
         let high = Frame(id: 1, url: URL(fileURLWithPath: "/detail/b.ARW"), info: ARWFrameInfo(iso: 6400))
-        // The edge clears 0.3 stops but has less absolute contrast than an edge at −3.3 stops.
         let texture = Self.descriptor(low: -3.58, high: -3.25)
         let input = SequenceAims.Input(frames: [low, high], analyses: [low.url: Self.analysis, high.url: Self.analysis],
                                        descriptors: [low.url: texture, high.url: texture],
@@ -136,7 +133,6 @@ import Testing
             noise: DecodedNoise(read: SIMD3(repeating: 0.01), shot: .zero))) == prior)
     }
 
-    /// A descriptor whose sides multiply past `Int` is left alone, as one of any other wrong size is, rather than trapping.
     @Test func leavesADescriptorWithOverflowingSidesAlone() throws {
         let stock = try Self.compressedStock()
         let prior = PrintAim()

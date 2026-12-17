@@ -1,22 +1,4 @@
 #!/bin/sh
-# Fetches and verifies the CC0 Sony a7 IV (ILCE-7M4) sample raws listed in
-# scripts/samples.manifest (one per compression mode, about 220 MB, from raw.pixls.us) into
-# ./samples, for the real-RAW regression suite (docs/ci-regression.md). The samples folder is
-# ignored by git.
-#
-#     scripts/fetch-samples.sh           fetch what is missing or wrong, then verify everything
-#     scripts/fetch-samples.sh --check   verify only, no network: exit 1 if any file is
-#                                        missing, the wrong size or the wrong SHA-256
-#
-# A file already in place is kept only if its size and SHA-256 match the manifest; otherwise
-# it is fetched again. Downloads go to samples/.incoming/ (hidden, so the roll scanner never
-# sees them) and are renamed into place only once verified, so samples/ never holds a partial
-# or unverified file. An interrupted download is resumed on the next run; a source that keeps
-# serving the wrong bytes fails the run.
-#
-# For the self-test (scripts/test-regression-tooling.sh): ARGENT_SAMPLES_MANIFEST and
-# ARGENT_SAMPLES_DIR replace the manifest and the folder, ARGENT_SAMPLES_PROTOCOLS the
-# protocols curl may use (default https only).
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 manifest=${ARGENT_SAMPLES_MANIFEST:-$root/scripts/samples.manifest}
@@ -31,8 +13,6 @@ case "${1:-}" in
 esac
 [ -f "$manifest" ] || { echo "error: no manifest at $manifest" >&2; exit 1; }
 
-# Read the entire manifest before creating folders or fetching any entry. Each filename
-# must be a visible basename, and case-insensitive duplicates collide on a typical Mac disk.
 entries=$(awk '
   function reject(message) {
     print "error: " message " in " FILENAME ":" FNR > "/dev/stderr"
@@ -61,7 +41,6 @@ entries=$(awk '
 size_of() { wc -c < "$1" | tr -d ' '; }
 sha_of() { shasum -a 256 "$1" | awk '{ print $1 }'; }
 
-# Why `$1` does not match size `$2` and SHA-256 `$3`, or nothing if it does.
 problem() {
   if [ ! -f "$1" ]; then echo "missing"; return; fi
   have=$(size_of "$1")
@@ -70,9 +49,6 @@ problem() {
   [ "$digest" = "$3" ] || echo "SHA-256 $digest, want $3"
 }
 
-# Downloads `$1` to `$2` (a partial file there is resumed) until it is `$3` bytes with
-# SHA-256 `$4`. A failed or wrong attempt that made no progress, or any wrong complete file,
-# starts the next attempt from nothing.
 download() {
   url=$1 part=$2 size=$3 sha=$4 n=1
   while :; do
@@ -90,7 +66,6 @@ download() {
     [ -z "$why" ] && return 0
     if [ "$n" -ge "$attempts" ]; then
       echo "error: $url: after $n attempts: $why" >&2
-      # A complete but wrong file is no use to resume; a short one is kept for the next run.
       [ -f "$part" ] && [ "$(size_of "$part")" -ge "$size" ] && rm -f "$part"
       return 1
     fi
@@ -104,7 +79,6 @@ download() {
 
 [ "$mode" = check ] || mkdir -p "$dir"
 failed=0 count=0
-# The validated entries, on descriptor 3 so curl cannot read them.
 exec 3<<EOF
 $entries
 EOF

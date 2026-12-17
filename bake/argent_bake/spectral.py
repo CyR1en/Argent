@@ -1,11 +1,7 @@
-"""Spectral helpers for the bake: the wavelength grid, the CIE 1931 observer, daylight and
-blackbody illuminants, resampling, and the Rec. 2020 matrices.
-
+"""
 The colour-matching functions are CIE's own 1931 2 degree table and the D series
 illuminants are computed from CIE's S0, S1 and S2 components with the CIE 15:2004 formula.
-Both tables ship in `data/` as CC BY-SA 4.0 third-party data (see `data/README.md`) and are
-loaded through `importlib.resources`. No stand-ins remain: `blackbody` describes the
-enlarger lamp, which is physically near-Planckian.
+Both tables ship in `data/` as CC BY-SA 4.0 third-party data (see `data/README.md`)
 """
 
 from functools import lru_cache
@@ -13,8 +9,6 @@ from importlib import resources
 
 import numpy as np
 
-# Every spectrum in the bake lives on this grid. Profiles bring their own wavelengths
-# and are resampled onto it.
 WAVELENGTHS = np.arange(380.0, 781.0, 5.0)
 
 REC2020_PRIMARIES = ((0.708, 0.292), (0.170, 0.797), (0.131, 0.046))
@@ -29,12 +23,10 @@ _BRADFORD = np.array([[0.8951, 0.2664, -0.1614],
 
 
 def load_data_text(name: str) -> str:
-    """The text of a file in the package's `data/` folder."""
     return resources.files(__package__).joinpath("data", name).read_text(encoding="utf-8")
 
 
 def load_data_table(name: str) -> np.ndarray:
-    """A comma-separated table from `data/`, comment and header lines skipped, blanks as NaN."""
     rows = []
     for line in load_data_text(name).splitlines():
         line = line.strip()
@@ -43,7 +35,7 @@ def load_data_table(name: str) -> np.ndarray:
         try:
             rows.append([float(v) if v.strip() else float("nan") for v in line.split(",")])
         except ValueError:
-            continue  # the column header line
+            continue
     return np.asarray(rows, dtype=float)
 
 
@@ -60,11 +52,6 @@ def _daylight_components():
 
 
 def cie_1931(wl: np.ndarray = WAVELENGTHS) -> np.ndarray:
-    """CIE 1931 2 degree colour-matching functions on `wl`, as an (n, 3) array of x-bar, y-bar, z-bar.
-
-    Linearly resampled from the tabulated 5 nm values, zero outside 380 to 780 nm. On the
-    bake grid the resampling is the identity.
-    """
     table_wl, table = _cmf_table()
     wl = np.asarray(wl, dtype=float)
     if np.array_equal(wl, table_wl):
@@ -99,8 +86,7 @@ def daylight(cct: float, wl: np.ndarray = WAVELENGTHS) -> np.ndarray:
 
 
 def blackbody(temperature: float, wl: np.ndarray = WAVELENGTHS) -> np.ndarray:
-    """Relative spectral power of a blackbody, scaled to 1 at 560 nm."""
-    c2 = 1.4388e-2  # second radiation constant, m K
+    c2 = 1.4388e-2
 
     def power(nm):
         m = nm * 1e-9
@@ -115,31 +101,18 @@ D65 = daylight(6504.0)
 
 
 def gaussian(center: float, width: float, wl: np.ndarray = WAVELENGTHS) -> np.ndarray:
-    """A unit-peak Gaussian bump, for synthetic spectra."""
     return np.exp(-0.5 * ((wl - center) / width) ** 2)
 
 
 def resample(source_wl, values, wl: np.ndarray = WAVELENGTHS) -> np.ndarray:
-    """Linear resample onto the bake grid. Zero outside the measured range."""
     return np.interp(wl, source_wl, values, left=0.0, right=0.0)
 
 
 def resample_hold(source_wl, values, wl: np.ndarray = WAVELENGTHS) -> np.ndarray:
-    """Linear resample onto the bake grid, holding the end values outside the measured range.
-
-    For density spectra: a base or a dye does not become transparent where the sheet's
-    plot stops.
-    """
     return np.interp(wl, source_wl, values)
 
 
 def resample_log(source_wl, log_values, wl: np.ndarray = WAVELENGTHS) -> np.ndarray:
-    """Resample a log10 curve, such as a datasheet's log sensitivity, and return it linear.
-
-    Interpolation happens in the log domain, where the datasheet drew the curve. Outside
-    the measured range the film does not respond at all, and a sample that is not finite
-    (a null in the profile) means the same: no response there, and no interpolation across it.
-    """
     source_wl = np.asarray(source_wl, dtype=float)
     log_values = np.asarray(log_values, dtype=float)
     missing = ~np.isfinite(log_values)
@@ -150,25 +123,21 @@ def resample_log(source_wl, log_values, wl: np.ndarray = WAVELENGTHS) -> np.ndar
 
 
 def xy_to_xyz(x: float, y: float) -> np.ndarray:
-    """Chromaticity to XYZ with Y = 1."""
     return np.array([x / y, 1.0, (1.0 - x - y) / y])
 
 
 def white_point(illuminant: np.ndarray, wl: np.ndarray = WAVELENGTHS) -> np.ndarray:
-    """XYZ of an illuminant, scaled to Y = 1."""
     xyz = illuminant @ cie_1931(wl)
     return xyz / xyz[1]
 
 
 def rgb_to_xyz_matrix(primaries=REC2020_PRIMARIES, white_xyz: np.ndarray | None = None) -> np.ndarray:
-    """The matrix taking linear RGB to XYZ, scaled so equal RGB is `white_xyz` (default D65)."""
     white = xy_to_xyz(*D65_XY) if white_xyz is None else white_xyz
     columns = np.stack([xy_to_xyz(*p) for p in primaries], axis=1)
     return columns * np.linalg.solve(columns, white)
 
 
 def adaptation_matrix(source_white: np.ndarray, destination_white: np.ndarray) -> np.ndarray:
-    """Bradford chromatic adaptation between two XYZ white points."""
     source = _BRADFORD @ source_white
     destination = _BRADFORD @ destination_white
     return np.linalg.inv(_BRADFORD) @ np.diag(destination / source) @ _BRADFORD

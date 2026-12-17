@@ -1,10 +1,6 @@
 import ArgentRoll
 import SwiftUI
 
-/// Develop again over the same destination: the frames already developed from the same recipe are
-/// skipped, so what is left is the frames that failed or were not started, and any a setting has
-/// changed. Resume after a stop goes on with the frames that develop had, whatever the sheet shows
-/// now; Develop again after failures alone is Roll > Develop, the frames shown.
 private struct DevelopAgainButton: View {
     @Environment(RollModel.self) private var model
     let report: DevelopReport
@@ -24,8 +20,6 @@ private struct DevelopAgainButton: View {
     }
 }
 
-/// The popover: what the last develop did, each frame it could not write and why, and the raws
-/// left out of the roll.
 struct IssueDetails: View {
     @Environment(RollModel.self) private var model
 
@@ -69,13 +63,11 @@ struct IssueDetails: View {
                 .font(Graphite.Typeface.label)
                 .foregroundStyle(Graphite.secondaryText)
             if report.wasStopped {
-                // Not failed: the stopped develop did not reach them, whatever an earlier one did.
                 Text(verbatim: "Stopped before \(report.stopped == 1 ? "1 frame" : "\(report.stopped) frames"). Resume goes on with them; frames already developed with these settings are skipped.")
                     .font(Graphite.Typeface.label)
                     .foregroundStyle(Graphite.secondaryText)
             }
             if let shared = report.sharedReason {
-                // The destination, not the frames: say it once.
                 Text(verbatim: shared)
                     .font(Graphite.Typeface.label)
                 Text(verbatim: report.failures.map(\.fileName).joined(separator: ", "))
@@ -123,7 +115,6 @@ struct IssueDetails: View {
         }
     }
 
-    /// The file's path inside the roll, so a card's DCIM folders tell same-named files apart.
     static func relativePath(_ url: URL, in folder: URL) -> String {
         let base = folder.resolvingSymlinksInPath().path + "/"
         let path = url.resolvingSymlinksInPath().path

@@ -2,15 +2,11 @@ import Foundation
 import Testing
 @testable import ArgentRemoveHelper
 
-/// The pipeline around the graphs against what ObjectClear computed in PyTorch, with no model loaded: each relation of
-/// `objectclear_reference.py check` given its own recorded inputs, then the whole loop fed the recorded networks' outputs. Exact
-/// where the reference is exact; where it documents a tolerance (goldens/README.md), that tolerance.
 @Suite(.enabled(if: Goldens.present, "needs the tensors H1 recorded, in $R/goldens or ARGENT_REMOVE_GOLDENS"))
 struct ObjectClearReferenceTests {
     @Test(arguments: Goldens.runs) func theScheduleIsTheRecordedOne(_ run: String) throws {
         let golden = try Goldens(run), schedule = EulerSchedule(steps: golden.steps)
         #expect(schedule.timesteps == (try golden.tensor("timesteps")))
-        // Within 3.8e-6 of torch's table, as the reference's own schedule (about 4e-7 of the value).
         #expect(difference(schedule.sigmas, try golden.tensor("sigmas")).worst <= 4e-6)
         #expect(abs(schedule.initialFactor - (try golden.tensor("init_noise_sigma"))[0]) <= 4e-6)
         for i in 0..<golden.steps {
@@ -26,7 +22,6 @@ struct ObjectClearReferenceTests {
         #expect(mask == (try golden.tensor("mask")))
         let object = ObjectClear.objectAlone(picture, mask: mask)
         #expect(object == (try golden.tensor("image_encoder_input")))
-        // Summation order in doubles: the reference is 1.4e-5 from the file, 80 % of values exact.
         let resized = ObjectClear.resizeAntialias(object, channels: 3, width: w, height: h)
         #expect(difference(resized, try golden.tensor("image_encoder_resized")).worst <= 2e-5)
         #expect(ObjectClear.maskLatents(mask, width: w, height: h) == (try golden.tensor("mask_latents")))
@@ -48,7 +43,6 @@ struct ObjectClearReferenceTests {
         #expect(ObjectClear.fusePrompt(states, row: row) == fused)
     }
 
-    /// Each step from its own recorded inputs, with the recorded sigmas, so what shows is the step's own rounding: none.
     @Test(arguments: Goldens.runs) func everyStepIsTheRecordedStep(_ run: String) throws {
         let golden = try Goldens(run)
         let sigmas = try golden.tensor("sigmas"), maskLatents = try golden.tensor("mask_latents")
@@ -95,9 +89,6 @@ struct ObjectClearReferenceTests {
         #expect(off.allSatisfy { abs(Int($0) - Int($1)) <= 1 } && off.count <= 64, "\(off.count) values differ")
     }
 
-    /// The whole loop, fed what the networks returned in PyTorch: the loop's arithmetic over every step at once, and its order of
-    /// calls. With torch's own sigmas the final latents are the pipeline's to the bit; with this engine's schedule, 4e-6 from
-    /// torch's, they move by a few half-float steps in under 1 % of values, which the decoder never sees as more than noise.
     @Test(arguments: Goldens.runs) func theLoopOverRecordedNetworksGivesThePipelinesPicture(_ run: String) async throws {
         let golden = try Goldens(run)
         let states = try golden.tensor("text_states"), pooled = try golden.tensor("pooled_text_states")
@@ -126,8 +117,6 @@ struct ObjectClearReferenceTests {
         }
     }
 
-    /// Column 5 of the raw attention, the conditional branch's mean over its ten heads, in half precision: what the converted UNet
-    /// returns as its second output.
     static func reducedAttention(_ golden: Goldens) throws -> [Float] {
         let raw = try golden.tensor("attention_raw"), tokens = (golden.latentWidth / 2) * (golden.latentHeight / 2)
         let first = (golden.batch - 1) * 10
@@ -139,7 +128,6 @@ struct ObjectClearReferenceTests {
     }
 }
 
-/// The networks as PyTorch ran them on one recorded job: each call answered from the files.
 final class RecordedNetworks: ObjectClearNetworks, @unchecked Sendable {
     private let golden: Goldens
     private let row: [Float], moments: [Float], attention: [Float], decoded: [Float]

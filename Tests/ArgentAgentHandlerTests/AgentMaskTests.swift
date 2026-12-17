@@ -678,7 +678,6 @@ struct AgentMaskTests {
             let added = try await fixture.call(.addMask, ["kind": .string("sky")])
             step = try #require(added.fields["step_id"])
         } else {
-            // The explicit groups stand in for separate AppKit events.
             fixture.manager.groupsByEvent = false
             fixture.manager.beginUndoGrouping()
             model.addSmartMask(.sky, for: frame)

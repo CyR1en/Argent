@@ -29,8 +29,6 @@ public struct PresetStore: Sendable {
 
     public init(folder: URL) { self.folder = folder }
 
-    /// Saving a preset replaces its file atomically. The directory also changes when a
-    /// preset is added or removed, even if the library was open in a different process.
     package var directoryStamp: SourceStamp? {
         var info = stat()
         guard folder.isFileURL, stat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }

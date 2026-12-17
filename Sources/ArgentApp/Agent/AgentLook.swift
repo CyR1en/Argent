@@ -10,7 +10,6 @@ enum AgentFrameLook {
         let source: SourceStamp
         let limits: PrintLimits?
         let cover: RegionCoverage?
-        // The renderer's lease counts the retained pixels through encoding.
         let retained: OffWindowPreviews.Preview?
 
         init(image: CGImage, source: SourceStamp, limits: PrintLimits? = nil, cover: RegionCoverage? = nil,
@@ -48,8 +47,6 @@ enum AgentFrameLook {
         else { throw AgentCode.stockMissing }
         let committed = AgentReferences.committedEdit(for: frame, in: model)
         let edit = startingPoint ? committed?.startingPointForComparison : committed
-        // A trial explicitly names an installed revision. A saved edit uses the
-        // same archived negative and print for settings, drawing and cache keys.
         let (resolved, digest) = model.archivedBaselineStock(for: usePinnedStock ? edit : nil,
                                                             installed: installedStock, digest: installedDigest)
         let aim = model.printAim(for: frame)
@@ -65,7 +62,6 @@ enum AgentFrameLook {
                                                        referenceStops: edit?.baseline.aim.level ?? aim.level,
                                                        version: edit?.curveVersion ?? settings.manual.version)
         }
-        // The frame's own output gamut mapping, as the frame view and a develop take it.
         settings.outputGamut = model.outputGamut(for: frame)
         return .film(stock: stock, settings: settings, stockOverride: digest == installedDigest ? nil : (resolved, digest))
     }

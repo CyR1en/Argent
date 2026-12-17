@@ -5,16 +5,12 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// A smart mask renders in the app from the library's seeds: the sheet and the frame view through `FilmPreviews.maskSeeds` (the model
-/// sets `StoredMaskSeeds` over its `MaskRasterStore`), and a develop from the seeds its lane loaded and checked (`MaskSeeds`). On a CC0
-/// sample, with a seed that holds the top third of the frame.
 @Suite(.serialized, .rawDecodes) struct SmartMaskWiringTests {
     private static let samples = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples")
     private static let sample = samples.appendingPathComponent("ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW")
     static var hasSample: Bool { FileManager.default.fileExists(atPath: sample.path) }
 
-    /// The top 30 % of the frame, as a sky seed 512 × 341 would hold it.
     private static func topSeed() throws -> MaskRaster {
         try MaskRaster(width: 512, height: 341, plane: (0..<(512 * 341)).map { $0 / 512 < 102 ? 255 : 0 })
     }
@@ -38,25 +34,19 @@ import Testing
         let frame = try #require(await RollScanner.scan(Self.samples).frames.first { $0.name.contains("Large") })
         let plain = try MaskFixtures.settings(.empty), masked = try MaskFixtures.settings(try Self.sky(ref))
 
-        // The sheet, tier 1 from its own 960 px decode.
         let sheet = try #require(await films.film(frame, stock: 0, settings: plain, maxPixelSize: 336))
         let sheetMasked = try #require(await films.film(frame, stock: 0, settings: masked, maxPixelSize: 336))
         let top = try wiringLightness(sheetMasked, 0..<0.1) - wiringLightness(sheet, 0..<0.1)
         let bottom = try wiringLightness(sheetMasked, 0.85..<1) - wiringLightness(sheet, 0.85..<1)
         #expect(top < -3 && abs(bottom) < 0.5, "top \(top), bottom \(bottom)")
-        // The frame view, tier 2 at 1201 px: the same seed, loaded once.
         let view = try #require(await films.frameFilm(frame, stock: 0, settings: plain, pixels: 1201))
         let viewMasked = try #require(await films.frameFilm(frame, stock: 0, settings: masked, pixels: 1201))
         #expect(try wiringLightness(viewMasked, 0..<0.1) - wiringLightness(view, 0..<0.1) < -3)
         #expect(seeds.keptCount == 1)
-        // A seed the library does not hold shows no film rather than the frame without its mask.
         let lost = try MaskRaster(width: 64, height: 48, plane: [UInt8](repeating: 9, count: 64 * 48)).ref
         #expect(await films.film(frame, stock: 0, settings: try MaskFixtures.settings(try Self.sky(lost)), maxPixelSize: 336) == nil)
     }
 
-    /// The overlay reads the selection as the print does (task H): the refined field on the frame view's held decode, at the
-    /// overlay's size, built once; a second ask, at the same size or another, runs no refinement, and the field differs from the seed
-    /// stretched only where refinement moved its edge. Without a held decode there is none, and the overlay shows the seed.
     @Test(.enabled(if: SmartMaskWiringTests.hasSample))
     func theOverlayReadsTheRefinedFieldOnTheHeldDecode() async throws {
         let directory = try temporaryFolder()
@@ -76,12 +66,10 @@ import Testing
         let builds = films.maskRefinerStatistics.builds
         let field = try #require(films.refinedSelection(selection, on: frame, lens: .default, width: 1024, height: 683))
         #expect(field.count == 1024 * 683)
-        // The print's render refined it already: the overlay reads the kept field, and again from its own copy.
         #expect(films.maskRefinerStatistics.builds == builds && builds > 0)
         #expect(films.refinedSelection(selection, on: frame, lens: .default, width: 1024, height: 683) == field)
         let draft = try #require(films.refinedSelection(selection, on: frame, lens: .default, width: 512, height: 341))
         #expect(draft.count == 512 * 341 && films.maskRefinerStatistics.builds == builds)
-        // Sky at the top, none at the bottom, and the edge where the seed's is, give or take the refinement's reach.
         func row(_ values: [UInt8], _ y: Int, width: Int) -> Double { Double(values[(y * width)..<((y + 1) * width)].reduce(0) { $0 + Int($1) }) / Double(width) }
         #expect(row(field, 20, width: 1024) > 250 && row(field, 600, width: 1024) < 5)
         let edge = (0..<683).first { row(field, $0, width: 1024) < 128 } ?? 0
@@ -91,8 +79,6 @@ import Testing
         #expect(films.refinedSelection(selection, on: frame, lens: .default, width: 1024, height: 683) == nil)
     }
 
-    /// The overlay's sharp raster reads the decode the film on screen was made from: its own texels at that film's size, and where only a smaller decode
-    /// is held (a film outlives its decode) it waits for the film's, one decode, rather than read another picture's edge.
     @Test(.enabled(if: SmartMaskWiringTests.hasSample))
     func aRegionIsReadFromTheDecodeItsFilmWasMadeFrom() async throws {
         let directory = try temporaryFolder()
@@ -121,8 +107,6 @@ import Testing
         let stock = Stock(id: "toy", displayName: "Toy", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
                           exposurePerUnit: SIMD3(0.8, 0.85, 0.8), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5))
         let controls = RollControls()
-        // Each develop in a roll folder and a library of its own, the library holding the seed: a second develop of the frame beside the
-        // first would meet the recipe the first saved.
         func develop(_ masks: (RasterRef) throws -> MaskSet, into name: String) async throws -> CGImage {
             let place = root.appendingPathComponent(name), folder = place.appendingPathComponent("roll")
             let library = place.appendingPathComponent("library")
@@ -152,7 +136,6 @@ import Testing
     }
 }
 
-/// The mean CIE L* of the rows of `image` in `band`, fractions of its height from the top, from its sRGB codes.
 private func wiringLightness(_ image: CGImage, _ band: Range<Double>) throws -> Double {
     let width = image.width, height = image.height
     let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))

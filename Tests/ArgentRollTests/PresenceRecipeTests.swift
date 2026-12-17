@@ -3,8 +3,6 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// A frame and its recipe with fixed revision and lineage, as `MaskRecipeTests` makes them, for the record a frame with Presence
-/// writes. Each test has a temporary library of its own.
 private struct PresenceScene {
     let root: URL
     let frame: Frame
@@ -46,7 +44,6 @@ private struct PresenceScene {
         return recipe
     }
 
-    /// A develop's receipt of `render`, the only place a frame that has been reset can still hold Presence.
     func receipt(of render: Recipe.Render) -> Recipe.Develop {
         .init(date: Date(timeIntervalSince1970: 3000), software: "Argent test", output: OutputSettings(), file: "/tmp/x.jpg",
               width: 40, height: 20, render: render, decode: nil, readback: nil, stockDigest: stock.digest, renderVersion: "v")
@@ -100,8 +97,6 @@ private struct PresenceScene {
         #expect(throws: Recipe.ReadFailure.invalid("Presence requires recipe version 7")) { try Recipe.decodeStrict(try recipe.encoded()) }
     }
 
-    /// A build whose newest recipe version is 6 reads this record as unsupported and so preserves it, rather than print the frame
-    /// without its Presence and save it back without it. A record without Presence is still one it reads.
     @Test func aVersion6ReaderRefusesTheRecord() throws {
         let scene = try PresenceScene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -128,7 +123,6 @@ private struct PresenceScene {
 }
 
 @Suite struct PresenceDevelopTests {
-    /// A develop's gate weighs a frame's analysis with its film passes, and nothing for Saturation and Vibrance, which read none.
     @Test func aDevelopWeighsTheAnalysisOfTheSceneControls() throws {
         var settings = DevelopSettings()
         settings.manual = try ManualRenderSettings(adjustments: ManualAdjustments(presence: Presence([.saturation: 40, .vibrance: 20])),
@@ -142,7 +136,6 @@ private struct PresenceScene {
         #expect(DevelopBudget.presenceCost(settings: settings, width: 7008, height: 4672) > 0)
     }
 
-    /// The previews keep less while a develop runs, and their own again after it, as they do the masks' fields.
     @Test func thePreviewsKeepLessWhileADevelopRuns() throws {
         let films = try FilmPreviews(stocks: [])
         #expect(films.presenceAnalysisLimit == PresenceAnalyses.defaultMaximumBytes)

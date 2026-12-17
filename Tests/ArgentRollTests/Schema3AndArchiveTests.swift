@@ -4,9 +4,6 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// A schema 3 stock folder written from a manifest dictionary, so a test can break one field at a time: a layer-log
-/// negative on an `ARGLUT3D` v2 domain, a reflection print, a push process, a softer paper and a projection print film,
-/// every schema 3 block, and `assets` with the SHA-256 of each LUT.
 enum Schema3Fixture {
     static let size = 3
     static let domainMin = SIMD3<Float>(repeating: -12)
@@ -16,7 +13,6 @@ enum Schema3Fixture {
         (0..<(size * size * size * 3)).map { index in min(1, max(0, seed + Float(index % 17) / 20)) }
     }
 
-    /// A layer-log Negative LUT: raw stops `[-12, +11]` in its v2 trailer.
     static func negative(_ seed: Float, min: SIMD3<Float> = domainMin, max: SIMD3<Float> = domainMax) throws -> LUT3D {
         try LUT3D.parseBinary(binaryV2(values: values(seed), min: min, max: max),
                               encoding: LogEncoding(stopsBelowMidGray: 12, stopsAboveMidGray: 11, midGray: 0.18))
@@ -94,7 +90,6 @@ enum Schema3Fixture {
         ]
     }
 
-    /// Writes the fixture into `folder`, letting `edit` change its manifest after the assets are hashed.
     @discardableResult
     static func write(id: String = "user-schema-three", to folder: URL,
                       edit: (inout [String: Any]) -> Void = { _ in }) throws -> URL {
@@ -111,7 +106,6 @@ enum Schema3Fixture {
         return folder
     }
 
-    /// `manifest[path]` set to `value`, `nil` removing it, through nested objects.
     static func set(_ manifest: inout [String: Any], _ path: [String], _ value: Any?) {
         guard let key = path.first else { return }
         if path.count == 1 {
@@ -123,7 +117,6 @@ enum Schema3Fixture {
         manifest[key] = nested
     }
 
-    /// A legacy schema 2 stock as a bundle writes it.
     static func legacy(id: String, kelvin: Float?, seed: Float = 0.1) throws -> Stock {
         Stock(id: id, displayName: "Legacy", modelledFilm: "Synthetic 400", status: "datasheet", boxSpeed: 400,
               densityRange: 2.5, exposurePerUnit: SIMD3(0.8, 0.82, 0.79), negative: try print(seed), print: try print(0.05),
@@ -133,8 +126,6 @@ enum Schema3Fixture {
     }
 }
 
-/// Schema 3 manifests, resolved-look digests, the legacy revision archive, schema 3 user stock archives, and the recipe
-/// versions a film look requires.
 @Suite enum Schema3AndArchiveTests {}
 
 private func scratch(_ label: String) throws -> URL {
@@ -143,7 +134,6 @@ private func scratch(_ label: String) throws -> URL {
     return url
 }
 
-/// The digest as `Stock.digest` computed it at `Recipe` v22, kept here to prove schema 1 and 2 digests never move.
 private func v22Digest(_ stock: Stock) -> String {
     var hash = SHA256()
     hash.update(data: stock.negative.binaryData())
@@ -197,7 +187,6 @@ extension Schema3AndArchiveTests {
             #expect(stock.captureIlluminantKelvin == 3200 && stock.sourceDirectory == folder)
             #expect(stock.declaredAssetFiles == ["negative.cube", "negative.lut3d", "print.cube", "print.lut3d"])
 
-            // Schema 1: cubes only, no exposurePerUnit.
             let schema1 = try scratch("schema1")
             defer { try? FileManager.default.removeItem(at: schema1) }
             try written.negative.cubeText(title: "n").write(to: schema1.appendingPathComponent("negative.cube"), atomically: true, encoding: .utf8)
@@ -207,7 +196,6 @@ extension Schema3AndArchiveTests {
                 "negative": ["file": "negative.cube", "size": Schema3Fixture.size,
                              "logEncoding": ["stopsBelowMidGray": 8, "stopsAboveMidGray": 5, "midGray": 0.18]],
                 "print": ["file": "print.cube", "size": Schema3Fixture.size],
-                // Schema 3's fields mean nothing to schema 1 and 2, which never read them.
                 "emulationRevision": "ignored", "processVariants": "not even a list",
             ]
             try JSONSerialization.data(withJSONObject: legacyManifest).write(to: schema1.appendingPathComponent(Stock.manifestName))
@@ -222,12 +210,10 @@ extension Schema3AndArchiveTests {
             #expect(stock.manifestSchema == 3 && stock.emulationRevision == "2026-12-06-1")
             #expect(stock.negativeCoordinateSpace == .layerLog)
             #expect(stock.negative.encoding == LogEncoding(stopsBelowMidGray: 12, stopsAboveMidGray: 11, midGray: 0.18))
-            // The v2 trailer's domain survives exactly, and the binary is byte for byte the asset.
             #expect(stock.negative.domainMin == Schema3Fixture.domainMin && stock.negative.domainMax == Schema3Fixture.domainMax)
             #expect(Stock.sha256Hex(stock.negative.binaryData()) == stock.assetDigests["negative.lut3d"])
 
             let transform = try #require(stock.exposureTransform)
-            // Row-major in the manifest, applied as rows.
             #expect(transform.row(0) == SIMD3(0.9, 0.08, 0.02) && transform.row(2) == SIMD3(0.01, 0.09, 0.9))
             #expect(transform.column(0) == SIMD3(0.9, 0.05, 0.01))
             #expect(transform.apply(SIMD3(1, 0, 0)) == SIMD3(0.9, 0.05, 0.01))
@@ -248,7 +234,6 @@ extension Schema3AndArchiveTests {
             #expect(Set(stock.declaredAssetFiles).isSuperset(of: stock.assetDigests.keys))
             #expect(stock.declaredAssetFiles.contains("push1-negative.cube"))
 
-            // Resolving swaps in the variant's tables and keeps the rest.
             let pushed = try stock.resolved(processID: "push1", printMediumID: "vision-2383")
             #expect(pushed.densityRange == 2.7 && pushed.negative.binaryData() == stock.processVariants[0].negative.binaryData())
             #expect(pushed.grain == stock.processVariants[0].grain)
@@ -282,7 +267,6 @@ extension Schema3AndArchiveTests {
             #expect(Set(reloaded.assetDigests.keys) == Set(stock.assetDigests.keys))
         }
 
-        /// Each break of the fixture's manifest or files, and what it breaks.
         private static let breaks: [(String, @Sendable (inout [String: Any]) -> Void)] = [
             ("no emulationRevision", { Schema3Fixture.set(&$0, ["emulationRevision"], nil) }),
             ("an empty emulationRevision", { Schema3Fixture.set(&$0, ["emulationRevision"], " ") }),
@@ -373,7 +357,6 @@ extension Schema3AndArchiveTests {
         @Test func rejectsALayerLogNegativeWithoutItsV2Domain() throws {
             let folder = try Schema3Fixture.write(to: try scratch("schema3-v1"))
             defer { try? FileManager.default.removeItem(at: folder) }
-            // A v1 binary of the same table: unit domain, which a layer-log negative must not have.
             let v1 = try LUT3D(size: Schema3Fixture.size, values: Schema3Fixture.values(0.1)).binaryData()
             try v1.write(to: folder.appendingPathComponent("negative.lut3d"))
             var manifest = try #require(JSONSerialization.jsonObject(
@@ -398,7 +381,6 @@ extension Schema3AndArchiveTests {
                 #expect(stock.digest == v22Digest(stock) && stock.digest == stock.legacyDigest)
                 #expect(try stock.lookDigest(for: DevelopSettings()) == stock.digest)
             }
-            // A spec beside the manifest adds the builder's encoding, as it always did.
             let built = try Schema3Fixture.legacy(id: "user-built", kelvin: nil)
             try built.write(to: folder)
             try Data("{}".utf8).write(to: folder.appendingPathComponent(Stock.specFileName))
@@ -409,7 +391,6 @@ extension Schema3AndArchiveTests {
         @Test func captureIlluminantSeparatesSchema3DigestsButNotTheFrozenLegacyOne() throws {
             let daylight = try Schema3Fixture.legacy(id: "kodak-legacy", kelvin: 5503)
             let tungsten = try Schema3Fixture.legacy(id: "kodak-legacy", kelvin: 3200)
-            // Frozen: what recipes before schema 3 recorded, which the archive's manifest disambiguates.
             #expect(daylight.digest == tungsten.digest)
             #expect(try daylight.resolvedLookDigest() != tungsten.resolvedLookDigest())
 
@@ -422,10 +403,6 @@ extension Schema3AndArchiveTests {
             #expect(schema3[0].digest != schema3[1].digest)
         }
 
-        /// Where the native light's entry is the native transform, as every stock baked since 2026-12-08 has, choosing it
-        /// is choosing no light: a frame's look resolves it to `nil`, and the digest and settings are the stock's own. The
-        /// roll keeps it by id (`offeredFilmLook`), since a frame on another stock may render it. Where the entry is a fit of
-        /// its own, as in the fixture and the archived 2026-12-06-schema3 stocks, the choice stays as it was.
         @Test func theNativeLightIsNoLightWhereItsEntryIsTheNativeTransform() throws {
             let root = try scratch("native-light")
             defer { try? FileManager.default.removeItem(at: root) }
@@ -462,7 +439,6 @@ extension Schema3AndArchiveTests {
             let base = stock.digest
             #expect(base == (try stock.resolvedLookDigest()) && base != stock.legacyDigest)
 
-            // Every choice moves it, and the resolved view's own digest is the choice's.
             let choices = [
                 try stock.resolvedLookDigest(processID: "push1"),
                 try stock.resolvedLookDigest(printMediumID: "endura"),
@@ -484,7 +460,6 @@ extension Schema3AndArchiveTests {
             #expect(throws: StockError.self) { try stock.resolvedLookDigest(captureIlluminantID: "sodium") }
             #expect(throws: StockError.self) { try Schema3Fixture.legacy(id: "kodak-legacy", kelvin: nil).lookDigest(for: settings) }
 
-            // Every render-affecting field moves it.
             let edits: [(String, (inout [String: Any]) -> Void)] = [
                 ("optics", { Schema3Fixture.set(&$0, ["optics"], nil) }),
                 ("optics gain", { Schema3Fixture.set(&$0, ["optics", "adjacency", "gain"], [0.3, 0.3, 0.3]) }),
@@ -505,14 +480,12 @@ extension Schema3AndArchiveTests {
             for (label, edit) in edits {
                 #expect(try load(edit).digest != base, "\(label)")
             }
-            // Display metadata and the id are not the look.
             let renamed = try load { manifest in
                 manifest["id"] = "user-renamed"
                 manifest["displayName"] = "Renamed"
                 manifest["characterLine"] = "A different line"
             }
             #expect(renamed.digest == base)
-            // An unselected variant's glare is not this look's; the selected one's is.
             let glare = try load { manifest in
                 var variants = manifest["printVariants"] as! [[String: Any]]
                 variants[0]["enlargerGlare"] = 0.004
@@ -526,7 +499,6 @@ extension Schema3AndArchiveTests {
 
 extension Schema3AndArchiveTests {
     @Suite struct StockArchiveTests {
-        /// A bundle whose `kodak-test-400` was released as a legacy tungsten stock, archived, then rebaked to schema 3.
         private static func rebakedBundle() throws -> (root: URL, legacy: Stock, current: Stock) {
             let root = try scratch("bundle")
             let stocks = root.appendingPathComponent("Stocks", isDirectory: true)
@@ -552,7 +524,6 @@ extension Schema3AndArchiveTests {
             #expect(archive.roots.contains { $0.lastPathComponent == "Archive" })
             let archived = try #require(archive.revision(id: "kodak-test-400", digest: legacy.digest))
             #expect(archived.manifestSchema == 2 && archived.digest == legacy.digest)
-            // The manifest keeps what the frozen digest leaves out.
             #expect(archived.captureIlluminantKelvin == 3200)
             #expect(archived.negative.binaryData() == legacy.negative.binaryData())
             #expect(archive.revision(id: "kodak-test-400", digest: current.digest) == nil)
@@ -560,12 +531,10 @@ extension Schema3AndArchiveTests {
             #expect(archive.revision(id: "../kodak-test-400", digest: legacy.digest) == nil)
             #expect(archive.revision(id: "kodak-portra-400", digest: legacy.digest) == nil)
 
-            // A revision folder named by a prefix of its digest is found by the full digest, and only by it.
             let revisions = stocks.appendingPathComponent("Archive/kodak-test-400")
             try FileManager.default.moveItem(at: revisions.appendingPathComponent(legacy.digest),
                                              to: revisions.appendingPathComponent(String(legacy.digest.prefix(16))))
             #expect(StockArchive.beside(stocks).revision(id: "kodak-test-400", digest: legacy.digest)?.digest == legacy.digest)
-            // Archiving the same revision again is idempotent.
             let again = try scratch("again")
             defer { try? FileManager.default.removeItem(at: again) }
             try Schema3Fixture.legacy(id: "kodak-test-400", kelvin: 3200).write(to: again)
@@ -591,7 +560,6 @@ extension Schema3AndArchiveTests {
             #expect(developer.stock(id: "kodak-test-400", digest: String(repeating: "b", count: 64)).failureValue == .changed(hasArchive: true))
             #expect(developer.stock(id: "kodak-gone", digest: legacy.digest).failureValue == .notInstalled)
 
-            // One renderer per (id, resolved look, render graph): the archived revision and a process are other tables.
             var pushed = DevelopSettings()
             pushed.processID = "push1"
             let first = try developer.renderer(for: installed, settings: DevelopSettings())
@@ -642,13 +610,9 @@ extension Schema3AndArchiveTests {
 }
 
 extension Schema3AndArchiveTests {
-    /// Archived revisions whose folders hold their manifest and only the files no bundled stock holds, as
-    /// `scripts/stock-archive.py` bundles them: every other declared asset is read from a bundled stock by its SHA-256.
     @Suite struct SharedArchiveAssetTests {
         static let id = "kodak-test-400"
 
-        /// A bundle whose `kodak-test-400` was rebaked to a revision that changed only its manifest, and the released
-        /// revision filed beside it as its manifest alone.
         private static func manifestOnlyBundle() throws -> (root: URL, released: Stock, folder: URL) {
             let root = try scratch("shared-assets")
             let stocks = root.appendingPathComponent("Stocks", isDirectory: true)
@@ -663,7 +627,6 @@ extension Schema3AndArchiveTests {
             return (root, released, folder)
         }
 
-        /// `name` in `folder` holds `data`, its manifest declaring it, as a later bake writes a LUT it changed.
         private static func rebake(_ name: String, to data: Data, in folder: URL, declaring: Bool = true) throws {
             try data.write(to: folder.appendingPathComponent(name))
             guard declaring else { return }
@@ -704,18 +667,15 @@ extension Schema3AndArchiveTests {
             let stocks = root.appendingPathComponent("Stocks")
             #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [Stock.manifestName])
 
-            // Alone it is no stock.
             #expect(Self.assetError { try Stock.load(from: folder) } != nil)
             #expect(StockArchive(roots: [stocks.appendingPathComponent("Archive")]).revision(id: Self.id, digest: released.digest) == nil)
 
-            // Beside the bundled stocks it is the released revision, read from the bundled stock's bytes.
             let beside = StockArchive.beside(stocks)
             #expect(beside.sharedAssets.map(\.lastPathComponent) == [Self.id])
             let archived = try #require(beside.revision(id: Self.id, digest: released.digest))
             #expect(archived.digest == released.digest && archived.emulationRevision == "2026-12-06-1")
             #expect(Self.luts(archived) == Self.luts(released))
 
-            // As the app finds it: beside the library's bundled stocks, and through the developer.
             let library = StockLibrary.load(from: stocks)
             #expect(library.failures.isEmpty && library.stocks.map(\.emulationRevision) == ["2026-12-08-1"])
             let inferred = StockArchive.inferred(from: library.stocks)
@@ -736,7 +696,6 @@ extension Schema3AndArchiveTests {
             let bundled = stocks.appendingPathComponent(Self.id)
             let changed = try Schema3Fixture.negative(0.3).binaryData()
 
-            // A later bake changes the negative, its manifest declaring the new bytes: the revision's are gone.
             try Self.rebake("negative.lut3d", to: changed, in: bundled)
             let current = try Stock.load(from: bundled)
             #expect(current.negative.binaryData() == changed)
@@ -746,12 +705,10 @@ extension Schema3AndArchiveTests {
             let developer = try Self.developer([current], in: root)
             #expect(developer.stock(id: Self.id, digest: released.digest).failureValue == .changed(hasArchive: true))
 
-            // Nor are a bundled file's bytes taken on its manifest's word: one changed under its old digest is passed over.
             try Self.rebake("negative.lut3d", to: released.negative.binaryData(), in: bundled)
             try Self.rebake("negative.lut3d", to: changed, in: bundled, declaring: false)
             #expect(Self.assetError { try Stock.load(from: folder, sharedAssets: archive.sharedAssets) } == "negative.lut3d")
 
-            // The bundle step keeps the file the bundled stocks no longer hold, and the revision loads from it again.
             try released.negative.binaryData().write(to: folder.appendingPathComponent("negative.lut3d"))
             let restored = try #require(StockArchive.beside(stocks).revision(id: Self.id, digest: released.digest))
             #expect(restored.digest == released.digest && Self.luts(restored) == Self.luts(released))
@@ -766,7 +723,6 @@ extension Schema3AndArchiveTests {
             try FileManager.default.copyItem(at: root.appendingPathComponent("released/\(Stock.manifestName)"),
                                              to: folder.appendingPathComponent(Stock.manifestName))
 
-            // Another stock holds every LUT, the print under another name.
             let sibling = try Schema3Fixture.write(id: "kodak-sibling", to: root.appendingPathComponent("Stocks/kodak-sibling"))
             let print = try Data(contentsOf: sibling.appendingPathComponent("print.lut3d"))
             try FileManager.default.removeItem(at: sibling.appendingPathComponent("print.lut3d"))
@@ -775,7 +731,6 @@ extension Schema3AndArchiveTests {
             let archived = try #require(archive.revision(id: Self.id, digest: released.digest))
             #expect(Self.luts(archived) == Self.luts(released))
 
-            // A link to the right bytes is not a file the stock holds.
             let outside = root.appendingPathComponent("outside.lut3d")
             try FileManager.default.moveItem(at: sibling.appendingPathComponent("print-sibling.lut3d"), to: outside)
             try FileManager.default.createSymbolicLink(at: sibling.appendingPathComponent("print-sibling.lut3d"),
@@ -792,13 +747,11 @@ extension Schema3AndArchiveTests {
             let shared = try Stock.load(from: complete, sharedAssets: [twin])
             #expect(shared.digest == alone.digest && Self.luts(shared) == Self.luts(alone))
 
-            // A file of its own that is corrupt fails it still, though a bundled stock holds the right bytes.
             var endura = try Data(contentsOf: complete.appendingPathComponent("endura.lut3d"))
             endura[endura.count - 1] ^= 0x01
             try endura.write(to: complete.appendingPathComponent("endura.lut3d"))
             #expect(Self.assetError { try Stock.load(from: complete, sharedAssets: [twin]) } == "endura.lut3d")
 
-            // A Schema 2 stock declares no digest, so it shares nothing, whatever it is given.
             let legacy = root.appendingPathComponent("legacy")
             try Schema3Fixture.legacy(id: Self.id, kelvin: 3200).write(to: legacy)
             #expect(try Stock.load(from: legacy, sharedAssets: [twin]).digest == Stock.load(from: legacy).digest)
@@ -834,7 +787,6 @@ extension Schema3AndArchiveTests {
             for (name, data) in try Schema3Fixture.files() {
                 #expect(try Data(contentsOf: installedFolder.appendingPathComponent(name)) == data, "\(name)")
             }
-            // Untouched: the manifest is the package's own bytes.
             #expect(try Data(contentsOf: installedFolder.appendingPathComponent(Stock.manifestName))
                     == Data(contentsOf: source.appendingPathComponent(Stock.manifestName)))
 
@@ -851,7 +803,6 @@ extension Schema3AndArchiveTests {
             let importedFolder = try receiving.stockDirectory(for: imported.id)
             #expect(Set(try FileManager.default.contentsOfDirectory(atPath: importedFolder.path)) == expectedFiles)
 
-            // A second import takes another id; only its manifest's id changes, and its look does not.
             let copy = try receiving.importStock(from: package)
             #expect(copy.id != imported.id && copy.digest == original.digest)
             #expect(copy.processVariants.map(\.id) == ["push1"] && copy.printVariants.count == 2)
@@ -871,7 +822,6 @@ extension Schema3AndArchiveTests {
                     try FileManager.default.removeItem(at: folder.appendingPathComponent("push1-negative.lut3d"))
                 }),
                 ("a declared asset that is missing", { folder in
-                    // Declared in assets but never read: only the package check finds it.
                     let url = folder.appendingPathComponent(Stock.manifestName)
                     var manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
                     var assets = manifest["assets"] as! [String: String]
@@ -894,7 +844,6 @@ extension Schema3AndArchiveTests {
                 #expect(store.loadAll().stocks.isEmpty, "\(label)")
             }
 
-            // The same junk inside a ZIP.
             let sending = UserStockStore(folder: root.appendingPathComponent("sending"))
             let installed = try sending.importStock(from: Schema3Fixture.write(to: root.appendingPathComponent("good")))
             let package = root.appendingPathComponent("good.argentstock")
@@ -939,7 +888,6 @@ extension Schema3AndArchiveTests {
                 }
                 let opened = try Recipe.decodeStrict(bytes)
                 #expect(opened.version == 22 && opened.requiredVersion <= 22)
-                // Nothing asks for a migration: the record saves as it was read.
                 #expect(try opened.encoded() == bytes)
                 #expect(try Recipe.decodeStrict(bytes, readerVersion: 22) == opened)
             }
@@ -964,7 +912,6 @@ extension Schema3AndArchiveTests {
                 $0.render.optics = "on"
             } == 25)
 
-            // A develop receipt's render counts.
             var receiptRender = base.render
             receiptRender.optics = "on"
             #expect(required {
@@ -973,7 +920,6 @@ extension Schema3AndArchiveTests {
                                               render: receiptRender, decode: nil, readback: nil, stockDigest: "x")]
             } == 25)
 
-            // A held manual baseline's render counts.
             var heldRender = base.render
             heldRender.captureIlluminantID = "tungsten-3200"
             let baseline = AutomaticBaseline(sourceSHA256: String(repeating: "a", count: 64), stockID: "toy",
@@ -982,13 +928,11 @@ extension Schema3AndArchiveTests {
             let held = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.7), baseline: baseline)
             #expect(required { $0.heldManual = held } == 26)
 
-            // A merged frame stays 22 until it chooses a film look.
             var merged = Self.recipe(fileName: "DSC04101-merged.argentmerge")
             #expect(merged.requiredVersion == 22)
             merged.render.printMediumID = "endura"
             #expect(merged.requiredVersion == 24)
 
-            // A schema 3 stock records its revision, which requires v24 with no choice made.
             let folder = try Schema3Fixture.write(to: try scratch("recipe-stock"))
             defer { try? FileManager.default.removeItem(at: folder) }
             let schema3 = Self.recipe(stock: try Stock.load(from: folder))
@@ -1047,7 +991,6 @@ extension Schema3AndArchiveTests {
             let root = try scratch("review-sec")
             defer { try? FileManager.default.removeItem(at: root) }
 
-            // Oversized optics radii are rejected at load time.
             let badOptics = try Schema3Fixture.write(to: root.appendingPathComponent("bad-optics")) { manifest in
                 manifest["optics"] = [
                     "turbidity": ["sigmaUm": [500.0, 500.0, 500.0], "wideWeight": [0.5, 0.5, 0.5], "wideRatio": 2.0],
@@ -1056,7 +999,6 @@ extension Schema3AndArchiveTests {
             }
             #expect(throws: StockError.self) { try Stock.load(from: badOptics) }
 
-            // sceneLog stocks cannot declare captureResponse that rendering would ignore.
             let sceneCapture = try Schema3Fixture.write(to: root.appendingPathComponent("scene-capture")) { manifest in
                 var negative = manifest["negative"] as! [String: Any]
                 negative["coordinateSpace"] = "sceneLog"
@@ -1067,7 +1009,6 @@ extension Schema3AndArchiveTests {
             }
             #expect(throws: StockError.self) { try Stock.load(from: sceneCapture) }
 
-            // Symlinked LUT files pointing outside the stock directory are rejected.
             let symlinked = try Schema3Fixture.write(to: root.appendingPathComponent("symlinked"))
             let outside = root.appendingPathComponent("outside.lut3d")
             let target = symlinked.appendingPathComponent("negative.lut3d")
@@ -1124,7 +1065,6 @@ extension Schema3AndArchiveTests {
             let digests = Set(films.rendererKeys.map { $0[1] })
             #expect(digests.contains(installed.digest) && digests.contains(archived.digest))
 
-            // Verify distinct insertion, LRU touch survival (not FIFO), and bounded archived cache size.
             let archivedCapacity = 8
             let revisions = (0..<12).map { step in
                 Stock(
@@ -1138,13 +1078,11 @@ extension Schema3AndArchiveTests {
                 let isDistinct = seenDigests.insert(rev.digest).inserted
                 try #require(isDistinct)
 
-                // The original archived revision plus seven new ones fill the archived cache.
                 let testsEviction = step == archivedCapacity - 1
                 if testsEviction {
                     let beforeTouch = Set(films.rendererKeys.map { $0[1] })
                     try #require(beforeTouch.contains(archived.digest))
                     try #require(beforeTouch.contains(revisions[0].digest))
-                    // Use distinct probe settings so printLimitsMade misses and renderer(for:settings:) touches the LRU.
                     _ = await films.printLimits(stock: 0, stockOverride: (archived, archived.digest),
                                                 settings: touchSettings, space: .displayP3)
                 }
@@ -1153,7 +1091,6 @@ extension Schema3AndArchiveTests {
                 let cachedDigests = Set(films.rendererKeys.map { $0[1] })
                 try #require(cachedDigests.contains(rev.digest))
                 if testsEviction {
-                    // FIFO would evict `archived.digest` despite the touch; LRU keeps it and evicts `revisions[0].digest`.
                     #expect(cachedDigests.contains(archived.digest))
                     #expect(!cachedDigests.contains(revisions[0].digest))
                 }
@@ -1177,8 +1114,6 @@ extension Schema3AndArchiveTests {
 }
 
 extension Schema3AndArchiveTests {
-    /// The released revisions `scripts/archive-legacy-stocks.sh` files under `build/stock-archives` (or
-    /// `ARGENT_STOCK_ARCHIVE_DIR`), which `scripts/build-app.sh` bundles; enabled where the script has run.
     @Suite struct ArchivedRevisionTests {
         private static var archiveRoot: URL {
             if let folder = ProcessInfo.processInfo.environment["ARGENT_STOCK_ARCHIVE_DIR"] {
@@ -1188,13 +1123,11 @@ extension Schema3AndArchiveTests {
                 .deletingLastPathComponent().appendingPathComponent("build/stock-archives/Archive", isDirectory: true)
         }
 
-        /// The bundled stocks `scripts/build-app.sh` bundles beside the archive.
         private static var bundledStocks: URL {
             URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                 .deletingLastPathComponent().appendingPathComponent("build/stocks", isDirectory: true)
         }
 
-        /// Each archived revision whose manifest `matches`: its stock id and the folder its digest names.
         private static func revisions(where matches: ([String: Any]) -> Bool = { _ in true }) -> [(id: String, digest: String)] {
             let fm = FileManager.default
             let names = { (url: URL) in ((try? fm.contentsOfDirectory(atPath: url.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
@@ -1208,7 +1141,6 @@ extension Schema3AndArchiveTests {
             }
         }
 
-        /// Each archived revision of `emulationRevision`.
         private static func revisions(of emulationRevision: String) -> [(id: String, digest: String)] {
             revisions { $0["emulationRevision"] as? String == emulationRevision }
         }
@@ -1216,8 +1148,6 @@ extension Schema3AndArchiveTests {
         private static var hasSchema3Archive: Bool { !revisions(of: "2026-12-06-schema3").isEmpty }
         private static var hasBundledStocks: Bool { !StockArchive.beside(bundledStocks).sharedAssets.isEmpty }
 
-        /// Every archived revision loads as the app bundles it, its folder holding only the files no bundled stock holds with
-        /// the SHA-256 it declares (`scripts/stock-archive.py bundle`) and every other asset read from `build/stocks`.
         @Test(.enabled(if: Self.hasSchema3Archive && Self.hasBundledStocks))
         func everyArchivedRevisionLoadsFromTheFilesTheBundledStocksDoNotHold() throws {
             let fm = FileManager.default
@@ -1272,9 +1202,6 @@ extension Schema3AndArchiveTests {
             }
         }
 
-        /// Edits pinned to a 2026-12-06-schema3 digest keep rendering as they did: each stock resolves by the digest the
-        /// script filed it under, and every capture light it offers, its native one included, keeps its id and exposes
-        /// through its own entry (a simplex fit then), as before every light took the stock's own matrix.
         @Test(.enabled(if: Self.hasSchema3Archive)) func schema3RevisionsKeepEveryCaptureLightTheyWereReleasedWith() throws {
             let archive = StockArchive(roots: [Self.archiveRoot])
             let revisions = Self.revisions(of: "2026-12-06-schema3")

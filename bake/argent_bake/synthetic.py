@@ -1,16 +1,3 @@
-"""A synthetic stock and paper: invented numbers with the right shapes.
-
-They exist so the bake and the render graph can run end to end on something that is not
-a real film. Nothing here is measured. The curves are logistic, the spectra are Gaussians,
-and the result is a plausible-looking negative-positive process, not a look and not any
-real film. Output baked from it is labeled `synthetic` all the way to the app.
-
-The profile takes the explicit-dye form of schema 2 (cyan, magenta and yellow spectra with
-no minimum density spectrum), so its characteristic curves are inverted into dye amounts
-over a clear base by the same code path a datasheet profile takes, and it carries a
-gray-card window around its own mid-gray red density so the gates run on it too.
-"""
-
 import numpy as np
 
 from .negative import mid_gray_log_exposure
@@ -22,26 +9,17 @@ PROFILE_ID = "synthetic-v0"
 PAPER_NAME = "synthetic-print-v0"
 BOX_SPEED = 400.0
 
-# Film layers: base density (the orange mask included), the slope of the straight part in
-# density per log10 exposure, and a small shift so the gray axis is not perfectly gray.
 NET_DENSITY = 2.0
 LAYER_BASE = (0.30, 0.65, 1.05)
 LAYER_SLOPE = (0.60, 0.61, 0.59)
 LAYER_SHIFT = (0.01, 0.0, -0.01)
-# Density above base at mid-gray, and how soft the toe and shoulder knees are.
 MID_GRAY_NET = 0.8
 FILM_KNEE = 3.0
 PAPER_KNEE = 6.0
-# Half-width of the gray-card window the profile carries, in density, around its own mid-gray.
 GRAY_CARD_HALF_WIDTH = 0.05
 
 
 def _ramp(x: np.ndarray, base: float, slope: float, start: float, stop: float, knee: float) -> np.ndarray:
-    """Density that rises at `slope` from `start` and levels off at `stop`, with soft knees.
-
-    A straight middle with a toe and a shoulder, which is how a negative or a paper is
-    drawn on a datasheet. `knee` is the sharpness; larger is harder.
-    """
     def softplus(u):
         return np.logaddexp(0.0, knee * u) / knee
 
@@ -57,7 +35,6 @@ def _peak_normalized(spectrum: np.ndarray) -> np.ndarray:
 
 
 def profile_dict() -> dict:
-    """The synthetic stock as the JSON a datasheet digitization would produce."""
     wl = np.arange(380.0, 781.0, 10.0)
     log_x = np.round(np.arange(-4.5, 1.0001, 0.05), 6)
     mid = mid_gray_log_exposure(BOX_SPEED)
@@ -67,7 +44,7 @@ def profile_dict() -> dict:
 
     curves = []
     for base, slope, shift in zip(LAYER_BASE, LAYER_SLOPE, LAYER_SHIFT):
-        start = mid - MID_GRAY_NET / slope + shift  # mid-gray sits MID_GRAY_NET up the straight part
+        start = mid - MID_GRAY_NET / slope + shift
         curves.append(_ramp(log_x, base, slope, start, start + NET_DENSITY / slope, FILM_KNEE))
     red_at_mid = float(np.interp(mid, log_x, curves[0]))
 
@@ -117,12 +94,10 @@ def profile_dict() -> dict:
 
 
 def profile():
-    """The synthetic stock, loaded the same way a profile file would be."""
     return load_profile(profile_dict())
 
 
 def paper() -> PaperModel:
-    """The synthetic print paper, enlarger lamp, and viewing light."""
     x = np.arange(-5.0, 2.0001, 0.05)
 
     def curve(slope: float) -> np.ndarray:
@@ -138,8 +113,8 @@ def paper() -> PaperModel:
             _peak_normalized(gaussian(545.0, 38.0) + 0.16 * gaussian(430.0, 40.0) + 0.04 * gaussian(650.0, 40.0)),
             _peak_normalized(gaussian(440.0, 35.0) + 0.03 * gaussian(540.0, 40.0)),
         ], axis=1),
-        enlarger=blackbody(3200.0),  # tungsten-halogen
-        viewing=daylight(5003.0),  # CIE D50
+        enlarger=blackbody(3200.0),
+        viewing=daylight(5003.0),
         display_name="Synthetic print",
         status="synthetic",
     )

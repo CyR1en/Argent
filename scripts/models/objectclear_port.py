@@ -1,32 +1,18 @@
-"""ObjectClear's networks, written for inference and for Core AI conversion. Needs only torch.
-
-Weights: the `ObjectClear` folder of the model's Hugging Face repository (fp16 safetensors; convert-objectclear.zsh pins each by SHA-256). The modules are named
-as the checkpoints name their tensors, so each loads its file with `strict=True`. The graphs are diffusers 0.43's `AutoencoderKL` and `UNet2DConditionModel` (SDXL
-inpainting, 9 input channels), transformers' CLIP ViT-L/14 and ObjectClear's `PostfuseModule` at c052d91, changed only in these ways:
-  1. No text encoder ships: the prompt is fixed, so its states are a file (`TextStates` here computes them once, in the recipe).
-  2. The UNet returns, beside the noise, the cross-attention the pipeline reads at its last step: the softmax of
-     `down_blocks.1.attentions.0.transformer_blocks.0.attn2` at the prompt's token 5 ("object"), the mean over that layer's 10 heads, 1 x 1 x h/2 x w/2. That one
-     layer computes its attention as softmax(q k^T / 8) v (the pipeline's own `AttnProcessor` at that step); every other layer is scaled_dot_product_attention.
-  3. One row a call. With guidance above 1 the caller runs the UNet twice (zeros for both text inputs the second time), so the graph is the same for both settings.
+"""
   4. Nearest-neighbour upsampling is repeat-by-two, cropped to the skip connection's size (identical to F.interpolate(size=..., mode="nearest") here, and it stays
      on the GPU: Core AI sends `interpolate` nearest to the CPU, apple/coreai-models `_patch_nearest_upsample`).
-  5. The sinusoidal embeddings of the timestep and the six size numbers are computed in float32, as diffusers computes them, whatever the weights' precision.
-  6. `norm_dtype`: where given, every GroupNorm and LayerNorm computes in that precision (float32) and returns the stream's. No graph is built with it: plain half
-     precision passed every check, though the VAE's GroupNorms see values up to 3,229 (objectclear_parity.py port --ranges, and its stress mode). It is the
-     remedy that is ready if a picture ever proves otherwise (objectclear_convert.py --norm float32), and it has not been run through Core AI.
   7. Layers that multiply one shared input by their own matrices are one matrix each kind (`UNet.merge`): the 140 key and value projections of the prompt's
      states, the 17 projections of the time embedding, each self-attention's three. MPSGraph's compiler makes this very merge by itself, joining the matrices
      two at a time and copying the growing result each time: 220 to 270 s for this UNet, measured, at the first call of every process when the size is symbolic
      (once, at the first load, when it is fixed). Merged here the compiler finds nothing to join, and that call takes 5 to 8 s. The numbers are the same ones;
      only the order of a few additions inside a multiply can differ.
-Inputs and outputs are float32 at the graph's edge whatever the precision inside, so a caller never handles half floats.
 """
 import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-FUSE_INDEX = 5                      # the token "object" of "remove the instance of object" (pipeline_objectclear.py:1605, 1809)
+FUSE_INDEX = 5
 ATTENTION_LAYER = "down_blocks.1.attentions.0.transformer_blocks.0.attn2"
 PROMPT = "remove the instance of object"
 # CLIP's tokens for PROMPT, padded to 77: start, five words, end, then padding (the end token for the first tokenizer, "!" = 0 for the second).
@@ -61,11 +47,10 @@ def set_norm_dtype(module, dtype):
 
 
 def upsample2(x, height=None, width=None):
-    """Nearest by two; then the first `height` rows and `width` columns, where the skip connection it meets is one short (an odd size halved and doubled)."""
     x = x.repeat_interleave(2, dim=-1).repeat_interleave(2, dim=-2)
     if height is None: return x
     fixed = isinstance(height, int) and isinstance(width, int) and isinstance(x.shape[-2], int) and isinstance(x.shape[-1], int)
-    if fixed and height == x.shape[-2] and width == x.shape[-1]: return x      # with symbolic sizes the crop is always made: whether it is needed depends on the size
+    if fixed and height == x.shape[-2] and width == x.shape[-1]: return x
     return x[:, :, :height, :width]
 
 
@@ -79,16 +64,12 @@ class Resnet(nn.Module):
         self.has_shortcut = cin != cout
 
     def forward(self, x, time=None):
-        """`time` is this block's projection of silu(time embedding), 1 x cout, which the UNet makes for all its blocks at once (point 7)."""
         h = self.conv1(F.silu(self.norm1(x)))
         if time is not None: h = h + time[:, :, None, None]
         h = self.conv2(F.silu(self.norm2(h)))
         return (self.conv_shortcut(x) if self.has_shortcut else x) + h
 
-
-# ---- the VAE ---------------------------------------------------------------------------------------------------------------------------------
 class VaeAttention(nn.Module):
-    """One head over every position, with a residual (diffusers' Attention as AutoencoderKL's mid block makes it)."""
     def __init__(self, c):
         super().__init__()
         self.group_norm = GroupNorm(32, c, eps=1e-6)
@@ -171,7 +152,6 @@ def _load(module, state, prefixes):
 
 
 class VaeEncoder(nn.Module):
-    """picture 1 x 3 x H x W in [-1, 1] -> moments 1 x 8 x H/8 x W/8: the latent's mean, then its log variance, unscaled (the caller samples and multiplies by 0.13025)."""
     def __init__(self):
         super().__init__(); self.encoder = _Encoder(); self.quant_conv = nn.Conv2d(8, 8, 1)
     def load_weights(self, state): return _load(self, state, ("encoder.", "quant_conv."))
@@ -180,15 +160,12 @@ class VaeEncoder(nn.Module):
 
 
 class VaeDecoder(nn.Module):
-    """latents 1 x 4 x h x w, already divided by 0.13025 -> picture 1 x 3 x 8h x 8w, about [-1, 1], not clamped."""
     def __init__(self):
         super().__init__(); self.decoder = _Decoder(); self.post_quant_conv = nn.Conv2d(4, 4, 1)
     def load_weights(self, state): return _load(self, state, ("decoder.", "post_quant_conv."))
     def forward(self, latents):
         return self.decoder(self.post_quant_conv(latents.to(self.post_quant_conv.weight.dtype))).float()
 
-
-# ---- CLIP: the image encoder, and the text encoders the recipe runs once -----------------------------------------------------------------------
 class ClipAttention(nn.Module):
     def __init__(self, dim, heads):
         super().__init__(); self.heads = heads
@@ -256,15 +233,12 @@ class _Postfuse(nn.Module):
 
 
 class ObjectEncoder(nn.Module):
-    """object 1 x 3 x 224 x 224 in [-1, 1] (the picture where the mask is set, zero elsewhere, already resized: `image_encoder_resized` of the goldens)
-    -> fused 1 x 2048: the row that replaces row FUSE_INDEX of the fixed text states. CLIP's normalisation is inside; `embeds` (1 x 768) is the second output."""
     def __init__(self):
         super().__init__()
         self.vision_model = _Vision(); self.visual_projection = nn.Linear(1024, 768, bias=False); self.postfuse = _Postfuse()
         self.register_buffer("mean", torch.tensor(CLIP_MEAN).view(1, 3, 1, 1), persistent=False); self.register_buffer("std", torch.tensor(CLIP_STD).view(1, 3, 1, 1), persistent=False)
 
     def load_weights(self, clip_state, postfuse_state):
-        """The first is the whole CLIP checkpoint, whose text half is not used; the second the fusion module's."""
         vision = {k: v for k, v in clip_state.items() if k.startswith(("vision_model.", "visual_projection."))}
         self.load_state_dict({**vision, **{"postfuse." + k: v for k, v in postfuse_state.items()}}, strict=True, assign=True)
         return self
@@ -286,15 +260,12 @@ class _Text(nn.Module):
     def __init__(self, dim, layers, heads, quick):
         super().__init__(); self.embeddings = _TextEmbeddings(dim); self.encoder = _Layers(layers, dim, heads, quick); self.final_layer_norm = LayerNorm(dim)
     def forward(self, ids):
-        """The penultimate layer's output (what SDXL conditions on), and the last layer's after the final norm."""
         x = self.embeddings(ids)
         for layer in self.encoder.layers[:-1]: x = layer(x, causal=True)
         return x, self.final_layer_norm(self.encoder.layers[-1](x, causal=True))
 
 
 class TextStates(nn.Module):
-    """The fixed prompt's states, as SDXL's `encode_prompt` makes them: the two text encoders' penultimate layers side by side (1 x 77 x 2048) and the
-    second encoder's projected end-of-text state (1 x 1280). Run once by the recipe, in float32; never converted."""
     def __init__(self):
         super().__init__()
         self.one = nn.ModuleDict({"text_model": _Text(768, 12, 12, True)})
@@ -306,12 +277,7 @@ class TextStates(nn.Module):
         end = TOKENS_2.index(49407)
         return torch.cat([a, b], -1), self.two["text_projection"](last[:, end])
 
-
-# ---- the UNet ------------------------------------------------------------------------------------------------------------------------------------
 class Attention(nn.Module):
-    """Self-attention (`context` None) or cross-attention over the prompt's states. Built with the checkpoint's four layers; `merge` then folds the three
-    projections that share an input (point 7): to_q, to_k and to_v into one `to_qkv` for self-attention; for cross-attention to_k and to_v leave the module,
-    and `forward` is given this layer's keys and values, which the UNet projects for every layer at once."""
     def __init__(self, dim, heads, context=None, tap=False):
         super().__init__(); self.heads, self.tap, self.cross = heads, tap, context is not None
         self.to_q = nn.Linear(dim, dim, bias=False); self.to_k = nn.Linear(context or dim, dim, bias=False); self.to_v = nn.Linear(context or dim, dim, bias=False)
@@ -333,7 +299,7 @@ class Attention(nn.Module):
         seen = None
         if self.tap:
             probs = torch.softmax(q @ k.transpose(-1, -2) * hd ** -0.5, dim=-1); o = probs @ v
-            seen = probs[:, :, :, FUSE_INDEX].float().mean(1)        # b x tokens: this token's share of each position's attention, the mean over the heads
+            seen = probs[:, :, :, FUSE_INDEX].float().mean(1)
         else:
             o = F.scaled_dot_product_attention(q, k, v)
         return self.to_out[0](o.transpose(1, 2).reshape(b, n, c)), seen
@@ -358,7 +324,6 @@ class TransformerBlock(nn.Module):
         self.norm1 = LayerNorm(dim); self.attn1 = Attention(dim, heads); self.norm2 = LayerNorm(dim); self.attn2 = Attention(dim, heads, 2048, tap)
         self.norm3 = LayerNorm(dim); self.ff = _FeedForward(dim)
     def forward(self, x, keys, values):
-        """`keys` and `values` hold every cross-attention layer's projection of the prompt's states; this block takes its own (`slot`, set by UNet.merge)."""
         x = x + self.attn1(self.norm1(x))[0]
         y, seen = self.attn2(self.norm2(x), keys[self.slot], values[self.slot]); x = x + y
         return x + self.ff(self.norm3(x)), seen
@@ -408,14 +373,11 @@ class _Up(nn.Module):
 
 
 def sinusoid(values, dim, frequencies):
-    """diffusers' Timesteps(dim, flip_sin_to_cos=True, downscale_freq_shift=0): cosines then sines of value * 10000^(-i / (dim / 2)), in float32."""
     a = values.float()[:, None] * frequencies[None]
     return torch.cat([torch.cos(a), torch.sin(a)], dim=-1)
 
 
 class UNet(nn.Module):
-    """sample 1 x 9 x h x w (latents / sqrt(sigma^2 + 1), the mask, the masked picture's latents), timestep (1,), states 1 x 77 x 2048, pooled 1 x 1280,
-    time_ids 1 x 6 -> noise 1 x 4 x h x w and attention 1 x 1 x h/2 x w/2 (point 2 above). h and w are even."""
     def __init__(self):
         super().__init__()
         self.conv_in = nn.Conv2d(9, 320, 3, padding=1); self.time_embedding = _Embedding(320); self.add_embedding = _Embedding(2816)
@@ -430,9 +392,6 @@ class UNet(nn.Module):
         self.load_state_dict(state, strict=True, assign=True); return self.merge()
 
     def merge(self):
-        """Point 7. Every layer that multiplies one shared input by its own matrix becomes a slice of one matrix: the 70 cross-attention layers' keys and values
-        of the prompt's states (`context_proj`: the keys, then the values), the 17 residual blocks' projections of the time embedding (`time_proj`), and each
-        self-attention's three projections. The same numbers, computed in one multiply each; the checkpoint's own layers are then gone."""
         blocks = [m for m in self.modules() if isinstance(m, TransformerBlock)]; keys, values = [], []
         for slot, block in enumerate(blocks):
             block.slot = slot; block.attn1.merge(); k, v = block.attn2.merge(); keys.append(k); values.append(v)

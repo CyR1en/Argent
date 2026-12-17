@@ -5,10 +5,6 @@ import Metal
 import Testing
 @testable import ArgentApp
 
-/// GPU tests for `FrameSurroundRenderer`: Metal compilation, Swift/Metal uniform layout reflection,
-/// top/bottom and left/right spatial edge matching, theme polarity bounds on extreme images,
-/// boundary continuity (no ghost outline when a pinched photo shrinks inside `photoRect`),
-/// crossfade blending, and drawable sizing.
 @MainActor @Suite struct FrameSurroundShaderTests {
     private typealias Renderer = FrameSurroundRenderer
     private static let darkPalette = ThemeCatalog.theme(id: "graphite").darkVersion(id: "dark").palette
@@ -17,7 +13,6 @@ import Testing
     private struct RenderedImage {
         let width: Int
         let height: Int
-        /// BGRA8 bytes row by row from top-left.
         let bytes: [UInt8]
 
         func pixel(_ x: Int, _ y: Int) -> (r: Double, g: Double, b: Double) {
@@ -50,7 +45,6 @@ import Testing
         try #require(MTLCreateSystemDefaultDevice())
     }
 
-    /// Creates a solid or split RGBA8 `CGImage` in `space`.
     /// Row 0 in `CGImage` pixel data is visually at the top (`y < height / 2` is the upper half).
     private static func makeTestImage(
         width: Int,
@@ -161,7 +155,6 @@ import Testing
     @Test func portraitLeftAndRightSurroundMatchHorizontalEdges() throws {
         let renderer = try Renderer(device: Self.device())
         let textures = FrameSurroundTextureSet()
-        // Warm tungsten lanterns on the left half, cool cyan reflections on the right half.
         let image = try Self.makeTestImage(width: 64, height: 96) { x, _ in
             x < 32 ? (235, 110, 40) : (35, 145, 230)
         }
@@ -220,7 +213,6 @@ import Testing
         let whiteSample = try #require(FrameSurroundSample.extract(from: whiteImage, targetSpace: .sRGB))
         let blackSample = try #require(FrameSurroundSample.extract(from: blackImage, targetSpace: .sRGB))
 
-        // White frame in Dark mode stays subdued (never blinds the dark workspace).
         let darkTextures = FrameSurroundTextureSet()
         try Self.upload(whiteSample, into: darkTextures, with: renderer)
         let darkWhite = try Self.render(
@@ -234,7 +226,6 @@ import Testing
         let darkWhiteLuma = RenderedImage.luminance(darkWhite.mean(in: CGRect(x: 40, y: 10, width: 160, height: 40)))
         #expect(darkWhiteLuma < 0.25, "White photo in dark mode should stay dark-gallery bounded: \(darkWhiteLuma)")
 
-        // Black frame in Light mode stays light and airy (never turns the light workspace gloomy).
         let lightTextures = FrameSurroundTextureSet()
         try Self.upload(blackSample, into: lightTextures, with: renderer)
         let lightBlack = try Self.render(
@@ -248,8 +239,6 @@ import Testing
         let lightBlackLuma = RenderedImage.luminance(lightBlack.mean(in: CGRect(x: 40, y: 10, width: 160, height: 40)))
         #expect(lightBlackLuma > 0.38, "Black photo in light mode should stay airy: \(lightBlackLuma)")
 
-        // White frame in Middle gray Dark (base 0x777777, baseY ≈ 0.184) must stay mid-gray bounded
-        // rather than overshooting near-white like an uncapped dark-gallery multiplier would.
         let middleGrayDark = ThemeCatalog.theme(id: "middle-gray").darkVersion(id: "dark").palette
         let middleGrayWhite = try Self.render(
             FrameSurroundDrawState(
@@ -266,7 +255,6 @@ import Testing
     @Test func surroundIsContinuousAcrossThePhotoBoundary() throws {
         let renderer = try Renderer(device: Self.device())
         let textures = FrameSurroundTextureSet()
-        // High-contrast vertical & horizontal variation to stress boundary sampling.
         let image = try Self.makeTestImage(width: 64, height: 96) { x, y in
             y < 48 ? (x < 32 ? (185, 205, 230) : (210, 215, 225)) : (115, 88, 62)
         }
@@ -285,9 +273,6 @@ import Testing
                 textures: textures, with: renderer
             )
 
-            // Sample strips immediately outside vs. immediately inside each photoRect edge: when a
-            // pinched photograph shrinks transiently inside `photoRect`, there must be no sharp
-            // luminance step or ghost outline along `photoRect`.
             let leftOutside = rendered.mean(in: CGRect(x: 114, y: 80, width: 5, height: 160))
             let leftInside = rendered.mean(in: CGRect(x: 121, y: 80, width: 5, height: 160))
             let rightInside = rendered.mean(in: CGRect(x: 274, y: 80, width: 5, height: 160))
@@ -370,7 +355,6 @@ import Testing
             hasCurrent: true, hasPrevious: false
         )
 
-        // Commit both upload+draw command buffers back-to-back without waiting in between.
         let buf1 = try #require(renderer.uploadAndBlur(blue, into: textures, keepPrevious: false))
         let draw1 = try #require(renderer.draw(state, textures: textures, to: target1, on: buf1))
         draw1.commit()

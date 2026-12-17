@@ -46,8 +46,6 @@ import Testing
             return color.redComponent
         }
 
-        // Above the rail icons (y = 72) and along the empty title strip (x = 220):
-        // far chrome stays brighter than mid-shadow, which stays brighter than the edge shadow.
         let farChrome = try luma(4, 72)
         let midLeading = try luma(50, 72)
         let nearLeading = try luma(57, 72)
@@ -76,15 +74,11 @@ import Testing
         #expect(outsideEdge.alphaComponent > 0.05)
     }
 
-    /// A panel in the inspector's column draws after the workspace, so its shadow crossed the gutter onto a zoomed frame that ran
-    /// to the workspace's edge (a white edge fell from 255 to 242 at 2x). Spared, a white photograph there stays white, at its edge
-    /// and inside its rounded corner, while the shadow still falls on the chrome in the gutter and above the panel.
     @Test(arguments: [(true, false), (true, true), (false, false), (false, true)])
     func aPanelsShadowStaysOffThePhotographBesideIt(isDark: Bool, cutoutInterior: Bool) throws {
         let gutter = Graphite.Metric.inspectorGutter
         let shape = RoundedRectangle(cornerRadius: Graphite.Metric.workspaceRadius, style: .continuous)
         func render(spared: Bool) throws -> NSBitmapImageRep {
-            // The workspace from 40 to 240 points, the panel from 252 to 452, both from 40 to 200, on a mid-gray chrome.
             let scene = HStack(spacing: gutter) {
                 Color.white.frame(width: 200, height: 160).clipShape(shape)
                 Color.gray.frame(width: 200, height: 160).clipShape(shape)
@@ -104,18 +98,14 @@ import Testing
         }
 
         let spared = try render(spared: true), unspared = try render(spared: false)
-        // The photograph's edge, half a point in, and inside its top trailing corner.
         #expect(try luma(spared, 239.5, 120) > 0.999)
         #expect(try luma(spared, 230, 46) > 0.999)
-        // The seam sees the shadow: left to fall there, it darkens the edge.
         #expect(try luma(unspared, 239.5, 120) < 0.995)
-        // The chrome in the gutter and above the panel still takes the shadow.
         let farChrome = try luma(spared, 10, 120)
         #expect(try luma(spared, 246, 120) < farChrome)
         #expect(try luma(spared, 350, 36) < farChrome)
     }
 
-    /// The Settings preview's panel spares its workspace as the window's does: the workspace beside it keeps its own colour at its edge.
     @Test(arguments: [true, false])
     func theProofsPanelShadowStaysOffItsWorkspace(isDark: Bool) throws {
         let theme = ThemeCatalog.theme(id: "graphite")
@@ -126,8 +116,6 @@ import Testing
         renderer.scale = 2
         let rep = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
 
-        // The workspace ends where the inspector's column begins. In its empty edge beside the grid, mid-height, half a point in
-        // is as bright as 16 points further from the panel; the shadow left to fall there darkens it by about 3 levels.
         func luma(_ x: CGFloat) throws -> CGFloat {
             try #require(rep.colorAt(x: Int(x * 2), y: 500)?.usingColorSpace(.sRGB)).redComponent
         }
@@ -135,8 +123,6 @@ import Testing
         #expect(abs(try luma(edgeX) - luma(edgeX - Graphite.Metric.edge + 2.5)) < 0.75 / 255)
     }
 
-    /// Reduce Transparency is set on the view's environment rather than read from the Mac running the tests, so both cases run
-    /// everywhere: with it off the preference decides the state; with it on the window always follows its active state.
     @Test(arguments: [false, true])
     func inactiveWindowFollowsChangesToTransparencyPreference(reduceTransparency: Bool) async throws {
         let settings = AppearanceSettings(defaults: ScratchDefaults())
@@ -170,7 +156,6 @@ import Testing
         let renderer = ImageRenderer(content: Wordmark().padding(4))
         renderer.scale = 2
         let rep = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
-        // The emblem's leading outer strip sits at x = 4..10pt (8..20px at 2x) and is warm orange.
         let sample = try #require(rep.colorAt(x: 11, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB))
         #expect(sample.alphaComponent > 0.9)
         #expect(sample.redComponent > 0.7)

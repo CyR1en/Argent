@@ -5,15 +5,7 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// Where patches of one picture lie in another of the same pixels, by
-/// `PreviewOutputMeasureTests/registrationExhaustive`'s method: L* of each picture blurred by σ = 1
-/// px, 128-pixel patches on a 4 by 3 grid, every whole shift within `reach` pixels by normalized
-/// correlation, then a parabola through the best's neighbours. Only the windows the patches need
-/// are blurred and the correlations run on Accelerate, which makes it quick enough for a regular
-/// test; on the same pictures it gives that test's own search's numbers to 1e-7 px (verified).
 enum PatchRegistration {
-    /// The patch of the reference centred at `x`, `y` lies `dx`, `dy` pixels away in the moving
-    /// picture, with normalized correlation `r`. Coordinates are a texture's, rows bottom up.
     struct Patch {
         var x: Int, y: Int
         var dx: Double, dy: Double
@@ -22,14 +14,10 @@ enum PatchRegistration {
 
     struct Result {
         var patches: [Patch]
-        /// Least-squares fits over the matched patches: dx = shift.x + scale.x (x − width / 2), and
-        /// likewise dy, in pixels and pixels per pixel.
         var shift: SIMD2<Double>
         var scale: SIMD2<Double>
 
-        /// The patches found with r above 0.8, as `registrationExhaustive` fits them.
         var matched: [Patch] { patches.filter { $0.r > 0.8 } }
-        /// The largest |dx| and |dy| over the matched patches, infinite when none matched.
         var largest: SIMD2<Double> {
             let patches = matched
             guard !patches.isEmpty else { return SIMD2<Double>(repeating: .infinity) }
@@ -46,7 +34,6 @@ enum PatchRegistration {
         }
     }
 
-    /// Where `reference`'s patches lie in `moving`, over the pixels the two share from the origin.
     static func register(_ moving: Pixels, against reference: Pixels, side: Int = 128, reach: Int = 16) -> Result {
         let w = min(moving.width, reference.width), h = min(moving.height, reference.height)
         let n = side + 2 * reach
@@ -54,15 +41,12 @@ enum PatchRegistration {
         for fy in [0.2, 0.5, 0.8] {
             for fx in [0.15, 0.38, 0.62, 0.85] {
                 let cx = Int(fx * Double(w)), cy = Int(fy * Double(h))
-                // In double precision, as that test has it: a single-precision mean left over in the
-                // patch leaks the window's mean into the correlation and tilts a broad peak.
                 var patch = lightness(reference, width: w, height: h, x0: cx - side / 2, y0: cy - side / 2, side: side).map(Double.init)
                 let mean = patch.reduce(0, +) / Double(patch.count)
                 let norm = patch.reduce(0) { $0 + ($1 - mean) * ($1 - mean) }.squareRoot()
                 patch = patch.map { ($0 - mean) / max(norm, 1e-9) }
                 let window = lightness(moving, width: w, height: h, x0: cx - side / 2 - reach, y0: cy - side / 2 - reach, side: n)
                     .map(Double.init)
-                // Each shifted patch's sum and sum of squares, from summed-area tables of the window.
                 let stride = n + 1
                 var sums = [Double](repeating: 0, count: stride * stride), squares = sums
                 for y in 0..<n {
@@ -128,9 +112,6 @@ enum PatchRegistration {
         return Result(patches: patches, shift: SIMD2<Double>(x.offset, y.offset), scale: SIMD2<Double>(x.slope, y.slope))
     }
 
-    /// L* of the picture's first `width` by `height` pixels blurred by a sampled Gaussian of σ = 1
-    /// px, edges repeated, over the `side` by `side` window from `x0`, `y0`, its coordinates
-    /// clamped to the picture: what `Picture.blurred(sigma: 1).lightness` gives there.
     static func lightness(_ p: Pixels, width w: Int, height h: Int, x0: Int, y0: Int, side: Int) -> [Float] {
         let radius = 3
         let raw = (-radius...radius).map { exp(-Float($0 * $0) / 2) }
@@ -139,7 +120,6 @@ enum PatchRegistration {
         func column(_ x: Int) -> Int { min(max(x, 0), w - 1) }
         func row(_ y: Int) -> Int { min(max(y, 0), h - 1) }
         let low = max(0, row(y0) - radius), high = min(h - 1, row(y0 + side - 1) + radius)
-        // Across, on every picture row the window's rows reach.
         var across = [SIMD3<Float>](repeating: .zero, count: (high - low + 1) * side)
         for y in low...high {
             for i in 0..<side {
@@ -166,9 +146,6 @@ enum PatchRegistration {
         return out
     }
 
-    /// The frame view's decode of `url` at `longSide` pixels against the full-size decode
-    /// `full` area-resized to the picture's long side, as a develop resizes: where the file's
-    /// patches lie in the frame view's picture. A window longer than the raw gets the whole raw.
     static func frameView(_ url: URL, longSide: Int, against full: LinearFrame, decoder: AppleRawDecoder,
                           resize: AreaResize) throws -> (preview: LinearFrame, file: PooledTexture, result: Result) {
         let preview = try decoder.decode(url, options: FilmPreviews.frameDecodeOptions(longSide: longSide))
@@ -177,7 +154,6 @@ enum PatchRegistration {
     }
 }
 
-/// Runs only where the CC0 sample raws from `scripts/fetch-samples.sh` are present.
 @Suite struct FrameViewRegistrationSampleTests {
     private static let samples = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples")
@@ -185,12 +161,6 @@ enum PatchRegistration {
     static let medium = samples.appendingPathComponent("ILCE-7M4_DSC06675_FullFrame-LossLess-Compressed-Medium.ARW")
     static var hasSamples: Bool { [small, medium].allSatisfy { FileManager.default.fileExists(atPath: $0.path) } }
 
-    /// The frame view's picture of a full-frame lossless S frame lies where the file's pixels do
-    /// once the file is resized to it: every patch within 0.3 px. Until 2026-10-16 it showed 0.2
-    /// percent less of the frame than the file, magnified to fit, which put patches up to 2.8 px off
-    /// at 1690 (docs/M3-auto.md, section 41). The sizes are a draft decode whose rows fall almost
-    /// half a pixel between the decode's (1200), the M3 acceptance window, whose rows also end a third
-    /// of a pixel off whole (1690), and a decode above half scale (2600).
     @Test(.enabled(if: FrameViewRegistrationSampleTests.hasSamples))
     func losslessSmallPreviewsLieWhereTheFileDoes() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -231,11 +201,6 @@ enum PatchRegistration {
     }
 }
 
-/// The frame view against the file over the window sizes the frame view takes, for the record
-/// (docs/M3-auto.md, section 41). Opt-in with ARGENT_MEASURE=1; FRAME_VIEW_SIZES, comma-separated,
-/// replaces the sizes:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --filter FrameViewRegistrationMeasureTests
 @Suite(.serialized) struct FrameViewRegistrationMeasureTests {
     static let sizes = ProcessInfo.processInfo.environment["FRAME_VIEW_SIZES"]?.split(separator: ",").compactMap { Int($0) }
         ?? [900, 1200, 1690, 2190, 2600, 3000, 3400, 3700]

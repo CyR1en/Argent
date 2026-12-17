@@ -107,7 +107,6 @@ import Testing
         let thin = try stage.automaticDefringe(diagonal, with: .identity)
         #expect(thin.purpleAmount > 0 && thin.greenAmount == 0)
 
-        // The same step in all three channels, with red and blue less in focus than green.
         let blurred = try frame(gpu) { x, _ in
             let d = Float(x) - 127.5
             func step(_ sigma: Float) -> Float { 0.46 + 0.44 * erf(d / (sigma * sqrt(2))) }
@@ -119,7 +118,6 @@ import Testing
 
     @Test func autoMeasuresTheSameSlopingRimAfterTransposing() throws {
         let gpu = try GPU(), stage = try LensStage(gpu: gpu)
-        // The stripe spans four columns but only two rows. Both axes cross the step.
         func pixel(_ x: Int, _ y: Int) -> SIMD3<Float> {
             let distance = x - 2 * y
             if (0..<4).contains(distance) { return purple }
@@ -128,7 +126,7 @@ import Testing
         let original = try frame(gpu, pixel)
         let transposed = try frame(gpu, width: 128, height: 256) { pixel($1, $0) }
         let settings = try stage.automaticDefringe(original, with: .identity)
-        #expect(settings.purpleAmount == 3) // Two rows plus one pixel to reach a donor.
+        #expect(settings.purpleAmount == 3)
         #expect(try stage.automaticDefringe(transposed, with: .identity) == settings)
     }
 
@@ -287,7 +285,6 @@ import Testing
         }
     }
 
-    // Direct 2D sums keep this oracle independent of the shader's separable implementation.
     private func reference(_ source: [Float16], width: Int, height: Int, purple: Int, green: Int) -> [Float16] {
         let image = (0..<width * height).map { i -> SIMD3<Float> in
             let r = Float(source[i * 4]), g = Float(source[i * 4 + 1]), b = Float(source[i * 4 + 2])

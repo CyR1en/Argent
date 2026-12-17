@@ -4,8 +4,6 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// The merge document (docs/bracket-merge-plan.md, sections 3.5 and 5.3): one merge is one set of bytes, whatever writes it
-/// and however often; a later version's file is refused whole and never written over; what is read is checked.
 @Suite struct MergeDocumentTests {
     static let fixedID = UUID(uuidString: "6F0D3C1A-2B4E-4F5A-8C7D-9E0F1A2B3C4D")!
 
@@ -39,7 +37,6 @@ import Testing
         #expect(MergeDocument.fileExtension == "argentmerge")
     }
 
-    /// The bytes, key by key: the layout, the sorted keys, each number as Swift writes it and the dates to the millisecond.
     @Test func theSameMergeIsTheSameBytes() throws {
         let expected = """
         {
@@ -84,7 +81,6 @@ import Testing
         let document = Self.document()
         let bytes = try document.encoded()
         #expect(String(decoding: bytes, as: UTF8.self) == expected)
-        // Read and written again, and written twice: the same bytes.
         #expect(try MergeDocument.decode(bytes) == document)
         #expect(try MergeDocument.decode(bytes).encoded() == bytes)
         let root = try folder()
@@ -93,7 +89,6 @@ import Testing
         try document.write(to: a)
         try MergeDocument.read(a).write(to: b)
         #expect(try Data(contentsOf: a) == bytes && Data(contentsOf: b) == bytes)
-        // So its SHA-256, the merged frame's identity, is too.
         #expect(try SourceDigests.read(a).sha256 == SourceDigests.read(b).sha256)
         #expect(try SourceDigests.read(a).sha256 == SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
     }
@@ -102,14 +97,12 @@ import Testing
                       (1e21, "1e+21")])
     func numbersAreWrittenAsSwiftsShortestText(_ value: Double, _ text: String) throws {
         #expect(MergeDocument.number(value) == text)
-        // JSON reads it back as the same number.
         let read = try JSONDecoder().decode([Double].self, from: Data("[\(text)]".utf8))
         #expect(read == [value == 0 ? 0 : value])
     }
 
     @Test func aDateOutsideMillisecondsAndStringsWithQuotesKeepTheirMeaning() throws {
         #expect(MergeDocument.quoted("a \"b\" \\ c\u{1}") == "\"a \\\"b\\\" \\\\ c\\u0001\"")
-        // A capture time is kept to the millisecond, as a recipe keeps one.
         var document = Self.document()
         document.members[0].captureDate = Date(timeIntervalSince1970: 1_796_000_000.123_456)
         let read = try MergeDocument.decode(document.encoded())
@@ -117,12 +110,10 @@ import Testing
         #expect(abs(kept.timeIntervalSince1970 - 1_796_000_000.123) < 1e-6)
         #expect(MergeDocument.sameCapture(read.members[0].captureDate, document.members[0].captureDate))
         #expect(!MergeDocument.sameCapture(read.members[0].captureDate, nil))
-        // No capture time at all is written as such.
         document.members[1].captureDate = nil
         #expect(try MergeDocument.decode(document.encoded()).members[1].captureDate == nil)
     }
 
-    /// A later version's file is refused before anything in it is read, and stays as it is: never written over.
     @Test func aLaterVersionIsRefusedWholeAndNeverWrittenOver() throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -134,13 +125,10 @@ import Testing
         #expect(MergeDocument.ReadFailure.newerVersion(2).errorDescription?.contains("made by a newer Argent") == true)
         #expect(throws: MergeDocument.ReadFailure.newerVersion(2)) { try Self.document().write(to: url) }
         #expect(try Data(contentsOf: url) == Data(later.utf8))
-        // Even one this version could not otherwise read: the version decides first.
         try Data(#"{"format": "camera.argent.merge", "version": 3, "members": "not yet known"}"#.utf8).write(to: url)
         #expect(throws: MergeDocument.ReadFailure.newerVersion(3)) { try MergeDocument.read(url) }
     }
 
-    /// A document whose merge law or registration version is newer than this build's is refused as a newer version
-    /// and never written over, and `FrameDecoder` refuses an in-memory document with a newer law too.
     @Test func aLaterLawOrRegistrationIsRefusedAndNeverWrittenOver() throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -154,7 +142,6 @@ import Testing
             #expect(try Data(contentsOf: url) == later)
         }
 
-        // An in-memory document with a higher law version is refused by `FrameDecoder`.
         var newer = Self.document()
         newer.law = BracketMerge.lawVersion + 1
         let members = newer.memberURLs(beside: url).map { Frame.Merge.Member(url: $0, info: ARWFrameInfo()) }
@@ -165,8 +152,6 @@ import Testing
         }
     }
 
-    /// `RollDeveloper.sourceUnchanged` checks verified member stamps in addition to the document's own stamp, and
-    /// `changedWhileDeveloping` names a merged frame as a merge while keeping an ordinary raw's wording.
     @Test func sourceUnchangedChecksVerifiedMembersAndReportsMerge() throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -203,7 +188,6 @@ import Testing
         #expect(throws: MergeDocument.ReadFailure.self) { try MergeDocument.decode(Data(missingBase.utf8)) }
     }
 
-    /// Each rule a document is held to, read or written.
     static func breaking(_ rule: String, _ d: inout MergeDocument) {
         switch rule {
         case "one frame": d.members = [d.members[1]]; d.base = 0
@@ -233,7 +217,6 @@ import Testing
         try document.validate()
         Self.breaking(rule, &document)
         #expect(throws: MergeDocument.ReadFailure.self, "\(rule)") { try document.encoded() }
-        // The same document as JSON another writer made, read.
         let encoder = JSONEncoder()
         encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
         encoder.dateEncodingStrategy = .iso8601

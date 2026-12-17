@@ -74,7 +74,6 @@ import Testing
         }
     }
 
-    /// Leaves the other frames' measurements waiting while a readable older edit is already adjustable.
     private func withUnsettledEdit(
         _ body: (RollModel, [Frame], Frame, MeasurementGate, UndoManager) async throws -> Void
     ) async throws {

@@ -2,43 +2,16 @@ import ArgentCore
 import CryptoKit
 import Foundation
 
-/// Auto's settled decisions for a roll: one fixed snapshot of its frames and their measurements,
-/// resolved once by the sequence method (`SequenceAims`) and published at once, kept on disk, and
-/// used again on reopen and by Develop, so a frame's print no longer depends on the order its
-/// measurement arrived in, on which frame was opened first, or on how much of the roll was measured
-/// when it was shown (docs/research/auto/sequence-consistency.md, "Stage 4 either way"; the plan's
-/// step 4, docs/auto-exposure-consistency-plan.md).
-///
-/// A decision is named by its revision, a fingerprint of what it was resolved from: this version,
-/// the method, each frame's raw and measurement, and the parameters, the stock and controls when the
-/// method reads them. The same inputs give the same revision and the same aims, bit for bit.
 public enum AutoDecisions {
-    /// Changes when a decision changes for the same measurements, so a kept decision is resolved
-    /// again rather than reused.
-    /// 2026-10-22-1: the first: one fixed snapshot of the whole roll, resolved once by `method`.
-    /// 2026-11-05-2: aims carry a tone step, and the aim is fitted to Lightroom's Auto on the a7 IV
-    /// (docs/research/auto/balance-research.md, section 7d).
-    /// 2026-12-12-1: smooth sparse histogram gaps and ignore measurements of failed frames.
-    /// Linked colour stays within reliable baseline estimates. Matched RAW patches
-    /// can discount discrepancies between nearly equivalent nominal shutter speeds.
-    /// Linked frames keep the burn and dodge used to solve their print lightness.
-    /// Matched lower-ISO shadows can confirm texture in uncalibrated high-ISO frames.
-    /// Nearly identical ISO repeats bound each other's additional shadow lift.
-    /// Repeats at different ISO can retain independently confirmed color changes.
     public static let version = "2026-12-12-1"
-    /// 2026-12-12-2: a fixed-view repeat can keep its own gray at the end of an ISO series.
-    /// 2026-12-13-1: shared ISO corrections respect every supported pair's color difference.
     public static let sequenceVersion = "2026-12-13-1"
 
     private static func version(for method: SequenceAims.Method) -> String {
         method == .hybrid || method == .sequenceConsistent || method == .render || method == .smoothing ? sequenceVersion : version
     }
-    /// Roll smoothing and detail protection with color and lightness matched on verified same-light overlaps.
     public static let method: SequenceAims.Method = .hybrid
 
     public static func method(for controls: RollControls) -> SequenceAims.Method { method }
-    /// `method`'s constants: the frozen ones of a candidate, the defaults for the control, which
-    /// reads none of them.
     public static var parameters: SequenceAims.Parameters { parameters(for: method) }
 
     public static func parameters(for method: SequenceAims.Method) -> SequenceAims.Parameters {
@@ -49,31 +22,18 @@ public enum AutoDecisions {
         }
     }
 
-    /// Whether `method`'s aims depend on the stock, Rated at and Lab balance.
     public static func readsStock(_ method: SequenceAims.Method) -> Bool { method.readsFrameStocks }
 
-    /// Whether `method` reads the frames' spatial samples.
     public static func readsDescriptors(_ method: SequenceAims.Method) -> Bool { method != .control }
 
-    /// Whether `method`'s aims depend on its `SequenceAims.Parameters`: the candidates' do; the
-    /// control reads none of them, so its revision and a kept decision of it leave them out, and a
-    /// change of the defaults cannot develop a roll smoothing's roll again.
     public static func readsParameters(_ method: SequenceAims.Method) -> Bool {
         method == .smoothing || method == .render || method == .sequenceConsistent || method == .hybrid
     }
 
-    /// A frame's own aim, from its measurement alone: what it shows while its roll is not yet
-    /// settled, rather than roll smoothing over a roll partly measured, which moved 38 of the
-    /// owner's 80 frames by more than a tenth of a stop as the roll loaded (the pre-registration,
-    /// section 1).
     public static func ownAim(_ analysis: ExposureAnalysis) -> PrintAim {
         AutoPrint.aim(analysis)
     }
 
-    // MARK: Inputs
-
-    /// A frame's raw as a decision saw it: its name, size and capture time, its SHA-256 where
-    /// `SourceDigests` knew it for that version, and its stamp; no stamp for a raw that was gone.
     public struct Identity: Sendable, Equatable {
         public var fileName: String
         public var byteCount: Int
@@ -89,25 +49,18 @@ public enum AutoDecisions {
             self.stamp = stamp
         }
 
-        /// `frame`'s raw at version `stamp`, with its SHA-256 if `digests` already knows it for that
-        /// version; nothing is read.
         public init(_ frame: Frame, stamp: SourceStamp?, digests: SourceDigests = .shared) {
             let known = stamp == nil ? nil : digests.known(frame.url)
             self.init(fileName: frame.url.lastPathComponent, byteCount: stamp.map { Int($0.size) } ?? 0,
                       captureDate: frame.info.captureDate, sha256: known?.source == stamp ? known?.sha256 : nil, stamp: stamp)
         }
 
-        /// What the revision reads of it: the content's SHA-256 when known, else the version's stamp
-        /// without its device, which a share mounted again gives anew.
         var fingerprint: String {
             let content = sha256.map { "sha256 \($0)" }
                 ?? stamp.map { "stamp \($0.inode) \($0.size) \($0.modified) \($0.changed)" } ?? "missing"
             return "\(fileName) \(byteCount) \(content)"
         }
 
-        /// Whether `current`, the raw at the same path now, is this one: the same name and size, and
-        /// the same SHA-256 where both know it, else the same version of the file
-        /// (`SourceStamp.isSameVersion(atSamePathAs:)`). A raw that was gone matches only while it is.
         public func matches(_ current: Identity) -> Bool {
             guard fileName == current.fileName, byteCount == current.byteCount else { return false }
             if let kept = sha256, let now = current.sha256 { return kept == now }
@@ -119,17 +72,11 @@ public enum AutoDecisions {
         }
     }
 
-    /// One roll's decision inputs, fixed when every frame has a measurement or has failed for good
-    /// and its saved choices are restored: what `decide` resolves.
     public struct Snapshot: Sendable {
-        /// The frames in capture order, their measurements and descriptors, the stock and controls.
         public var input: SequenceAims.Input
-        /// The stock's digest (`Stock.digest`), for a method that reads the stock.
         public var stockDigest: String
         public var frameStockDigests: [URL: String]
-        /// Each frame's raw as it was measured, or failed to be.
         public var identities: [URL: Identity]
-        /// Frames whose measurement failed for good: they print at `PrintAim()`, the fallback.
         public var failed: Set<URL>
 
         public init(input: SequenceAims.Input, stockDigest: String, identities: [URL: Identity], failed: Set<URL> = [],
@@ -141,8 +88,6 @@ public enum AutoDecisions {
             self.failed = failed
         }
 
-        /// The revision and record ignore measurements of failed frames. Keep their positions and
-        /// capture boundaries, but never let stale measurements vote in a cluster or form a link.
         fileprivate var measuredInput: SequenceAims.Input {
             var measured = input
             for url in failed { measured.analyses[url] = nil }
@@ -150,16 +95,9 @@ public enum AutoDecisions {
         }
     }
 
-    // MARK: Decisions
-
-    /// A roll's aims as one revision decided them.
     public struct Decision: Sendable, Equatable {
-        /// Every frame's aim: its resolved aim, or `PrintAim()` for a frame whose measurement failed.
         public var aims: [URL: PrintAim]
-        /// The frames whose measurement had failed, which print at `PrintAim()`: one measured since
-        /// is a new input to the roll's decision.
         public var failed: Set<URL>
-        /// What is kept of it on disk, by file name, its revision included.
         public var record: Record
 
         public init(aims: [URL: PrintAim], failed: Set<URL> = [], record: Record) {
@@ -171,8 +109,6 @@ public enum AutoDecisions {
         public var revision: String { record.revision }
     }
 
-    /// Resolves `snapshot` with `method`: the aims `SequenceAims.resolve` gives the measured frames,
-    /// `PrintAim()` for those that failed, and the record and revision of that.
     public static func decide(_ snapshot: Snapshot, method selection: SequenceAims.Method? = nil,
                               parameters: SequenceAims.Parameters? = nil) -> Decision {
         let method = selection ?? Self.method(for: snapshot.input.controls)
@@ -202,7 +138,6 @@ public enum AutoDecisions {
         return decide(snapshot, aims: resolved.aims, method: method, parameters: parameters)
     }
 
-    /// Fingerprint of the stock- and control-independent inputs that determine sequence links.
     package static func linksFingerprint(of snapshot: Snapshot, method selection: SequenceAims.Method? = nil,
                                          parameters: SequenceAims.Parameters? = nil) -> String {
         let method = selection ?? Self.method(for: snapshot.input.controls)
@@ -214,7 +149,6 @@ public enum AutoDecisions {
         }
         for frame in input.frames {
             let identity = snapshot.identities[frame.url] ?? Identity(frame, stamp: nil)
-            // Prefer the source stamp over sha256 so verifying a RAW digest on an unchanged file does not miss the link cache.
             let content = identity.stamp.map { "stamp \($0.inode) \($0.size) \($0.modified) \($0.changed)" }
                 ?? identity.sha256.map { "sha \($0)" } ?? "missing"
             let key = "\(identity.fileName) \(identity.byteCount) \(content)"
@@ -235,7 +169,6 @@ public enum AutoDecisions {
         var members: [Record.Member] = []
         for frame in input.frames {
             let analysis = snapshot.failed.contains(frame.url) ? nil : input.analyses[frame.url]
-            // Every method aims every measured frame; its own aim stands in should one not.
             let aim = analysis.map { resolved[frame.url] ?? ownAim($0) } ?? PrintAim()
             aims[frame.url] = aim
             if analysis == nil { failed.insert(frame.url) }
@@ -257,14 +190,6 @@ public enum AutoDecisions {
         return Decision(aims: aims, failed: failed, record: record)
     }
 
-    /// The decision `record` keeps, for `frames` as `identities` say their raws are now; `nil` unless
-    /// it is one for them: decided by this version and method, of the same frames or an ordered subset
-    /// (`Identity.matches`), from measurements of the current version, and with the same parameters,
-    /// stock and controls where the method reads them. Its revision and aims are the kept ones,
-    /// whatever measuring them again would give. A measurement of another version is made again, so
-    /// its roll is printed again (`ExposureAnalysis.currentVersion`), and so is its decision. Culling
-    /// preserves the original revision and surviving aims; the returned record keeps only surviving
-    /// members, so saving it makes a later addition require another resolution.
     public static func restored(_ record: Record, frames: [Frame], identities: [URL: Identity],
                                 stockDigest: String?, controls: RollControls, frameControls: [URL: FrameControls],
                                 frameStockDigests: [URL: String] = [:],
@@ -303,8 +228,6 @@ public enum AutoDecisions {
         return Decision(aims: aims, failed: failed, record: keptRecord)
     }
 
-    /// A frame new to a roll whose decision is settled: its raw, or merge document, as measured, and its measurement, or `nil`
-    /// where that failed for good.
     public struct Arrival: Sendable {
         public var identity: Identity
         public var analysis: ExposureAnalysis?
@@ -315,13 +238,6 @@ public enum AutoDecisions {
         }
     }
 
-    /// `decision`, the roll's settled one restored for the frames it keeps (`restored`), with `arrivals` among `frames`: frames
-    /// new to the roll since it was settled, as a merged frame is when its bracket is merged, or a bracket's members are when
-    /// it is separated (docs/bracket-merge-plan.md, section 3.4). Each arrival prints at its own aim from its own measurement
-    /// (`ownAim`), or at `PrintAim()` where that failed, and nothing else is resolved again: every other frame keeps its aim and
-    /// the decision its revision, as when a raw is removed. The record lists the arrivals in `frames`' order, with their own
-    /// controls, stock digests and scene-color locks where the method reads them, so the roll reopens to the same decision
-    /// (`restored`). `nil` when a frame of `frames` is neither kept by `decision` nor an arrival.
     public static func admitting(_ arrivals: [URL: Arrival], into decision: Decision, frames: [Frame],
                                  frameControls: [URL: FrameControls] = [:], frameStockDigests: [URL: String] = [:],
                                  confirmedBracketMembers: Set<URL> = []) -> Decision? {
@@ -360,10 +276,6 @@ public enum AutoDecisions {
         return Decision(aims: aims, failed: failed, record: record)
     }
 
-    /// The fingerprint of what `snapshot` is resolved from by `method`: this version, the method, each
-    /// frame in order by its raw (`Identity`) and the SHA-256 of its encoded measurement or its
-    /// failure, and only where the method reads them its parameters' digest, each frame's descriptor,
-    /// and the stock's digest and the controls. A SHA-256, in hex.
     public static func revision(of snapshot: Snapshot, method: SequenceAims.Method,
                                 parameters: SequenceAims.Parameters) -> String {
         let input = snapshot.input
@@ -390,7 +302,6 @@ public enum AutoDecisions {
         return sha256(Data(lines.joined(separator: "\n").utf8))
     }
 
-    /// The SHA-256 of `parameters` encoded with sorted keys, which a kept decision names.
     public static func digest(of parameters: SequenceAims.Parameters) -> String { sha256(jsonData(parameters)) }
 
     private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
@@ -420,7 +331,6 @@ public enum AutoDecisions {
         return hexString(hash.finalize())
     }
 
-    /// Each frame's own controls, by file name, where it has any.
     public static func ownControls(_ frames: [Frame], _ own: [URL: FrameControls],
                                    method: SequenceAims.Method = method) -> [String: FrameControls] {
         names(frames, own.compactMapValues { controls in
@@ -453,29 +363,17 @@ public enum AutoDecisions {
         hexString(SHA256.hash(data: data))
     }
 
-    // MARK: Records
-
-    /// A settled decision as kept on disk (`AutoDecisionStore`): small, by file name, enough to tell
-    /// on reopen whether it is still the roll's and to print it again without resolving it.
     public struct Record: Sendable, Equatable, Codable {
         public static let formatName = "camera.argent.auto-decisions"
-        /// The file's layout; a later one is preserved, never read or written over.
         public static let currentVersion = 1
 
         public var format = Record.formatName
         public var version = Record.currentVersion
-        /// `AutoDecisions.version` when it was decided.
         public var decisionVersion = AutoDecisions.version
         public var method: SequenceAims.Method
-        /// The SHA-256 of the method's parameters (`AutoDecisions.digest(of:)`), which a kept
-        /// decision must match on reopen only for a method that reads them (`readsParameters`).
         public var parameters: String
         public var revision: String
-        /// The stock and controls the aims were resolved through, for a method that reads them;
-        /// absent otherwise, since a change of them leaves such a decision standing.
         public var controls: Controls?
-        /// Remaining members in capture order. Culling projects this list without changing the
-        /// revision that originally resolved their aims.
         public var frames: [Member]
 
         public init(method: SequenceAims.Method, parameters: String, revision: String, controls: Controls? = nil,
@@ -487,11 +385,9 @@ public enum AutoDecisions {
             self.frames = frames
         }
 
-        /// One frame of a kept decision.
         public struct Member: Sendable, Equatable, Codable {
             public enum Status: String, Sendable, Codable {
                 case measured
-                /// Its raw could not be decoded or its header read: it printed at `PrintAim()`.
                 case failed
             }
 
@@ -500,11 +396,8 @@ public enum AutoDecisions {
             public var captureDate: Date?
             public var sha256: String?
             public var stamp: SourceStamp?
-            /// The measurement's version (`ExposureAnalysis.version`); absent for a failed frame.
             public var analysisVersion: String?
-            /// Its own level before the roll was resolved (`AutoPrint.levelStops`); absent when failed.
             public var initial: Float?
-            /// The aim it prints at.
             public var aim: PrintAim
             public var status: Status
 
@@ -525,12 +418,10 @@ public enum AutoDecisions {
             }
         }
 
-        /// The stock and controls a stock-reading method resolved through.
         public struct Controls: Sendable, Equatable, Codable {
             public var stockID: String
             public var stockDigest: String
             public var roll: RollControls
-            /// Each frame's own Rated at or Lab balance, by file name, where it has any.
             public var frames: [String: FrameControls]
             public var frameStockDigests: [String: String]?
             public var confirmedBracketMembers: [String]?
@@ -548,28 +439,17 @@ public enum AutoDecisions {
     }
 }
 
-/// Where each roll's settled Auto decision is kept (`AutoDecisions.Record`): one JSON file a roll in
-/// the recipe library, `AutoDecisions/v1/<SHA-256 of the roll folder's canonical path>.json`, written
-/// whole and atomically with sorted keys. Not in the frames' recipes: an untouched roll has none, and
-/// a decision across many files could not be written at once (docs/research/auto/
-/// sequence-consistency.md, stage 4). A file this build cannot read, or one a later build wrote, is
-/// left as it is: read as none, and never written over.
 public struct AutoDecisionStore: Sendable {
-    /// What is kept for a roll.
     public enum Stored: Sendable, Equatable {
         case none
         case record(AutoDecisions.Record)
-        /// A well-formed decision written by a retired Auto method: never restored, and safe to replace.
         case retired
-        /// Not a decision this build can read: another format, damaged, or inaccessible.
         case unreadable
-        /// A decision in a later layout than `AutoDecisions.Record.currentVersion`.
         case future(Int)
     }
 
     private static let retiredMethods: Set<String> = ["sceneColor", "commonPrint", "materialPrint"]
 
-    /// The recipe library the decisions are kept in; tests give their own.
     public let library: URL
 
     public init(library: URL = RecipeStore.defaultLibrary) {
@@ -578,7 +458,6 @@ public struct AutoDecisionStore: Sendable {
 
     public var folder: URL { library.appendingPathComponent("AutoDecisions/v1", isDirectory: true) }
 
-    /// The file kept for the roll at `roll`, a folder or a card.
     public func file(for roll: URL) -> URL {
         let name = SHA256.hash(data: Data(roll.canonicalPath.utf8)).map { String(format: "%02x", $0) }.joined()
         return folder.appendingPathComponent(name).appendingPathExtension("json")
@@ -620,14 +499,11 @@ public struct AutoDecisionStore: Sendable {
         return .unreadable
     }
 
-    /// The decision kept for `roll`, when there is one this build can read.
     public func record(for roll: URL) -> AutoDecisions.Record? {
         if case .record(let record) = stored(for: roll) { return record }
         return nil
     }
 
-    /// Keeps `record` as `roll`'s, in place of the one there, unless the file there is one this build
-    /// cannot read or a later build wrote, which stays: `false` then.
     @discardableResult
     public func save(_ record: AutoDecisions.Record, for roll: URL) throws -> Bool {
         switch stored(for: roll) {

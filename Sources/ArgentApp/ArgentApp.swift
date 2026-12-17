@@ -17,8 +17,6 @@ struct ArgentApp: App {
     }
 
     var body: some Scene {
-        // Read here so that a change rebuilds the menus; see `MenuState`. The stored copy, which changes
-        // only when a menu does: anything else this body reads rebuilds the window's root view.
         scenes(menus: model.menus)
     }
 
@@ -27,14 +25,10 @@ struct ArgentApp: App {
             ContentView()
                 .environment(model)
                 .environment(delegate.agents.state)
-                // Wide enough for the rail, the title strip's actions and the docks' controls; tall
-                // enough for the strip, a row of the sheet and the dock.
                 .frame(minWidth: 800, minHeight: 560)
                 .onAppear { delegate.attach(model) }
         }
         .defaultSize(width: 1280, height: 860)
-        // The title strip runs under a transparent title bar, the window's buttons on its line
-        // (`WindowChrome`).
         .windowStyle(.hiddenTitleBar)
         .commands {
             ArgentCommands(model: model, state: menus)
@@ -43,7 +37,6 @@ struct ArgentApp: App {
     }
 }
 
-/// Folders and documents handed over by Finder or the Dock (Open With, a drop on the Dock icon, `open -a`).
 /// Launch Services passes them with a sandbox extension, as a drop on the window does.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor private(set) lazy var agents = AgentService()
@@ -56,9 +49,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.watchCards()
         agents.start(for: model)
         model.updates.start(for: model)
-        // Once, at launch, before any undo history or download exists: any unfinished mask models' staging folder
-        // (`MaskModelPack.sweepStaging`) and what a download of Remove's model left (`RemoveModelPack.sweepStaging`), the
-        // smart masks' seeds no edit names any more (`MaskRasterStore.sweep`), and the removals' patches likewise.
         Task {
             await model.bookmarks.sweepExpiredCovers(in: model.coverStore)
             await model.sweepMaskModelStaging()
@@ -83,8 +73,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             await model.finishWritesForQuit()
             let quits = await model.saveAdjustmentsForQuit()
-            // The model Remove holds goes with the app: a helper left to itself would outlive the app that started it. Nothing is
-            // made here: a session that removed nothing has no queue. Cancel any download of models so its staging folder cleans up.
             if quits {
                 await agents.stop()
                 await model.maskModels.cancelForQuit()
@@ -112,7 +100,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// model and hands it to the commands, and the menus follow.
 struct MenuState: Equatable {
     var hasRoll = false
-    /// The frame the frame view shows, while it is open.
     var openFrame: Frame?
     var rollUsesOnlyMonochrome = false
     var frameUsesMonochrome = false
@@ -122,90 +109,54 @@ struct MenuState: Equatable {
     var isDistortionOn = false
     var canResetLens = false
     var canResetGeometry = false
-    /// Frame > Reset to Original: the open frame can start from its Original (`canStartFromOriginal`).
     var canResetToOriginal = false
-    /// Frame > Open Frame: a frame is selected, or the sheet shows one to open.
     var canOpenFrame = false
-    /// Frame > Flag or Unflag, for the frame selected on the sheet or open in the frame view.
     var canFlag = false
     var isFlagged = false
-    /// View > Show: a roll is open.
     var canShow = false
     var flagFilter = FlagFilter.all
-    /// The ISO speeds in the Rated at items follow the stock.
     var stockIndex = 0
     var canGrow = false
     var canShrink = false
     var canDevelop = false
     var isDeveloping = false
-    /// Roll > Rebalance Roll, once the roll has settled.
     var canRebalance = false
     var canReveal = false
-    /// The rail's tools and pages, so their menu items' checks follow them.
     var isStockPanelShown = false
     var isSplitComparing = false
     var page = WorkspacePage.roll
-    /// The roll's frames are in sight as a grid or one frame, on the roll or its Develop page: the commands
-    /// for the selected frame and for which frames show act there, and nowhere a frame is out of sight.
     var showsFrames: Bool { page == .roll || page == .develop }
-    /// File > Open Recent.
     var recents: [RecentItem] = []
     var card: String?
     var canImportCard = false
-    /// File > Import Roll…: no import or develop under way.
     var canImportRoll = true
-    /// The Mask menu (`MaskKeys`): a frame is open to mask, and the tool in hand. Whether the frame is
-    /// ready (`RollModel.canAdjust`) is for an item to ask when it is chosen: read here, it would rebuild
-    /// the menu bar with each render's bookkeeping.
     var canMask = false
     var armedMaskTool: MaskEditor.Tool?
     var hasSelectedMask = false
     var hasMasks = false
-    /// The Adjust inspector shows its Masks tab on the open frame, where pins are (Mask > Show Pins).
     var isMasksTabShown = false
-    /// The selected component, for Mask > Set Component.
     var selectedComponent: Int?
-    /// What the selected smart mask's row offers now, for the Mask menu's items of the same.
     var selectedSmartActions: [SmartRowStatus.Action] = []
-    /// Remove (`RemoveKeys`): whether this build's inspector has the tab, whether it is showing on the open frame, whether its
-    /// selection can be removed and whether the frame has a run to stop. The last two change as a selection is made and a run
-    /// begins or ends, never at a stroke's points (`RemovalRuns.canRemove`).
     var showsRemoveTab = false
     var isRemoveTabShown = false
     var isCropTabShown = false
     var canRemoveObject = false
     var canCancelRemoval = false
-    /// Edit's Copy and Paste Adjustments and the Frame menu's files, for the frame open in the frame view or selected on the sheet.
-    /// They come from `SelectionFlag`, not the selection, so an arrow press on the sheet changes them only where the next frame
-    /// differs: from a frame with an edit to one without, Copy Adjustments turns off, as Flag's title turns between a flagged
-    /// frame and one that is not.
     var canCopyAdjustments = false
     var canPasteAdjustments = false
     var canMatchSceneColor = false
     var canClearSceneColorMatch = false
-    /// Paste Only's parts that can be pasted on the frame; the submenu itself follows `canPasteAdjustments`.
     var pasteOnlyParts: AdjustmentParts = []
-    /// The batch paste on the frames the sheet shows, whose title follows the filter (`RollModel.pasteToShownTitle`).
     var canPasteToShown = false
     var pasteToShownTitle = "Paste to All Frames"
     var canDevelopFrame = false
     var canShowRAW = false
     var canShowDevelopedFile = false
-    /// More than one frame is selected on the sheet: Flag, Paste Adjustments, Develop and the Finder items are for them
-    /// all, and say so. Not how many, so a Shift-arrow that adds a frame leaves the menu bar as it is.
     var isSeveralSelected = false
-    /// Frame > Move to Roll and Remove from Roll…: the frames selected can leave the roll (`RollModel.canChangeFrames`).
     var canChangeFrames = false
-    /// Frame > Move to Roll's rolls: the library's other than the roll open now.
     var moveTargets: [MoveTarget] = []
-    /// The quick develop dialog is up over the roll (`RollModel.isAskingToDevelop`): what would act on the roll, its frames or
-    /// the selection under it is disabled, so no key does what the dialog does not show. It changes as the dialog comes and
-    /// goes, not at a choice made in it. What leaves the roll's page, Develop…, Settings, another roll, stays: the dialog goes.
     var isAskingToDevelop = false
-    /// A licence and download screen is up over the workspace, the mask models' or that of Remove's model
-    /// (`RollModel.isShowingModelPack`): as `isAskingToDevelop`, keys and menus leave the roll and frame under it alone.
     var isShowingMaskModels = false
-    /// First-launch onboarding is up over the workspace (`OnboardingController.isPresented`).
     var isShowingOnboarding = false
     var isShowingStockImport = false
     var isShowingStockBuilder = false
@@ -214,20 +165,14 @@ struct MenuState: Equatable {
     var canImportStock = false
     var canEditStock = false
     var canExportStock = false
-    /// Any modal sheet or overlay is up over the workspace.
     var isSheetShown: Bool {
         isAskingToDevelop || isShowingMaskModels || isShowingOnboarding || isShowingStockImport || isShowingStockBuilder || isShowingPresetSheet
     }
-    /// Argent > Check for Updates…: Sparkle updater started and is idle enough to check now.
     var canCheckForUpdates = false
-    /// Frame > Merge Selected Frames…, Edit Merge… and Separate Frames, Roll > Merge Brackets…, and Show RAW Files in Finder
-    /// for a merged frame (RollModel+Merge): what each can do now, and why not, for its help tag.
     var merge = MergeFacts()
-    /// The commands for the roll, its frames and the selection act: on the roll's page, with no dialog over it.
     var actsOnRoll: Bool { page == .roll && !isSheetShown }
     var canSetRollLabBalance: Bool { actsOnRoll && !rollUsesOnlyMonochrome }
     var canSetFrameLabBalance: Bool { actsOnRoll && openFrame != nil && !frameUsesMonochrome }
-    /// As `showsFrames`, with no dialog over the roll.
     var actsOnFrames: Bool { showsFrames && !isSheetShown }
 
     struct RecentItem: Equatable {
@@ -237,7 +182,6 @@ struct MenuState: Equatable {
 }
 
 extension FlagFilter {
-    /// View > Show's key, with Control and Command.
     var key: KeyEquivalent {
         switch self {
         case .all: "0"
@@ -252,9 +196,6 @@ struct ArgentCommands: Commands {
     let state: MenuState
     @Environment(\.openWindow) private var openWindow
 
-    /// Rebalance Roll brings the roll forward first, from the Open roll or Settings page, so its
-    /// progress is seen; the commands for what the roll's views show are disabled there instead
-    /// (`MenuState.page`), so no key changes the roll out of sight.
     private func onRoll(_ action: () -> Void) {
         model.showWorkspacePage(.roll)
         action()
@@ -274,23 +215,18 @@ struct ArgentCommands: Commands {
     }
 
     var body: some Commands {
-        // Settings' About pane rather than AppKit's panel, which could not carry the notices.
         CommandGroup(replacing: .appInfo) {
             Button("About Argent") {
-                // The pane is the main window's: bring the window back if it was closed.
                 openWindow(id: "main")
                 model.showSettings(pane: .about)
             }
-            // Under a sheet the page stays: opening the pane would end a merge being planned, or finish onboarding.
             .disabled(state.isSheetShown)
             Divider()
             Button("Check for Updates…") { model.updates.checkForUpdates() }
                 .disabled(!state.canCheckForUpdates)
         }
-        // Settings is a page of the main window (the rail's Settings), not a window of its own.
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") {
-                // The page is the main window's: bring the window back if it was closed.
                 openWindow(id: "main")
                 if model.onboarding.isPresented { model.onboarding.complete() }
                 model.showWorkspacePage(.settings)
@@ -304,9 +240,6 @@ struct ArgentCommands: Commands {
             }
         }
         CommandGroup(replacing: .newItem) {
-            // Import Roll… copies a card's or a folder's frames into a new roll; Add Existing Folder… keeps a folder
-            // where it is. Both rolls join the Rolls page. Disabled while Welcome covers the workspace so choosers
-            // and notices cannot open behind it; Finder/Dock drops still open rolls directly.
             Button("Import Roll…") { model.showImportSource() }
                 .keyboardShortcut("i")
                 .disabled(!state.canImportRoll || state.isShowingOnboarding)
@@ -336,16 +269,11 @@ struct ArgentCommands: Commands {
             .keyboardShortcut("i", modifiers: [.command, .shift])
             .disabled(!state.canImportCard || state.isShowingOnboarding)
         }
-        // Copy and Paste Adjustments (docs/manual-development.md), after the system's Paste, on the frame open in the frame view or
-        // selected on the sheet; the batch on the frames the sheet shows. Their chords are Pages' Copy Style and Paste Style, which
-        // no other item binds (`ClipboardKeys`, ClipboardKeyTests); the clipboard is the app's own, so Command-C in a field is
-        // untouched. Always the same items, disabled or retitled through `MenuState`.
         CommandGroup(after: .pasteboard) {
             Divider()
             Button("Copy Adjustments") { model.selectedFrame.map(model.copyAdjustments) }
                 .keyboardShortcut(ClipboardKeys.copy.shortcut)
                 .disabled(!state.canCopyAdjustments || !state.actsOnRoll)
-            // On the frames selected: one frame, or several as one undo step.
             Button(state.isSeveralSelected ? "Paste Adjustments to Selected Frames" : "Paste Adjustments") {
                 model.pasteAdjustments(to: model.selectedFrames)
             }
@@ -394,8 +322,6 @@ struct ArgentCommands: Commands {
                 .keyboardShortcut("k", modifiers: [.command, .shift])
                 .disabled(!state.hasRoll || model.stockNames.isEmpty || state.isSheetShown)
             Divider()
-            // The number keys switch built-in stocks, in library order. With the brush in hand they are
-            // Flow's (Mask > Flow), and these stand aside; a key that beats the menu's refresh still does what the live tool says.
             ForEach(model.installedStocks, id: \.id) { stock in
                 let digit = model.installedStockIndex(for: stock.id).flatMap { model.stockDigit(for: $0) }
                 Toggle(stock.displayName, isOn: Binding(get: { model.shownStock?.id == stock.id }, set: { isOn in
@@ -408,7 +334,6 @@ struct ArgentCommands: Commands {
                 }))
                     .keyboardShortcut(digit.flatMap { StockChooserButton.key(for: $0 - 1) })
                     .disabled(!state.actsOnRoll || state.armedMaskTool == .brush)
-                    // The film it models, as on the stock panel's tile.
                     .help(stock.afterLine ?? "")
             }
         }
@@ -421,23 +346,18 @@ struct ArgentCommands: Commands {
                 labBalanceItems(frame: false)
             }
             .disabled(!state.canSetRollLabBalance)
-            // Every frame's and develop's, as in the stock panel, the sheet's dock and the Develop page.
             Picker("Grain", selection: Binding(get: { model.output.grain }, set: { model.output.grain = $0 })) {
                 ForEach(OutputSettings.Grain.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            // The dialog has a Grain of its own, which its Develop makes this one.
             .disabled(state.isSheetShown)
             // Always there, disabled while the roll is balancing: the menu bar does not follow items
             // that come and go.
             Button("Rebalance Roll") { onRoll { model.rebalanceRoll() } }
                 .disabled(!state.canRebalance || state.isSheetShown)
-            // The merge dialog on every bracket the roll's headers show (RollModel+Merge), as the sheet's ground and the
-            // roll's notice offer it.
             Button("Merge Brackets…") { onRoll { model.beginMergeBrackets() } }
                 .disabled(!state.merge.canMergeBrackets || state.isSheetShown)
                 .help(state.merge.mergeBracketsHelp ?? "Merge the brackets found in this roll")
             Divider()
-            // The Develop page from anywhere, and on it its button (`developCommand`).
             Button(state.page == .develop ? "Develop" : "Develop…") { model.developCommand() }
                 .keyboardShortcut("d")
                 .disabled(!state.hasRoll || state.page == .importReview || state.page == .develop && !state.canDevelop
@@ -449,8 +369,6 @@ struct ArgentCommands: Commands {
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(!state.canReveal || state.isShowingOnboarding)
         }
-        // The frame view, and the selected frame's own Rated at and Lab balance, which the
-        // spec sets from the frame view only.
         CommandMenu("Frame") {
             Button("Open Frame") { model.openFrame() }
                 .keyboardShortcut(.downArrow, modifiers: .command)
@@ -511,8 +429,6 @@ struct ArgentCommands: Commands {
             .disabled(!state.canSetFrameLabBalance)
             Button("Reset to Current Auto") { model.shownFrame.map { model.resetManualAdjustments(for: $0) } }
                 .disabled(!state.canResetManual || !state.actsOnRoll)
-            // The frame as shot, with none of Auto's corrections (docs/manual-development.md, "Starting
-            // from Original").
             Button("Reset to Original") { model.shownFrame.map { model.startFromOriginal(for: $0, actionName: "Reset to Original") } }
                 .disabled(!state.canResetToOriginal || !state.actsOnRoll)
             Toggle("Distortion", isOn: Binding(get: { state.isDistortionOn }, set: { value in
@@ -534,15 +450,10 @@ struct ArgentCommands: Commands {
             Button("Reset Crop & Transform") { model.shownFrame.map { InspectorMenus.resetGeometry($0, model: model).choose() } }
                 .disabled(!state.canResetGeometry || !state.actsOnRoll)
             Divider()
-            // Remove's tab, Return and Escape (`RemoveKeys`), once the inspector has the tab.
             RemoveMenuItems(model: model, state: state)
             Button("Same as Roll") { model.shownFrame.map(model.clearOverrides) }
                 .disabled(!state.frameIsOverridden || !state.actsOnRoll)
             Divider()
-            // The frame's own develop and its files, on the sheet, in the frame view and on the Develop page, as its
-            // context menu has them (`FrameMenu.files`). Disabled away from them, so no key develops a frame out of sight.
-            // With several frames selected on the sheet, theirs. On the roll it asks where and as what first, in the
-            // quick develop dialog, so its title ends in an ellipsis there; on the Develop page it develops at once.
             Button((state.isSeveralSelected ? "Develop Selected Frames" : "Develop This Frame") + (state.page == .develop ? "" : "…")) {
                 model.developSelection()
             }
@@ -556,8 +467,6 @@ struct ArgentCommands: Commands {
             }
                 .disabled(!state.canShowDevelopedFile || !state.showsFrames || state.isShowingOnboarding)
             Divider()
-            // The frames selected on the sheet leave the roll, for another roll or for the Trash (RollModel+Frames), as
-            // their context menu has it (`FrameMenu.roll`).
             Menu("Move to Roll") {
                 ForEach(state.moveTargets) { target in
                     Button(target.name) { model.moveFrames(model.selectedFrames, toRoll: target.id) }
@@ -574,7 +483,6 @@ struct ArgentCommands: Commands {
         }
         CommandMenu("Mask") { MaskMenuItems(model: model, state: state) }
         CommandGroup(after: .toolbar) {
-            // Which frames the sheet shows and Develop develops, as the filter above the sheet chooses.
             Picker("Show", selection: Binding(get: { model.flagFilter }, set: { model.showFrames($0) })) {
                 ForEach(FlagFilter.allCases) { filter in
                     Text(filter.title).tag(filter)
@@ -583,9 +491,6 @@ struct ArgentCommands: Commands {
             }
             .disabled(!state.canShow || !state.actsOnFrames)
             Divider()
-            // The thumbnails' size on the sheet and the zoom in the frame view, as a pinch changes each; not under the mask models' screen,
-            // which covers them.
-            // The Stock Builder's photograph zooms and splits by the frame view's commands while it has the workspace.
             let buildsStock = state.isShowingStockBuilder
             Button(state.openFrame == nil && !buildsStock ? "Larger Thumbnails" : "Zoom In") {
                 if model.isFrameOpen || buildsStock { model.zoomFrame(.zoomIn) } else { model.changeSize(by: 1) }
@@ -604,20 +509,15 @@ struct ArgentCommands: Commands {
                 .keyboardShortcut("9")
                 .disabled(!buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isShowingOnboarding))
             Divider()
-            // The split comparison of the neutral raw and film, the frame view's Compare; in the Stock Builder, of the
-            // frame as it develops now and the stock being made.
             Toggle("Split Compare", isOn: Binding(get: { model.stockBuilderSession?.isSplit ?? model.isSplitComparing },
                                                   set: { on in
                 if let builder = model.stockBuilderSession { builder.isSplit = on } else { model.isSplitComparing = on }
             }))
                 .keyboardShortcut("c", modifiers: [.command, .shift])
                 .disabled(!buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isShowingOnboarding))
-            // The inspector edits the open frame, and its curve graph takes the keys: not under the dialog.
             Toggle("Adjustments", isOn: Binding(get: { model.isAdjustmentsShown }, set: { model.isAdjustmentsShown = $0 }))
                 .keyboardShortcut("a", modifiers: [.command, .shift])
                 .disabled(state.openFrame == nil || !state.actsOnRoll)
-            // The inspector's focuses, in its spine's order, for a keyboard that Tab cannot take to its buttons. The six that
-            // were its tabs keep the chords they had; Color, Detail and Edits, which came with the spine, take the next three.
             Button("Light Adjustments") { model.showInspector(tab: .light) }
                 .keyboardShortcut("1", modifiers: [.command, .option])
                 .disabled(state.openFrame == nil || !state.actsOnRoll)

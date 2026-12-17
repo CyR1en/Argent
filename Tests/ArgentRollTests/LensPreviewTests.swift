@@ -101,7 +101,6 @@ import Testing
         #expect((kept.content as? BundledSmartMasks.Picture)?.key == stagedPicture.key)
         let keptStage = try #require(await reloaded.film(frame, stock: 0, settings: DevelopSettings(), maxPixelSize: 336))
         #expect(try bytes(keptStage) == bytes(stage))
-        // A replacement at the same path must resolve its header again.
         try #require(films.lensCorrection(for: frame, settings: .default) != nil)
         try Data([1, 2, 3]).write(to: frame.url, options: .atomic)
         #expect(films.lensCorrection(for: frame, settings: .default)?.status.distortion == .none("none in the file"))
@@ -241,7 +240,6 @@ extension LensPreviewTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let films = try FilmPreviews(stocks: stocks, decoderChoices: DecoderChoices(route: .apple))
         let old = try settings("distortion-amount=150"), new = try settings("distortion=off")
-        // Resolve both before the old film lands: lookups must resolve their own settings, even after keepKey runs.
         let began = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
         films.observeWork = { note in
             if note.hasPrefix("frame-render ") && note.hasSuffix(" +") {
@@ -260,7 +258,6 @@ extension LensPreviewTests {
         #expect(films.cachedFrameFilm(frame, stock: 0, settings: old, pixels: 600) === image)
         #expect(films.cachedFrameFilm(frame, stock: 0, settings: new, pixels: 600) == nil)
         #expect(films.key(frame, lens: new.lens) != films.key(frame, lens: old.lens))
-        // Resolving another lens alone does not supersede a render. Requesting its film does.
         films.observeWork = nil
         let replacement = try #require(await films.frameFilm(frame, stock: 0, settings: new, pixels: 600))
         #expect(films.cachedFrameFilm(frame, stock: 0, settings: new, pixels: 600) === replacement)
@@ -358,7 +355,6 @@ extension LensPreviewTests {
     }
 
     private func replaceMerge(in roll: MergeRollFixture) async throws -> (original: Frame, current: Frame) {
-        // The original members have headers but no RAW pixels. Decoding either one would fail.
         _ = try roll.document([roll.raw(1), roll.raw(2)], base: 0)
         let original = try #require(await RollScanner.scan(roll.folder).frames.first)
         try #require(original.isMerged)
@@ -392,7 +388,6 @@ extension LensPreviewTests {
         #expect(warm == expected)
         #expect(films.frameDecode(of: current, lens: .default, pixels: 8000)?.texture === held.texture)
 
-        // Losing a member leaves the document's own stamp unchanged.
         try FileManager.default.removeItem(at: current.rawURLs[0])
         await #expect(throws: SourceDigests.Failure.unreadable(original.name)) {
             _ = try await films.automaticDefringe(original, settings: .default)
@@ -413,7 +408,6 @@ extension LensPreviewTests {
         let brush = films.brushPicture(for: stale, lens: .default)
         #expect(brush?.frame.orientation == Int(current.info.orientation.rawValue))
         #expect(brush?.frame == films.brushPicture(for: current, lens: .default)?.frame)
-        // The held preview is too small for a smart mask. Its separate decode must use the same members.
         let mask = try #require(await films.maskInputPicture(stale, lens: .default))
         let again = try #require(await films.maskInputPicture(current, lens: .default))
         #expect(mask.image === again.image)
@@ -495,7 +489,6 @@ extension LensPreviewTests {
         let settings = DevelopSettings()
         films.observeWork = { event in
             guard event == "sheet-digest \(current.name) -" else { return }
-            // Identical RAW bytes in a new file leave the document valid and its own stamp unchanged.
             do {
                 try FileManager.default.removeItem(at: current.baseURL)
                 try FileManager.default.copyItem(at: Self.replacementSample, to: current.baseURL)
@@ -560,7 +553,6 @@ extension LensPreviewTests {
         #expect(thumbnails.cached(stale, maxPixelSize: 144) == nil)
         #expect(thumbnails.cachedFullSize(stale, maxPixelSize: 512) == nil)
 
-        // Returning the same RAW makes the merge readable again, with a new member stamp.
         try FileManager.default.copyItem(at: Self.replacementSample, to: current.rawURLs[0])
         try #require(!window.snapshot.isCurrent)
         let restored = try #require(await films.framePicture(current, stock: 0, settings: settings, space: .sRGB, pixels: 512))
@@ -666,7 +658,6 @@ extension LensPreviewTests {
             if change == .roll {
                 films?.removeAll()
             } else {
-                // Even a readable replacement with the same content belongs to another file version.
                 let url = change == .document ? frame.url : frame.rawURLs[1]
                 do { try Data(contentsOf: url).write(to: url, options: .atomic) }
                 catch { Issue.record(error) }
@@ -707,7 +698,6 @@ extension LensPreviewTests {
         let stamp = try #require(SourceStamp.of(current.url))
         _ = try await films.removalInput(current, lens: .default, box: box, matching: stamp)
 
-        // Even an identical document written again after planning is a different version.
         try Data(contentsOf: current.url).write(to: current.url, options: .atomic)
         await #expect(throws: RemovalError.invalid("the raw changed while it was read")) {
             _ = try await films.removalInput(current, lens: .default, box: box, matching: stamp)
@@ -723,7 +713,6 @@ extension LensPreviewTests {
         let snapshot = try #require(FrameHeaders.shared.current(current))
         let expected = LensFile(reading: current.baseURL)
         try FileManager.default.removeItem(at: current.baseURL)
-        // The base went away between reading the headers and resolving the lens.
         _ = films.lensCorrection(for: snapshot, settings: .default)
         try FileManager.default.copyItem(at: Self.replacementSample, to: current.baseURL)
         try #require(!snapshot.isCurrent && SourceStamp.of(current.url) == snapshot.source)

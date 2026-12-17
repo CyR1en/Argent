@@ -2,7 +2,6 @@ import Foundation
 import Testing
 @testable import ArgentCore
 
-/// What the base commit fixes for every Presence package: the one list, the versions, and that identity is today's value.
 @Suite struct PresenceTests {
     @Test func theCurrentVersionHasConstants() throws {
         #expect(PresenceConstants.named(Presence.currentVersion) != nil)
@@ -16,7 +15,6 @@ import Testing
         for slider in ManualAdjustments.Slider.allCases { #expect(ManualAdjustments.Slider(name: slider.name) == slider) }
     }
 
-    /// The inspector's rows, the spike's flags, the recipe's keys and the drive hook's names all come from `Presence.Control.allCases`.
     @Test func theControlListIsTheOneSource() throws {
         let names = Presence.Control.allCases.map(\.rawValue)
         #expect(names == ["texture", "clarity", "dehaze", "vibrance", "saturation"])
@@ -53,8 +51,6 @@ import Testing
         #expect(decoded == values && decoded.presence.version == Presence.currentVersion)
     }
 
-    /// A saved `2026-11-11-1` Presence keeps its version across slider steps and Paste Only, normalizes to the current version when
-    /// cleared to identity, and adopts the current version on `updatingVersion()`.
     @Test func recordedConstantsVersionSurvivesStepsAndUpdatesOnNewPin() throws {
         #expect(Presence.currentVersion == "2026-12-12-1")
         #expect(Presence.supports(version: "2026-11-11-1") && Presence.supports(version: "2026-11-23-1"))
@@ -82,8 +78,6 @@ import Testing
         #expect(source.clearing(.sliders).isIdentity)
     }
 
-    /// What the spike prints for a piece not built yet, from a render's error and from a setting's, names the piece, its package and
-    /// this plan.
     @Test func aPieceNotBuiltSaysWhoseItIs() {
         let error: any Error = PresenceError.notBuilt("Texture's band (PresenceAnalysisBuilder.texture)", package: "B")
         let text = "Texture's band (PresenceAnalysisBuilder.texture) is not built yet: package B of docs/presence-plan.md builds it."
@@ -101,7 +95,6 @@ import Testing
         #expect(try MaskSet(masks: [Mask(components: [Self.gradient], adjustments: presence.settingPresence(.identity))]).masks.count == 1)
     }
 
-    /// The same refusal on the way in from a file, so a recipe cannot carry Presence into a mask that a build would then ignore.
     @Test func aRecordedMaskHoldingPresenceIsRefused() throws {
         let set = try MaskSet(masks: [Mask(components: [Self.gradient], adjustments: try ManualAdjustments(exposureEV: 1))])
         let encoder = JSONEncoder()

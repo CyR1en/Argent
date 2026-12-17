@@ -88,8 +88,6 @@ import Testing
         }
     }
 
-    /// A field in `rg32Float` and a frame in `rgba16Float` of one size are kept apart, at the
-    /// same eight bytes a pixel.
     @Test func doesNotMixFormats() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let pool = TexturePool(device: device)
@@ -108,7 +106,6 @@ import Testing
 
     @Test func freesTexturesReturnedPastTheIdleCap() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
-        // Room for exactly one 4 by 4 rgba16Float texture, which is 128 bytes.
         let pool = TexturePool(device: device, maxIdleBytes: 128)
         do {
             let first = try pool.acquire(width: 4, height: 4)
@@ -119,15 +116,11 @@ import Testing
         #expect(pool.idleCount == 1)
     }
 
-    /// A texture returned to a full pool takes the place of the one that has waited longest, and a texture taken
-    /// and returned has waited the least: the pool follows the sizes in use.
     @Test func aFullPoolFreesTheTextureThatHasWaitedLongest() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
-        // 4 by 4 is 128 bytes, 4 by 5 is 160 and 4 by 6 is 192: one byte short of room for all three.
         let pool = TexturePool(device: device, maxIdleBytes: 479)
         do { _ = try pool.acquire(width: 4, height: 4) }
         do { _ = try pool.acquire(width: 4, height: 5) }
-        // The 4 by 4 goes out and comes back, so the 4 by 5 is now the one that has waited longest.
         do { _ = try pool.acquire(width: 4, height: 4) }
         #expect(pool.allocationCount == 2)
         #expect(pool.idleByteCount == 288)
@@ -137,7 +130,6 @@ import Testing
         #expect(pool.idleCount == 2)
         #expect(pool.idleByteCount == 320)
 
-        // The 4 by 4 and the 4 by 6 are still there; the 4 by 5 was freed and has to be made again.
         let small = try pool.acquire(width: 4, height: 4)
         let tall = try pool.acquire(width: 4, height: 6)
         #expect(pool.allocationCount == 3)
@@ -147,17 +139,14 @@ import Testing
         withExtendedLifetime((small, tall, middle)) {}
     }
 
-    /// As many of the oldest are freed as the newcomer needs, and no more.
     @Test func aLargeTextureFreesAsManyOfTheOldestAsItNeeds() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
-        // Room for three 4 by 4 textures of 128 bytes.
         let pool = TexturePool(device: device, maxIdleBytes: 384)
         do {
             let three = try (0..<3).map { _ in try pool.acquire(width: 4, height: 4) }
             withExtendedLifetime(three) {}
         }
         #expect(pool.idleCount == 3)
-        // 4 by 8 is 256 bytes: two of the three have to go.
         do { _ = try pool.acquire(width: 4, height: 8) }
         #expect(pool.idleCount == 2)
         #expect(pool.idleByteCount == 384)
@@ -168,7 +157,6 @@ import Testing
         withExtendedLifetime((wide, small)) {}
     }
 
-    /// A texture the pool could never hold is freed without costing the pool what it holds.
     @Test func aTextureLargerThanTheCapIsFreedAndFreesNothing() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let pool = TexturePool(device: device, maxIdleBytes: 128)

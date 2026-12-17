@@ -13,7 +13,6 @@ import Testing
     }
 
     @Test func clickingNearTheJustMovedPointKeepsThePointCount() async throws {
-        // Eight graph units from the committed handle, within its hit radius but outside the same-input tolerance.
         let curve = try await clickAfterNumberCommit(input: 72, output: 100)
         #expect(curve.points.map(\.input) == [0, 64, 128, 192, 255])
         #expect(curve.points.first { $0.input == 64 }?.output == 100)
@@ -36,7 +35,6 @@ import Testing
             selectedPoint: Binding(get: { selectedPoint }, set: { selectedPoint = $0 }),
             channel: .constant(.tone), version: ToneCurves.currentVersion, pointMode: true, histogram: [],
             takeFocusRequest: nil, onEditingChanged: { editing in
-                // The number field commits to the binding before SwiftUI updates the native graph.
                 if editing { curve = committed }
             }).frame(width: frame.width, height: frame.height))
         window.contentView = host

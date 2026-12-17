@@ -8,9 +8,6 @@ import Testing
 import UniformTypeIdentifiers
 @testable import ArgentRoll
 
-/// Full-size develop costs on this machine, behind docs/M2-shell.md section 5. Like
-/// `FrameViewMeasureTests` they need the corpus and build/stocks and run only with
-/// ARGENT_MEASURE=1, one test at a time.
 @Suite(.serialized) struct DevelopMeasureTests {
     static var enabled: Bool { FrameViewMeasureTests.enabled }
 
@@ -90,7 +87,6 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// Frames a second when `lanes` frames decode and render at once and the encodes overlap.
     @Test(.enabled(if: DevelopMeasureTests.enabled), arguments: [1, 2])
     func throughput(lanes: Int) throws {
         let gpu = try GPU()
@@ -109,15 +105,12 @@ import UniformTypeIdentifiers
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
         let clock = ContinuousClock()
         let start = clock.now
-        // Apple's decoder is safe to share across threads, as `ChosenDecoder` shares it; the
-        // renderer and the GPU are used only under `lock`.
         let shared = UncheckedBox((decoder: decoder, renderer: renderer, gpu: gpu))
         for (n, url) in files.enumerated() {
             decodeQueue.addOperation {
                 let (decoder, renderer, gpu) = shared.value
                 guard let linear = try? decoder.decode(url, options: DecodeOptions()) else { return }
                 let image: CGImage? = lock.withLock {
-                    // The GPU context is not thread-safe outside the pool.
                     guard let rendered = try? renderer.render(linear, settings: DevelopSettings()) else { return nil }
                     let ci = CIImage(mtlTexture: rendered.image.texture, options: [.colorSpace: gpu.workingColorSpace])!
                     return gpu.ciContext.createCGImage(ci, from: ci.extent, format: .RGBA8, colorSpace: sRGB)
@@ -139,7 +132,6 @@ import UniformTypeIdentifiers
     }
 }
 
-/// The process's VM accounting, with the kernel's footprint by kind.
 func vmInfo() -> task_vm_info_data_t {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
@@ -149,7 +141,6 @@ func vmInfo() -> task_vm_info_data_t {
     return info
 }
 
-/// The process's physical footprint, as Activity Monitor and `footprint` report it.
 func physicalFootprint() -> Int {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
@@ -159,9 +150,6 @@ func physicalFootprint() -> Int {
     return result == KERN_SUCCESS ? Int(info.phys_footprint) : 0
 }
 
-/// The kernel's peak footprint since the last `resetFootprintPeak()`, which catches what a
-/// sampler misses: a 20 ms sampler of the app's develop read 2.30 GB where this read 2.40 to
-/// 2.43 GB (measured, docs/M2-shell.md section 10). 0 where the kernel does not report it.
 func footprintPeakSinceReset() -> Int {
     var info = rusage_info_v4()
     let result = withUnsafeMutablePointer(to: &info) {
@@ -170,7 +158,6 @@ func footprintPeakSinceReset() -> Int {
     return result == 0 ? Int(info.ri_interval_max_phys_footprint) : 0
 }
 
-/// Starts the kernel's peak footprint over from the footprint now.
 func resetFootprintPeak() {
     // libSystem exports it; Swift's Darwin module does not import the declaration.
     typealias Control = @convention(c) (pid_t, Int32, UnsafeMutableRawPointer?) -> Int32
@@ -179,8 +166,6 @@ func resetFootprintPeak() {
                                                 UnsafeMutableRawPointer(bitPattern: UInt(FOOTPRINT_INTERVAL_RESET)))
 }
 
-/// The footprint's peak while `work` runs: the kernel's, and a 50 ms sampler's where that is
-/// higher (it never is where the kernel reports one).
 func peakFootprint(during work: () async -> Void) async -> (start: Int, peak: Int) {
     let start = physicalFootprint()
     let peak = PeakBox()
@@ -213,9 +198,6 @@ final class PeakBox: @unchecked Sendable {
         var description: String { "\(lanes) lane(s), \(pictures) picture(s), pool \(pool >> 20) MB" }
     }
 
-    /// One setup a process: the developer's own, or ARGENT_DEVELOP="lanes,pictures,tile[,pool MB[,format]]"
-    /// (tile 0 decodes whole); the format, 0 JPEG, 1 HEIC, 2 TIFF, from ARGENT_FORMAT or the fifth
-    /// number. The develop's memory target is the app's, or ARGENT_DEVELOP_MEMORY_MB.
     @Test(.enabled(if: DevelopMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_ROLL"] != nil))
     func peakDuringADevelop() async throws {
         let given = ProcessInfo.processInfo.environment["ARGENT_DEVELOP"]?.split(separator: ",").map { Int($0)! }
@@ -230,7 +212,6 @@ final class PeakBox: @unchecked Sendable {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for file in FrameViewMeasureTests.files() { try FileManager.default.linkItem(at: file, to: folder.appendingPathComponent(file.lastPathComponent)) }
         let roll = await RollScanner.scan(folder)
-        // ARGENT_INHOUSE_AT_ONCE bounds the in-house decodes among the lanes, 0 for none.
         let atOnce = ProcessInfo.processInfo.environment["ARGENT_INHOUSE_AT_ONCE"].flatMap(Int.init).map { $0 > 0 ? $0 : nil }
             ?? RollDeveloper.inHouseDecodesAtOnce
         let developer = try RollDeveloper(stocks: [stock], software: "Argent measure", library: root.appendingPathComponent("library"),
@@ -240,7 +221,6 @@ final class PeakBox: @unchecked Sendable {
             RollDeveloper.Job(frame: frame, recipe: Recipe(frame: frame, byteCount: RecipeStore.byteCount(of: frame.url), stock: stock,
                                                            stockDigest: stock.digest, roll: RollControls(), own: FrameControls()))
         }
-        // ARGENT_TIMELINE: the stages in flight when a 5 ms sampler saw its highest footprint.
         let timeline = ProcessInfo.processInfo.environment["ARGENT_TIMELINE"] != nil ? StageTimeline(jobs.map { DecoderChoice.of($0.frame.url) }) : nil
         if let timeline { developer.observeStage = { timeline.note($0, $1, $2) } }
         let clock = ContinuousClock()
@@ -273,7 +253,6 @@ final class PeakBox: @unchecked Sendable {
                      jobs.count, seconds, Double(jobs.count) / seconds, base >> 20, peak >> 20, physicalFootprint() >> 20))
     }
 
-    /// One full-size decode on its own: what Apple's decoder holds while it works.
     @Test(.enabled(if: DevelopMeasureTests.enabled))
     func peakDuringOneDecode() async throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -290,7 +269,6 @@ final class PeakBox: @unchecked Sendable {
 @Suite(.serialized) struct DecodeMemoryTests {
     static let file = FrameViewMeasureTests.files().first { $0.lastPathComponent.contains("Large") }!
 
-    /// What Core Image keeps after a full-size decode, and what clearing its caches gives back.
     @Test(.enabled(if: DevelopMeasureTests.enabled))
     func cachesAfterAFullSizeDecode() async throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -315,7 +293,6 @@ final class PeakBox: @unchecked Sendable {
 }
 
 @Suite(.serialized) struct DecodeMemoryTargetTests {
-    /// A whole-frame decode through a context told to stay within `target` MB.
     @Test(.enabled(if: DevelopMeasureTests.enabled), arguments: [0, 1024, 512, 256])
     func memoryTarget(target: Int) async throws {
         if let only = ProcessInfo.processInfo.environment["ARGENT_TARGET"], Int(only) != target { return }
@@ -371,8 +348,6 @@ final class PeakBox: @unchecked Sendable {
 }
 
 @Suite(.serialized) struct DevelopStageMemoryTests {
-    /// Frames through the develop's stages one at a time, stopping after ARGENT_STAGE:
-    /// 1 decode, 2 film passes, 3 finished picture, 4 JPEG encode.
     @Test(.enabled(if: DevelopMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_STAGE"] != nil))
     func peakThroughStages() async throws {
         let stage = Int(ProcessInfo.processInfo.environment["ARGENT_STAGE"]!)!
@@ -408,7 +383,6 @@ final class PeakBox: @unchecked Sendable {
                                                .workingFormat: NSNumber(value: CIFormat.RGBAh.rawValue), .cacheIntermediates: false])
     }
 
-    /// Decodes `file` whole (`tile` 0) or in `tile`-pixel tiles through a context of its own.
     static func decode(_ file: URL, tile: Int, device: MTLDevice, queue: MTLCommandQueue) -> MTLTexture {
         autoreleasepool {
             let context = Self.context(device)
@@ -465,11 +439,8 @@ final class PeakBox: @unchecked Sendable {
         var line = String(format: "MEASURE decode in %d px tiles (0 = whole), a context per decode: %@; base %d MB, peak %d MB",
                           tile, FrameViewMeasureTests.summary(times), base >> 20, peak >> 20)
         if tile > 0 {
-            // Against the whole decode, on three files: the largest difference relative to the
-            // pixel, the mean, and the share of pixels off by more than 1 percent.
             for file in files.prefix(3) {
                 let whole = Self.decode(file, tile: 0, device: device, queue: queue)
-                // ARGENT_SELF compares two whole decodes, for the decoder's own run-to-run noise.
                 let selfCheck = ProcessInfo.processInfo.environment["ARGENT_SELF"] != nil
                 let tiled = Self.decode(file, tile: selfCheck ? 0 : tile, device: device, queue: queue)
                 var nearSeam = 0, offSeam = 0
@@ -506,7 +477,6 @@ final class PeakBox: @unchecked Sendable {
     }
 }
 
-/// What each frame of a develop is doing, sampled with the footprint every 5 ms.
 final class StageTimeline: @unchecked Sendable {
     private let lock = NSLock()
     private let decoders: [DecoderChoice]

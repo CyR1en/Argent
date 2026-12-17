@@ -10,7 +10,6 @@ import Testing
         let upright = CropAspectTiles.choices(portrait: true), side = CropAspectTiles.choices(portrait: false)
         #expect(upright == [.original, .free, .square, .fourByFive, .fiveBySeven, .threeByFour, .twoByThree,
                             .custom(width: 9, height: 16), .custom(width: 24, height: 65)])
-        // Nine shapes and Custom fill the two rows, and every shape keeps its tile when the crop is turned.
         #expect(upright.count == 2 * CropAspectTiles.columns - 1 && Set(upright).count == upright.count)
         #expect(side == upright.map { CropAspectTiles.oriented($0, portrait: false) })
         #expect(side.map(\.swapped) == upright)
@@ -43,19 +42,15 @@ import Testing
         let dial = AdjustmentSliderSpec.geometry(.straighten)
         #expect(dial.isStraighten && dial.spoken(-15.45).hasSuffix("°"))
         #expect(dial.arrowStep == 0.1 && dial.step == 0.01)
-        // The tape follows the pointer: a drag to the left brings the larger angles under the needle.
         #expect(dial.dialRest(dial.dialed(from: 0, by: -10, fine: false), fine: false) == 1)
         #expect(dial.dialRest(dial.dialed(from: 2.65, by: 25, fine: false), fine: false) == 0.15)
         #expect(dial.dialRest(dial.dialed(from: 2.65, by: -1, fine: false), fine: false) == 2.75)
-        // Shift makes a point a fiftieth of a degree, and passes through the detent that holds level.
         #expect(dial.dialRest(dial.dialed(from: 2, by: -5, fine: true), fine: true) == 2.1)
         #expect(dial.dialRest(0.1, fine: false) == 0 && dial.dialRest(-0.11, fine: false) == 0)
         #expect(dial.dialRest(0.13, fine: false) == 0.13 && dial.dialRest(0.04, fine: true) == 0.04)
-        // A drag past either end stops there, and is taken up again as soon as it turns back.
         let past = dial.dialed(from: 44, by: -400, fine: false)
         #expect(past == 45 && dial.dialed(from: past, by: 10, fine: false) == 44)
         #expect(dial.dialed(from: -44.5, by: 90, fine: false) == -45)
-        // Every hundredth of the range is a place the dial can rest, at whatever fineness it is turned to.
         let rests = (-4500...4500).allSatisfy { n in
             let value = Float(n) / 100
             return dial.dialRest(Double(value), fine: true) == value && dial.snapped(value) == value

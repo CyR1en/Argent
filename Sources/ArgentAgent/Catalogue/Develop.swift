@@ -1,5 +1,4 @@
 extension AgentCatalogue {
-    // One poll must fit every outcome in a single channel header.
     package static let developFrameLimit = 256
     static let developExampleJobID = "00000000-0000-4000-8000-000000000001"
     static let developJobIDSchema = ToolSchema(["type": .string("string"), "format": .string("uuid")])

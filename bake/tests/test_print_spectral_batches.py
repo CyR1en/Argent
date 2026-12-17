@@ -71,7 +71,7 @@ def test_chunked_grid_matches_the_full_spectral_equations(name, monkeypatch):
     blue, green, red = np.meshgrid(axis, axis, axis, indexing="ij")
     nodes = np.stack([red, green, blue], axis=-1).reshape(-1, 3) * density_range
     # Match the batch boundaries so BLAS reduces wavelengths in the same order.
-    monkeypatch.setattr(printing, "CHUNK", 104)  # a single node in the final batch
+    monkeypatch.setattr(printing, "CHUNK", 104)
     expected = np.empty_like(nodes)
     for start in range(0, len(nodes), printing.CHUNK):
         batch = slice(start, start + printing.CHUNK)

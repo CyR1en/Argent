@@ -1,24 +1,4 @@
 #!/bin/zsh
-# The contact sheet's scrolling, on the measuring app of build-app.zsh, through its hook. Every run is a
-# fresh app in the foreground with App Nap off, under the shared app-run lock, on a roll of APFS clones of
-# the 19 gate raws (samples/ and references/corpus/photographyblog-a7iv) named as a camera names them, so a
-# file name fits its cell and is not truncated, the window at the size a full
-# screen on this Mac gives it, the sheet at its default size. A measurement only on an otherwise idle Mac.
-#
-#   scripts/measure/sheet-scroll/run.zsh OUT NAME [N] [SCENARIOS]
-#
-# OUT holds NAME.app and argent-drive (build-app.zsh); N is 3, SCENARIOS "first settled cold", ROLL_FRAMES 80.
-#   first    what the app has when a roll is opened again: disk caches full, every frame measured, nothing
-#            else rendered. The first two passes render what they reach; the sheet is then idle again.
-#   settled  the same app, every picture now in memory: the sheet's own cost, at 1200, 2400 and 6000 pt/s.
-#   cold     caches removed, scrolling from the moment the roll is up, under the roll's first decodes.
-#   quick    settled, at each speed for 6 s, for trying a change.
-# The window is asked for WINDOW ("1512 906"); a tiling window manager may give it another size, which each
-# run's first line records. A build from before SheetGrid has a SheetProbe whose geometry readers follow the
-# scroll: leave them out to compare with it.
-# With TRACE=1, one more settled run under xctrace: Time Profiler and Animation Hitches, into OUT/NAME-*.trace.
-#
-# Results go to OUT/results-NAME.txt, a run's logs and per-frame times to OUT/logs/.
 set -uo pipefail
 out=${1:?usage: run.zsh OUT NAME [N] [SCENARIOS]}
 name=${2:?usage: run.zsh OUT NAME [N] [SCENARIOS]}
@@ -73,7 +53,7 @@ launch_app() {
   print "error: no roll 90 s after launch"; return 1
 }
 sized() { print -r -- "$name window: $(drive "window $WINDOW")" | tee -a $results; sleep 1 }
-measure() {  # measure LABEL SPEED SECONDS
+measure() {
   local reply
   reply=$(DRIVE_TIMEOUT=240 drive "scroll-measure $2 $3")
   print -r -- "$name $1 $2pt/s: $reply" | tee -a $results
@@ -103,7 +83,6 @@ settled_app() {
   launch_app || { log_end; return 1 }
   wait_idle $FRAMES || { ended; return 1 }
   sized; sleep 2
-  # Every picture up, and past the crossfades and the idle trim.
   DRIVE_TIMEOUT=240 drive "scroll-measure 1500 0" > /dev/null
   sleep 3
 }
@@ -125,7 +104,6 @@ run_quick() {
   [[ -n ${SHOT:-} ]] && shot
   ended
 }
-# With SHOT=NAME: the window as the display shows it while a scroll is under way, as OUT/NAME.png.
 shot() {
   local id=$(DRIVE_TIMEOUT=3 drive window-id)
   post "scroll-measure 1500 3"

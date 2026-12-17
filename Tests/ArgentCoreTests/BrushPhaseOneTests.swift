@@ -4,10 +4,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// A frame without a brush renders and bakes without changing Phase 1's gradient path: the bytes of gradient-only coverage arrays
-/// (still `bceb32a`'s digest, before the brush could bake) and of masked renders through the toy stock (originally `bceb32a`;
-/// re-recorded on `main` at `e5bca7c7` on 2026-11-23, macOS 27.2 build 26B123, after scene gamut compression, `RenderGraph.version`
-/// 2026-11-19-1).
 @Suite struct BrushPhaseOneIdentityTests {
     static let sets: [[Mask]] = {
         func linear(_ fx: Float, _ fy: Float, _ zx: Float, _ zy: Float, _ operation: MaskOperation = .add, invert: Bool = false) -> MaskComponent {
@@ -28,7 +24,6 @@ import Testing
         ]
     }()
 
-    /// Every slice's half floats, in order, for each set at two picture shapes.
     static func coverageDigest(_ gpu: GPU) throws -> String {
         var hash = SHA256()
         let cache = MaskFieldCache(device: gpu.device, queue: gpu.queue)
@@ -49,7 +44,6 @@ import Testing
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The masked edits' renders through the toy stock, one digest.
     static func renderDigest(_ gpu: GPU) throws -> String {
         let values = [try ManualAdjustments(exposureEV: -1.2, contrast: 30, highlights: -40),
                       try ManualAdjustments(exposureEV: 0.8, shadows: 45, whites: -20, blacks: 15)]
@@ -69,8 +63,6 @@ import Testing
         #expect(digest == "51bdbe22eae5d63fed643dcf1f3a80425f3d521efb9fe03545db6179b339ea18")
     }
 
-    /// Recorded on `main` at `e5bca7c7` on 2026-11-23 (macOS 27.2 build 26B123), after scene gamut compression,
-    /// `RenderGraph.version` 2026-11-19-1.
     @Test func gradientRendersArePhaseOnesBytes() throws {
         let digest = try Self.renderDigest(try GPU())
         MaskRender.report("phase-one render digest \(digest)")

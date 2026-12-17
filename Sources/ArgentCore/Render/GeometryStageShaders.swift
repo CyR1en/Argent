@@ -1,7 +1,4 @@
 extension ShaderSource {
-    /// `geometry_copy` moves whole texels through an integer map; `geometry_warp` resamples through a homography with
-    /// `LensStage`'s clamped Catmull-Rom, supersampled 2 × 2 where the map shrinks the source by more than `threshold`, and fades
-    /// to black over the texel past the source's edge.
     static let geometryStage = """
     #include <metal_stdlib>
     using namespace metal;

@@ -38,7 +38,6 @@ import Testing
     }
 
     @Test func exposureShiftPreservesCornersAtBothEdgesOfTheSearchArea() throws {
-        // A 60-pixel side keeps one pyramid level. These corners are exactly at its 18-pixel margin.
         let side = 60
         var light = [Float](repeating: 0, count: side * side)
         for y in 0..<side where y <= 18 || y >= 41 {

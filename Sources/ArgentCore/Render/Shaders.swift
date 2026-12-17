@@ -1,11 +1,6 @@
-/// Metal shader source, compiled at runtime.
-///
 /// Runtime compilation keeps the package buildable with Command Line Tools alone
-/// (the offline `metal` compiler ships only with Xcode) and costs about 100 ms once
-/// per process. The app target can move this to a precompiled metallib later.
+/// (the offline `metal` compiler ships only with Xcode)
 enum ShaderSource {
-    /// Any compiler's scene mapping of a frame pixel's own light, as `lut3D` compiles it: one text, so the two-input form Presence's
-    /// Dehaze needs (`manualSceneOf`) is made from it and not kept beside it.
     static let manualSceneAt = """
         static inline float3 manual_scene_at(float3 rgb, float2 uv, texture2d<float, access::sample> base,
                                              device const float *tables, constant ManualCurveParameters &p) {

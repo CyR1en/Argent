@@ -1,12 +1,6 @@
 import Foundation
 
-/// ObjectClear's attention-guided fusion (`objectclear/utils/attention_guided_fusion.py`, `attention_guided_fusion` in the
-/// reference) and the resize that brings its attention map to the working size: what turns the decoder's picture into the
-/// engine's `out.png` and `attn.png`. Inside the attention map the decoder's picture; outside it the input's detail over the
-/// decoder's colour, by five levels of a wavelet split. The reference's OpenCV and SciPy filters are written out, in the
-/// precision each computes in.
 enum AttentionGuidedFusion {
-    /// `attention_guided_fusion`: `original` and `removed` are `H x W x 3` bytes, `attention` the map at the latents' size.
     static func fuse(original: [UInt8], removed: [UInt8], attention: [UInt8], width: Int, height: Int) -> [UInt8] {
         let plane = width * height, scale = ObjectClear.latentScale, latentWidth = width / scale
         // cv2.threshold is strict; each latent repeated over its 8 x 8 pixels.
@@ -39,9 +33,6 @@ enum AttentionGuidedFusion {
         return out
     }
 
-    // MARK: The wavelet split
-
-    /// `_wavelet_split`: five levels, radius 1, 2, 4, 8 and 16; the detail summed, and what is left.
     static func waveletSplit(_ x: [Float], channels: Int, width: Int, height: Int) -> (high: [Float], low: [Float]) {
         var high = [Float](repeating: 0, count: x.count), current = x
         for level in 0..<5 {
@@ -52,7 +43,6 @@ enum AttentionGuidedFusion {
         return (high, current)
     }
 
-    /// `_wavelet_blur`: the 3 x 3 blur, and for a radius above 1 a linear shrink to `1 / radius` and back.
     static func waveletBlur(_ x: [Float], channels: Int, width: Int, height: Int, radius: Int) -> [Float] {
         let y = blur3(x, channels: channels, width: width, height: height)
         guard radius > 1 else { return y }
@@ -115,12 +105,8 @@ enum AttentionGuidedFusion {
         return out
     }
 
-    // MARK: The mask's edge
-
     /// `_dilate_ellipse21`: cv2.dilate by the 21 x 21 ellipse, the greatest value under it, the picture's outside ignored.
     static func dilateEllipse21(_ x: [Float], width: Int, height: Int) -> [Float] {
-        // Each row of the ellipse spans its own half-width: the greatest value within each reach along a row, made from the
-        // reach one shorter, then the greatest over the rows.
         let reaches = (-10...10).map { dy in Int((10 * (Double(100 - dy * dy) / 100).squareRoot()).rounded(.toNearestOrEven)) }
         var spans = [x]
         for reach in 1...10 {
@@ -174,8 +160,6 @@ enum AttentionGuidedFusion {
         }
         return out
     }
-
-    // MARK: The attention map's resize
 
     /// `resize_bicubic_u8`: Pillow's `resize` of an 8-bit grey picture with its default bicubic, 22-bit fixed point, columns then
     /// rows, each pass rounded to 8 bits. How `run_oc.py` brings the attention map to the working size.

@@ -455,7 +455,6 @@ import Testing
                 defer { window.close() }
                 window.contentView?.addSubview(host)
 
-                // The 612 pt window leaves 400 pt between the page title and the fixed actions.
                 @MainActor func tracks() -> [CGRect] {
                     host.layoutSubtreeIfNeeded()
                     let size = host.fittingSize
@@ -724,7 +723,6 @@ import Testing
             #expect(swapped.aspectLock == .fourByFive.swapped)
             #expect(abs(FrameAspect.ratio(for: frame, geometry: swapped) - 1.25) < 1e-6)
 
-            // Swapping orientation from .original locks to the transposed canvas aspect rather than snapping back on drag.
             let originalSeeded = model.manualAdjustments(for: frame).settingGeometry(.identity)
             model.manualEdits[frame.url]?.adjustments = originalSeeded
             let swappedOriginal = checkUndoAndRedo("Swap Crop Orientation", model: model, frame: frame, undo: undo) {
@@ -840,7 +838,6 @@ import Testing
             #expect(partial.pasted == [destination.url])
             #expect(model.manualAdjustments(for: destination) == destinationValues.settingGeometry(geometry))
 
-            // A film control makes Copy available on the source with plain Auto adjustments.
             model.manualEdits[source.url] = nil
             model.overrides[source.url] = FrameControls(halation: 50)
             model.copyAdjustments(from: source)
@@ -854,9 +851,6 @@ import Testing
         }
     }
 
-    /// Crop's count is everything of Crop's the frame keeps. The aspect lock and Constrain to Image change no pixel, and until
-    /// Edits they counted for nothing; but each is the frame's own, kept in its sidecar and cleared by Reset, so Edits lists them
-    /// and the spine lights Crop's dot for them: the lock on the Crop line, the constraint off on a line of its own.
     @Test func editedSummaryCountsEveryGeometrySettingTheFrameKeeps() throws {
         #expect(InspectorEdits(.identity).count(in: .crop) == 0 && InspectorEdits(.identity).summary(for: .crop) == "Original")
         let intentOnly = try GeometrySettings(aspectLock: .square, constrainToImage: false)
@@ -879,14 +873,12 @@ import Testing
     }
 
     @Test func quadToolFallsBackWithoutAQuadAndReconcilesOnUndoAndSliderEdits() async throws {
-        // Kody R2-#2: hitTest with .quad tool on a frame whose warpMode is .sliders falls through to normal crop handles.
         let picture = CGRect(x: 30, y: 40, width: 400, height: 240)
         let cropped = try GeometrySettings(crop: .init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
         #expect(!CropInteraction.isQuadToolActive(tool: .quad, settings: cropped))
         #expect(CropInteraction.hitTest(point: CGPoint(x: 130, y: 100), picture: picture, settings: cropped, tool: .quad) == .topLeft)
         #expect(CropInteraction.hitTest(point: CGPoint(x: 230, y: 160), picture: picture, settings: cropped, tool: .quad) == .interior)
 
-        // Devin R2-#3: undoing initial 4-Corner activation exits .quad back to .crop so the canvas stays active.
         try await withRoll { model, frames, undo in
             let frame = frames[0]
             model.selection = frame.id
@@ -905,7 +897,6 @@ import Testing
             #expect(model.cropEditor.activeTool == .crop)
             #expect(!CropInteraction.isQuadToolActive(tool: model.cropEditor.activeTool, settings: model.geometrySettings(for: frame)))
 
-            // Devin R2-#2: moving Straighten or Transform sliders while 4-Corner is active exits .quad so edits are immediately visible.
             CropTransformView.activateQuad(for: frame, model: model)
             #expect(model.cropEditor.activeTool == .quad)
             model.beginCropAdjusting(for: frame)
@@ -919,13 +910,11 @@ import Testing
     @Test func constrainedPanAndResizeFromAnOutOfBoundsStartAllowMovingBackInButNeverFartherOut() throws {
         let settings = try GeometrySettings(perspective: .init(scale: 62.5, offsetX: 25), constrainToImage: true)
         let resolved = try ResolvedGeometry(settings, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
-        // Starts slightly past the sampling boundary (left edge flush at geometric boundary 0.3125).
         let edgeStart = try GeometrySettings.CropRect(x: 0.3125, y: 0.375, width: 0.1875, height: 0.25)
         #expect(!resolved.containsCrop(edgeStart))
         let startOverflow = resolved.cropSamplingOverflow(edgeStart)
         #expect(startOverflow > 0)
 
-        // Panning or resizing farther left must not increase overflow.
         let pannedOut = CropInteraction.pannedCrop(from: edgeStart, deltaNormalized: CGSize(width: -0.1, height: 0),
                                                    constrainCoverage: { resolved.cropCoverage($0) })
         #expect(resolved.cropSamplingOverflow(pannedOut) <= startOverflow)
@@ -937,13 +926,10 @@ import Testing
         #expect(resolved.cropSamplingOverflow(resizedOut) <= startOverflow)
         #expect(resizedOut.x >= edgeStart.x - 1e-6)
 
-        // Moving back right into full coverage is allowed cleanly.
         let pannedIn = CropInteraction.pannedCrop(from: edgeStart, deltaNormalized: CGSize(width: 0.05, height: 0),
                                                   constrainCoverage: { resolved.cropCoverage($0) })
         #expect(resolved.containsCrop(pannedIn) && pannedIn.x > edgeStart.x)
 
-        // Devin R6: inward trim on an adjacent edge when one edge already overhangs must be allowed even though
-        // the worst overhang on the overhanging edge stays unchanged; growing that overhanging edge outward stays blocked.
         let halfSettings = try GeometrySettings(perspective: .init(scale: 50), constrainToImage: true)
         let halfResolved = try ResolvedGeometry(halfSettings, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
         let overhangLeft = try GeometrySettings.CropRect(x: 0.2408, y: 0.2503, width: 0.05, height: 0.45)
@@ -956,7 +942,6 @@ import Testing
                                                     constrainCoverage: { halfResolved.cropCoverage($0) })
         #expect(abs(grownDown.height - overhangLeft.height) < 1e-6)
 
-        // Kody R6: dragging a less-clipped edge inward (resize or pan) clears that edge even when another edge is more clipped.
         let overhangTopAndLeft = try GeometrySettings.CropRect(x: 0.23, y: 0.15, width: 0.2, height: 0.3)
         let clearedLeft = CropInteraction.resizedCrop(from: overhangTopAndLeft, handle: .left, deltaNormalized: CGSize(width: 0.05, height: 0),
                                                       aspectRatio: nil, symmetric: false, canvasWidth: 6000, canvasHeight: 4000,
@@ -972,8 +957,6 @@ import Testing
                                                      constrainCoverage: { halfResolved.cropCoverage($0) })
         #expect(abs(pushedLeft.x - overhangTopAndLeft.x) < 1e-6)
 
-        // Devin R5/R7: edge drag on 7008×4672 stays inside the geometric boundary, keeps full coverage at 7008 and 4912,
-        // and reduced preview renders keep identical crop framing/coordinates while enabling edge coverage clamping.
         let offsetSettings = try GeometrySettings(crop: .init(x: 0.4, y: 0.4, width: 0.2, height: 0.2),
                                                   perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: true)
         let native7008 = try ResolvedGeometry(offsetSettings, sourceWidth: 7008, sourceHeight: 4672, applyCrop: false)
@@ -993,7 +976,6 @@ import Testing
             let sample = CGPoint(x: 0.25, y: 0.5)
             #expect(rendered.outputToSource(sample) == unsnapped.outputToSource(sample))
         }
-        // Straightened top-edge drag also enables edge clamping even when reduced decode height rounds aspect slightly.
         let tiltedSettings = try GeometrySettings(crop: .init(x: 0.4, y: 0.4, width: 0.2, height: 0.2),
                                                   straighten: 10, constrainToImage: true)
         let nativeTilted = try ResolvedGeometry(tiltedSettings, sourceWidth: 7008, sourceHeight: 4672, applyCrop: false)

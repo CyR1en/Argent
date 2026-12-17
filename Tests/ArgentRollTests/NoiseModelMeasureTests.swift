@@ -4,26 +4,17 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// Measurements behind docs/research/noise-and-hardware.md: whether the a7 IV noise model that the
-/// synthetic frames are made with (`SyntheticRaw`, `BodyNoise`) gives the noise of real frames, and
-/// how Apple's noise reduction responds to a frame's noise against its Exif ISO. Everything here
-/// runs on the CC0 samples and synthetic copies of them. Gated like the other measurement suites:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --skip-build --filter NoiseModelMeasureTests/<test>
 @Suite(.serialized, .syntheticRaws) struct NoiseModelMeasureTests {
     static var enabled: Bool { FrameViewMeasureTests.enabled }
     typealias M = InHouseDecoderMeasureTests
     typealias N = InHouseNoiseMeasureTests
 
-    /// The model as it stood before 2026-10-07's research: the shot term `SensorNoise` read from the
-    /// CC0 sample at ISO 250, 0.355 at ISO 100, with the same published read noise.
     static var before: BodyNoise {
         var model = SyntheticRaw.noise
         model.shotAtISO100 = 0.355
         return model
     }
 
-    /// The conversion gain of PhotonsToPhotos' unity-gain ISO, 411.3, at ISO 100: 0.2431.
     static var published: BodyNoise {
         var model = SyntheticRaw.noise
         model.shotAtISO100 = 100 / model.unityGainISO
@@ -35,9 +26,6 @@ import Testing
         return [("before", before), ("published", published)].filter { wanted.contains($0.name) }
     }
 
-    /// The luminance and colour strengths at which the in-house decode's flat-patch L* and chroma
-    /// noise equal `target`, by bisection in the strength's logarithm, as `ProvenanceMeasureTests
-    /// /noiseStrengths` matches them.
     static func match(_ source: MeasureMosaic, patches: [N.Patch], target: (lightness: Double, chroma: Double),
                       decoder: InHouseDecoder, ladder: N.Ladder = N.Ladder(name: "model", frames: [], reference: SyntheticRaw.base, stillLife: false))
         throws -> (luminance: Float, colour: Float) {
@@ -66,13 +54,6 @@ import Testing
         return (l, colour)
     }
 
-    /// The real CC0 APS-C frame at ISO 640 against the full-frame CC0 sample (ISO 250) simulated at
-    /// 640 under each model: the noise `SensorNoise` reads from each mosaic, bin by bin; Apple's decode
-    /// with its noise reduction off and in production, flat-patch L* and chroma, and the share its
-    /// production noise reduction removes; and the strengths at which the in-house decode matches
-    /// Apple's production decode. A model that gives real noise should land where the real frame does.
-    /// ARGENT_MODELS picks `before`, `published` (empty for neither); ARGENT_FILES adds real frames;
-    /// ARGENT_MATCH=0 skips the strengths.
     @Test(.enabled(if: NoiseModelMeasureTests.enabled))
     func modelAgainstCC0() throws {
         let gpu = try GPU(maxIdlePoolBytes: 600 << 20)
@@ -113,13 +94,6 @@ import Testing
         }
     }
 
-    /// How Apple's production noise reduction responds to the noise in a frame against the ISO in its
-    /// Exif: the CC0 sample simulated at each ISO under each model, and under the published model with
-    /// the noise of one ISO written as another (half and twice). Printed: Apple's flat-patch L* and
-    /// chroma with its noise reduction off and in production, the share removed, and the in-house
-    /// decode under the committed strengths over Apple's production. If Apple's reduction followed the
-    /// noise, the share removed would not depend on the model; if it follows the tag, it does.
-    /// ARGENT_ISOS picks the ISOs (1600, 6400, 12800, 25600).
     @Test(.enabled(if: NoiseModelMeasureTests.enabled))
     func appleResponse() throws {
         let gpu = try GPU(maxIdlePoolBytes: 600 << 20)
@@ -147,12 +121,10 @@ import Testing
         }
     }
 
-    // MARK: Real noise against the model, on a ladder of real frames
-
     /// The a7C's sensor noise as PhotonsToPhotos publishes it ("Sony ILCE-7C_14" in
     /// https://photonstophotos.net/Charts/RN_e.htm, read 2026-10-07; reported): unity gain at its
     /// `unityEv` of 7.56, ISO 589.9; input-referred read noise in log2 electrons, the high conversion
-    /// gain from ISO 640. For simulating RawNIND's a7C ladder; not shipped.
+    /// gain from ISO 640.
     static let a7C = BodyNoise(shotAtISO100: 100 / 589.9, readLog2Electrons: [
         (100, 2.61), (125, 2.52), (160, 2.43), (200, 2.37), (250, 2.37), (320, 2.28), (400, 2.30), (500, 2.26), (640, 0.44),
         (800, 0.37), (1000, 0.38), (1250, 0.35), (1600, 0.32), (2000, 0.28), (2500, 0.29), (3200, 0.24), (4000, 0.24),
@@ -160,12 +132,6 @@ import Testing
         (32000, 0.01), (40000, -0.05), (51200, -0.03),
     ], highGainISO: 640, unityGainISO: 589.9, decodedUnitsPerDN: .zero)
 
-    /// RawNIND's a7C scene at the ISO of `real` with `model`'s noise: the mean of the two ground-truth
-    /// frames at ISO 50, scaled to `real`'s exposure by a gain per Bayer site (the median ratio of
-    /// mid-level 32-pixel block means), given the whole noise of `iso` at its level, written into a
-    /// copy of `real` so the decoders read its Exif and makernote. The clean frames' own noise, an ISO
-    /// 100 frame's at twice the level, scaled by the gain and halved by the mean, stays in: under 2
-    /// percent of the variance from ISO 1000 up (computed from the model).
     static func simulatedA7C(real: URL, clean: [URL], iso: Int, model: BodyNoise, seed: UInt64) throws -> URL {
         let realData = try Data(contentsOf: real)
         let l = try SyntheticRaw.layout(realData)
@@ -259,16 +225,6 @@ import Testing
         }
     }
 
-    // MARK: Prints across the cutoff
-
-    /// What a user sees around the decoder's ISO cutoff, on frames the project may choose on: the CC0
-    /// scene at its own ISO 250, the CC0 APS-C frame at its own 640, and the full-frame scene simulated
-    /// at ISO 640 to 3200 with the published model; the in-house print against Apple's production
-    /// print, Portra 400 at box speed with grain, halation and sharpening and one grain seed, Delta E
-    /// 2000 per pixel and on 8-pixel blocks, against Apple's production decode and against it with
-    /// its lens correction off, which leaves the noise reduction as the difference
-    /// (`InHouseNoiseMeasureTests/printsAgainstApple`, which runs M1's scenes and the still life).
-    /// ARGENT_ISOS picks the simulated ISOs; ARGENT_COLOUR sets another colour strength.
     @Test(.enabled(if: NoiseModelMeasureTests.enabled))
     func printsAcrossTheCutoff() throws {
         let gpu = try GPU(maxIdlePoolBytes: 600 << 20)
@@ -281,7 +237,6 @@ import Testing
         for iso in ProvenanceMeasureTests.isos([640, 800, 1000, 1250, 1600, 3200]) {
             cases.append(("DSC06673 simulated at ISO \(iso)", try SyntheticRaw.simulated(iso: iso)))
         }
-        // ARGENT_COLOUR replaces the committed colour strength, for seeing what it changes in a print.
         let colour = ProcessInfo.processInfo.environment["ARGENT_COLOUR"].flatMap(Float.init)
         for c in cases {
             var tuning: InHouseNoiseReduction.Tuning?
@@ -303,11 +258,6 @@ import Testing
         }
     }
 
-    /// The level auto development reads from a dark frame through the in-house decoder, which the
-    /// analysis measures as it comes (`DecodedNoise.appleDecode` takes the lift out for Apple's
-    /// decodes only): the CC0 scene darkened in the raw and simulated at each ISO, decoded at the
-    /// sheet's 960 pixels, against Apple's decode as the analysis reads it. ARGENT_ISOS and
-    /// ARGENT_STOPS (comma-separated) pick the cases.
     @Test(.enabled(if: NoiseModelMeasureTests.enabled))
     func inHouseDarkLevel() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)

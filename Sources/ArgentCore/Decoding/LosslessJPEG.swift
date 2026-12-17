@@ -1,13 +1,5 @@
 import Foundation
 
-/// Lossless JPEG, the process of ITU-T T.81 Annex H: SOF3, Huffman-coded differences against
-/// one of seven predictors, an optional point transform and restart intervals.
-///
-/// Written from the recommendation for the a7 IV's lossless-compressed L files, which store the
-/// Bayer mosaic as tiles of one such stream each (docs/decoder.md). The decoder writes straight
-/// into the caller's sample buffer: `Layout` says where each component of each MCU lands, and the
-/// predictors read their neighbours back from there, so a tile needs no buffer of its own. It
-/// checks everything it reads and never writes outside the area `Layout` gives it.
 public enum LosslessJPEG {
     public enum DecodeError: Error, Equatable, CustomStringConvertible {
         case notJPEG
@@ -25,7 +17,6 @@ public enum LosslessJPEG {
         }
     }
 
-    /// One frame component from SOF3, with the Huffman table the scan gives it.
     public struct Component: Sendable, Equatable {
         public var id: UInt8
         public var horizontalSampling: Int
@@ -33,28 +24,18 @@ public enum LosslessJPEG {
         public var table: Int
     }
 
-    /// What a stream says about itself, read up to its scan's first entropy-coded byte.
     public struct Header: Sendable {
-        /// Bits per sample, 2 to 16.
         public var precision: Int
         public var lines: Int
-        /// Samples per line, which is MCUs per line when every component is sampled 1 by 1.
         public var samplesPerLine: Int
         public var components: [Component]
-        /// The predictor, 1 to 7 (Table H.1).
         public var predictor: Int
         public var pointTransform: Int
-        /// MCUs per restart interval, 0 for none.
         public var restartInterval: Int
-        /// Where the scan's entropy-coded data starts.
         public var scanOffset: Int
         var tables: [HuffmanTable?]
     }
 
-    /// Where the samples go: component `c` of the MCU at (`x`, `y`) is written at
-    /// `(y * rowStep + rowOffsets[c]) * pitch + x * columnStep + columnOffsets[c]` from the
-    /// destination's origin. A Sony lossless L tile interleaves four components that are the
-    /// four corners of a Bayer quad: steps of 2 and offsets (0, 1, 0, 1) and (0, 0, 1, 1).
     public struct Layout: Sendable, Equatable {
         public var columnStep: Int
         public var rowStep: Int
@@ -68,25 +49,15 @@ public enum LosslessJPEG {
             self.rowOffsets = rowOffsets
         }
 
-        /// One component, one sample per pixel.
         public static let single = Layout(columnStep: 1, rowStep: 1, columnOffsets: [0], rowOffsets: [0])
-        /// Four components, each the corner of a 2 by 2 quad: top-left, top-right, bottom-left,
-        /// bottom-right.
         public static let bayerQuad = Layout(columnStep: 2, rowStep: 2, columnOffsets: [0, 1, 0, 1], rowOffsets: [0, 0, 1, 1])
 
-        /// The pixels a stream of `lines` by `samplesPerLine` MCUs covers.
         public func extent(lines: Int, samplesPerLine: Int) -> (width: Int, height: Int) {
             ((samplesPerLine - 1) * columnStep + (columnOffsets.max() ?? 0) + 1,
              (lines - 1) * rowStep + (rowOffsets.max() ?? 0) + 1)
         }
     }
 
-    /// A compact L1-resident combined Huffman lookup table: for every code whose Huffman bits and
-    /// extra difference bits fit within `fastBits`, a single lookup yields both the signed difference
-    /// (bits 8..31) and total bits consumed (bits 0..6, bit 7 = 0, positive Int8). Codes fitting in
-    /// `fastBits` whose extra bits spill store `-codeLen` in bits 0..7 (bit 7 = 1, negative Int8) and
-    /// `category` in bits 8..15. Entries with low byte `0x80` (bit 7 = 1, Int8 == -128) fall back to
-    /// canonical decoding for lengths > `fastBits` or invalid codes.
     final class HuffmanTable: @unchecked Sendable {
         static let fastBits = 14
         static let fastSize = 1 << fastBits
@@ -99,7 +70,6 @@ public enum LosslessJPEG {
         let valOffset: [Int32]
         let symbols: [UInt8]
 
-        /// From DHT's 16 code counts and its symbols, the canonical codes of T.81 Annex C.
         init(counts: UnsafePointer<UInt8>, symbols: UnsafePointer<UInt8>, symbolCount: Int) throws {
             fast = .allocate(capacity: Self.fastSize)
             fast.initialize(repeating: Self.longSentinel, count: Self.fastSize)
@@ -118,7 +88,6 @@ public enum LosslessJPEG {
                     valO[length] = Int32(k - code)
                 }
                 for _ in 0..<count {
-                    // A code that does not fit in `length` bits means the counts are not a prefix code.
                     guard code < 1 << length else {
                         fast.deallocate()
                         throw DecodeError.malformed("Huffman counts overflow")
@@ -174,7 +143,6 @@ public enum LosslessJPEG {
         deinit { fast.deallocate() }
     }
 
-    /// Cached parsed DHT entries from an earlier tile, keyed by raw DHT table bytes inside the same file buffer.
     struct DHTCache: @unchecked Sendable {
         struct Entry {
             let base: UnsafePointer<UInt8>
@@ -210,7 +178,6 @@ public enum LosslessJPEG {
         }
     }
 
-    /// Pre-parses the DHT tables of one tile so subsequent tiles with identical DHT bytes share them.
     static func parseDHTCache(_ bytes: UnsafeRawBufferPointer) -> DHTCache? {
         let n = bytes.count
         guard n >= 4, let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
@@ -252,7 +219,6 @@ public enum LosslessJPEG {
         return found ? cache : nil
     }
 
-    /// Reads the markers up to the scan: SOI, DHT, SOF3, DRI and SOS, skipping APPn and COM.
     public static func header(_ bytes: UnsafeRawBufferPointer) throws -> Header {
         let n = bytes.count
         guard n >= 4, let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
@@ -273,7 +239,7 @@ public enum LosslessJPEG {
             let segment = i + 4
             let segmentEnd = i + 2 + length
             switch marker {
-            case 0xC4:  // DHT
+            case 0xC4:
                 var k = segment
                 while k < segmentEnd {
                     guard k + 17 <= segmentEnd else { throw DecodeError.malformed("short DHT") }
@@ -289,7 +255,7 @@ public enum LosslessJPEG {
                     tables[destination] = try HuffmanTable(counts: base + k + 1, symbols: base + k + 17, symbolCount: total)
                     k += 17 + total
                 }
-            case 0xC3:  // SOF3, lossless, Huffman
+            case 0xC3:
                 guard length >= 8 else { throw DecodeError.malformed("short SOF3") }
                 let precision = Int(base[segment])
                 let lines = Int(base[segment + 1]) << 8 | Int(base[segment + 2])
@@ -308,12 +274,11 @@ public enum LosslessJPEG {
                     components.append(Component(id: base[cBase], horizontalSampling: h, verticalSampling: v, table: -1))
                 }
                 frame = (precision, lines, samples, components)
-            case 0xDD:  // DRI
+            case 0xDD:
                 guard length == 4 else { throw DecodeError.malformed("DRI length \(length)") }
                 restartInterval = Int(base[segment]) << 8 | Int(base[segment + 1])
-            case 0xDA:  // SOS
+            case 0xDA:
                 guard var frame else { throw DecodeError.malformed("SOS before SOF3") }
-                // One component at least: the count, its selector and table, and three bytes.
                 guard length >= 8 else { throw DecodeError.malformed("SOS length \(length)") }
                 let count = Int(base[segment])
                 guard count == frame.components.count, length == 6 + 2 * count else {
@@ -343,13 +308,12 @@ public enum LosslessJPEG {
             case 0xD9:
                 throw DecodeError.malformed("EOI before the scan")
             default:
-                break  // APPn, COM, DQT and the like carry nothing a lossless scan needs
+                break
             }
             i = segmentEnd
         }
     }
 
-    /// Validated fast-path header metadata for a 4-component Bayer quad predictor-1 tile sharing one DHT table.
     struct FastTileInfo: @unchecked Sendable {
         let scanOffset: Int
         let end: Int
@@ -359,17 +323,11 @@ public enum LosslessJPEG {
         let table: HuffmanTable
     }
 
-    /// Whether the four component IDs of a frame differ: a scan names each by its ID, so a repeated
-    /// one is a scan out of the frame's order, as `header` finds it.
     @inline(__always)
     static func distinct(_ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8) -> Bool {
         a != b && a != c && a != d && b != c && b != d && c != d
     }
 
-    /// Zero-allocation header parser for the 4-way interleaved Bayer quad fast path.
-    /// Returns `nil` if the tile uses multiple tables or a table other than `cachedDHT`'s, predictor != 1, pointTransform != 0,
-    /// restartInterval != 0, or fails validation (caller falls back to `decodeBayerQuadTile` for
-    /// full decoding or exact error reporting).
     static func parseFastBayerQuadTile(_ bytes: UnsafeRawBufferPointer, cachedDHT: DHTCache?,
                                        tileWidth: Int, tileHeight: Int) -> FastTileInfo? {
         let n = bytes.count
@@ -403,8 +361,6 @@ public enum LosslessJPEG {
                     var total = 0
                     for j in 0..<16 { total += Int(base[k + 1 + j]) }
                     guard total <= 256, k + 17 + total <= segmentEnd else { return nil }
-                    // Four tiles decode together only on one shared table, the cached one; a table
-                    // built here could never be shared, so the tile goes to the decoder that builds it.
                     guard let table = cachedDHT?.match(destination: destinationIdx, bytes: base + k, count: 17 + total) else { return nil }
                     switch destinationIdx {
                     case 0: t0 = table
@@ -471,9 +427,6 @@ public enum LosslessJPEG {
         }
     }
 
-    /// Removes JPEG 0xFF 0x00 byte stuffing from `src[0..<count]` into `out`, stopping at any
-    /// marker or EOF, and writes `padBytes` zero bytes after the logical stream so speculative
-    /// 8-byte loads throughout a scanline never read out of bounds. Returns logical byte count.
     @inline(__always)
     private static func unstuffScanData(src: UnsafePointer<UInt8>, count: Int,
                                         into out: UnsafeMutablePointer<UInt8>, padBytes: Int) -> Int {
@@ -511,7 +464,6 @@ public enum LosslessJPEG {
         return o
     }
 
-    /// Cold path for one 4-component MCU on an already-unstuffed byte buffer.
     @inline(never)
     private static func decodeUnstuffedMCUSlow(ptr: UnsafePointer<UInt8>, bitPos: Int, table: HuffmanTable)
         -> (d0: Int, d1: Int, d2: Int, d3: Int, bitPos: Int, invalid: Bool) {
@@ -554,10 +506,6 @@ public enum LosslessJPEG {
         return (d0, d1, d2, d3, cur, invalid)
     }
 
-    /// Decodes 4 independent Bayer-quad predictor-1 tiles simultaneously on one CPU core,
-    /// interleaving their table lookups to hide L1D load latency and eliminate per-MCU 0xFF checks.
-    /// Returns `true` on success; returns `false` if any tile overran or had an invalid code
-    /// (caller re-decodes those 4 tiles individually to produce exact per-tile error reporting).
     static func decodeBayerQuadP1Quad(
         src0: UnsafePointer<UInt8>, len0: Int, dst0: UnsafeMutablePointer<UInt16>,
         src1: UnsafePointer<UInt8>, len1: Int, dst1: UnsafeMutablePointer<UInt16>,
@@ -702,9 +650,6 @@ public enum LosslessJPEG {
         return true
     }
 
-    /// Zero-allocation fast path for 4-component Bayer quad tiles (Sony lossless L), sharing parsed
-    /// DHT tables across tiles when their bytes match. Falls back to the general decoder for
-    /// non-predictor-1, point-transformed, or restart-interval tiles.
     static func decodeBayerQuadTile(_ bytes: UnsafeRawBufferPointer, cachedDHT: DHTCache?,
                                     into destination: UnsafeMutablePointer<UInt16>, pitch: Int,
                                     tileWidth: Int, tileHeight: Int) throws {
@@ -854,10 +799,6 @@ public enum LosslessJPEG {
         }
     }
 
-    /// Specialized inner loop for 4-component Bayer quad predictor-1 tiles with zero point transform
-    /// and no restart intervals: keeps bit-buffer state and all 4 running predictors in local scalar
-    /// registers (preventing struct stack-spilling across cold slow-path calls) and shares one table
-    /// pointer register when all four components use the same DHT table.
     private static func scanBayerQuadP1(base: UnsafePointer<UInt8>, scanOffset: Int, end: Int,
                                         precision: Int, lines: Int, samplesPerLine: Int,
                                         t0: HuffmanTable, t1: HuffmanTable, t2: HuffmanTable, t3: HuffmanTable,
@@ -873,10 +814,6 @@ public enum LosslessJPEG {
                                       t0: t0, t1: t1, t2: t2, t3: t3, into: destination, pitch: pitch)
     }
 
-    /// Cold path for decoding one 4-component MCU when the 8-byte window contains a 0xFF byte,
-    /// approaches EOF, or any component falls outside the single-lookup combined fast table.
-    /// Reads unstuffed logical bytes from `(pos, bitOff)`, decodes 4 differences, and maps the
-    /// exact ending bit offset back to `(newPos, newBitOff)` in the raw JPEG byte stream.
     @inline(never)
     private static func decodeMCUSlow(base: UnsafePointer<UInt8>, end: Int,
                                       bitPos: Int, table: HuffmanTable)
@@ -885,7 +822,6 @@ public enum LosslessJPEG {
         var srcPos = bitPos >> 3
         let startBitOff = bitPos & 7
 
-        // Load up to 18 logical (unstuffed) bytes: 4 worst-case 31-bit symbols + 7-bit offset <= 131 bits (17 bytes).
         var logicalBytes: (UInt64, UInt64, UInt64) = (0, 0, 0)
         var srcPositions: (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int) =
             (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
@@ -1106,8 +1042,6 @@ public enum LosslessJPEG {
         if reader.overran { throw DecodeError.truncated }
     }
 
-    /// Decodes the scan into `destination`, which must hold
-    /// `layout.extent(lines:samplesPerLine:)` pixels at `pitch` samples a row from its origin.
     public static func decode(_ bytes: UnsafeRawBufferPointer, header: Header,
                               into destination: UnsafeMutablePointer<UInt16>, pitch: Int, layout: Layout) throws {
         let count = header.components.count
@@ -1118,7 +1052,6 @@ public enum LosslessJPEG {
         guard extent.width <= pitch else { throw DecodeError.unsupported("a frame wider than its destination") }
         guard let base = bytes.baseAddress, header.scanOffset <= bytes.count else { throw DecodeError.truncated }
 
-        // The tables stay alive in `header` for the whole decode; the loop takes raw pointers.
         let tables = header.components.map { header.tables[$0.table]! }
         let offsets = (0..<count).map { layout.rowOffsets[$0] * pitch + layout.columnOffsets[$0] }
         let reader = BitReader(base: base.assumingMemoryBound(to: UInt8.self), position: header.scanOffset, end: bytes.count)
@@ -1129,7 +1062,6 @@ public enum LosslessJPEG {
         }
         guard !overran else { throw DecodeError.truncated }
 
-        // The predictors work on the transformed samples; the output is shifted back up.
         if header.pointTransform > 0 {
             let shift = UInt16(header.pointTransform)
             for y in 0..<header.lines {
@@ -1141,8 +1073,6 @@ public enum LosslessJPEG {
         }
     }
 
-    /// The scan's samples, line by line: each difference added to its prediction (H.1.2.1).
-    /// Returns whether the stream ran out before the last sample.
     private static func scan(_ header: Header, _ start: BitReader, tables: [HuffmanTable],
                              offsets: UnsafeBufferPointer<Int>, into destination: UnsafeMutablePointer<UInt16>,
                              pitch: Int, layout: Layout) throws -> Bool {
@@ -1153,10 +1083,6 @@ public enum LosslessJPEG {
         let initial = 1 << (header.precision - header.pointTransform - 1)
         let predictor = header.predictor
         let linesPerInterval = header.restartInterval > 0 ? header.restartInterval / header.samplesPerLine : Int.max
-        // The unrolled loop below keeps each component's last sample in a register instead of
-        // reading it back. That is the same value only while no other component writes over it
-        // before it is read: no two components at one offset, and none one MCU to the left of
-        // another. A layout that breaks that, which `.bayerQuad` never does, reads it back.
         let ownSamples = count == 4 && (0..<4).allSatisfy { c in
             (0..<4).allSatisfy { d in c == d || (offsets[d] != offsets[c] && offsets[d] != offsets[c] &- left) }
         }
@@ -1178,9 +1104,6 @@ public enum LosslessJPEG {
                 sample.pointee = UInt16(truncatingIfNeeded: prediction &+ reader.difference(tables[c]))
             }
             if (firstLine || predictor == 1) && ownSamples && linesPerInterval == Int.max {
-                // One-dimensional over the four interleaved components of a Bayer quad, unrolled.
-                // Not across restart intervals: it reads further ahead, which would step over
-                // bytes before an RST marker that the reader below refuses.
                 let (t0, t1, t2, t3) = (tables[0], tables[1], tables[2], tables[3])
                 let (f0, f1, f2, f3) = (UnsafePointer(t0.fast), UnsafePointer(t1.fast), UnsafePointer(t2.fast), UnsafePointer(t3.fast))
                 let (o0, o1, o2, o3) = (offsets[0], offsets[1], offsets[2], offsets[3])
@@ -1202,7 +1125,6 @@ public enum LosslessJPEG {
                 continue
             }
             if firstLine || predictor == 1 {
-                // One-dimensional: the sample to the left.
                 for x in 1..<max(1, header.samplesPerLine) {
                     let mcu = row + x &* left
                     for c in 0..<count {
@@ -1236,20 +1158,14 @@ public enum LosslessJPEG {
     }
 }
 
-/// Entropy-coded bits, most significant first, with the 0xFF 0x00 stuffing taken out.
-///
-/// At a marker, or at the end of the bytes, it feeds zeros and remembers whether any of them
-/// were used, which is a truncated stream.
 struct BitReader {
     private let base: UnsafePointer<UInt8>
     private(set) var position: Int
     private let end: Int
-    /// Unread bits, left-aligned.
     private var buffer: UInt64 = 0
     private var available = 0
     private var atMarker = false
     private var zeroBytes = 0
-    /// Set when the bits matched no code of the table.
     private(set) var invalid = false
 
     init(base: UnsafePointer<UInt8>, position: Int, end: Int) {
@@ -1258,17 +1174,13 @@ struct BitReader {
         self.end = end
     }
 
-    /// True when a decode used bits that were not in the stream.
     var overran: Bool { zeroBytes * 8 > available }
 
-    /// Ensures `available >= 57` by topping up with 8 bytes whenever `available <= 56`.
     @inline(__always)
     mutating func ensureFull() {
         if available <= 56 { refill() }
     }
 
-    /// Tops the buffer up past 56 bits. Called when `available <= 56`, loading eight bytes at a time
-    /// when none of them is 0xFF and falling back out-of-line for byte stuffing or EOF.
     @inline(__always)
     private mutating func refill() {
         if !atMarker && position &+ 8 <= end {
@@ -1277,7 +1189,6 @@ struct BitReader {
                 let word = UInt64(bigEndian: raw)
                 let bytes = (64 &- available) >> 3
                 let bits = bytes &<< 3
-                // Masking shifts throughout: bytes is 1...8, so 64 - bits is 0...56 and 64 - available - bits is 0...7.
                 buffer |= (word &>> UInt64(64 &- bits)) &<< UInt64(64 &- available &- bits)
                 available &+= bits
                 position &+= bytes
@@ -1311,7 +1222,6 @@ struct BitReader {
         }
     }
 
-    /// First of a pair of decodes when `available >= 57`; leaves `available >= 32` for the second.
     @inline(__always)
     mutating func differenceFirst(_ fast: UnsafePointer<Int32>, _ table: LosslessJPEG.HuffmanTable) -> Int {
         let entry = fast[Int(truncatingIfNeeded: buffer &>> LosslessJPEG.HuffmanTable.fastShift)]
@@ -1337,7 +1247,6 @@ struct BitReader {
         return d
     }
 
-    /// Second of a pair of decodes when `available >= 32`.
     @inline(__always)
     mutating func differenceSecond(_ fast: UnsafePointer<Int32>, _ table: LosslessJPEG.HuffmanTable) -> Int {
         let entry = fast[Int(truncatingIfNeeded: buffer &>> LosslessJPEG.HuffmanTable.fastShift)]
@@ -1360,8 +1269,6 @@ struct BitReader {
         return differenceLong(table)
     }
 
-    /// One Huffman-coded difference category and its extra bits, as the signed difference (H.1.2.2).
-    /// A bit pattern that is no code sets `invalid` and reads as 0; the caller checks once a line.
     @inline(__always)
     mutating func difference(_ table: LosslessJPEG.HuffmanTable) -> Int {
         if available < 32 { refill() }
@@ -1392,8 +1299,6 @@ struct BitReader {
     /// the restarts so far modulo 8 (F.1.2.3, H.1.1).
     mutating func restart(expecting count: Int) throws {
         guard !overran else { throw LosslessJPEG.DecodeError.truncated }
-        // Bits pulled into the buffer past the interval's end are padding; anything the buffer
-        // had not reached yet would be data the interval did not use.
         buffer = 0
         available = 0
         atMarker = false
@@ -1408,7 +1313,6 @@ struct BitReader {
     }
 }
 
-/// A row of 16-bit samples written two at a time, a quad's top or bottom pair as one 32-bit store.
 /// The mosaic is bound to `UInt16`, so the store goes through raw memory, which may hold any
 /// trivial type, rather than a `UInt32` pointer into it; it compiles to the same single store.
 private struct PackedQuadRow {

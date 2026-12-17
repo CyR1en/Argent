@@ -98,7 +98,6 @@ import Testing
     }
 
     @Test func matchingGridUsesTheExactFoundationNodesBeforeFinishing() throws {
-        // On this small grid, node 7 has the same reciprocal rounding error as node 56 on a 97-point grid.
         var lut = LUT3D.identity(size: 13)
         lut.values[7 * 3] = -0.25
         lut.values[8 * 3] = 1.5
@@ -130,7 +129,6 @@ import Testing
     }
 
     @Test func draftUsesExactNodesOfEachFinerPrintGrid() throws {
-        // The 13-point case also catches the reciprocal error at coordinate 7.
         for (side, size) in [(65, 17), (97, 17), (25, 13)] {
             let step = (side - 1) / (size - 1)
             var lut = LUT3D.identity(size: side)

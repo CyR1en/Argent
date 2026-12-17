@@ -4,10 +4,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-// MARK: The demosaic
-
-/// Runs the GPU half on a hand-made mosaic. Throws without a Metal device or when the shaders
-/// do not build.
 struct DemosaicHarness {
     let gpu: GPU
     let decoder: InHouseDecoder
@@ -17,8 +13,6 @@ struct DemosaicHarness {
         decoder = try InHouseDecoder(gpu: gpu)
     }
 
-    /// `samples` is `width` by `height`, RGGB from (0, 0); the crop is everything but a margin.
-    /// Noise reduction is off unless `tuning` is given.
     func run(_ samples: [UInt16], width: Int, height: Int, margin: Int = 4, orientation: Int = 1,
              black: [Int] = [512, 512, 512, 512], matrix: [[Double]]? = nil, gainStops: Float = 0,
              tuning: InHouseNoiseReduction.Tuning? = nil, lens: SonyLensCorrection? = nil,
@@ -42,7 +36,6 @@ struct DemosaicHarness {
         return frame
     }
 
-    /// Decode options with noise reduction off.
     static var off: DecodeOptions {
         var options = DecodeOptions()
         options.luminanceNoiseReduction = 0
@@ -50,14 +43,12 @@ struct DemosaicHarness {
         return options
     }
 
-    /// Plain camera RGB out: undoes the white balance and applies no matrix.
     static var cameraRGB: [[Double]] {
         let g = InHouseColor.daylightGains
         return [[1 / g[0], 0, 0], [0, 1, 0], [0, 0, 1 / g[2]]]
     }
 }
 
-/// Texture pixels, rows bottom up as Core Image lays them out, read top down.
 struct Pixels {
     let width: Int
     let height: Int
@@ -72,17 +63,14 @@ struct Pixels {
         values = v
     }
 
-    /// The pixel at column `x` and row `y` counted from the top of the picture.
     func rgb(_ x: Int, _ y: Int) -> SIMD3<Float> {
         let i = ((height - 1 - y) * width + x) * 4
         return SIMD3(Float(values[i]), Float(values[i + 1]), Float(values[i + 2]))
     }
 }
 
-/// The largest magnitude of the three.
 func largest(_ v: SIMD3<Float>) -> Float { max(abs(v.x), abs(v.y), abs(v.z)) }
 
-/// A mosaic whose camera RGB (black-subtracted, white-normalized) at each position is `colour(x, y)`.
 func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> SIMD3<Float>) -> [UInt16] {
     var out = [UInt16](repeating: 0, count: width * height)
     for y in 0..<height {
@@ -115,8 +103,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         #expect(Int(buffer.contents().load(fromByteOffset: 12, as: UInt32.self)) == MemoryLayout<BayerDemosaic.ColourGain>.size)
     }
 
-    /// Black maps to 0 and each position subtracts its own black; white is 1 before the
-    /// highlights are rebuilt; the gain multiplies.
     @Test func blackAndWhiteLevels() throws {
         let harness = try DemosaicHarness()
         let black = [500, 520, 540, 560]
@@ -125,19 +111,16 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         let dark = try harness.run(samples, width: 48, height: 40, black: black, matrix: DemosaicHarness.cameraRGB)
         for y in 0..<dark.height { for x in 0..<dark.width { #expect(dark.rgb(x, y) == .zero) } }
 
-        // Half way from each position's black to white is 0.5 in camera RGB, then the gain.
         for y in 0..<40 { for x in 0..<48 { let b = black[(y & 1) * 2 + (x & 1)]; samples[y * 48 + x] = UInt16(b + (16383 - b) / 2) } }
         let mid = try harness.run(samples, width: 48, height: 40, black: black, matrix: DemosaicHarness.cameraRGB.map { $0.map { $0 * 2 } })
         for y in 0..<mid.height { for x in 0..<mid.width { #expect(largest(mid.rgb(x, y) - SIMD3(repeating: 1)) < 2e-3) } }
     }
 
-    /// A flat field of any colour stays flat to half-float precision, to the frame's edges.
     @Test func aFlatFieldStaysFlat() throws {
         let harness = try DemosaicHarness()
         for colour in [SIMD3<Float>(0.2, 0.3, 0.1), SIMD3<Float>(0.02, 0.5, 0.31), SIMD3<Float>(0.001, 0.002, 0.004)] {
             let samples = mosaic(width: 52, height: 44) { _, _ in colour }
             let out = try harness.run(samples, width: 52, height: 44, matrix: DemosaicHarness.cameraRGB)
-            // What the 14-bit samples hold.
             let stored = SIMD3(Float(samples[0]), Float(samples[1]), Float(samples[53])) - 512
             let expected = stored / Float(16383 - 512)
             for y in 0..<out.height {
@@ -149,8 +132,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         }
     }
 
-    /// A neutral step stays a step: flat on both sides, the change within two pixels, no
-    /// overshoot, across and down.
     @Test func anEdgeStaysAnEdge() throws {
         let harness = try DemosaicHarness()
         let gains = InHouseColor.daylightGains.map(Float.init)
@@ -172,17 +153,13 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         }
     }
 
-    /// Each Exif orientation puts the crop's top-left pixel where that orientation says, and the
-    /// rows run bottom up as Core Image's do.
     @Test(arguments: 1...8)
     func turnsTheFrameUpright(orientation: Int) throws {
         let harness = try DemosaicHarness()
-        // A frame of 40 by 24 after an 8-pixel margin; the crop's top-left 4 by 4 is bright.
         let samples = mosaic(width: 56, height: 40) { x, y in (8..<12).contains(x) && (8..<12).contains(y) ? SIMD3(repeating: 0.5) : SIMD3(repeating: 0.05) }
         let out = try harness.run(samples, width: 56, height: 40, margin: 8, orientation: orientation, matrix: DemosaicHarness.cameraRGB)
         let swapped = orientation >= 5
         #expect(out.width == (swapped ? 24 : 40) && out.height == (swapped ? 40 : 24))
-        // Where the crop's (1, 1), inside the bright square, lands, counted from the picture's top left.
         let w = 40, h = 24
         let corner: (Int, Int)
         switch orientation {
@@ -199,14 +176,10 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         #expect(out.rgb(out.width / 2, out.height / 2).y < 0.06)
     }
 
-    /// A highlight with green clipped goes neutral, raised toward its brightest channel; a fully
-    /// clipped one becomes neutral at red's clip, the highest any channel can show; colours below
-    /// 0.9 of their clip are untouched.
     @Test func rebuildsClippedHighlights() throws {
         let harness = try DemosaicHarness()
         let gains = InHouseColor.daylightGains.map(Float.init)
         let identity: [[Double]] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
-        // Green clipped, red and blue at 1.3 white-balanced.
         let clipped = try harness.run(mosaic(width: 40, height: 40) { _, _ in SIMD3(1.3 / gains[0], 1, 1.3 / gains[2]) },
                                       width: 40, height: 40, matrix: identity)
         #expect(largest(clipped.rgb(16, 16) - SIMD3(repeating: 1.3)) < 4e-3)
@@ -217,8 +190,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         #expect(largest(below.rgb(16, 16) - SIMD3(0.8, 0.85, 0.2)) < 2e-3)
     }
 
-    /// The colour matrix and the exposure gain: a white-balanced neutral comes out neutral at the
-    /// matrix's row sum times the gain.
     @Test func neutralStaysNeutralThroughTheMatrix() throws {
         let harness = try DemosaicHarness()
         let gains = InHouseColor.daylightGains.map(Float.init)
@@ -232,11 +203,7 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
     }
 }
 
-// MARK: Reading the file
-
 @Suite struct InHouseDecoderFileTests {
-    /// A raw on the Mac's own disk is mapped; one anywhere else, a network share's (NetworkShareTests)
-    /// or a card's, is read whole, so its volume going away is a read error and not a crash.
     @Test func mapsOnlyOnTheFixedDisk() throws {
         let url = try temporaryRaw(Data("not a raw".utf8))
         defer { try? FileManager.default.removeItem(at: url) }
@@ -247,9 +214,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
     }
 }
 
-// MARK: The decoder on real files
-
-/// Runs where the CC0 samples from `scripts/fetch-samples.sh` are present, including in `scripts/regression.sh`.
 @Suite(.serialized) struct InHouseDecoderSampleTests {
     private static let samples = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples")
@@ -257,7 +221,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
     private static let uncompressed = samples.appendingPathComponent("ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW")
     private static var hasSamples: Bool { FileManager.default.fileExists(atPath: lossless.path) }
 
-    /// The decoder takes the full-frame lossless L and uncompressed samples and nothing else.
     @Test(.enabled(if: InHouseDecoderSampleTests.hasSamples))
     func refusesEveryOtherFile() throws {
         #expect(InHouseDecoder.supports(Self.lossless) && InHouseDecoder.supports(Self.uncompressed))
@@ -281,8 +244,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         #expect(!InHouseDecoder.supports(text))
     }
 
-    /// An a7 IV uncompressed raw of the full-frame or the APS-C crop is taken and decodes to the crop's
-    /// size; another camera's, or another crop, is refused.
     @Test func takesFullFrameAndAPSCUncompressed() throws {
         let fullFrame = try temporaryRaw(syntheticUncompressedFile(width: 7040, height: 4688, origin: (12, 8), crop: (7008, 4672), fill: 2000))
         let apsC = try temporaryRaw(syntheticUncompressedFile(width: 4736, height: 3132, origin: (44, 30), crop: (4608, 3072), fill: 2000))
@@ -292,8 +253,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         defer { for url in [fullFrame, apsC, other, odd] { try? FileManager.default.removeItem(at: url) } }
         #expect(InHouseDecoder.supports(fullFrame) && InHouseDecoder.supports(apsC))
         #expect(!InHouseDecoder.supports(other) && !InHouseDecoder.supports(odd))
-        // No ISO in these files, so the in-house route leaves them to Apple's decoder all the same;
-        // RAW 9's route takes a Bayer mode of the a7 IV whatever its ISO.
         #expect(DecoderChoice.of(apsC, route: .inHouse) == .apple)
         #expect(DecoderChoice.of(apsC) == .raw9 && DecoderChoice.of(other) == .apple)
         let gpu = try GPU()
@@ -303,7 +262,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         #expect(frame.width == 1152 && frame.height == 768 && frame.pins?.rawMode == "uncompressed")
     }
 
-    /// A lossless L raw from another camera, or of another crop, is refused before any decode.
     @Test func refusesOtherCamerasAndCrops() throws {
         let tiles = (0..<6).map { syntheticTile($0 % 3, $0 / 3) }
         let other = try temporaryRaw(syntheticLosslessFile(across: 3, down: 2, tiles: tiles, model: "ILCE-7RM5"))
@@ -326,8 +284,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         try Self.landsWhereAppleDoes(Self.lossless, mode: "lossless L", label: "sample")
     }
 
-    /// The uncompressed sample, the same scene a moment earlier, lands where Apple's decode of it
-    /// lands by the same measures (docs/decoder.md, section 17).
     @Test(.enabled(if: InHouseDecoderSampleTests.hasSamples))
     func uncompressedLandsWhereAppleDoes() throws {
         try Self.landsWhereAppleDoes(Self.uncompressed, mode: "uncompressed", label: "uncompressed sample")
@@ -350,8 +306,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         #expect(pins.luminanceNoiseReduction == NoiseReduction.luminanceAmount(iso: 250) && pins.colorNoiseReduction == 0.5)
 
         let a = Pixels(ours.texture), b = Pixels(apple.texture)
-        // Brightness and colour: the geometric mean of luminance and the mean chromaticity over
-        // the frame, every 7th pixel.
         func stats(_ p: Pixels) -> (log: Double, r: Double, g: Double) {
             var logSum = 0.0, r = 0.0, g = 0.0, n = 0.0
             for y in stride(from: 0, to: p.height, by: 7) {
@@ -370,7 +324,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         #expect(abs(sa.log - sb.log) < 0.03)
         #expect(abs(sa.r - sb.r) < 0.02 && abs(sa.g - sb.g) < 0.02)
 
-        // Window: the luminance detail of a central patch correlates best at no offset.
         func luma(_ p: Pixels, _ x: Int, _ y: Int) -> Float { let c = p.rgb(x, y); return 0.2627 * c.x + 0.678 * c.y + 0.0593 * c.z }
         var best = (score: -Float.infinity, dx: 99, dy: 99)
         for dy in -2...2 {
@@ -391,10 +344,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         #expect(best.dx == 0 && best.dy == 0)
     }
 
-    /// Uncompressed and lossless L hold the same samples, so the same mosaic in either decodes to
-    /// the same frame: the lossless L sample's decoded tiles written into a copy of the uncompressed
-    /// sample, whose tags (levels, crop, lens curves, ISO, orientation) are the lossless sample's, give
-    /// the lossless decode exactly, at full size and scaled, noise reduction and lens correction on.
     @Test(.enabled(if: InHouseDecoderSampleTests.hasSamples))
     func uncompressedAndLosslessLDecodeTheSameMosaicAlike() throws {
         let lossless = try SonyLosslessRaw.read(from: Self.lossless), raw = try SonyUncompressedRaw.read(from: Self.uncompressed)
@@ -427,7 +376,6 @@ func mosaic(width: Int, height: Int, black: Int = 512, _ colour: (Int, Int) -> S
         }
     }
 
-    /// A scaled decode is the full one area-resized, and says so in its pins.
     @Test(.enabled(if: InHouseDecoderSampleTests.hasSamples))
     func scalesByAreaResize() throws {
         let gpu = try GPU()

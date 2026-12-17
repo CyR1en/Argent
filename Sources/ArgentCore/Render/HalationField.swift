@@ -2,32 +2,12 @@ import Foundation
 import Metal
 import MetalPerformanceShaders
 
-/// Halation: light that crossed the emulsion, reflected from the base and came back as a red
-/// and orange glow around the brightest things in the frame (docs/M3-research.md, section 4).
-///
-/// It is computed once per frame as a global field at low resolution, since a halo reaches
-/// across the frame, and added to the light before the Negative LUT, so the film's own response
-/// shapes it. The source is each pixel's light after the Rated at gain past a soft knee at
-/// +2.5 stops over mid-gray (half a stop wide), area-averaged into the field. The spread is a
-/// sum of Gaussians with sigmas from 0.5a to 16a, `a` the stock's radius on a 36 mm film plane,
-/// weighted to the halo a 0.10 mm base returns: light reflected at the base's back surface, past
-/// the critical angle from 152 micrometres out, through an antihalation undercoat that leaves
-/// almost nothing past 400 (`bake/tools/halation_geometry.py`, docs/research/film.md section
-/// 4.4). Until 2026-10-07 the weights followed the research's heavy-tailed kernel
-/// (1 + r^2/a^2)^-1.5, which put half the halo beyond 300 micrometres and a tenth beyond 1.5 mm;
-/// now half lies inside 170 and nine tenths inside 360. Red takes the halo whole, green the
-/// stock's share, blue none; the total is the stock's strength times the source's energy.
 public final class HalationField {
-    /// The halation source weights each pixel by its overlap with the field texel.
     public static let currentVersion = "2026-11-29-1"
 
-    /// The field's long side; smaller frames use their own size.
     public static let fieldLongSide = 1024
     public static let thresholdStops: Float = 2.5
     public static let kneeStops: Float = 0.5
-    /// Gaussian sigmas as multiples of `a`, and their weights: the geometry's fit at an undercoat
-    /// of 0.4 per pass, rounded. The wider four stay at zero, so the field's passes and the mix
-    /// keep their shape if a stock ever needs a tail.
     public static let mixture: [(scale: Float, weight: Float)] = [
         (0.5, 0.30), (1, 0.70), (2, 0), (4, 0), (8, 0), (16, 0),
     ]
@@ -57,9 +37,6 @@ public final class HalationField {
         placeholders = try ManualSceneInputs.Placeholders(gpu: gpu)
     }
 
-    /// The field for `frame` exposed `exposureStops` off box speed, through `halation`, in the
-    /// frame's linear light before the rating's gain; its size is the field's. `manual` must not
-    /// need tone tables; `FilmRenderer` makes those for a gain-table compiler's tone controls.
     public func field(for frame: LinearFrame, exposureStops: Float, halation: Stock.Halation,
                       manual: ManualRenderSettings = .identity) throws -> PooledTexture {
         try field(for: frame, exposureStops: exposureStops, halation: halation, scene: try ManualSceneInputs(manual))
@@ -81,8 +58,6 @@ public final class HalationField {
         return (output, commandBuffer.gpuEndTime-commandBuffer.gpuStartTime)
     }
 
-    /// `timedField`'s passes, encoded into `commandBuffer` for a render to run with its own; the field, and the textures it is made
-    /// through, which must outlive the buffer.
     func encodeField(for frame: LinearFrame, exposureStops: Float, halation: Stock.Halation, scene: ManualSceneInputs,
                      into commandBuffer: MTLCommandBuffer) throws -> (texture: PooledTexture, scratch: [PooledTexture]) {
         var refinements = scene.parameters
@@ -92,8 +67,6 @@ public final class HalationField {
         let height = max(1, Int((Float(frame.height) * Float(fieldLong) / Float(longSide)).rounded()))
         let sourceTexture = try gpu.texturePool.acquire(width: width, height: height)
         let output = try gpu.texturePool.acquire(width: width, height: height)
-        // Only the parts the mixture weighs are blurred. A part it weighs at 0 adds exactly nothing to the mix, from any finite
-        // texture, so the mix reads a weighed part's blur in its place.
         var blurred: [PooledTexture?] = []
         for part in Self.mixture { blurred.append(part.weight != 0 ? try gpu.texturePool.acquire(width: width, height: height) : nil) }
 
@@ -104,9 +77,6 @@ public final class HalationField {
                                         knee: threshold * (exp2(Self.kneeStops / 2) - exp2(-Self.kneeStops / 2)),
                                         gain: gain, storageScale: storageScale)
         guard let sourceEncoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-        // A field pixel reads every frame pixel its footprint touches, so a frame pixel on a footprint's edge is read by each
-        // field pixel that shares it: 2.8 times the scene evaluations of whole blocks at a preview's 1504 px and 1.3 times at
-        // 7008 px. On a masked preview's render that adds 0.35 ms of GPU time (M5 Pro).
         let source = scene.masks?.pipelines.halationSource ?? self.source
         sourceEncoder.setComputePipelineState(source)
         sourceEncoder.setTexture(frame.texture, index: 0)
@@ -119,7 +89,6 @@ public final class HalationField {
         scene.presence.bind(to: sourceEncoder, placeholders: placeholders)
         sourceEncoder.dispatchPixels(source, width: width, height: height)
         sourceEncoder.endEncoding()
-        // `a` in field pixels: the stock's radius against the field's pitch on a 36 mm frame.
         let radius = halation.radiusMicrometres / (GrainModel.filmLongEdgeMicrometres / Float(fieldLong))
         for (index, part) in Self.mixture.enumerated() {
             guard let destination = blurred[index] else { continue }
@@ -143,11 +112,6 @@ public final class HalationField {
         return (output, [sourceTexture] + weighed)
     }
 
-    /// The stops the source is stored under. Scene EV can move a finite half-float sample past the source texture's range. Store the
-    /// halo source in power-of-two scaled units and undo that scale in the mix. This preserves its energy without extra textures; identity
-    /// keeps the old units and rounding. The two logistic region weights sum to less than one; the gain-table compilers' tables carry
-    /// their own largest gain, and masks bring a bound of their own, from their sliders, since their law's limits are +32 and +8.
-    /// Presence's scene stages add the most they can raise light; without them every storage scale is today's.
     static func storageStops(exposureStops: Float, scene: ManualSceneInputs) -> Float {
         let a = scene.adjustments
         let presence = scene.presence.maximumGainStops
@@ -171,15 +135,11 @@ extension HalationField {
         let allocatedBytes: Int
     }
 
-    /// How `layer_restrict_tile` takes a restriction from `fine` to `coarse` cells: its threadgroup of cells, the widest run of fine
-    /// columns a tile reads, and the fine rows it holds at a time. `nil` when cells are too few fine pixels across for tiles to
-    /// pay, or a tile's rows do not fit, and `layer_restrict` takes it, one cell to a thread. The two kernels give the same bits.
     static func restrictTile(fine: (Int, Int), coarse: (Int, Int), pipeline: MTLComputePipelineState,
                              memory: Int) -> (size: MTLSize, span: Int, chunk: Int)? {
         let size = MTLSize(width: 32, height: 8, depth: 1)
         guard fine.0 >= 4 * coarse.0, fine.1 >= 4 * coarse.1,
               pipeline.maxTotalThreadsPerThreadgroup >= size.width * size.height else { return nil }
-        // The kernel's own bounds of a tile's fine columns, in its integer arithmetic (both truncate toward zero).
         func low(_ c: Int, _ nf: Int, _ nc: Int) -> Int { max(0, ((2 * c - 1) * nf) / (2 * nc) - 1) }
         func high(_ c: Int, _ nf: Int, _ nc: Int) -> Int { min(nf, ((2 * c + 3) * nf) / (2 * nc) + 1) }
         var span = 0
@@ -194,7 +154,6 @@ extension HalationField {
         return (size, span, min(chunk, max(1, 16384 / (span * 8))))
     }
 
-    /// U transposed times the current cell areas. The 2-D weights factor into these two axes.
     static func areas(_ fine: [Float], count: Int) -> [Float] {
         var coarse = [Double](repeating: 0, count: count)
         for (i, w) in fine.enumerated() {
@@ -206,8 +165,6 @@ extension HalationField {
         return coarse.map(Float.init)
     }
 
-    /// Form the annulus on the actual discrete lattice, before convolution. The least
-    /// wide/narrow ratio occurs at the center for these nested Gaussians.
     static func stencil(sigma: SIMD2<Double>, weights: SIMD2<Double>) -> (radius: Int, taps: [Float]) {
         let r = Int(ceil(4 * sigma.max()))
         func gaussian(_ s: Double) -> [Double] {
@@ -271,8 +228,6 @@ extension HalationField {
             throw StockError.badValue("halation radiusMicrometres must be finite and within (0, 2000]")
         }
         let last = max(1, weights.lastIndex(where: { $0 != 0 }) ?? 1)
-        // Size the finest pyramid level so sigma stays <= 3.5 field pixels (r <= 14, side <= 29)
-        // on full-res 35 mm / medium-format develops, including wide-radius stocks like CineStill 800T.
         let targetLongSide = Int(min(512.0, max(64.0, floor(3.5 * Double(gate) / radiusUm))))
         let firstFactor = max(2, Int(ceil(Double(max(input.width, input.height)) / Double(targetLongSide))))
         for lobe in 1...last {

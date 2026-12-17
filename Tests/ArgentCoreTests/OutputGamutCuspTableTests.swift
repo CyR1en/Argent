@@ -3,10 +3,7 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// The table of cusps the output gamut mapping's first pass reads (`OutputGamutStage.cuspTable`), made on first use.
 @Suite(.serialized) struct OutputGamutCuspTableTests {
-    /// A mapping that misses the table while its caller holds the last command buffer its queue gives still finishes: the
-    /// table is made on a queue of its own.
     @Test func aTableMissWithEveryCommandBufferHeldStillMaps() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let queue = try #require(device.makeCommandQueue(maxCommandBufferCount: 1))
@@ -23,7 +20,6 @@ import Testing
         if finished { #expect(failure == nil) }
     }
 
-    /// Previews missing the same table at once share one build of it.
     @Test func concurrentMissesBuildATableOnce() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let queue = try #require(device.makeCommandQueue())
@@ -39,8 +35,6 @@ import Testing
         #expect(tables.count == 8 && Set(tables).count == 1 && tables[0] != nil)
     }
 
-    /// A miss of one table does not wait for another's build: with the sRGB table's build in flight (its lock held, as a build
-    /// holds it), a mapping into Display P3 still makes its own table and finishes.
     @Test func aMissOfAnotherTableDoesNotWaitForABuildInFlight() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let queue = try #require(device.makeCommandQueue())
@@ -63,8 +57,6 @@ import Testing
         }
     }
 
-    /// How long one table's build takes, which is what a request missing the same table waits for. Opt-in:
-    /// `ARGENT_MEASURE=1 swift test --filter OutputGamutCuspTableTests`.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1"))
     func measureOneTableBuild() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())

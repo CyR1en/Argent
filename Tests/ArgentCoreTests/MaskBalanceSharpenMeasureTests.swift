@@ -4,33 +4,19 @@ import simd
 import Testing
 @testable import ArgentCore
 
-/// What capture sharpening makes of a mask's balance at the mask's own edge, on a flat field, where the balance's step is the only detail in the
-/// frame: every render made twice, with `DevelopSettings.sharpen` on and off, grain and halation off. `MaskBalanceTests` holds the bound; this
-/// is the whole table, run when asked:
-///
-///     ARGENT_MEASURE=1 ARGENT_BALANCE_OUT=<folder> swift test -c release -Xswiftc -enable-testing --filter MaskBalanceSharpenMeasureTests
-///
-/// `sharpen.csv` goes into the folder.
 enum BalanceEdge {
-    /// How a frame is rendered: its pixels against the 2048 field (which set the coverage edge's width) and its scale and pins (which set the sharpener).
     struct Geometry: Sendable {
         let name: String
         let width: Int, height: Int
         let scale: Float
-        /// A scaled decode in RAW 8's draft mode, which adds the sharpener's second mask.
         let draft: Bool
         let picture: MaskSpace
     }
 
     static let longest = try! MaskSpace(width: 7008, height: 4672)
-    /// A full-size develop: 3.42 render pixels a field texel.
     static let full = Geometry(name: "full 7008", width: 7008, height: 4672, scale: 1, draft: false, picture: longest)
-    /// A drag at the frame view's 2190 px (`FrameLayout.pixels`), as RAW 9 decodes it, the route for an a7 IV's Bayer modes.
     static let drag = Geometry(name: "drag 2190", width: 2190, height: 1460, scale: 2190.0 / 7008, draft: false, picture: longest)
-    /// The same from RAW 8's draft mode, where the sharpener takes the scaling's blur out too: the other route a preview can take.
     static let dragDraft = Geometry(name: "drag 2190 draft", width: 2190, height: 1460, scale: 2190.0 / 7008, draft: true, picture: longest)
-    /// Not a render the app makes: the field's own 2048 at full size's sensor mask. One field texel is one pixel, so the edge is the
-    /// sharpest the field can be, under the widest mask: what a coverage step as hard as a pixel would meet at full size (tier 2 at a real edge can make one).
     static let bound = Geometry(name: "bound 2048 at scale 1", width: 2048, height: 1365, scale: 1, draft: false, picture: try! MaskSpace(width: 2048, height: 1365))
     static let geometries = [full, drag, dragDraft, bound]
 
@@ -38,12 +24,8 @@ enum BalanceEdge {
     static let sliders: [(name: String, balance: MaskBalance)] = [("Warmth +100", MaskBalance(warmth: 100)), ("Warmth -100", MaskBalance(warmth: -100)),
                                                                   ("Magenta +100", MaskBalance(magenta: 100)), ("Magenta -100", MaskBalance(magenta: -100))]
     static let amounts: [Float] = [1, 2]
-    /// Pixels either side of the edge the numbers read; farther than the widest sharpening kernel (6 taps) and the ramp reach.
     static let halfBand = 24
 
-    /// The hardest edge coverage can have that is not a smart selection: a Linear gradient whose Full and Zero points are as close as `MaskSpace` lets them
-    /// be, far inside one field texel, so the 2048 bake is a step and the render's bilinear read of it is all the ramp there is. Tilted a few degrees, so the rows read
-    /// every phase of the step against the field and the render's pixels; covered to the left of it.
     static func component(_ g: Geometry) -> MaskComponent {
         let tilt: Float = 3 * .pi / 180, direction = SIMD2(cos(tilt), sin(tilt)), span = 2 * MaskSpace.minimumExtent
         let centre = SIMD2(g.picture.extent.x / 2, g.picture.extent.y / 2)
@@ -58,7 +40,6 @@ enum BalanceEdge {
                    luminanceNoiseReduction: 0, colorNoiseReduction: nil, lensCorrection: true, scale: scale, draftMode: true)
     }
 
-    /// A flat frame of `level` in every channel, with the geometry's scale and picture.
     static func frame(_ gpu: GPU, _ g: Geometry, level: Float) throws -> LinearFrame {
         let texture = try gpu.makeTexture(width: g.width, height: g.height)
         var row = [Float16](repeating: 1, count: g.width * 4)
@@ -75,7 +56,6 @@ enum BalanceEdge {
         DevelopSettings(sharpen: sharpen, manual: try MaskRender.manual(masks: [Mask(components: [component(g)], amount: amount, balance: balance)]))
     }
 
-    /// Where each row's coverage crosses 0.5, and the median and largest number of pixels a row's coverage takes to fall from 0.9 to 0.1.
     static func edge(_ coverage: [Float], _ g: Geometry) -> (crossings: [Float], span: Float, widest: Float) {
         var crossings = [Float](repeating: 0, count: g.height), spans: [Float] = []
         for y in 0..<g.height {
@@ -93,7 +73,6 @@ enum BalanceEdge {
         return (crossings, sorted.isEmpty ? .nan : sorted[sorted.count / 2], sorted.last ?? .nan)
     }
 
-    /// CIELAB of display-linear Rec. 2020 at D65, as `MaskBalanceTests` reads it.
     static func lab(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
         let c = simd_max(rgb, .zero)
         let xyz = SIMD3<Float>(0.636958 * c.x + 0.144617 * c.y + 0.168881 * c.z,
@@ -103,7 +82,6 @@ enum BalanceEdge {
         return SIMD3(116 * f(xyz.y) - 16, 500 * (f(xyz.x) - f(xyz.y)), 200 * (f(xyz.y) - f(xyz.z)))
     }
 
-    /// Columns `x` to `x + width` of every row of a rendered texture, as RGB.
     static func columns(_ texture: MTLTexture, x: Int, width: Int) -> [SIMD3<Float>] {
         var values = [Float16](repeating: 0, count: width * texture.height * 4)
         values.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow: width * 8, from: MTLRegionMake2D(x, 0, width, texture.height), mipmapLevel: 0) }
@@ -112,14 +90,11 @@ enum BalanceEdge {
 
     struct Result {
         var maximumL: Float = 0, p99L: Float = 0, maximumE: Float = 0, p99E: Float = 0
-        /// Far from the edge, where the two renders should not differ at all: the kernels' own difference.
         var farL: Float = 0
-        /// The balance's own step, off render, for scale: covered side against uncovered.
         var stepL: Float = 0, stepE: Float = 0
         var fieldL: Float = 0
     }
 
-    /// `|ΔL*|` and ΔE*ab between `sharpened` and `plain` in the band about the edge, `plain` being the same render with sharpening off.
     static func compare(sharpened: MTLTexture, plain: MTLTexture, _ g: Geometry, crossings: [Float], rowStep: Int = 1) -> Result {
         let finite = crossings.filter(\.isFinite)
         let low = max(0, Int((finite.min() ?? 0).rounded(.down)) - halfBand - 1)
@@ -143,7 +118,6 @@ enum BalanceEdge {
             result.p99L = dL[min(dL.count - 1, dL.count * 99 / 100)]
             result.p99E = dE[min(dE.count - 1, dE.count * 99 / 100)]
         }
-        // Far from the edge: the same comparison where the coverage is flat, and the two sides of the step.
         let farColumns = max(0, min(32, low)), probe = min(4, farColumns)
         if probe > 0 {
             let farA = columns(sharpened, x: 8, width: probe), farB = columns(plain, x: 8, width: probe)
@@ -175,7 +149,6 @@ struct MaskBalanceSharpenMeasureTests {
         var rows: [Row] = []
         for geometry in BalanceEdge.geometries {
             let stocks = try MaskRender.stocks()
-            // The edge's width first, from the coverage the kernels read, on one stock: coverage holds no stock.
             let probeFrame = try BalanceEdge.frame(gpu, geometry, level: BalanceEdge.levels[1].value)
             let renderer = try FilmRenderer(gpu: gpu, stock: stocks[0])
             let settings = try BalanceEdge.settings(geometry, MaskBalance(warmth: 100), amount: 1, sharpen: true)

@@ -1,12 +1,3 @@
-"""Step 0 of the fine-detail gap (docs/fine-detail-plan.md, section 4): what a DNG holds.
-
-Lists every image directory of each DNG (IFD0, its SubIFDs and the chain) with its role, size,
-photometric interpretation, samples, bits, sample format and compression, so the Enhanced DNG's
-linear data (PhotometricInterpretation 34892, LinearRaw) can be told from a mosaic (32803, CFA) or a
-preview kept beside it.
-
-    python dng.py <file.dng>...
-"""
 import struct
 import sys
 from pathlib import Path

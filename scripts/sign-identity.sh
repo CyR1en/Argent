@@ -1,14 +1,4 @@
 #!/bin/zsh
-# Prints the identity scripts/sign-app.sh, scripts/build-app.sh and scripts/build-dmg.sh sign Argent with:
-#   1. ARGENT_SIGN_IDENTITY when set ("-" forces ad-hoc);
-#   2. else the single valid "Developer ID Application: ..." identity in a keychain (checked with -v);
-#   3. else "Argent Self-Signed" when a keychain holds that legacy self-signed certificate and its key;
-#   4. else "-", an ad-hoc signature.
-#
-# When more than one valid Developer ID Application identity is installed, this exits with an error rather
-# than guessing; set ARGENT_SIGN_IDENTITY to a specific name or 40-hex SHA-1 hash to disambiguate.
-#
-#   scripts/sign-identity.sh
 set -euo pipefail
 
 if [[ -n ${ARGENT_SIGN_IDENTITY:-} ]]; then

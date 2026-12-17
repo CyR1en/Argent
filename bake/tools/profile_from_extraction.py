@@ -29,13 +29,9 @@ import numpy as np
 DIGITIZED = "2026-10-06"
 PAPER_ID = "kodak-endura-premier"
 LAYERS = ("red", "green", "blue")
-# The column each layer reads in the sensitivity CSVs: the red-sensitive layer forms the
-# cyan dye, the green-sensitive layer the magenta dye, the blue-sensitive layer the yellow dye.
 LAYER_COLUMNS = {"red": "logS_cyan_layer", "green": "logS_magenta_layer", "blue": "logS_yellow_layer"}
 CURVE_COLUMNS = {"red": "D_R", "green": "D_G", "blue": "D_B"}
 
-# Portra 400 is the grain anchor: rms granularity per layer at a 48 micrometre aperture,
-# a guess plus or minus 30 percent (docs/M3-research.md section 3). The other stocks scale it.
 GRAIN_ANCHOR = ("0.0050", "0.0055", "0.0132")
 GRAIN_BASIS = (
     "printGrainIndex is the sheet's 135 format value at 4.4X, 8.8X and 17.8X (null where the sheet "
@@ -49,13 +45,9 @@ HALATION_BASIS = (
     "strength and green share a guess, docs/M3-research.md section 4, the strength inside what the 0.10 mm "
     "base's reflection geometry allows for Kodak's undercoat densities (0.0035 to 0.19); radius the render "
     "kernel's scale, whose weights follow that geometry, docs/research/film.md section 4.4")
-# Fitted by tools/fit_couplers.py so each layer's Status M gamma ratio at mid-scale, separation over
-# white light, meets the anchor of the stock's class (docs/research/film.md section 4.2).
 COUPLER_ANCHORS = {
     "natural": ("natural: FUJICOLOR NPH 400's green and blue, the Kodak films' red", (1.36, 1.27, 0.97)),
     "between": ("halfway between natural and KODAK MAX 400", (1.36, 1.44, 1.13)),
-    # Portra 800 above Portra 400, below Ektar, as Kodak's 2023 catalogue and 2017 brochure rank them
-    # (docs/research/film-sim/bakelook.md section 4; tools/fit_couplers.py PORTRA_800_STEP).
     "0.62 of the way": ("0.62 of the way from natural to KODAK MAX 400", (1.36, 1.481, 1.168)),
     "KODAK HD 400": ("KODAK HD 400", (1.38, 1.81, 1.33)),
     "KODAK MAX 400": ("KODAK MAX 400", (1.36, 1.61, 1.29)),
@@ -65,17 +57,11 @@ COUPLER_BASIS = (
     "at mid-scale, separation over white light, meet those Fuji's EP1693702A1 (2005, Table 3) measured on "
     "commercial films, for the stock's class (inference), each layer's inhibition split between the other "
     "two as Kodak's US6620580B2 and US5314792A describe (inference); docs/research/film.md section 4.2")
-# The sheet's "Judging negative exposures" table: Status M red densities of a normally exposed and
-# processed negative. The paper gray scale's lightest step has a nominal density of 0.1 (Kodak's
-# product page for the KODAK Paper Gray Scale, read 2026-10-07); the forehead rows are a guide only.
 JUDGING_SOURCE = (
     "Status M red of a normally exposed and processed negative: a KODAK Gray Card (gray side), the lightest "
     "step of a KODAK Paper Gray Scale (nominal density 0.1), and the highest diffuse density on a normally "
     "lit forehead of light and of dark complexion, which the sheet gives as a guide only")
 
-# The lab's tone stage each stock prints through (docs/research/film-sim/print.md section 4): the three Portras
-# fail US5300381 FIG. 2's tone on ENDURA Premier, as does every paper their own sheets name, and a stage built from
-# FIG. 2 passes every check; Ektar 100, Gold 200 and UltraMax 400 stay optical prints on ENDURA Premier.
 PRINT_STAGES = {"portra-400": "US5300381 FIG. 2", "portra-160": "US5300381 FIG. 2", "portra-800": "US5300381 FIG. 2"}
 
 COMMON_LIMITS = (
@@ -222,13 +208,7 @@ MONOTONIC_TOLERANCE = 0.002
 class CheckError(Exception):
     """A profile failed validation. The message says which check and by how much."""
 
-
-# Reading the reviewed CSVs.
-
-
 class Table:
-    """One reviewed CSV: its provenance header, its x axis and its columns with NaN for blanks."""
-
     def __init__(self, path: Path):
         self.path = path
         header: list[str] = []
@@ -254,7 +234,6 @@ class Table:
         return float(match.group(1)) if match else None
 
     def agreement(self) -> float | None:
-        """The largest difference to the earlier independent extraction, over all columns."""
         values = [float(v) for v in re.findall(r"max ([0-9.]+), mean", " ".join(self.header))]
         return max(values) if values else None
 
@@ -267,14 +246,12 @@ class Table:
 
 
 def trimmed_domain(columns: list[np.ndarray]) -> tuple[int, int]:
-    """First and last index where any column has a value."""
     present = np.any(~np.isnan(np.stack(columns)), axis=0)
     indices = np.flatnonzero(present)
     return int(indices[0]), int(indices[-1]) + 1
 
 
 def common_domain(columns: list[np.ndarray]) -> tuple[int, int]:
-    """First and last index where every column has a value."""
     present = np.all(~np.isnan(np.stack(columns)), axis=0)
     indices = np.flatnonzero(present)
     return int(indices[0]), int(indices[-1]) + 1
@@ -285,10 +262,6 @@ def check_grid(x: np.ndarray, step: float, what: str) -> None:
         raise CheckError(f"{what}: axis is not strictly increasing")
     if not np.allclose(np.diff(x), step, atol=1e-6):
         raise CheckError(f"{what}: axis step is not {step}")
-
-
-# Building the pieces of a profile.
-
 
 def build_sensitivity(table: Table, fixes: dict, gaps: dict, what: str) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     check_grid(table.x, 5.0, f"{what} sensitivity")
@@ -301,7 +274,6 @@ def build_sensitivity(table: Table, fixes: dict, gaps: dict, what: str) -> tuple
     start, stop = trimmed_domain(list(layers.values()))
     wavelengths = table.x[start:stop]
     layers = {layer: values[start:stop] for layer, values in layers.items()}
-    # Nulls are allowed outside a layer's own plotted domain and at documented interior gaps only.
     for layer, values in layers.items():
         present = np.flatnonzero(~np.isnan(values))
         interior = np.isnan(values[present[0]:present[-1] + 1])
@@ -325,7 +297,6 @@ def build_curves(table: Table, what: str) -> tuple[np.ndarray, dict[str, np.ndar
 
 
 def build_spectra(table: Table, names: dict[str, str], what: str) -> tuple[np.ndarray, dict[str, np.ndarray], list[str]]:
-    """Density spectra share one grid, so the domain is the one every curve covers."""
     check_grid(table.x, 5.0, f"{what} dye density")
     spectra = {key: table.columns[column] for key, column in names.items()}
     start, stop = common_domain(list(spectra.values()))
@@ -345,7 +316,6 @@ def build_spectra(table: Table, names: dict[str, str], what: str) -> tuple[np.nd
 
 
 def largest_dip(values: np.ndarray) -> tuple[float, float, np.ndarray]:
-    """How far a curve falls below its running maximum, and where."""
     dips = np.maximum.accumulate(values) - values
     index = int(np.argmax(dips))
     return float(dips[index]), index, dips
@@ -366,7 +336,6 @@ def interpolate(x: np.ndarray, y: np.ndarray, at: float) -> float:
 
 
 def exposure_for_density(log_exposure: np.ndarray, curve: np.ndarray, density: float) -> float | None:
-    """The log H where a rising curve first reaches a density, by linear interpolation."""
     above = np.flatnonzero(curve >= density)
     if above.size == 0 or above[0] == 0:
         return None
@@ -400,13 +369,7 @@ def method_text(char: Table, sens: Table, dye: Table, kind: str) -> str:
         f"on the dye densities"
     )
 
-
-# Writing JSON with compact arrays and fixed decimals.
-
-
 def fitted_exposure_matrix(path: Path) -> dict:
-    """The profile's exposureMatrix as it stands, kept across a rewrite: it is fitted to reflectances
-    (tools/fit_exposure_matrix.py), not extracted from the sheet."""
     if not path.exists():
         return {}
     section = json.loads(path.read_text(encoding="utf-8")).get("exposureMatrix")
@@ -416,8 +379,6 @@ def fitted_exposure_matrix(path: Path) -> dict:
 
 
 class Fixed:
-    """A number written with a fixed count of decimals so the files diff cleanly."""
-
     def __init__(self, value: float, decimals: int):
         self.value = float(value)
         self.decimals = decimals
@@ -453,7 +414,7 @@ def emit(value, indent: int = 0) -> str:
 
 def write_json(path: Path, data: dict) -> None:
     text = emit(data) + "\n"
-    json.loads(text)  # the file must be plain JSON
+    json.loads(text)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
 
@@ -473,16 +434,11 @@ def assert_round_trip(path: Path, section: str, key: str, source: np.ndarray, de
     if np.max(np.abs(written[both] - source[both])) > 0.5 * 10 ** -decimals + 1e-12:
         raise CheckError(f"{path.name}: {section}.{key} did not survive rounding")
 
-
-# The stock profiles.
-
-
 def make_stock(spec: dict, extraction: Path, out_dir: Path) -> None:
     folder = extraction / spec["key"]
     char = Table(folder / spec["char"])
     sens = Table(folder / "sens.csv")
     dye = Table(folder / "dye.csv")
-    # The checks are on the film's sheet, so they name the film; the stock's own name is data.
     name = spec["modelledFilm"]
 
     log_exposure, curves = build_curves(char, name)
@@ -490,7 +446,6 @@ def make_stock(spec: dict, extraction: Path, out_dir: Path) -> None:
     dye_wavelengths, spectra, dropped = build_spectra(
         dye, {"midscaleNeutral": "D_midscale_neutral", "minimumDensity": "D_min"}, name)
 
-    # Checks, printed so the run is its own record.
     print(f"== {name} ({spec['id']}) from {char.path.name}, sens.csv, dye.csv")
     print(f"   characteristic curves: log H {log_exposure[0]:.2f} to {log_exposure[-1]:.2f}, {log_exposure.size} points")
     print(f"   sensitivity: {int(sens_wavelengths[0])} to {int(sens_wavelengths[-1])} nm; dye density: "
@@ -606,10 +561,6 @@ def make_stock(spec: dict, extraction: Path, out_dir: Path) -> None:
     assert_round_trip(path, "dyeDensity", "minimumDensity", spectra["minimumDensity"], 4)
     print(f"   wrote {path}")
 
-
-# The paper profile.
-
-
 def make_paper(spec: dict, extraction: Path, out_dir: Path) -> None:
     folder = extraction / spec["key"]
     char = Table(folder / "char.csv")
@@ -641,7 +592,6 @@ def make_paper(spec: dict, extraction: Path, out_dir: Path) -> None:
         print(f"   {dye_name} dye peak {value:.4f} at {wavelength} nm (expected 1.000 at {expected} nm)")
         if wavelength != expected or abs(value - 1.0) > 0.002:
             raise CheckError(f"{name}: {dye_name} dye peak is {value:.4f} at {wavelength} nm, expected 1.000 at {expected} nm")
-    # The sheet's curves fall past D-max; the roll-off is printed and kept. Allow it per layer.
     allowed = {layer: 0.021 for layer in LAYERS}
     dips = check_monotonic(log_exposure, curves, allowed, name)
     print("   largest fall below the running maximum R/G/B: " + " / ".join(

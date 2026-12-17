@@ -432,8 +432,6 @@ final class CropCanvasView: NSView {
                 window.invalidateCursorRects(for: self)
                 return event
             }
-            // An AppKit slider or a recently resigned pixel field can own focus instead of
-            // FrameView. Never take text commands or the sheet's own Return and Escape.
             guard window.attachedSheet == nil, !(window.firstResponder is NSText),
                   let model = self.model, let frame = self.targetFrame, !model.isSheetShown,
                   model.isCropTabShown, model.shownFrame?.url == frame.url,

@@ -120,14 +120,12 @@ import Testing
         model.manualUndoManager?.undo()
         #expect(model.manualEdits[frame.url] == before)
         #expect(model.manualUndoManager?.canUndo == false)
-        // With no curve left either, Reset Light releases the pin as Reset to Current Auto does.
         model.manualEdits[frame.url]?.adjustments = try ManualAdjustments(exposureEV: -0.33)
         model.isComparingAuto = true
         model.manualUndoManager?.beginUndoGrouping()
         model.resetLight(for: frame)
         model.manualUndoManager?.endUndoGrouping()
         #expect(model.manualEdits[frame.url] == nil && !model.isComparingAuto)
-        // Nothing to clear is no undo step.
         model.manualUndoManager?.removeAllActions()
         model.resetLight(for: frame)
         #expect(model.manualUndoManager?.canUndo == false)
@@ -138,7 +136,6 @@ import Testing
                                  adjustments: try ManualAdjustments(exposureEV: -0.7))])
     }
 
-    /// Reset Light rebuilt its values from the curves alone until masks; they are the frame's, and the Light tab's reset leaves them.
     @Test func resetLightKeepsMasksAndThePinTheyNeed() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -151,7 +148,6 @@ import Testing
         #expect(model.manualAdjustments(for: frame) == (try ManualAdjustments(curves: curves, masks: set)))
         model.manualUndoManager?.undo()
         #expect(model.manualEdits[frame.url] == before)
-        // Masks with every slider at zero and no curves are still an edit: the pin stays, and the frame is Edited.
         model.manualEdits[frame.url]?.adjustments = try ManualAdjustments(exposureEV: 1, masks: set)
         model.manualUndoManager?.beginUndoGrouping()
         model.resetLight(for: frame)
@@ -159,7 +155,6 @@ import Testing
         #expect(model.manualEdits[frame.url]?.baseline == before.baseline)
         #expect(model.manualAdjustments(for: frame) == (try ManualAdjustments(masks: set)))
         #expect(model.hasManualAdjustments(frame) && !model.manualAdjustments(for: frame).isIdentity)
-        // Curves too leave them.
         model.manualUndoManager?.beginUndoGrouping()
         model.setToneCurves(curves, for: frame)
         model.setToneCurves(.identity, for: frame)
@@ -167,7 +162,6 @@ import Testing
         #expect(model.manualAdjustments(for: frame).masks == set && model.hasManualAdjustments(frame))
     }
 
-    /// Every reset that returns to a starting point removes masks with the rest, in one undo step, and takes their notes.
     @Test func resetToAutoAndStartFromClearMasksInOneUndoStep() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -183,7 +177,6 @@ import Testing
         model.manualUndoManager?.undo()
         #expect(model.manualEdits[frame.url] == before && model.manualEdits[frame.url]?.maskNotes == named)
         #expect(model.manualUndoManager?.canUndo == false)
-        // An Original kept as the starting point keeps its pin, and none of its masks or their names.
         var original = before
         original.baseline.origin = .original
         original.baseline.aim = PrintAim()
@@ -195,25 +188,19 @@ import Testing
         #expect(cleared.baseline.origin == .original && cleared.adjustments.isIdentity && cleared.maskNotes == .none)
     }
 
-    /// A mask-only edit reads as one everywhere the app asks: Compare to Auto takes it away and leaves the others alone.
     @Test func aMaskOnlyEditIsAnEditAndCompareShowsAutoWithoutIt() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         model.manualEdits[frame.url]?.adjustments = try ManualAdjustments(masks: try masks())
         #expect(model.manualEdits[frame.url]?.isEmpty == false && model.hasManualAdjustments(frame))
-        // Reset to Current Auto and Start from take it. Reset to Original would pin it anew through a stock, which this roll has
-        // none of (`FrameStockTests.resetToOriginalNeedsAStock`).
         #expect(model.canResetManual(frame) && model.canChangeStartingPoint(frame) && !model.canStartFromOriginal(frame))
         #expect(model.automaticSettings(for: frame, stock: 0).manual == .identity)
     }
-
-    // MARK: Masks: each gesture one undo step, named
 
     private func gradient(_ y: Float = 0.5) -> MaskShape {
         .linear(.init(full: MaskPoint(x: 0.5, y: 0), zero: MaskPoint(x: 0.5, y: y)))
     }
 
-    /// Runs `body` as one event's worth of undo, and says what it registered.
     private func step(_ model: RollModel, _ body: () -> Void) -> String? {
         let before = model.manualUndoManager?.undoCount ?? 0
         model.manualUndoManager?.beginUndoGrouping()
@@ -223,14 +210,12 @@ import Testing
         return model.manualUndoManager?.undoActionName
     }
 
-    /// `body` as one group, for what is not counted: the fixture's undo manager has no event to group by.
     private func grouped(_ model: RollModel, _ body: () -> Void) {
         model.manualUndoManager?.beginUndoGrouping()
         body()
         model.manualUndoManager?.endUndoGrouping()
     }
 
-    /// A mask on the fixture's frame, made as a tile and a drag make it, selected as they leave it.
     @discardableResult private func addMask(_ model: RollModel, _ frame: Frame, shape: MaskShape? = nil) -> UUID? {
         var made: UUID?
         model.manualUndoManager?.beginUndoGrouping()
@@ -243,7 +228,6 @@ import Testing
         return made
     }
 
-    /// Every gesture of a mask is one step with its name, undoes to exactly what was before and redoes to what it did.
     @Test func everyMaskGestureIsOneNamedUndoStep() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -307,10 +291,8 @@ import Testing
         var mask = try #require(model.mask(id, for: frame))
         #expect(mask.components.map(\.operation) == [.add, .add, .subtract, .intersect])
         #expect(step(model) { model.setComponentOperation(.subtract, component: 1, of: id, for: frame) } == "Subtract in Mask")
-        // The first of a mask is added, whatever is asked, and asking is no step.
         model.setComponentOperation(.subtract, component: 0, of: id, for: frame)
         #expect(model.mask(id, for: frame)?.components[0].operation == .add)
-        // Invert acts on the selected component, or with only the mask selected the first.
         model.maskEditor.selection = MaskEditor.Selection(mask: id, component: 2)
         _ = step(model) { model.invertSelectedComponent(for: frame) }
         mask = try #require(model.mask(id, for: frame))
@@ -318,20 +300,16 @@ import Testing
         model.maskEditor.selection = MaskEditor.Selection(mask: id, component: nil)
         _ = step(model) { model.invertSelectedComponent(for: frame) }
         #expect(model.mask(id, for: frame)?.components.map(\.invert) == [true, false, true, false])
-        // What comes first after a removal is added, since a mask starts from nothing.
         #expect(step(model) { model.removeComponent(0, of: id, for: frame) } == "Remove from Mask")
         mask = try #require(model.mask(id, for: frame))
         #expect(mask.components.count == 3 && mask.components[0].operation == .add)
         _ = step(model) { model.removeComponent(0, of: id, for: frame) }
         _ = step(model) { model.removeComponent(0, of: id, for: frame) }
         #expect(model.mask(id, for: frame)?.components.count == 1)
-        // The last one takes the mask with it.
         #expect(step(model) { model.removeComponent(0, of: id, for: frame) } == "Delete Mask")
         #expect(model.mask(id, for: frame) == nil)
     }
 
-    /// A slider writes its value and nothing else: `Mask.coverage` is the key of the field, so a slider, Amount, the
-    /// switch and a name leave it alone, and a rename does not even move the digest a develop compares.
     @Test func aMaskSliderNeverTouchesCoverage() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -349,7 +327,6 @@ import Testing
         #expect(model.mask(id, for: frame)?.coverage == coverage)
         #expect(model.manualAdjustments(for: frame).masks.digest == digest)
         #expect(model.maskName(id, for: frame) == "Sky")
-        // A slider's reach is the Light tab's, through the same validation.
         model.setMaskValue(.exposure, to: 99, mask: id, for: frame)
         #expect(model.mask(id, for: frame)?.adjustments.exposureEV == -0.6)
         model.setMaskAmount(3, mask: id, for: frame)
@@ -359,24 +336,20 @@ import Testing
     @Test func aMaskWithEverySliderAtZeroKeepsThePin() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
-        // Nothing else on the edit: only the mask holds the pin.
         model.manualEdits[frame.url]?.adjustments = .identity
         let baseline = model.manualEdits[frame.url]?.baseline
         let id = try #require(addMask(model, frame))
         #expect(model.mask(id, for: frame)?.adjustments.isIdentity == true)
         #expect(model.manualEdits[frame.url]?.baseline == baseline && model.hasManualAdjustments(frame) && model.manualEdits[frame.url]?.isEmpty == false)
-        // And without it the pin goes, as it does for a Light value set back to zero.
         grouped(model) { model.deleteMask(id, for: frame) }
         #expect(model.manualEdits[frame.url] == nil)
     }
 
-    /// A name and a mask go together: a mask's notes are in the edit, the undo restores them, and they go with it.
     @Test func aNameIsInTheNotesAndGoesWithItsMask() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         let id = try #require(addMask(model, frame))
         #expect(model.manualEdits[frame.url]?.maskNotes.names[id.uuidString] == "Linear 1")
-        // Nothing to say and the same name are no step at all.
         model.manualUndoManager?.removeAllActions()
         model.renameMask(id, to: "  ", for: frame)
         model.renameMask(id, to: "Linear 1", for: frame)
@@ -392,9 +365,6 @@ import Testing
         #expect(model.maskName(UUID(), for: frame) == "Mask")
     }
 
-    // MARK: Masks: resets
-
-    /// Reset masks takes every mask in one step and leaves Light, curves and the pin.
     @Test func resetMasksKeepsLightCurvesAndThePin() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -409,7 +379,6 @@ import Testing
         #expect(model.manualEdits[frame.url]?.baseline == baseline && model.manualEdits[frame.url]?.maskNotes == MaskNotes.none)
         model.manualUndoManager?.undo()
         #expect(model.manualEdits[frame.url] == before && model.mask(two, for: frame) != nil && model.maskName(one, for: frame) == "Sky")
-        // With nothing else on the edit the pin goes too, and on an Original it stays.
         let alone = try ManualAdjustments(masks: model.manualAdjustments(for: frame).masks)
         model.manualEdits[frame.url]?.adjustments = alone
         grouped(model) { model.resetMasks(for: frame) }
@@ -418,13 +387,11 @@ import Testing
         model.manualEdits[frame.url]?.baseline.origin = .original
         grouped(model) { model.resetMasks(for: frame) }
         #expect(model.manualEdits[frame.url]?.baseline.origin == .original && model.manualAdjustments(for: frame).isIdentity)
-        // Nothing to reset is no step.
         model.manualUndoManager?.removeAllActions()
         model.resetMasks(for: frame)
         #expect(model.manualUndoManager?.canUndo == false)
     }
 
-    /// Reset Light and Reset curves leave masks alone; each is its own step.
     @Test func resetLightAndResetCurvesKeepMasks() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -439,7 +406,6 @@ import Testing
         #expect(model.manualAdjustments(for: frame).masks == masks && model.manualAdjustments(for: frame).curves.isIdentity)
     }
 
-    /// Reset to Auto, Start from and Reset to Original clear masks in one step, and no mask stays selected.
     @Test func everyResetToAStartingPointLetsTheSelectionGo() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -453,14 +419,12 @@ import Testing
         #expect(model.masks(for: frame).isEmpty && model.maskEditor.selection == nil)
         model.manualUndoManager?.undo()
         #expect(model.mask(id, for: frame) != nil && model.maskEditor.selection?.mask == id)
-        // An Original keeps its pin and clears its masks.
         model.manualEdits[frame.url]?.baseline.origin = .original
         model.manualEdits[frame.url]?.baseline.aim = PrintAim()
         #expect(step(model) { model.startFromOriginal(for: frame, actionName: "Reset to Original") } == "Reset to Original")
         #expect(model.masks(for: frame).isEmpty && model.maskEditor.selection == nil && model.manualEdits[frame.url]?.baseline.origin == .original)
     }
 
-    /// Compare to Auto shows none of them.
     @Test func compareToAutoShowsNoMask() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -498,8 +462,6 @@ import Testing
         #expect(model.manualEdits[frame.url] == before)
     }
 
-    /// A Light row's gesture (J): its steps reach the print alone, so nothing that reads the edit runs for them; its end writes the
-    /// six values over the edit as it is by then (a mask that landed meanwhile stays), lets the print go and makes one step.
     @Test func aLightSlidersStepsReachTheEditOnlyAtItsEnd() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -511,7 +473,6 @@ import Testing
         #expect(model.manualEdits[frame.url] == before)
         let printed = try #require(model.printedEdit(for: frame))
         #expect(printed.adjustments.exposureEV == 1.5 && printed.adjustments.shadows == 10 && printed.baseline == before.baseline)
-        // A mask made meanwhile (a smart selection landing) goes to the edit, and the print shows it under the moving values.
         let set = try masks()
         model.setManualAdjustments(model.manualAdjustments(for: frame).settingMasks(set), for: frame)
         #expect(model.printedEdit(for: frame)?.adjustments.masks == set && model.printedEdit(for: frame)?.adjustments.exposureEV == 1.5)
@@ -523,7 +484,6 @@ import Testing
         #expect(model.manualUndoManager?.undoActionName == "Adjust Frame")
         model.manualUndoManager?.undo()
         #expect(model.manualEdits[frame.url] == before)
-        // A cancelled gesture lets the print go and writes nothing; outside a gesture a step is the edit's at once.
         model.beginLightAdjusting(for: frame)
         model.moveLight(.light(.contrast), to: 30, for: frame)
         model.cancelManualGesture(for: frame)
@@ -707,7 +667,6 @@ import Testing
         #expect(model.manualAdjustments(for: frame).exposureEV == 1)
     }
 
-    /// A toy stock's folder in `folder`, so a model's saves have a stock to resolve through.
     private func toyStocks(in folder: URL) throws -> URL {
         let stocks = folder.appendingPathComponent("Stocks"), stock = stocks.appendingPathComponent("toy")
         try FileManager.default.createDirectory(at: stock, withIntermediateDirectories: true)
@@ -724,9 +683,6 @@ import Testing
         return stocks
     }
 
-    /// Runs `body` with a temporary folder and a model whose toy stock is in its Stocks and whose
-    /// recipes and decisions are in its Library. The folder goes once the model's balance and decision
-    /// writes are done, so a decision kept as `body` ends is not written into it after it has gone.
     private func withLibraryModel(_ name: String, _ body: (URL, RollModel) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-\(name)-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -739,7 +695,6 @@ import Testing
                               presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         var failure: (any Error)?
         do { try await body(folder, model) } catch { failure = error }
-        // A measurement under way when the test ends still balances the roll and saves its decision.
         model.analysisTask?.cancel()
         await model.analysisTask?.value
         while true {
@@ -752,10 +707,6 @@ import Testing
         if let failure { throw failure }
     }
 
-    /// A raw replaced and then put back, as DSC04059 was (smoke test, 2026-10-22), is again the raw
-    /// its held edit was pinned on: the edit is the frame's own again, saved as one, and Develop does
-    /// not ask for it to be reapplied. Nor does an untouched copy of the roll that a build before
-    /// this fix left the edit held for, through the journal they share.
     @Test func aRawPutBackGetsBackTheEditItsReplacementHeld() async throws {
         try await withLibraryModel("held-edit") { folder, model in
             let roll = folder.appendingPathComponent("Roll"), copy = folder.appendingPathComponent("Copy")
@@ -791,8 +742,6 @@ import Testing
             let saved = try #require(try await RecipeWriter.shared.load(for: frame, library: library))
             #expect(saved.manual == edit && saved.heldManual == nil)
 
-            // What the build before this fix saved on the put-back: the edit held on its own bytes. An
-            // untouched copy of the roll, its sidecar of the same lineage and older, opens to that record.
             try FileManager.default.copyItem(at: roll, to: copy)
             let stock = try #require(model.currentStock)
             var held = try Recipe.make(frame: frame, byteCount: original.count, stock: stock, stockDigest: stock.digest,
@@ -810,7 +759,6 @@ import Testing
         }
     }
 
-    /// An edit of +`exposure` EV pinned on the raw at `url` as it is now.
     private func edit(_ exposure: Float, on url: URL) throws -> ManualEdit {
         let pin = AutomaticBaseline(sourceSHA256: try SourceDigests.shared.digest(of: url).sha256, stockID: "test", stockDigest: "digest",
             controls: .init(), aim: PrintAim(level: -0.65, cast: SIMD3(0.2, -0.1, 0.15)), analysisVersion: ExposureAnalysis.currentVersion,
@@ -823,8 +771,6 @@ import Testing
         if let restore = model.manualRestoreTask { await restore.value }
     }
 
-    /// A roll whose last frame is a twin, a copy of another of its frames, opens with the roll's
-    /// lineage, not the twin's; a frame of it whose RAW is touched saves, and keeps its edit.
     @Test func aTwinsLineageIsNotTheRollsAndTouchedFramesStillSave() async throws {
         try await withLibraryModel("twin-lineage") { folder, model in
             let roll = folder.appendingPathComponent("Roll")
@@ -854,8 +800,6 @@ import Testing
         }
     }
 
-    /// A RAW replaced while the app is closed, in a roll where it alone has a recipe, its held edit
-    /// saved, and put back while the app is closed again: it opens with its edit, not asking for Reapply.
     @Test func aRawPutBackWhileTheAppWasClosedOpensWithItsEdit() async throws {
         try await withLibraryModel("closed-put-back") { folder, model in
             let roll = folder.appendingPathComponent("Roll"), elsewhere = folder.appendingPathComponent("Elsewhere")
@@ -887,7 +831,6 @@ import Testing
         }
     }
 
-    /// Retry saves again only what failed: a frame whose recipe could not be read is not saved over it.
     @Test func retrySavesOnlyTheFramesWhoseSavesFailed() async throws {
         try await withLibraryModel("retry") { folder, model in
             let roll = folder.appendingPathComponent("Roll")
@@ -907,8 +850,6 @@ import Testing
         }
     }
 
-    /// A locked card edited, another card later edited at the same mount path and file name, and
-    /// the first card back: it opens with its own edit, as the journal alone keeps it.
     @Test func aLockedCardOpensWithItsEditAfterAnotherCardAtItsPath() async throws {
         try await withLibraryModel("card") { folder, model in
             let card = folder.appendingPathComponent("Untitled/DCIM/100MSDCF"), elsewhere = folder.appendingPathComponent("Elsewhere")
@@ -948,8 +889,6 @@ import Testing
         }
     }
 
-    /// Locks the journal folder of `frame`'s raw in the model's library, so a save of it fails until
-    /// `unlock`, and saves `edit` to the frame: the failed save stays with the recipe writer.
     private func failSave(of frame: Frame, _ edit: ManualEdit, in model: RollModel) async throws -> URL {
         let sha = try SourceDigests.shared.digest(of: frame.url).sha256
         let journals = RecipeWriter.journalURL(sha256: sha, lineage: "locked", library: model.recipeLibrary).deletingLastPathComponent()
@@ -966,9 +905,6 @@ import Testing
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: journals.path)
     }
 
-    /// Opening another roll while an adjustment cannot be saved asks first, as the alert does: Keep
-    /// Current Roll Open keeps the roll and its failed save for a later flush, Retry saves again and
-    /// opens once it can, and Open Without Saving opens the other roll and lets the failed save go.
     @Test(arguments: [UnsavedAdjustments.Answer.keep, .retry, .discard])
     func openingAnotherRollWithUnsavedAdjustmentsAsksFirst(_ answer: UnsavedAdjustments.Answer) async throws {
         try await withLibraryModel("unsaved") { folder, model in
@@ -985,7 +921,6 @@ import Testing
             var asked: [UnsavedAdjustments] = []
             model.askAboutUnsavedAdjustments = { unsaved in
                 asked.append(unsaved)
-                // Retry once the journal can be written; asked again, the test has failed, and keeps the roll.
                 if answer == .retry, asked.count == 1 { self.unlock(journals) }
                 return asked.count == 1 ? answer : .keep
             }
@@ -1007,9 +942,6 @@ import Testing
         }
     }
 
-    /// Quitting while an adjustment cannot be saved asks first, as the alert does: Keep Open keeps the app
-    /// open, with its roll and its failed save for a later flush, Retry saves again and quits once it can,
-    /// and Quit Without Saving quits with the save not made.
     @Test(arguments: [UnsavedAdjustments.Answer.keep, .retry, .discard])
     func quittingWithUnsavedAdjustmentsAsksFirst(_ answer: UnsavedAdjustments.Answer) async throws {
         try await withLibraryModel("quit-unsaved") { folder, model in
@@ -1024,11 +956,9 @@ import Testing
             var asked: [UnsavedAdjustments] = []
             model.askAboutUnsavedAdjustments = { unsaved in
                 asked.append(unsaved)
-                // Retry once the journal can be written; asked again, the test has failed, and keeps the app open.
                 if answer == .retry, asked.count == 1 { self.unlock(journals) }
                 return asked.count == 1 ? answer : .keep
             }
-            // As the app's delegate quits.
             model.isQuitting = true
             await model.finishWritesForQuit()
             let quits = await model.saveAdjustmentsForQuit()
@@ -1047,7 +977,6 @@ import Testing
             case .retry:
                 #expect(!model.manualSaveFailed)
             case .discard:
-                // The failed save goes with the app's process, as it ends.
                 #expect(model.manualSaveFailed)
                 await RecipeWriter.shared.discardPending(for: [frame], library: model.recipeLibrary)
             }
@@ -1056,8 +985,6 @@ import Testing
         }
     }
 
-    /// A test that leaves the alert to the model stops there, as no test can answer it, rather than
-    /// waiting for ever.
     @Test(.enabled(if: ProcessInfo.isRunningTests))
     func theAlertStopsATestThatLeftItUnanswered() async throws {
         let stop = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
@@ -1068,9 +995,6 @@ import Testing
         #expect(said.contains("A test reached the unsaved adjustments alert"), "\(said)")
     }
 
-    /// A model's flush is its own library's: another model's failed save, in a library of its own,
-    /// neither fails this model's saves and opens nor is saved by them, as the App suites' models each
-    /// keep their own library side by side.
     @Test func aModelsFlushLeavesAnotherLibrarysFailedSave() async throws {
         try await withLibraryModel("flush-theirs") { theirFolder, theirs in
             try await withLibraryModel("flush-mine") { folder, model in

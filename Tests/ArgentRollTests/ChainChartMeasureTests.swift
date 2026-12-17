@@ -3,19 +3,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// A chart written into a copy of the CC0 a7 IV sample (`SyntheticRaw`) through both decoders and
-/// the film, for comparing with the bake's Python model (docs/M3-auto.md section 19). Runs only
-/// with ARGENT_MEASURE=1:
-///
-///     ARGENT_MEASURE=1 ARGENT_PATCHES=in.json ARGENT_STOCK=build/stocks/kodak-portra-400 ARGENT_OUT=out.json \
-///         swift test --skip-build --filter ChainChartMeasureTests
-///
-/// The patches (`{"rgb": [[r, g, b], ...]}`) are linear Rec. 2020 as a decode at exposure gain 0
-/// should give them, times ARGENT_SCALE (default 0.5, so the brightest stay under the clip). Each
-/// becomes camera RGB through the inverse of the in-house decoder's colour (`InHouseColor`): white-
-/// balanced camera RGB is the inverse matrix times the colour, and the raw is that over the D55
-/// gains. The in-house decoder must give the colours back by construction; Apple's gives them back
-/// as far as the in-house colour fit matches it. Lens correction is off so the patches stay put.
 @Suite(.serialized, .syntheticRaws, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1"))
 struct ChainChartMeasureTests {
     private static let environment = ProcessInfo.processInfo.environment

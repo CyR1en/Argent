@@ -24,7 +24,6 @@ import Testing
             #expect(reading.spread.bitPattern == spread.bitPattern)
         }
 
-        // Unequal channels, odd and even counts, and small boxes where several ranks coincide.
         let colours = (0..<4093).map { (i: Int) -> SIMD4<Float16> in
             let red = Float16(i * 37 % 251) / 512
             let green = Float16(i * 13 % 73) / 128
@@ -35,7 +34,6 @@ import Testing
             try check(Array(colours.prefix(count)))
         }
 
-        // Many ties, with the low percentile below the denominator floor.
         let bands = (0..<1000).map { SIMD4<Float16>(repeating: Float16($0 % 5 - 1) / 16) }
         try check(bands)
         try check(bands.sorted { $0.x < $1.x })

@@ -1,20 +1,3 @@
-"""Print papers: load a paper profile from `papers/` and invert its curves into dye amounts.
-
-A paper sheet prints Status A characteristic curves of the whole print, spectral
-sensitivities of the three layers, and unit-peak dye spectra. The curves include the
-unexposed paper's own density and every dye's absorption in every channel, so this module
-first fits a base spectrum whose Status A density equals the sheet's minimum density
-(three knots at the Status A centroid wavelengths, flat beyond the outer ones), then
-solves each curve sample for the non-negative dye amounts over that base that read as the
-printed densities, with the projected Newton of `densitometry.py` under Status A weights.
-
-The net amounts become the paper's curves, which keeps the print model paper-relative:
-paper white is (1, 1, 1). Phase 1 found that dividing by the paper white equals Bradford
-adaptation to it within dE2000 0.01 on neutrals (measured), so no structural change was
-needed in `printing.py`. The base spectrum stays on the model for an optional absolute
-render that the bake does not use.
-"""
-
 import json
 from copy import deepcopy
 from functools import lru_cache
@@ -41,7 +24,6 @@ class PaperError(ValueError):
 
 
 def illuminant_from(spec, name: str, what: str) -> np.ndarray:
-    """A light named in a profile: {"kind": "blackbody" or "daylight", "kelvin": T}."""
     try:
         kind = spec["kind"]
         kelvin = float(spec["kelvin"])
@@ -62,22 +44,15 @@ def illuminant_from(spec, name: str, what: str) -> np.ndarray:
 
 
 def weight_centroids(weights: np.ndarray, wl: np.ndarray = WAVELENGTHS) -> np.ndarray:
-    """The mean wavelength of each status channel's spectral product."""
     return (wl[:, None] * weights).sum(axis=0) / weights.sum(axis=0)
 
 
 def three_knot_density(knot_wl: np.ndarray, knot_density: np.ndarray, wl: np.ndarray = WAVELENGTHS) -> np.ndarray:
-    """A spectral density through three knots, linear between them and flat beyond the outer ones."""
     order = np.argsort(knot_wl)
     return np.interp(wl, knot_wl[order], knot_density[order])
 
 
 def fit_base(minimum_density: np.ndarray, weights: np.ndarray):
-    """The unexposed paper's spectral density: three knots solved so its status density equals `minimum_density`.
-
-    Returns (spectrum, knot wavelengths, knot densities). Newton with a finite-difference
-    Jacobian; the problem is three equations in three unknowns and nearly linear.
-    """
     knot_wl = weight_centroids(weights)
     knots = np.asarray(minimum_density, dtype=float).copy()
     for _ in range(50):
@@ -95,11 +70,9 @@ def fit_base(minimum_density: np.ndarray, weights: np.ndarray):
 
 
 def load_paper(source) -> PaperModel:
-    """Read a paper profile from a JSON path or an already-parsed dict."""
     if isinstance(source, (str, Path)):
         try:
             text = Path(source).read_text(encoding="utf-8")
-            # The model is frozen, but its arrays and writer settings are mutable.
             return deepcopy(_paper_from_json(text))
         except (OSError, json.JSONDecodeError) as error:
             raise PaperError(f"cannot read paper {source}: {error}") from error
@@ -108,7 +81,6 @@ def load_paper(source) -> PaperModel:
 
 @lru_cache
 def _paper_from_json(text: str) -> PaperModel:
-    """Share the curve inversion across stocks while picking up edits to the profile."""
     return _parse_paper(json.loads(text))
 
 
@@ -223,7 +195,6 @@ def _parse_paper(data) -> PaperModel:
 
 
 def paper_named(name: str) -> PaperModel:
-    """The print paper a profile names: the synthetic paper, or a JSON profile in `papers/`."""
     from . import synthetic
     if name == synthetic.PAPER_NAME:
         return synthetic.paper()

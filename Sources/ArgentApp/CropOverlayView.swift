@@ -216,7 +216,6 @@ struct CropOverlayView: View {
         let left = cross(points[0], points[3]), right = cross(points[1], points[2])
         let horizontal = cross(top, bottom), vertical = cross(left, right)
         let horizon = normalize(cross(horizontal, vertical))
-        // Interpolate thirds in rectified space using the endpoints' projective depths.
         func division(_ fraction: Double, from start: SIMD3<Double>, to end: SIMD3<Double>) -> SIMD3<Double> {
             start * ((1 - fraction) * dot(horizon, end)) + end * (fraction * dot(horizon, start))
         }
@@ -266,7 +265,6 @@ struct CropOverlayView: View {
 }
 
 extension CropGridMode {
-    /// The inspector miniature and the on-canvas guide use the same proportions.
     func lines(in crop: CGRect) -> Path {
         let divisions: [CGFloat]
         switch self {

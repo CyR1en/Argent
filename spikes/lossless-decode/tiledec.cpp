@@ -1,28 +1,3 @@
-// Argent spike, lossless-decode. Measurement prototype, not shipped code.
-//
-// tiledec is a from-spec, tile-parallel decoder for the lossless-JPEG raw stream in
-// Sony lossless-compressed L files, written from ITU-T T.81 (the lossless process,
-// SOF3, Annex H) and the TIFF 6.0 tag layout. It contains no code from LibRaw or
-// dcraw; LibRaw's unpacked buffer is only the reference that --compare checks against.
-// It handles the single-sample Bayer L stream, refuses the YCbCr M and S streams, has
-// an unexercised restart-interval path, and is not hardened against bad input.
-// README.md in this folder has the build, the runs and the measured numbers.
-//
-// Build: clang++ -O3 -std=c++17 tiledec.cpp -o tiledec
-
-// tiledec: from-spec decoder for the tiled lossless-JPEG raw stream in Sony
-// lossless-compressed ARW (Bayer, "L" size). Written from ITU-T T.81 (lossless
-// process, SOF3, Annex H) and the TIFF 6.0 tag layout, not from any decoder's source.
-//
-// Each tile is an independent LJPEG stream, so the tiles are decoded on a pool of
-// T threads into one raw_width x raw_height uint16 buffer. This measures whether
-// intra-frame parallelism can get one frame's decompression under the 150 ms budget.
-//
-// usage: tiledec <file.arw> [--threads T] [--iters N] [--warmup N]
-//                [--compare libraw_dump.raw] [--out out.raw]
-//
-// Output: one "ITER" line per timed iteration and a "SUMMARY" JSON line.
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -45,8 +20,6 @@ static double now_ms()
   return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
 
-// ---------------------------------------------------------------- TIFF walk
-
 struct RawIfd
 {
   uint32_t width = 0, height = 0, tile_w = 0, tile_h = 0;
@@ -62,7 +35,6 @@ struct TiffReader
                                            : (uint32_t)d[o] << 24 | (uint32_t)d[o + 1] << 16 | (uint32_t)d[o + 2] << 8 | (uint32_t)d[o + 3]; }
   static size_t type_size(uint16_t t) { switch (t) { case 1: case 2: case 6: case 7: return 1; case 3: case 8: return 2; case 4: case 9: case 11: case 13: return 4; case 5: case 10: case 12: return 8; default: return 1; } }
 
-  // Returns the array of integer values for a tag entry at offset e.
   std::vector<uint32_t> values(size_t e) const
   {
     uint16_t type = u16(e + 2); uint32_t count = u32(e + 4);
@@ -81,7 +53,6 @@ struct TiffReader
     return v;
   }
 
-  // Walks one IFD; fills r if it is a tiled raw IFD; recurses into SubIFDs. Returns next IFD offset.
   uint32_t walk(uint32_t off, RawIfd &r, int depth) const
   {
     if (off + 2 > n || depth > 4) return 0;
@@ -115,14 +86,11 @@ struct TiffReader
   }
 };
 
-// ---------------------------------------------------------------- LJPEG tile
-
 struct Huff
 {
-  // 16-bit lookahead: len[code16] = code length (0 = invalid), sym[code16] = SSSS.
   std::vector<uint8_t> len, sym;
   bool built = false;
-  void build(const uint8_t *bits /*16*/, const uint8_t *vals, int nvals)
+  void build(const uint8_t *bits, const uint8_t *vals, int nvals)
   {
     len.assign(65536, 0); sym.assign(65536, 0);
     uint32_t code = 0; int k = 0;
@@ -169,7 +137,6 @@ struct BitReader
   }
   inline uint32_t peek(int n) { return (uint32_t)(buf >> (64 - n)); }
   inline void consume(int n) { buf <<= n; nbits -= n; }
-  // Byte-align and skip an RSTn marker, for restart intervals.
   void restart()
   {
     buf = 0; nbits = 0; marker = false;
@@ -207,7 +174,7 @@ static TileInfo decode_tile(const uint8_t *s, size_t n, uint16_t *out, size_t pi
     uint32_t L = (uint32_t)(s[i + 2] << 8 | s[i + 3]);
     if (i + 2 + L > n) { ti.error = "segment overruns tile"; return ti; }
     const uint8_t *seg = s + i + 4; uint32_t len = L - 2;
-    if (m == 0xC4) // DHT
+    if (m == 0xC4)
     {
       uint32_t k = 0;
       while (k + 17 <= len)
@@ -220,7 +187,7 @@ static TileInfo decode_tile(const uint8_t *s, size_t n, uint16_t *out, size_t pi
         k += 17 + nv;
       }
     }
-    else if (m == 0xC3) // SOF3, lossless
+    else if (m == 0xC3)
     {
       ti.precision = seg[0]; ti.lines = seg[1] << 8 | seg[2]; ti.samples_per_line = seg[3] << 8 | seg[4]; ti.ncomp = seg[5];
       if (ti.ncomp < 1 || ti.ncomp > 4) { ti.error = "unsupported component count"; return ti; }
@@ -230,11 +197,11 @@ static TileInfo decode_tile(const uint8_t *s, size_t n, uint16_t *out, size_t pi
         if (hv != 0x11) { ti.error = "subsampled components unsupported"; return ti; }
       }
     }
-    else if (m == 0xDD) // DRI
+    else if (m == 0xDD)
     {
       ti.restart_interval = seg[0] << 8 | seg[1];
     }
-    else if (m == 0xDA) // SOS
+    else if (m == 0xDA)
     {
       int ns = seg[0];
       if (ns != ti.ncomp) { ti.error = "non-interleaved scans unsupported"; return ti; }
@@ -256,7 +223,7 @@ static TileInfo decode_tile(const uint8_t *s, size_t n, uint16_t *out, size_t pi
   // Component plane geometry in the raw buffer: for N == 4 each component is a
   // 2x2 sub-lattice, so neighbours in the plane are 2 raw pixels apart.
   const int sx = (N == 4) ? 2 : (N == 2 ? 2 : 1), sy = (N == 4) ? 2 : 1;
-  std::vector<uint16_t> rowbuf; // only used when the tile would overrun the raw buffer
+  std::vector<uint16_t> rowbuf;
   BitReader br(scan, s + n);
   int mcus_since_restart = 0; bool first_line = true;
   for (int y = 0; y < Y; y++)
@@ -265,7 +232,7 @@ static TileInfo decode_tile(const uint8_t *s, size_t n, uint16_t *out, size_t pi
     {
       if (ti.restart_interval && mcus_since_restart == ti.restart_interval)
       {
-        br.restart(); mcus_since_restart = 0; first_line = true; // T.81 H.2.3 style: new interval predicts as a first line
+        br.restart(); mcus_since_restart = 0; first_line = true;
       }
       for (int c = 0; c < N; c++)
       {
@@ -285,7 +252,6 @@ static TileInfo decode_tile(const uint8_t *s, size_t n, uint16_t *out, size_t pi
           diff = (int)v;
           if (v < (1u << (ssss - 1))) diff -= (1 << ssss) - 1;
         }
-        // Raw position of this sample.
         int rx = ox + x * sx + (N == 4 ? (c & 1) : (N == 2 ? c : 0));
         int ry = oy + y * sy + (N == 4 ? (c >> 1) : 0);
         uint16_t *cur = out + (size_t)ry * pitch + rx;
@@ -321,8 +287,6 @@ static TileInfo decode_tile(const uint8_t *s, size_t n, uint16_t *out, size_t pi
   ti.ok = true;
   return ti;
 }
-
-// ---------------------------------------------------------------- main
 
 int main(int argc, char **argv)
 {
@@ -370,7 +334,7 @@ int main(int argc, char **argv)
     if ((int)r.tile_offsets.size() < ntiles || (int)r.tile_counts.size() < ntiles) { err = "tile tables short"; break; }
     pitch = (size_t)tiles_x * r.tile_w;
     size_t need = pitch * (size_t)tiles_y * r.tile_h;
-    if (out.size() != need) out.assign(need, 0); // allocated once; a pool would do the same
+    if (out.size() != need) out.assign(need, 0);
     double t1 = now_ms();
 
     std::atomic<int> next{0};
@@ -399,8 +363,6 @@ int main(int argc, char **argv)
     fflush(stdout);
   }
 
-  // Cost of pulling the compressed bytes through the CPU once (page cache -> user copy),
-  // to show the input-side memory cost separately from the decode.
   {
     std::vector<uint8_t> tmp(fsize);
     double a = now_ms(); memcpy(tmp.data(), data, fsize); double b = now_ms();

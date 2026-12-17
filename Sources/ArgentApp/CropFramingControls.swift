@@ -2,9 +2,6 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// Every shape Crop offers, a glyph over its name each, as the panel's spine has its focuses: the chosen one sits on a
-/// soft lens, with no track round the set. The ratios stand the way the crop does, upright or on its side, so a tile
-/// always shows the frame a click gives, and the pair beside the heading turns them all (`CropOrientationPair`).
 struct CropAspectTiles: View {
     typealias Ratio = GeometrySettings.AspectRatio
     let selected: Ratio
@@ -21,22 +18,18 @@ struct CropAspectTiles: View {
 
     static func tileHeight(compact: Bool) -> CGFloat { compact ? 38 : 42 }
 
-    /// Both rows and the room between them: what the custom ratio's fields take in their place.
     static func height(compact: Bool) -> CGFloat { 2 * tileHeight(compact: compact) + spacing }
 
-    /// `ratio` upright or on its side. Original, Free and a square have one way to stand.
     static func oriented(_ ratio: Ratio, portrait: Bool) -> Ratio {
         guard case .custom(let width, let height) = ratio else { return ratio }
         return .custom(width: portrait ? min(width, height) : max(width, height),
                        height: portrait ? max(width, height) : min(width, height))
     }
 
-    /// The nine shapes in the order the tiles show them; the tenth tile is a ratio of one's own.
     static func choices(portrait: Bool) -> [Ratio] {
         [.original, .free] + Ratio.presets.map { oriented($0, portrait: portrait) }
     }
 
-    /// Whether `ratio` is none of the nine, either way up: its tile is Custom's.
     static func isCustom(_ ratio: Ratio) -> Bool {
         !choices(portrait: true).contains(oriented(ratio, portrait: true))
     }
@@ -73,7 +66,6 @@ struct CropAspectTiles: View {
               : ratio == .square ? "Crop to a square." : "Crop to \(ratio.inspectorTitle). Press X to turn it.")
     }
 
-    /// A ratio of one's own: the tile says it while it is the crop's, where its name fits.
     private var customTile: some View {
         let chosen = Self.isCustom(selected)
         let title = chosen && selected.inspectorTitle.count <= 5 ? selected.inspectorTitle : "Custom"
@@ -96,7 +88,6 @@ struct CropAspectTiles: View {
     }
 }
 
-/// A tile's glyph over its name.
 private struct CropTileFace<Glyph: View>: View {
     let title: String
     let chosen: Bool
@@ -108,19 +99,15 @@ private struct CropTileFace<Glyph: View>: View {
             Text(verbatim: title)
                 .font(Graphite.Typeface.caption.weight(chosen ? .medium : .regular))
                 .lineLimit(1)
-                // A name a point wider than its tile runs into the room beside it, where a cut one would read as broken.
                 .fixedSize()
         }
         .frame(maxWidth: .infinity)
     }
 }
 
-/// A tile on the panel: secondary at rest, the text's colour on a light fill under the pointer, and on the lens with its
-/// glyph in the selection colour while it is the choice (`ThemeTests.cropTilesStayReadableInEveryPalette`).
 struct CropTileStyle: ButtonStyle {
     var chosen: Bool
     var height: CGFloat
-    /// As wide as it is given, a tile; or this wide, a glyph's button.
     var width: CGFloat?
     var radius: CGFloat = Graphite.Metric.controlRadius
 
@@ -151,8 +138,6 @@ struct CropTileStyle: ButtonStyle {
                 .frame(width: width, height: height)
                 .background {
                     if chosen {
-                        // The lens: lighter than the panel in either appearance, as a segmented track's thumb is, so the
-                        // selection colour keeps its contrast on it in the light themes whose own is pale.
                         shape.fill(Graphite.isDark ? AnyShapeStyle(Graphite.ink(CropTileStyle.chosenInk)) : AnyShapeStyle(Graphite.segmentThumb))
                             .shadow(color: .black.opacity(Graphite.isDark ? 0 : 0.14), radius: 1, y: 0.5)
                     } else {
@@ -169,7 +154,6 @@ struct CropTileStyle: ButtonStyle {
     }
 }
 
-/// A shape drawn to its own proportions. Free, which has none, is a broken line, standing the way the crop does.
 struct CropRatioSymbol: View {
     let ratio: GeometrySettings.AspectRatio
     let canvas: CropSizing.Size
@@ -193,8 +177,6 @@ struct CropRatioSymbol: View {
     }
 }
 
-/// Which way the crop stands, beside Aspect's heading: the one it has is on the lens, and the other turns it (`X`).
-/// A square has neither.
 struct CropOrientationPair: View {
     let isPortrait: Bool
     let turn: () -> Void
@@ -226,8 +208,6 @@ struct CropOrientationPair: View {
     }
 }
 
-/// A number typed into Crop's page. A custom ratio's two sides are fields on a fill, which wait to be filled in; the
-/// crop's size in pixels is a value, plain until the pointer is over it or the keyboard is in it, as a slider's is.
 struct CropNumberField: View {
     let axis: CropSizing.Axis
     var isRatio = false
@@ -237,8 +217,6 @@ struct CropNumberField: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isEnabled) private var isEnabled
 
-    /// What a size's figures take in the row's digits, which are all one width: four at the least, so an empty field
-    /// is still a field, and one more than it holds while it is typed in, for the caret.
     static func width(of text: String) -> CGFloat {
         let digit = ("0" as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)]).width
         return (CGFloat(max(4, min(text.count, 7))) * digit + 3).rounded(.up)
@@ -259,13 +237,11 @@ struct CropNumberField: View {
             }
             TextField(title, text: $text, prompt: Text("—"))
                 .textFieldStyle(.plain)
-                // A size's two fields stand close either side of their "×".
                 .multilineTextAlignment(isRatio || axis == .width ? .trailing : .leading)
                 .font(isRatio ? Graphite.Typeface.label.monospacedDigit() : Graphite.Typeface.number)
                 .foregroundStyle(isEnabled ? Graphite.text : Graphite.tertiaryText)
                 .focused(focus, equals: axis)
                 .accessibilityLabel(title)
-                // A size is as wide as its figures; a ratio's side fills its field.
                 .frame(width: isRatio ? nil : Self.width(of: text))
         }
         .padding(.horizontal, isRatio ? Graphite.Metric.s : 4)
@@ -298,8 +274,6 @@ struct CropNumberField: View {
     }
 }
 
-/// Text under edit belongs to one frame and one crop. Switching photos or undoing while the
-/// field has focus must never apply an old draft to a new picture.
 struct CropSizeFields: View {
     let frame: Frame
     let settings: GeometrySettings
@@ -309,7 +283,6 @@ struct CropSizeFields: View {
     @State private var entry: Entry?
 
     private struct Entry {
-        /// The picture the figures were typed against: a raw put in its place has other pixels to count.
         let source: FrameSourceRequest
         let geometry: GeometrySettings
         let axis: CropSizing.Axis
@@ -344,7 +317,6 @@ struct CropSizeFields: View {
             }
             .buttonStyle(InspectorQuietStyle())
             .padding(.leading, 6)
-            // The lock's own box ends where the column does, its glyph a little inside it.
             .padding(.trailing, -4)
             .accessibilityLabel(locked ? "Unlock aspect ratio" : "Lock aspect ratio")
             .help(locked ? "The sides keep their ratio. Unlock to set width and height independently." : "Lock the crop’s current shape.")
@@ -355,7 +327,6 @@ struct CropSizeFields: View {
             if new != nil { model.cropEditor.validationMessage = nil }
             if let old, old == entry?.axis { commit() }
         }
-        // Another raw at the path: what was typed, and anything said about it, was about the one before.
         .onChange(of: model.pictureSource(for: frame)) {
             cancel()
             model.cropEditor.validationMessage = nil
@@ -368,7 +339,6 @@ struct CropSizeFields: View {
                 entryCommit.rejected?()
             }
         }
-        // Tab updates the linked dimension while the next field already has focus.
         .onChange(of: settings) { if entry?.geometry != settings { entry = nil } }
         .onDisappear { commit() }
     }
@@ -423,8 +393,6 @@ struct CropGridPreview: View {
     }
 }
 
-/// The four dots represent the handles on the photograph. Guided Upright connects them
-/// in pairs and 4-Corner closes the shape.
 struct PerspectiveToolLabel: View {
     let title: String
     let corners: Bool

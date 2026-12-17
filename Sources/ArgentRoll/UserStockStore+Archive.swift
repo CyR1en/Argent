@@ -6,11 +6,8 @@ extension UserStockStore {
         case invalidPackage
         case tooLarge
         case zipFailed
-        /// A schema 3 package holds a file its manifest does not declare.
         case undeclaredFile(String)
-        /// A declared asset is missing or is not the bytes its SHA-256 declares.
         case corruptAsset(String)
-        /// The stock as installed or packed does not reproduce the look of the stock it came from.
         case digestMismatch
 
         public var errorDescription: String? {
@@ -25,11 +22,6 @@ extension UserStockStore {
         }
     }
 
-    /// A ZIP with a stock at its root (or in one enclosing folder), or an unpacked stock folder.
-    ///
-    /// A schema 1 or 2 stock is installed as `Stock.write` writes it. A schema 3 stock is installed byte for byte: every
-    /// asset its manifest declares, each checked against the SHA-256 in `assets`, and nothing it does not declare. Its
-    /// manifest changes only in its `id` when that is taken, and the installed stock must reproduce the package's digest.
     public func importStock(from source: URL, excluding reservedIDs: Set<String> = []) throws -> Stock {
         try Self.withStaging { staging in
             let contents = staging.appendingPathComponent("stock", isDirectory: true)
@@ -88,8 +80,6 @@ extension UserStockStore {
         }
     }
 
-    /// Exports a portable ZIP of the stock's folder as it is: its manifest, every file the manifest names that is there,
-    /// and any builder spec. The package must load to the stock's own digest.
     public func exportStock(id: String, to destination: URL) throws {
         let source = try stockDirectory(for: id)
         let fm = FileManager.default
@@ -128,8 +118,6 @@ extension UserStockStore {
             || name.lowercased().hasSuffix(".lut3d") || name.lowercased().hasSuffix(".cube")
     }
 
-    /// Declared Schema 3 asset filenames read from a manifest before staging, so any declared asset passes staging
-    /// while preserving safe-filename and size validation.
     private static func declaredSchema3Files(from manifestData: Data) -> Set<String> {
         guard let object = try? JSONSerialization.jsonObject(with: manifestData) as? [String: Any],
               (object["schema"] as? Int) == 3 else { return [] }
@@ -179,8 +167,6 @@ extension UserStockStore {
         path.hasPrefix("__MACOSX/") || path.split(separator: "/").last.map { $0.hasPrefix(".") } == true
     }
 
-    /// A schema 3 package's files, checked: nothing beside the manifest and spec that the manifest does not declare,
-    /// and every declared asset there with the SHA-256 it declares. Returns the declared files it holds.
     private static func verifyPackage(_ contents: URL, stock: Stock, extras: [String]) throws -> [String] {
         if let extra = extras.first { throw ArchiveError.undeclaredFile(extra) }
         let fm = FileManager.default
@@ -198,7 +184,6 @@ extension UserStockStore {
         return present.filter(declared.contains).sorted()
     }
 
-    /// The manifest `data` with its top-level `id` replaced, everything else as JSON reads it.
     private static func manifest(_ data: Data, renamedTo id: String) throws -> Data {
         guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ArchiveError.invalidPackage
@@ -216,8 +201,6 @@ extension UserStockStore {
         return try action(staging)
     }
 
-    /// Copies `folder`'s stock files into `contents`; returns the names of anything else in it, which a schema 3 stock
-    /// must not hold.
     private static func stageFolder(_ folder: URL, in contents: URL) throws -> [String] {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))
@@ -245,8 +228,6 @@ extension UserStockStore {
         return extras.sorted()
     }
 
-    /// Streams the package's stock files into `contents`; returns the entries it left out, which a schema 3 stock must
-    /// not hold.
     private static func unpack(_ zip: URL, into contents: URL) throws -> [String] {
         let listing = try runZipTool("unzip", ["-Z1", zip.path], limit: 64 << 10)
         guard let text = String(data: listing, encoding: .utf8) else { throw ArchiveError.invalidPackage }
@@ -262,11 +243,9 @@ extension UserStockStore {
                 && part.rangeOfCharacter(from: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "*?[]\\"))) == nil
         }), !manifest.hasPrefix("/") else { throw ArchiveError.invalidPackage }
 
-        // Read the manifest first so Schema 3 packages can stage any declared safe asset filename.
         let manifestData = try runZipTool("unzip", ["-p", zip.path, manifest], limit: min(fileLimit, packageLimit))
         let declared = declaredSchema3Files(from: manifestData)
 
-        // Stream named members only; the ZIP never controls a filesystem extraction path.
         var names = Set<String>()
         var remaining = packageLimit
         var extras: [String] = []

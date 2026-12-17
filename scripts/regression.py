@@ -62,9 +62,6 @@ def module(test):
 
 
 def source_tests(tests_dir):
-    """Every test in the Swift sources under TESTS_DIR (a folder a module), named as `swift test
-    list` names it, Module.Suite/name(labels:): each `@Test` function under the last type or
-    extension declared at the start of a line."""
     found = []
     for path in sorted(Path(tests_dir).glob("*/*.swift")):
         suite, pending = None, False
@@ -79,7 +76,6 @@ def source_tests(tests_dir):
             name = re.search(r"\bfunc (\w+)\s*\(", line) if pending else None
             if not name:
                 continue
-            # The parameters to the closing parenthesis, split at the commas outside brackets.
             text, depth, params = "\n".join(lines[i:])[line.index(name[0]) + len(name[0]):], 1, ""
             for c in text:
                 depth += (c in "([<") - (c in ")]>")
@@ -120,7 +116,6 @@ def check(list_path, log_path, xunit_paths):
             state = "failed"
         else:
             state = "passed"
-        # A parameterised test may report a case per argument; any bad one counts.
         if seen.get(test) in (None, "passed"):
             seen[test] = state
     with open(log_path, encoding="utf-8", errors="replace") as f:

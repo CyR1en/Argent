@@ -60,25 +60,13 @@ public enum CubeImporter {
         }
     }
 
-    /// The points a side of the Print LUT a `.cube` is resampled onto when it is imported: 97 since 2026-12-08, 65 before.
-    ///
-    /// The grid's axes are per-channel log2 scene light, `LogEncoding`'s eight stops below and five above mid-gray, and the
-    /// look it holds bends sharply where a channel meets the cube's domain, in saturated highlights above all. Against the
-    /// cube applied directly to the scene's Neutral display, objects and skin from three stops under to two over: at 65
-    /// points a median 0.05 to 0.09 ΔE00, a p99 of 1.1 and a maximum of 4.0 to 5.7; at 97 a p99 of 0.7 and a maximum of 2.1
-    /// to 2.5, for 3.3 times the table (colour audit of 2026-12-08, B2). A stock keeps the grid it was imported at: it is
-    /// stored as baked and never baked again, so its digest, and every edit that names it, stay as they were.
     public static let gridSize = 97
 
-    /// The stock that prints through `cube`: an identity negative on the log-scene encoding, and a Print LUT of `size` points
-    /// a side holding the cube applied to the scene as `options.inputSpace` reads it (the Neutral display in sRGB, S-Log3 in
-    /// S-Gamut3.Cine, or the Print LUT's own axes).
     public static func bake(_ cube: LUT3D, id: String, name: String, options: Options = .init(),
                             size: Int = gridSize) throws -> Stock {
         guard (2...128).contains(size) else { throw LUTError.badSize(size) }
         guard options.boxSpeed.isFinite, options.boxSpeed > 0 else { throw StockError.badValue("Box speed must be positive") }
         let halation = try options.halation.profile()
-        // The source may have been edited after initialization. Check the shape before borrowing its storage.
         let count = cube.size * cube.size * cube.size
         guard cube.values.count == count * 3 else {
             throw LUTError.wrongEntryCount(expected: count, found: cube.values.count / 3)
@@ -96,8 +84,6 @@ public enum CubeImporter {
                      halation: halation, origin: .userImported, canisterColor: options.canisterColor)
     }
 
-    /// What an imported look prints at `input`, a point on its Print LUT's axes (scene light through `encoding`, or the cube's
-    /// own axes for `rawPrint`): the value `bake` holds at each node, and the reference its grid is measured against.
     static func printValue(at input: SIMD3<Float>, of cube: LUT3D, from inputSpace: InputSpace,
                            encoding: LogEncoding) -> SIMD3<Float> {
         let scene = inputSpace == .rawPrint ? input
@@ -151,7 +137,6 @@ public enum CubeImporter {
               0.0301321 * c.x + 0.0408858 * c.y + 0.9289822 * c.z)
     }
 
-    // The native Neutral curve from bake/argent_bake/neutral.py, including its highlight gamut roll-off.
     private static func rawNeutralTone(_ y: Float) -> Float {
         let midtone = y * pow((y + 0.035) / 0.215, 0.35)
         return midtone / pow(1 + pow(midtone, 1.6), 1 / 1.6)

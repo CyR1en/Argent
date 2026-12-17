@@ -2,10 +2,7 @@ import Foundation
 import Testing
 @testable import ArgentCore
 
-/// The cull with `keepsBracketsWhole`: a bracket's frames are all copied, and the switch off, or no bracket found,
-/// gives today's verdicts to the last field.
 @Suite struct CullBracketTests {
-    /// A header at `stops` over 1/1000 s, f/8, ISO 100, from one body and lens. Its capture time is the input's.
     static func header(stops: Double, aperture: Double = 8) -> ARWFrameInfo {
         var lens = LensMetadata()
         lens.lensModel = "FE 24-70mm F2.8 GM II"
@@ -20,8 +17,6 @@ import Testing
                   info: stops.map { header(stops: $0) })
     }
 
-    /// The whole shoot of `CullTests`, each frame given a header whose exposure steps −1, 0, +1 through the shoot, so
-    /// every run of frames shot moments apart reads as brackets.
     static func shootAsBrackets() throws -> [CullInput] {
         try CullTests.shoot().enumerated().map { index, frame in
             var frame = frame
@@ -30,7 +25,6 @@ import Testing
         }
     }
 
-    /// The whole shoot, each frame given a header at one exposure: no bracket in it.
     static func shootAtOneExposure() throws -> [CullInput] {
         try CullTests.shoot().map { frame in
             var frame = frame
@@ -49,7 +43,6 @@ import Testing
         let today = Cull.verdicts(try CullTests.shoot(), settings: choice)
         let bracketed = try Self.shootAsBrackets()
         #expect(Cull.verdicts(bracketed, settings: off) == today)
-        // The headers do hold brackets: with the switch on the verdicts are not today's.
         #expect(Cull.verdicts(bracketed, settings: choice) != today)
     }
 
@@ -66,8 +59,6 @@ import Testing
     }
 
     @Test func aBracketShotAsABurstIsKeptWhole() throws {
-        // Three frames a tenth of a second apart, the same picture: the dark one fails on its own score, the bright one
-        // reads as soft, and the cull would keep one and leave the rest as the same moment.
         let frames = [
             Self.frame("DSC1.ARW", at: 0, face: 0.6, stops: 0),
             Self.frame("DSC2.ARW", at: 0.1, aesthetics: -0.2, stops: -2),
@@ -96,8 +87,6 @@ import Testing
     }
 
     @Test func aBracketNeitherJoinsNorAnchorsANeighboursBurst() {
-        // A frame just before the bracket and one just after, all one picture and 0.3 s apart end to end: today one
-        // burst, whose keeper leaves the rest as the same moment.
         let frames = [
             Self.frame("DSC1.ARW", at: 0, face: 0.5),
             Self.frame("DSC2.ARW", at: 0.05, face: 0.9, stops: -1),
@@ -139,7 +128,6 @@ import Testing
     }
 
     @Test func theFinderReadsTheInputsCaptureTime() {
-        // The header's own time, here none, gives way to the time the cull orders the frame by.
         let frames = [Self.frame("DSC1.ARW", at: 0, stops: -1), Self.frame("DSC2.ARW", at: 0.1, stops: 1)]
         #expect(frames.allSatisfy { $0.info?.captureDate == nil })
         #expect(Cull.verdicts(frames).allSatisfy { $0.bracket?.count == 2 })
@@ -162,7 +150,6 @@ import Testing
 
         let unchanged = try JSONDecoder().decode(CullSettings.self, from: saved)
         #expect(unchanged.keepsBracketsWhole == false)
-        // The thresholds are as required as they were.
         old["burstGap"] = nil
         let withoutAThreshold = try JSONSerialization.data(withJSONObject: old)
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(CullSettings.self, from: withoutAThreshold) }

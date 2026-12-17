@@ -3,7 +3,6 @@ import ArgentRoll
 import Foundation
 import SwiftUI
 
-/// Where a pack's download is.
 enum ModelPackPhase: Equatable {
     case idle
     case running(MaskModelPack.Step)
@@ -11,18 +10,13 @@ enum ModelPackPhase: Equatable {
     case done
 }
 
-/// What a pack's screen was opened for.
 enum ModelPackPresentation: Equatable {
-    /// Opened to review licences and download the pack (from what needs it, or Settings › Download…).
     case download
-    /// Opened read-only to read the licences (from Settings › Licences… when already installed or unavailable).
     case licencesOnly
 }
 
-/// Stable notice kind for animating the Rolls page foot notice without re-animating on download progress ticks.
 enum ModelPackNoticeKind: Equatable { case none, running, done, failed }
 
-/// What a pack's licence and download screen says: whose models they are, what each is for and under which terms.
 struct ModelPackWords: Sendable {
     struct Model: Identifiable, Sendable {
         var id: String { name }
@@ -34,13 +28,9 @@ struct ModelPackWords: Sendable {
     var title: String
     var intro: String
     var models: [Model]
-    /// The download's condition as a whole, said under the models.
     var condition: String
-    /// Said once the pack is installed.
     var installed: String
-    /// Agree and Download's help tag.
     var agreeHelp: String
-    /// The licence texts the app carries, in reading order (`scripts/build-app.sh` copies them and the list that orders them).
     var texts: @Sendable () -> [(name: String, text: String)]
 }
 
@@ -57,26 +47,17 @@ final class ModelPackDownload<Pack: ModelPack> {
     private(set) var isShown = false
     private(set) var phase: Phase = .idle
     private(set) var presentation: Presentation = .download
-    /// Whether the licence texts are open in place of the summary.
     var showsTexts = false
-    /// Whether the user dismissed the quiet background download notice on the Rolls page for this run.
     var isNoticeDismissed = false
-    /// Whether an unseen failure or completion should draw attention on Settings' rail item until seen.
     private(set) var hasUnseenFailure = false
     let pack: Pack
-    /// Where it installs; a test gives its own.
     @ObservationIgnored var folder: () -> URL = { Pack.installedFolder }
-    /// Awaited before a download creates its staging folder, so the launch sweep never deletes it.
     @ObservationIgnored var beforeStart: @MainActor () async -> Void = {}
-    /// Refreshes model availability after successful placement, including placement that finishes after Stop.
     @ObservationIgnored var onInstalled: () -> Void = {}
-    /// Performs the install; tests replace this to drive state without network or disk I/O.
     @ObservationIgnored var installer: @Sendable (Pack, URL, @escaping @Sendable (MaskModelPack.Step) -> Void) async throws -> Void = { pack, folder, step in
         try await pack.install(into: folder, step: step)
     }
     @ObservationIgnored private var task: Task<Void, Never>?
-    /// The newest install's task, kept after Stop until it has returned: a new install waits for it, so two never share the
-    /// Models folder (each sweeps the other's staging folder), and Quit waits for it to clean up.
     @ObservationIgnored private var draining: Task<Void, Never>?
     @ObservationIgnored private(set) var generation: UInt64 = 0
 
@@ -96,7 +77,6 @@ final class ModelPackDownload<Pack: ModelPack> {
         }
     }
 
-    /// Fraction 0...1 while running, for the Settings rail progress ring; `nil` when idle, done or failed.
     var railFraction: Double? {
         guard case .running(let step) = phase else { return nil }
         switch step {
@@ -107,8 +87,6 @@ final class ModelPackDownload<Pack: ModelPack> {
         }
     }
 
-    /// Live status line for the Settings rail hover pill while running, using the phase label and
-    /// actual download percentage rather than the scaled overall ring fraction.
     var railStatus: String? {
         guard case .running(let step) = phase else { return nil }
         switch step {
@@ -129,7 +107,6 @@ final class ModelPackDownload<Pack: ModelPack> {
         isShown = true
     }
 
-    /// Opens the sheet directly on the full licence texts in read-only mode (e.g. from Settings › Licences…).
     func showLicences() {
         presentation = .licencesOnly
         showsTexts = true
@@ -137,13 +114,11 @@ final class ModelPackDownload<Pack: ModelPack> {
         isShown = true
     }
 
-    /// Marks any background failure or completion notice as seen once the user opens Settings.
     func markStatusSeen() {
         hasUnseenFailure = false
         if !isRunning, phase != .idle { isNoticeDismissed = true }
     }
 
-    /// Clears a finished or failed state from Settings without needing the modal sheet open.
     func clearOutcome() {
         guard !isRunning else { return }
         phase = .idle
@@ -151,7 +126,6 @@ final class ModelPackDownload<Pack: ModelPack> {
         isNoticeDismissed = true
     }
 
-    /// Resets transient phase after installed models were removed in Settings.
     func resetAfterRemoval() {
         guard !isRunning else { return }
         phase = .idle
@@ -159,7 +133,6 @@ final class ModelPackDownload<Pack: ModelPack> {
         isNoticeDismissed = true
     }
 
-    /// Closes the screen; a download under way goes on, and an already-seen finished or failed state resets to idle.
     func close() {
         let wasShown = isShown
         isShown = false
@@ -177,7 +150,6 @@ final class ModelPackDownload<Pack: ModelPack> {
         hasUnseenFailure = false
         phase = .running(.downloading(0))
         let pack = pack, folder = folder(), installer = installer, beforeStart = beforeStart, previous = draining
-        // The download holds the object while it runs: it is the app model's, which outlives it.
         let started = Task {
             await previous?.value
             await beforeStart()
@@ -209,8 +181,6 @@ final class ModelPackDownload<Pack: ModelPack> {
         running?.cancel()
     }
 
-    /// Cancels the download on quit, a running one or one already stopped and still cleaning up, and waits at most `limit`
-    /// for its staging folder to go; what is left then the next launch sweeps.
     func cancelForQuit(limit: Duration = .seconds(1)) async {
         guard let running = draining else { return }
         cancel()
@@ -221,7 +191,6 @@ final class ModelPackDownload<Pack: ModelPack> {
         }
     }
 
-    /// A step for `run`, kept only when it belongs to the active run, moves forward monotonically, and changes what the screen shows.
     func advance(to step: MaskModelPack.Step, run: UInt64) {
         guard run == generation, case .running(let now) = phase else { return }
         let next: MaskModelPack.Step
@@ -261,8 +230,6 @@ final class ModelPackDownload<Pack: ModelPack> {
         if next == .done { hasUnseenFailure = false }
     }
 
-    // MARK: Words
-
     var sizeWords: String {
         Self.formatBytes(pack.bytes)
     }
@@ -278,7 +245,6 @@ final class ModelPackDownload<Pack: ModelPack> {
     }
 }
 
-/// Resumes a continuation once, whichever of its callers comes first.
 final class ResumeOnce: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Never>?
@@ -294,16 +260,11 @@ final class ResumeOnce: @unchecked Sendable {
     }
 }
 
-/// A pack's licence and download screen, over the workspace as Quick Develop is over the roll: the mask models' (`MaskModelsSheet`)
-/// and Remove's model's (`RemoveModelSheet`).
 struct ModelPackSheet<Pack: ModelPack>: View {
     let download: ModelPackDownload<Pack>
     let words: ModelPackWords
-    /// Whether Return agrees and downloads. Not where Return is what opened the screen (Remove's): a key pressed twice, or
-    /// held, must not be an agreement to a licence.
     var agreesOnReturn = true
     @State private var chosenText = 0
-    /// The sheet has the keys while it is up, so none reaches the contact sheet or frame under it.
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -394,7 +355,6 @@ struct ModelPackSheet<Pack: ModelPack>: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                // Another licence starts at its top.
                 .id(chosenText)
                 .frame(minHeight: 120, maxHeight: 320)
             }
@@ -469,7 +429,6 @@ struct ModelPackSheet<Pack: ModelPack>: View {
                 .keyboardShortcut(.defaultAction)
                 .fixedSize()
                 .background {
-                    // Escape also closes the completed screen even when focus is outside the card.
                     Button("Close") { download.close() }
                         .keyboardShortcut(.cancelAction)
                         .opacity(0)

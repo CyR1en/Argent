@@ -25,8 +25,6 @@ struct DefringeHueTests {
             try GPU.makeTexture(device: gpu.device, width: width, height: height, usage: [.shaderRead, .shaderWrite])
         }
         let source = try texture(), expected = try texture(), actual = try texture()
-        // Each column has just one coloured pixel. A missed hue cannot borrow a flag
-        // from another row, and both adjacent neutral rows supply donors.
         var pixels = [SIMD4<Float16>](repeating: SIMD4(0.5, 0.5, 0.5, 0.375), count: width * height)
         for x in 0..<width {
             let angle = Float(x) * 2 * .pi / Float(width)

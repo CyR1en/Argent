@@ -1,8 +1,3 @@
-# G6 loads an optional g6-cases/<tool>.py for each case. The script receives
-# case_name and call_tool(name, arguments=None). The callable uses the already
-# allowed lane bridge and returns (fields, error_code). Print one JSON object
-# with the case's arguments. Get live references and seed IDs through call_tool.
-
 import argparse
 import base64
 from contextlib import redirect_stdout

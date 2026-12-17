@@ -6,8 +6,6 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// One scenario per process: ARGENT_CACHE_SCENARIO=slow, burst, or paced with ARGENT_MEASURE=1.
-/// ARGENT_CACHE_UNBOUNDED=1 disables backpressure; ARGENT_CACHE_RUN names the output folder.
 @Suite(.serialized) struct LinearDiskCacheMeasureTests {
     private final class Samples: @unchecked Sendable {
         var rows: [[String: Double]] = []

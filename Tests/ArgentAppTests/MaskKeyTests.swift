@@ -6,12 +6,10 @@ import SwiftUI
 import Testing
 @testable import ArgentApp
 
-/// The masks' key table (`MaskKeys`) against docs/masking-plan.md's, and against what the app already binds.
 /// What a real key does in the running app needs a real keystroke (P0-S2); `mask chords` reads the live menu.
 @MainActor @Suite struct MaskKeyTests {
     private static let frame = Frame(id: 0, url: URL(fileURLWithPath: "/tmp/keys/DSC1.ARW"), info: ARWFrameInfo())
 
-    /// Every state the Mask menu's rules read.
     private static var states: [MenuState] {
         var states: [MenuState] = []
         for open in [Frame?.none, frame] {
@@ -33,9 +31,6 @@ import Testing
         return states
     }
 
-    /// What the app's menus bind outside the masks' table (ArgentApp.swift), with when each is enabled.
-    /// Those a state does not change are always counted, the strictest reading. Stock's digits stand aside
-    /// while the brush is in hand, when they are Flow's.
     private static func appChords(in state: MenuState) -> [KeyChord] {
         var chords = [KeyChord("f")]
         if state.page == .roll && state.armedMaskTool != .brush { chords += (1...9).map { KeyChord(Character(String($0))) } }
@@ -115,7 +110,6 @@ import Testing
         }
     }
 
-    /// What acts on a mask is there while one is selected.
     @Test func whatActsOnTheSelectionNeedsOne() {
         let commands: [MaskCommand] = [.newLikeSelected, .showOverlay, .nextOverlayColour, .invert, .renameMask, .duplicateMask, .switchMask, .deleteMask,
                                        .addShape(.linear, .add), .addShape(.radial, .add), .addShape(.linear, .subtract), .addShape(.radial, .subtract),
@@ -141,7 +135,6 @@ import Testing
         #expect(Self.item(.previousMask)?.chord == KeyChord(KeyEquivalent.upArrow.character, [.option]))
     }
 
-    /// Everything the brief lists as keyed is enabled by a real item in a state a person gets to.
     @Test func thePlansGradientKeysAreLive() {
         var state = MenuState()
         state.openFrame = Self.frame
@@ -152,31 +145,26 @@ import Testing
         for chord in [KeyChord("m"), KeyChord("m", [.shift]), KeyChord("o"), KeyChord("o", [.shift]), KeyChord("'"), KeyChord("n")] {
             #expect(MaskKeys.all.contains { $0.chord == chord && $0.isEnabled(state) }, "\(chord.words)")
         }
-        // The brush's own: K always, ⇧K and ⌥K into the selected mask.
         for chord in [KeyChord("k"), KeyChord("k", [.shift]), KeyChord("k", [.option])] {
             #expect(MaskKeys.all.contains { $0.chord == chord && $0.isEnabled(state) }, "\(chord.words)")
         }
-        // And what needs the brush in hand, or the plan leaves for later, stays out of a person's way.
         for chord in [KeyChord("h"), KeyChord("["), KeyChord("]"), KeyChord("a"), KeyChord("[", [.shift]), KeyChord("]", [.shift])] {
             #expect(!MaskKeys.all.contains { $0.chord == chord && $0.isEnabled(state) }, "\(chord.words)")
         }
     }
 
-    /// The digits are Flow's while the brush is in hand, and Stock's otherwise (`appChords`): never both, never neither on the roll.
     @Test func theDigitsAreFlowsOnlyWhileTheBrushIsInHand() {
         let digits = Set((0...9).map { KeyChord(Character(String($0))) })
         for state in Self.states {
             let flow = MaskKeys.all.filter { $0.isEnabled(state) }.compactMap(\.chord).filter(digits.contains)
             let brush = state.openFrame != nil && state.page == .roll && state.armedMaskTool == .brush
             #expect(Set(flow) == (brush ? digits : []), "\(state.page), tool \(String(describing: state.armedMaskTool))")
-            // Stock's stand aside for the tool, whatever else the state says (a tool outlives no frame, so the two never both go).
             let stock = Self.appChords(in: state).filter(digits.contains)
             #expect(stock.count == (state.page == .roll && state.armedMaskTool != .brush ? 9 : 0))
             #expect(flow.isEmpty || stock.isEmpty)
         }
     }
 
-    /// ] [ ⇧] ⇧[ and A are the brush's, there only while it is in hand; K is there wherever a frame is open, ⇧K and ⌥K with a mask selected.
     @Test func theBrushsKeysAreLiveOnlyWithTheBrushInHand() {
         for state in Self.states {
             let open = state.openFrame != nil && state.page == .roll
@@ -190,7 +178,6 @@ import Testing
         }
     }
 
-    /// A component and a smart row's buttons have no key of their own: the Mask menu is how a keyboard gets to them (plan section 5).
     @Test func theMenuReachesComponentsAndASmartRowsButtons() {
         for command in [MaskCommand.nextComponent, .previousComponent, .componentOperation(.add), .componentOperation(.subtract), .componentOperation(.intersect),
                         .smart(.cancel), .smart(.retry), .smart(.paintInstead), .smart(.update), .smart(.keep)] {
@@ -202,14 +189,12 @@ import Testing
         state.page = .roll
         state.hasMasks = true
         state.hasSelectedMask = true
-        // Next Component needs a mask selected; the first component's operation is fixed, so Set Component waits for a later one.
         #expect(Self.item(.nextComponent)?.isEnabled(state) == true)
         #expect(Self.item(.componentOperation(.subtract))?.isEnabled(state) == false)
         state.selectedComponent = 0
         #expect(Self.item(.componentOperation(.subtract))?.isEnabled(state) == false)
         state.selectedComponent = 1
         #expect(Self.item(.componentOperation(.subtract))?.isEnabled(state) == true)
-        // A smart row's item follows what the row offers, nothing more.
         #expect(SmartRowStatus.Action.allCases.allSatisfy { Self.item(.smart($0))?.isEnabled(state) != true })
         state.selectedSmartActions = [.update, .keep]
         #expect(Self.item(.smart(.update))?.isEnabled(state) == true)
@@ -253,7 +238,6 @@ import Testing
         #expect(MaskKeys.isTypedIntoField(try key("W", flags: .shift), firstResponder: responder))
         #expect(MaskKeys.isTypedIntoField(try key("m"), firstResponder: responder))
         #expect(MaskKeys.isTypedIntoField(try key("k", flags: .option), firstResponder: responder))
-        // A chord with Command or Control is the menu's, and a pointer in the menu is not a key.
         #expect(!MaskKeys.isTypedIntoField(try key("3", flags: [.command, .option]), firstResponder: responder))
         #expect(!MaskKeys.isTypedIntoField(try key("w", flags: .control), firstResponder: responder))
         let click = try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
@@ -261,7 +245,6 @@ import Testing
         #expect(!MaskKeys.isTypedIntoField(click, firstResponder: responder))
         #expect(!MaskKeys.isTypedIntoField(nil, firstResponder: responder))
 
-        // A slider or the photograph lets the same key through to the menu.
         #expect(window.makeFirstResponder(slider))
         #expect(!MaskKeys.isTypedIntoField(try key("W", flags: .shift), firstResponder: window.firstResponder))
         #expect(!MaskKeys.isTypedIntoField(try key("W", flags: .shift), firstResponder: nil))
@@ -276,7 +259,6 @@ import Testing
         #expect(KeyChord("3", [.command, .option]).isPlain == false && KeyChord("k", [.option]).isPlain)
     }
 
-    /// The shortcut SwiftUI is handed is the chord: the key and exactly its modifiers.
     @Test func aChordMakesItsShortcut() {
         let radial = KeyChord("m", [.shift]).shortcut
         #expect(radial.key == KeyEquivalent("m") && radial.modifiers == .shift)

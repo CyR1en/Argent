@@ -1,6 +1,3 @@
-"""S3OD-sod to Core AI: one fixed input shape, 1 x 3 x 1024 x 1024, outputs "masks" (1, 3, 1024, 1024) fp16 and "iou" (1, 3) fp32.
-usage: convert_s3od.py --weights PATH/s3od.pt --out PATH.aimodel [--dtype float16|float32] [--stream-scale S] [--no-fold-q] [--attn float32|same] [--plain]
-Reads the checkpoint with weights_only=True and builds s3od_port.py's graph (beside this file). Needs only the 29 locked packages."""
 import argparse, os, shutil, sys, time, warnings
 warnings.filterwarnings("ignore")
 ap = argparse.ArgumentParser()

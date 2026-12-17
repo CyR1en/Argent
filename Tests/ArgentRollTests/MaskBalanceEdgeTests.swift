@@ -6,12 +6,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// Whether a mask's balance can read a baked slice (tier 1), or needs the pixel's own coverage (tier 2) as Exposure does, on real frames and real
-/// sky seeds through the film. Colour on the wrong side of an edge is what it measures: the band is the tier 2 coverage's edge, dilated 6 px; the
-/// number is ΔE*ab between the tier 1 and the tier 2 print there, against the size of the change itself inside the sky. Grain is off, the harder case
-/// for a rim. It runs only when asked:
-///
-///     ARGENT_MEASURE=1 ARGENT_BALANCE_OUT=<folder> swift test -c release -Xswiftc -enable-testing --filter MaskBalanceEdgeTests
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] != nil))
 struct MaskBalanceEdgeTests {
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -30,7 +24,6 @@ struct MaskBalanceEdgeTests {
         return values
     }
 
-    /// CIELAB of display-linear Rec. 2020 at D65.
     static func lab(_ values: [Float16], _ i: Int) -> SIMD3<Float> {
         let r = max(Float(values[i * 4]), 0), g = max(Float(values[i * 4 + 1]), 0), b = max(Float(values[i * 4 + 2]), 0)
         let x = (0.636958 * r + 0.144617 * g + 0.168881 * b) / 0.95047
@@ -98,7 +91,6 @@ struct MaskBalanceEdgeTests {
                 worst = max(worst, p99)
                 report += "\(entry.stem), \(name), \(Self.percentile(change, 50)), \(apart.count), \(Self.percentile(apart, 95)), \(p99), \(Self.percentile(cover, 99))\n"
 
-                // The window with the most edge, at 100 %, for the eye.
                 if name == "Warmth -100", let (x, y) = MaskRefinerSurfaceTests.windows(coverage2, width: w, height: h, count: 1).first {
                     for (suffix, texture) in [("0-none", plainImage.texture), ("1-tier1", one.image.texture), ("2-tier2", two.image.texture)] {
                         try MaskRefinerSurfaceTests.crop(c.gpu, texture, x: x, y: y, width: 640, height: 480, to: Self.out.appendingPathComponent("\(entry.stem)-\(suffix).png"))

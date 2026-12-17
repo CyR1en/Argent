@@ -303,7 +303,6 @@ import Testing
             let lookup = WorkGate(), restoring = WorkGate()
             defer { lookup.release(); restoring.release() }
             let resolved = Mutex<[UUID: Int]>([:])
-            // The imported roll's drive is away. Other answers, so restoring the roll must not ask it again.
             let otherID = other.id, otherFolder = URL(fileURLWithPath: other.path, isDirectory: true)
             model.resolveImportRoll = { entry in
                 resolved.withLock { $0[entry.id, default: 0] += 1 }
@@ -331,8 +330,6 @@ import Testing
         }
     }
 
-    /// The roll's drive does not answer the first lookup. Undo restores another roll meanwhile, so the lookup runs
-    /// again, and the roll's folder, back by then, has the last word on its frames.
     @Test(arguments: [false, true])
     func aRollThatDidNotAnswerIsAskedAgainWhenUndoRepeatsTheLookup(framesKept: Bool) async throws {
         try await Self.withCard { fixture in
@@ -403,7 +400,6 @@ import Testing
             let unmovedCard = fixture.root.appendingPathComponent("Removed card")
             let card = fixture.card
             model.keeperCopy = { raws, folder, progress in
-                // The second raw arrives first. The first is gone before the import can record it.
                 _ = try await KeeperCopy.run([raws[1]], to: folder, allowsRawsVolume: true, progress: progress)
                 _ = try await KeeperCopy.run([raws[0]], to: folder, allowsRawsVolume: true, progress: progress)
                 try FileManager.default.removeItem(at: folder.appendingPathComponent(raws[0].lastPathComponent))
@@ -450,9 +446,7 @@ import Testing
                 let existing = folder.appendingPathComponent(raws[0].lastPathComponent)
                 try FileManager.default.copyItem(at: raws[0], to: existing)
                 let outcomes = try await KeeperCopy.run(Array(raws.prefix(2)), to: folder, allowsRawsVolume: true, progress: progress)
-                // One copied frame is already gone when the import records its outcomes.
                 try FileManager.default.removeItem(at: folder.appendingPathComponent(raws[1].lastPathComponent))
-                // A conflicting raw at the third path exists but is not this frame's verified copy.
                 let conflicting = folder.appendingPathComponent(raws[2].lastPathComponent)
                 try Data("Different contents".utf8).write(to: conflicting)
                 return outcomes + [.conflict(existing: conflicting)]
@@ -716,7 +710,6 @@ import Testing
                 if case .scanning(_, let done, let total) = model.importSession { return done == total }
                 return true
             }
-            // The next main-actor turn gives a lookup that forgot to await the move time to start.
             try await Task.sleep(for: .milliseconds(100))
             #expect(model.currentImportReview == nil)
             gate.release()
@@ -911,7 +904,6 @@ import Testing
         }
     }
 
-    // needs task R
     @Test func aLaterRecordVersionIsReportedInTheReview() async throws {
         try await Self.withCard(prepareRecord: { file, raw in
             let store = ImportHistoryStore(file: file)
@@ -928,7 +920,6 @@ import Testing
         }
     }
 
-    // needs task R
     @Test func aReachableRollWithItsCopyMissingNoLongerMatches() async throws {
         try await Self.withCard { fixture in
             let roll = try await fixture.importCard()

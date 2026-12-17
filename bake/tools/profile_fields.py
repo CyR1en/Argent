@@ -1,4 +1,3 @@
-"""Replace one top-level JSON field while preserving the digitized source tables verbatim."""
 import json
 from pathlib import Path
 import re

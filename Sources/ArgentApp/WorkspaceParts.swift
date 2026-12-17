@@ -1,12 +1,7 @@
 import ArgentRoll
 import SwiftUI
 
-/// The strip across the window's top, one centre line: the window's buttons with "Argent" pinned
-/// beside them, what the workspace shows set into the centre as a window's title is
-/// (`ContextTitle`), and at the trailing end the view's actions, ending on the workspace's content
-/// edge as the docks below do. Its empty room moves the window.
 struct TitleStrip: View {
-    /// The stock being made, while the Stock Builder has the workspace: the strip then says so, and holds no action.
     var stockBuilder: StockBuilderSession?
     let browser: RollsBrowser
     let rollsNavigation: RollsNavigation?
@@ -58,7 +53,6 @@ struct TitleStrip: View {
     }
 }
 
-/// The split negative-and-print emblem beside "Argent" in the title strip.
 struct ArgentMark: View {
     var text: Color?
     var chrome: Color?
@@ -82,7 +76,6 @@ struct ArgentMark: View {
     }
 }
 
-/// "Argent", beside the window's buttons on every page.
 struct Wordmark: View {
     var body: some View {
         HStack(spacing: Graphite.Metric.s) {
@@ -98,11 +91,6 @@ struct Wordmark: View {
     }
 }
 
-/// The title strip's parts across the window: "Argent" from `Graphite.Metric.titleStripLeading`, the
-/// actions ending on the workspace's content edge, and between them the context centred in the
-/// window, as a window's title is, while it clears both ends (the actions may be absent); else moved over to the room between
-/// them, and cut short when even that is too narrow. Its ideal width is what the centred title needs,
-/// so a `ViewThatFits` around it gives up the actions' titles before the title moves.
 struct TitleStripLayout: Layout {
     var leading = Graphite.Metric.titleStripLeading
     var trailing = Graphite.Metric.workspaceInset + Graphite.Metric.edge
@@ -139,10 +127,6 @@ struct TitleStripLayout: Layout {
     }
 }
 
-/// The roll's title strip: "Argent", what the workspace shows centred, and at the trailing end the
-/// view switch, Compare in the frame view, Adjust and a way into Develop.
-/// The Develop page has none there: its one action is the button at the foot of
-/// its panel (`DevelopPageButton`).
 struct WorkspaceTopBar: View {
     typealias Context = (title: String, subtitle: String, shortSubtitle: String?, detail: String, badge: String?)
 
@@ -154,8 +138,6 @@ struct WorkspaceTopBar: View {
 
     var body: some View {
         let context = Self.context(model, showsReady: showsReady)
-        // Keep the actions named ahead of showing extra EXIF. In a narrow window the two editing
-        // actions keep their symbols and Develop keeps its name.
         GlassEffectContainer(spacing: Graphite.Metric.xs) {
             ViewThatFits(in: .horizontal) {
                 if let frame = model.shownFrame {
@@ -201,7 +183,6 @@ struct WorkspaceTopBar: View {
         .animation(reduceMotion ? nil : Graphite.Motion.reshape, value: model.isFrameOpen)
     }
 
-    /// The subtitle keeps the count or frame identity while Auto works. Its confirmation expires.
     static func context(_ model: RollModel, showsReady: Bool = false) -> Context {
         guard let roll = model.roll else { return ("Argent", "", nil, "", nil) }
         let (count, summary) = RollHeading.summary(model)
@@ -210,16 +191,12 @@ struct WorkspaceTopBar: View {
         let detail = ready ? summary + " · Auto ready" : summary
         if let frame = model.shownFrame {
             var parts = [count, frame.name]
-            // A merged frame counts the frames it holds: "7 of 20 · DSC04101-merged · 3 frames" (docs/bracket-merge-plan.md, 4.3).
             if let merge = frame.merge { parts.append(RollModel.framesText(merge.members.count)) }
             if model.isNeutralShown { parts.append("Neutral RAW") }
-            // What sets this frame apart from the roll, as the heading said before the title strip.
             if !model.isDeveloping, model.lastDevelop?.failure(for: frame.url) != nil { parts.append("Not developed") }
             if model.hasManualAdjustments(frame) { parts.append("Edited") } else if model.isOverridden(frame) { parts.append("Own settings") }
-            // In words on the frame's line, not as a badge by the roll's name, which would flag the roll.
             if model.isFlagged(frame) { parts.append("Flagged") }
             parts += status
-            // Narrow, the frame's name and state keep their room before its place in the roll does.
             return (roll.name, parts.joined(separator: " · "), parts.dropFirst().joined(separator: " · "),
                     "\(frame.name), \(detail)", nil)
         }
@@ -227,7 +204,6 @@ struct WorkspaceTopBar: View {
     }
 }
 
-/// The toolbar names the scope before the click. The rail and Command-D always open the full Develop page.
 enum DevelopTarget: Equatable {
     case roll(FlagFilter)
     case selected(Int)
@@ -318,11 +294,7 @@ private struct CompareTitleButton: View {
     }
 }
 
-/// The frame's Adjust inspector toggle in the title strip, directly above the inspector column.
-/// On the contact sheet it opens the selected frame with its inspector in one motion; in the
-/// frame view it toggles the inspector open or closed without leaving the frame.
 private struct AdjustTitleButton: View {
-    /// The symbol alone, in a narrow workspace.
     var compact = false
     @Environment(RollModel.self) private var model
 
@@ -342,8 +314,6 @@ private struct AdjustTitleButton: View {
         .accessibilityValue(isOn ? "On" : "Off")
     }
 
-    /// The spine's focuses in its order, read off the spine so the help keeps up with it: "Light, Color, Detail, Curve,
-    /// Masks, Remove, Crop and Lens".
     private static let focuses: String = {
         let titles = AdjustInspectorTab.allCases.map(\.title)
         guard let last = titles.last, titles.count > 1 else { return titles.joined() }
@@ -351,9 +321,7 @@ private struct AdjustTitleButton: View {
     }()
 }
 
-/// A symbol and a title on an action, 8 points apart.
 struct GraphiteActionLabelStyle: LabelStyle {
-    /// The symbol alone; the title stays the button's accessibility label.
     var iconOnly = false
 
     func makeBody(configuration: Configuration) -> some View {

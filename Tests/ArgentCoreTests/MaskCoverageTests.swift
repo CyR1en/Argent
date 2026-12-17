@@ -3,7 +3,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Shared shapes and readers. The picture is a 33 MP 3:2 frame unless a test says otherwise.
 private enum Field {
     static let picture = try! MaskSpace(width: 7008, height: 4672)
     /// What a value read from the array may lie from the reference: one half-float step at the top of the range, 2^-11, with the
@@ -26,12 +25,10 @@ private enum Field {
 
     static func cpu(_ mask: Mask, _ x: Float, _ y: Float) throws -> Float { try MaskCoverage.reference(mask, at: MaskPoint(x: x, y: y)) }
 
-    /// A cache of its own, so a test's counts are its own.
     static func cache(on gpu: GPU, maximumBytes: Int = MaskFieldCache.defaultMaximumBytes) -> MaskFieldCache {
         MaskFieldCache(device: gpu.device, queue: gpu.queue, maximumBytes: maximumBytes)
     }
 
-    /// A float array as a bake writes it, for comparing the kernel's floats with the CPU's before a half float rounds them.
     static func floatArray(_ gpu: GPU, _ size: MaskFieldSize, slices: Int = 1) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor()
         descriptor.textureType = .type2DArray
@@ -44,7 +41,6 @@ private enum Field {
         return try #require(gpu.device.makeTexture(descriptor: descriptor))
     }
 
-    /// One channel of a float array, in texture rows: row 0 the picture's bottom.
     static func channel(_ texture: MTLTexture, slice: Int = 0, channel: Int = 0) -> [Float] {
         let width = texture.width, height = texture.height
         var texels = [Float](repeating: 0, count: width * height * 4)
@@ -55,7 +51,6 @@ private enum Field {
         return (0..<(width * height)).map { texels[$0 * 4 + channel] }
     }
 
-    /// Every channel of a slice as the array holds its bits: to compare what is written, and what was left alone, exactly.
     static func bits(_ coverage: MaskCoverage, slice: Int) -> [UInt16] {
         let texture = coverage.texture, width = texture.width, height = texture.height
         var halves = [UInt16](repeating: 0, count: width * height * 4)
@@ -66,8 +61,6 @@ private enum Field {
         return halves
     }
 
-    /// A channel of the array at a render's pixels through a real bilinear sampler, at the uv a masked kernel uses: the render's
-    /// `(gid + 0.5) / size`, unflipped. Row 0 is the picture's bottom, as in a frame texture.
     static func sampled(_ gpu: GPU, _ array: MTLTexture, slice: Int = 0, channel: Int = 0, width: Int, height: Int) throws -> MTLTexture {
         let out = try GPU.makeTexture(device: gpu.device, width: width, height: height, usage: [.shaderRead, .shaderWrite], pixelFormat: .r32Float)
         let library = try gpu.device.makeLibrary(source: source, options: nil)
@@ -86,7 +79,6 @@ private enum Field {
         return out
     }
 
-    /// `source`, an `r32Float` develop, area-averaged in linear light to `width` by `height`, with exact weights: the preview it should agree with.
     static func areaResized(_ gpu: GPU, _ source: MTLTexture, width: Int, height: Int) throws -> MTLTexture {
         let out = try GPU.makeTexture(device: gpu.device, width: width, height: height, usage: [.shaderRead, .shaderWrite], pixelFormat: .r32Float)
         let library = try gpu.device.makeLibrary(source: self.source, options: nil)
@@ -144,7 +136,6 @@ private enum Field {
     """
 }
 
-/// `MaskSpace` and the slices: which texel is which point, on a full frame, an APS-C frame, a portrait and a square.
 @Suite struct MaskFieldSizeTests {
     @Test func theSliceIs2048OnThePicturesLongSideAtEveryRenderSize() throws {
         for (width, height, fieldWidth, fieldHeight) in [(7008, 4672, 2048, 1365), (4912, 3275, 2048, 1365), (3800, 2533, 2048, 1365),
@@ -155,29 +146,24 @@ private enum Field {
         }
     }
 
-    /// Plan section 4's figure: about 5.3 MiB a mask, four to a 21.3 MiB slice, 85.3 MiB for 16.
     @Test func aMaskCosts5Point3MiBOnAThreeTwoFrame() {
         let size = MaskFieldSize(picture: Field.picture)
         #expect(abs(Double(size.bytesPerSlice) / Double(MaskCoverage.masksPerSlice) / 1_048_576 - 5.33) < 0.01)
         #expect(abs(Double(size.bytesPerSlice * 4) / 1_048_576 - 85.3) < 0.1)
     }
 
-    /// The extent is the picture's own, not the slice's rounding: uv 1 is the picture's far edge whatever the slice rounded to.
     @Test func aSliceReachesThePicturesOwnExtent() throws {
         let size = MaskFieldSize(picture: Field.picture)
         #expect(size.extent == MaskPoint(x: 1, y: Float(4672) / 7008))
-        // The last texel's far edge, half a texel past its centre.
         let last = size.point(column: size.width - 1, yTop: size.height - 1)
         #expect(abs(last.x + 0.5 * size.texelToPoint.x - 1) < 1e-6)
         #expect(abs(last.y + 0.5 * size.texelToPoint.y - 4672.0 / 7008) < 1e-6)
     }
 
-    /// The flip happens once, in the bake: a texture row against the picture's top, as `MaskSpace.textureRow` says of a frame.
     @Test(arguments: [(7008, 4672), (4608, 3072), (4672, 7008), (3000, 3000)])
     func aFieldsRowsAreThePicturesKnownPixels(width: Int, height: Int) throws {
         let gpu = try GPU()
         let picture = try MaskSpace(width: width, height: height)
-        // Full at the picture's top edge, Zero at its bottom: coverage 1 up there and 0 down here.
         let extent = picture.extent
         let mask = Field.mask(Field.linear(0, 0, 0, extent.y))
         let cache = Field.cache(on: gpu)
@@ -188,7 +174,6 @@ private enum Field {
         #expect(rawTexture(column: size.width / 2, row: size.height - 1) > 0.98, "the top of the picture is the texture's last row")
         #expect(rawTexture(column: size.width / 2, row: 0) < 0.02, "the bottom of the picture is texture row 0")
 
-        // A small disc in the picture's top left corner reaches only texels with a high row and a low column.
         let disc = Field.mask(Field.radial(0.05, 0.05, 0.02, 0.02, feather: 5))
         let corner = try #require(try cache.coverage(for: MaskSet(masks: [disc]), picture: picture))
         let values = corner.values(slot: 0)
@@ -197,8 +182,6 @@ private enum Field {
         #expect(at(extent.x - 0.05, 0.05) < 0.001 && at(0.05, extent.y - 0.05) < 0.001 && at(extent.x - 0.05, extent.y - 0.05) < 0.001)
     }
 
-    /// A render's pixel, at the uv a kernel samples, against that pixel's point in `MaskSpace`. Soft masks stay within R8's figure for a
-    /// field at 2048, 0.0061, at any aspect ratio.
     @Test(arguments: [(7008, 4672), (4608, 3072), (4672, 7008), (3000, 3000)])
     func aPixelSamplesTheMaskAtItsOwnPoint(width: Int, height: Int) throws {
         let gpu = try GPU()
@@ -215,7 +198,6 @@ private enum Field {
             let renderSpace = try MaskSpace(width: renderWidth, height: renderHeight)
             for yTop in stride(from: 3, to: renderHeight, by: 37) {
                 for column in stride(from: 5, to: renderWidth, by: 41) {
-                    // The picture's point at this pixel, on the picture's own aspect; then its texture row, flipped once.
                     let uv = SIMD2((Float(column) + 0.5) / Float(renderWidth), (Float(yTop) + 0.5) / Float(renderHeight))
                     let expected = try Field.cpu(mask, uv.x * e.x, uv.y * e.y)
                     let sampled = out[renderSpace.textureRow(yTop: yTop) * renderWidth + column]
@@ -227,7 +209,6 @@ private enum Field {
     }
 }
 
-/// The kernel against the CPU reference, in floats and then as the half floats the array keeps.
 @Suite struct MaskCoverageParityTests {
     private static let shapes: [(String, Mask)] = [
         ("linear down", Field.mask(Field.linear(0.5, 0.1, 0.5, 0.6))),
@@ -243,7 +224,6 @@ private enum Field {
                                              Field.linear(0, 0, 0, 0.66, operation: .intersect), Field.radial(0.7, 0.5, 0.2, 0.2, feather: 10, operation: .add, invert: true))),
     ]
 
-    /// R8's row 2: to 1e-5, at the 2048 texels themselves. A float array holds what the kernel computed before a half float rounds it.
     @Test func theKernelMatchesTheCPUAtTheTexelsInFloats() throws {
         let gpu = try GPU()
         let cache = Field.cache(on: gpu)
@@ -267,7 +247,6 @@ private enum Field {
         }
     }
 
-    /// Feather 0's edge is 0.6 % of the radius wide, so a float's own error in the radius moves it most. Reported apart, with its bound.
     @Test func theHardEdgeMatchesToAFloatsErrorInTheRadius() throws {
         let gpu = try GPU()
         let size = MaskFieldSize(picture: Field.picture)
@@ -286,7 +265,6 @@ private enum Field {
         #expect(worst <= 4e-5, "\(worst)")
     }
 
-    /// Between texels, through a real bilinear sampler, where a smooth profile is locally straight: the sampler adds nothing.
     @Test func betweenTexelsASmoothMaskIsStillTheReference() throws {
         let gpu = try GPU()
         #expect(gpu.device.supports32BitFloatFiltering)
@@ -296,7 +274,6 @@ private enum Field {
         for (name, mask) in [("linear", Field.mask(Field.linear(0.5, 0.0, 0.5, 0.66))), ("radial", Field.mask(Field.radial(0.5, 0.33, 0.45, 0.45, feather: 100)))] {
             let program = try MaskProgram(mask.coverage)
             try cache.bake(program, size: size, into: array)
-            // A render whose pixels fall between the texels.
             let width = 1777, height = Int((Float(width) * size.extent.y).rounded())
             let out = Field.read(try Field.sampled(gpu, array, width: width, height: height))
             var worst: Float = 0
@@ -337,7 +314,6 @@ private enum Field {
         }
     }
 
-    /// `MaskBakeComponent` is read by the kernel as these bytes.
     @Test func theComponentHasTheKernelsLayout() {
         #expect(MemoryLayout<MaskBakeComponent>.stride == 48)
         #expect(MemoryLayout<MaskBakeComponent>.offset(of: \.origin) == 8)
@@ -346,9 +322,7 @@ private enum Field {
     }
 }
 
-/// The profiles' constants, as the plan gives them.
 @Suite struct MaskProfileTests {
-    /// Measured from Lightroom's export (plan section 6), to the fit's own worst, 0.013 at t = 0.1.
     @Test func theLinearProfileReadsAsMeasured() throws {
         let mask = Field.mask(Field.linear(0.5, 0, 0.5, 1))
         for (t, expected) in [(Float(0.1), Float(0.963)), (0.25, 0.808), (0.5, 0.437), (0.75, 0.119), (0.9, 0.020)] {
@@ -358,7 +332,6 @@ private enum Field {
         #expect(try Field.cpu(mask, 0.5, 0.98) == 0, "fully off past b")
     }
 
-    /// t is in pixels, perpendicular to the line: moving along the line changes nothing.
     @Test func theLinearProfileIsPerpendicularToTheLine() throws {
         let mask = Field.mask(Field.linear(0.2, 0.2, 0.8, 0.6))
         let d = SIMD2<Float>(0.6, 0.4), across = SIMD2<Float>(-d.y, d.x)
@@ -370,7 +343,6 @@ private enum Field {
     }
 
     @Test func theRadialIsATrueEllipse() throws {
-        // On the drawn outline, n = 1 at every angle, so every point has one coverage.
         let g = MaskShape.RadialGradient(center: MaskPoint(x: 0.5, y: 0.3), semiAxisA: 0.4, semiAxisB: 0.1, angle: 0.6, feather: 35)
         let mask = Mask(components: [MaskComponent(shape: .radial(g))])
         let expected = try Field.cpu(mask, 0.5 + 0.4 * cos(0.6), 0.3 + 0.4 * sin(0.6))
@@ -379,14 +351,12 @@ private enum Field {
             let x = 0.5 + along * cos(0.6) - across * sin(0.6), y = 0.3 + along * sin(0.6) + across * cos(0.6)
             #expect(abs(try Field.cpu(mask, x, y) - expected) < 2e-5, "at \(u)")
         }
-        // Plan section 6: the drawn outline carries 0.12 to 0.21 of the effect at Feather 5 to 100.
         for feather in [Float(5), 10, 25, 50, 75, 100] {
             let c = try Field.cpu(Field.mask(Field.radial(0.5, 0.3, 0.3, 0.3, feather: feather)), 0.8, 0.3)
             #expect(c > 0.09 && c < 0.26, "feather \(feather): \(c)")
         }
     }
 
-    /// Feather 0 is a smoothstep from 0.994 to 1.003, and is the same in n at any radius (it scales with the picture).
     @Test func featherZeroIsTheHardEdgeInN() throws {
         for radius in [Float(0.1), 0.3, 0.5] {
             let mask = Field.mask(Field.radial(0, 0, radius, radius, feather: 0))
@@ -406,14 +376,10 @@ private enum Field {
         }
         let zero = MaskProfiles.radial(feather: 0)
         #expect(zero.a == 0.994 && zero.b == 1.003 && zero.smootherShare == 0)
-        // Linear in f between knots.
         let mid = MaskProfiles.radial(feather: 30)
         #expect(abs(mid.a - (0.492 + 0.309) / 2) < 1e-5 && abs(mid.b - (1.269 + 1.351) / 2) < 1e-5)
     }
 
-    /// Dragging the slider moves the field with no jump. On each side of every knot, and at Feather 0 where the step changes shape, a
-    /// change of 0.001 in Feather moves coverage little: a jump in (a, b), or a step that switched shape at Feather 0 (up to 0.058), would
-    /// not shrink with that change. And for every Feather, coverage falls as n grows.
     @Test func theFeatherTableIsContinuous() throws {
         let radii = stride(from: Float(0), through: 1.7, by: 0.01).map { $0 } + stride(from: Float(0.9), through: 1.1, by: 0.0005).map { $0 }
         func profile(_ feather: Float) throws -> [Float] {
@@ -429,7 +395,6 @@ private enum Field {
                 if moved > worst.by { worst = (knot, moved) }
             }
         }
-        // The steepest place: below Feather 5, (a, b) moves 0.0104 and 0.0058 a unit of Feather over a band 0.009 wide.
         #expect(worst.by < 0.005, "at Feather \(worst.feather): \(worst.by)")
 
         let falling = radii.sorted()
@@ -442,7 +407,6 @@ private enum Field {
     }
 }
 
-/// Plan section 6's composition: left to right from 0, inverting first.
 @Suite struct MaskCompositionTests {
     private static let a = Field.radial(0.4, 0.3, 0.3, 0.2, angle: 0.4, feather: 40)
     private static let b = Field.linear(0.2, 0.1, 0.9, 0.6)
@@ -461,7 +425,6 @@ private enum Field {
         try MaskProgram(Mask(components: components).coverage).coverage(at: q)
     }
 
-    /// Add's value is `c + v − cv`, its order free and its grouping free.
     @Test func addIsAssociativeAndCommutative() throws {
         let (a, b, c) = (Self.a, Self.b, Self.c)
         for q in Self.points {
@@ -481,14 +444,12 @@ private enum Field {
         for q in Self.points {
             let (va, vb) = (try value(a, q), try value(b, q))
             #expect(abs(try composed([a, minus], q) - va * (1 - vb)) < 1e-6)
-            // `A·(1−B) + A·B = A`, on a radial B, where `inv v` is `1 − v`.
             var radialMinus = Self.c; radialMinus.operation = .subtract
             var radialIntersect = Self.c; radialIntersect.operation = .intersect
             #expect(abs(try composed([a, radialMinus], q) + (try composed([a, radialIntersect], q)) - va) < 2e-6)
         }
     }
 
-    /// Intersect is Subtract of the inverse, for both shapes and either invert, and for a linear that is not `c·v`.
     @Test func intersectIsSubtractOfTheInverse() throws {
         let a = Self.a
         for shape in [Self.b, Self.c] {
@@ -498,7 +459,6 @@ private enum Field {
                 for q in Self.points { #expect(try composed([a, intersect], q) == composed([a, subtract], q)) }
             }
         }
-        // Linear intersect: `c·(1 − profile(1 − t))`, up to 0.126 from `c·v` (L1b).
         var intersect = Self.b; intersect.operation = .intersect
         var differs: Float = 0
         for q in Self.points {
@@ -520,12 +480,10 @@ private enum Field {
         }
     }
 
-    /// The first add from 0 is the component.
     @Test func oneComponentIsItself() throws {
         for q in Self.points { #expect(try composed([Self.a], q) == value(Self.a, q)) }
     }
 
-    /// A linear's Invert swaps Full and Zero, so it is `profile(1 − t)` and not `1 − v`, which differ by up to 0.12 (plan section 6).
     @Test func aLinearsInvertSwapsFullAndZero() throws {
         let plain = Field.linear(0.2, 0.1, 0.8, 0.5)
         let inverted = Field.linear(0.2, 0.1, 0.8, 0.5, invert: true)
@@ -536,7 +494,6 @@ private enum Field {
             mostFromComplement = max(mostFromComplement, abs(try value(inverted, q) - (1 - (try value(plain, q)))))
         }
         #expect(mostFromComplement > 0.1, "\(mostFromComplement)")
-        // The profile is asymmetric: its middle sums to 0.88, as Lightroom's does.
         let middle = SIMD2<Float>(0.5, 0.3)
         #expect(abs(try value(plain, middle) + (try value(inverted, middle)) - 0.88) < 0.02)
     }
@@ -549,12 +506,10 @@ private enum Field {
         }
     }
 
-    /// R8's row 12: the working format's step in stops, at the adjustment plan section 6 allows.
     @Test func aHalfFloatStepIsUnder0Point003StopsAt5EV() throws {
         for level in [Float(0.01), 0.1, 0.25, 0.5, 0.75, 0.999] {
             #expect(Float(Float16(level).ulp) * 5 < 0.003, "at \(level)")
         }
-        // In what a bake wrote: across a long gradient, no neighbouring texels differ by more than the gradient's own slope and a step.
         let gpu = try GPU()
         let picture = Field.picture
         let mask = Field.mask(Field.linear(0, 0, 0, picture.extent.y))
@@ -571,7 +526,6 @@ private enum Field {
     }
 }
 
-/// A preview samples the field its develop sampled, at its own pixels (plan section 6: 0.0032 for gradients).
 @Suite struct MaskRenderSizeTests {
     private static let soft: [(String, Mask)] = [
         ("radial feather 50", Field.mask(Field.radial(0.5, 0.33, 0.3, 0.3, feather: 50))),
@@ -581,7 +535,6 @@ private enum Field {
         ("linear 0.05", Field.mask(Field.linear(0.2, 0.3, 0.25, 0.3))),
         ("two composed", Field.mask(Field.linear(0, 0, 1, 0.66), Field.radial(0.5, 0.33, 0.3, 0.2, feather: 40, operation: .subtract))),
     ]
-    /// The sizes the app renders a 7008 × 4672 frame at, with their rounding (plan section 8, R8 section 4).
     private static let sizes: [(Int, Int)] = [(4912, 3275), (3800, 2533), (2190, 1460), (960, 640)]
 
     private func worstAgainstDevelop(_ gpu: GPU, develop: MTLTexture, preview: MTLTexture) throws -> Float {
@@ -596,7 +549,6 @@ private enum Field {
         }
     }
 
-    /// One field for every render of the picture, as `MaskFieldCache` asks for it: the full size named by every render.
     @Test func coverageIsIndependentOfRenderSizeOnOneField() throws {
         let gpu = try GPU()
         let cache = Field.cache(on: gpu)
@@ -612,7 +564,6 @@ private enum Field {
         }
     }
 
-    /// A field baked for each render's own size, as a render that knows only that would ask, on its own rounding of the aspect.
     @Test func coverageIsIndependentOfRenderSizeOnFieldsOfTheirOwn() throws {
         let gpu = try GPU()
         let cache = Field.cache(on: gpu)
@@ -628,7 +579,6 @@ private enum Field {
         }
     }
 
-    /// Against the mask's exact value at a develop's pixels: R8's 0.0061 for a field at 2048 on soft masks.
     @Test func theFieldIsWithinR8sLimitOfTheExactDevelop() throws {
         let gpu = try GPU()
         let picture = Field.picture
@@ -656,7 +606,6 @@ private final class Failures: @unchecked Sendable {
     var count: Int { lock.withLock { value } }
 }
 
-/// Rule 2: nothing but a change of shape writes a field, proved by counting.
 @Suite struct MaskFieldCacheTests {
     private static let picture = Field.picture
     private static let shapes = [Field.linear(0.5, 0.1, 0.5, 0.6), Field.radial(0.5, 0.33, 0.3, 0.3), Field.radial(0.2, 0.2, 0.1, 0.3, feather: 25),
@@ -666,7 +615,6 @@ private final class Failures: @unchecked Sendable {
         try MaskSet(masks: (0..<count).map { Field.mask(Self.shapes[$0 % Self.shapes.count], exposure: Float($0) * 0.25) })
     }
 
-    /// Reads what a fresh cache bakes for `masks`, as bits.
     private func fresh(_ gpu: GPU, _ masks: MaskSet) throws -> [[UInt16]] {
         let coverage = try #require(try Field.cache(on: gpu).coverage(for: masks, picture: Self.picture))
         return (0..<coverage.sliceCount).map { Field.bits(coverage, slice: $0) }
@@ -679,7 +627,6 @@ private final class Failures: @unchecked Sendable {
         #expect(!cache.hasPipelines, "no library is compiled for a frame with no masks")
         #expect(cache.residentBytes == 0)
         #expect(!gpu.maskFields.hasPipelines, "a new GPU has compiled nothing for masks")
-        // Today's library holds no mask kernel: this one is its own.
         let library = try gpu.shaderLibrary()
         #expect(library.makeFunction(name: "mask_bake") == nil)
     }
@@ -695,7 +642,6 @@ private final class Failures: @unchecked Sendable {
                 #expect(slot.slice == slot.index / 4 && slot.channel == slot.index % 4)
             }
         }
-        // Each mask is in its own channel, against the reference at one texel.
         let masks = try set(6)
         let coverage = try #require(try Field.cache(on: gpu).coverage(for: masks, picture: Self.picture))
         let size = coverage.slots.size
@@ -708,7 +654,6 @@ private final class Failures: @unchecked Sendable {
         }
     }
 
-    /// Bake reuses the cache under a slider change: no bake, no write, the same array.
     @Test func aSliderOrAmountOrToggleRebuildsNothing() throws {
         let gpu = try GPU()
         let cache = Field.cache(on: gpu)
@@ -730,14 +675,12 @@ private final class Failures: @unchecked Sendable {
         #expect(after.hits == before.hits + 4)
     }
 
-    /// The render key: no slider moves it, and a shape does.
     @Test func theIdentityIsTheShapesAlone() throws {
         let picture = Self.picture
         let masks = try set(3)
         let identity = try MaskSlots(masks: masks, picture: picture).identity
         var slider = masks.masks[1]; slider.adjustments = try slider.adjustments.setting(.contrast, to: 40); slider.amount = 1.7
         #expect(try MaskSlots(masks: masks.replacing(slider), picture: picture).identity == identity)
-        // It holds across runs: the same bytes on any machine.
         let golden = try MaskSet(masks: [Mask(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, components: [Field.linear(0.5, 0.1, 0.5, 0.6)])])
         #expect(try MaskSlots(masks: golden, picture: picture).identity == "a838dfad5656450b15d7c93f13832b777dc3c90f71c84c6d39530039a1ac2474")
         var moved = masks.masks[1]; moved.components = [Field.radial(0.5, 0.33, 0.3, 0.31)]
@@ -750,7 +693,6 @@ private final class Failures: @unchecked Sendable {
         #expect(try MaskSlots(masks: negativeZero, picture: picture).identity == MaskSlots(masks: positiveZero, picture: picture).identity)
     }
 
-    /// Dragging one gradient bakes its channel and leaves the other three in its slice, and every other slice, bit for bit.
     @Test func draggingOneGradientRebakesOnlyItsChannel() throws {
         let gpu = try GPU()
         let cache = Field.cache(on: gpu)
@@ -760,7 +702,6 @@ private final class Failures: @unchecked Sendable {
         let before = (0..<2).map { Field.bits(held!, slice: $0) }
         let counts = cache.statistics
 
-        // A render in flight holds the first array, so the drag does not touch it: a new array, the others moved rather than baked.
         var dragged = masks.masks[2]
         dragged.components = [Field.radial(0.25, 0.25, 0.12, 0.3, feather: 25)]
         var second = try cache.coverage(for: masks.replacing(dragged), picture: Self.picture)
@@ -769,7 +710,6 @@ private final class Failures: @unchecked Sendable {
         #expect(cache.statistics.moves == counts.moves + 5, "the others, by value")
         for slice in 0..<2 { #expect(Field.bits(held!, slice: slice) == before[slice], "a held array does not change") }
 
-        // No render holds either array now. A further drag writes one channel of the older, and neither allocates nor moves anything.
         held = nil
         second = nil
         let allocated = cache.statistics.allocations, moved = cache.statistics.moves
@@ -780,7 +720,6 @@ private final class Failures: @unchecked Sendable {
         #expect(cache.statistics.bakes == counts.bakes + 2)
         #expect(third.texture === first, "the older of the two, so the newer stays for a render that might hold it")
 
-        // Channel 2 of slice 0 changed; 0, 1 and 3 are bit for bit what the fresh array baked, and so is the other slice.
         let bits = Field.bits(third, slice: 0), original = before[0]
         var changed = 0, others = 0
         for i in 0..<(bits.count / 4) {
@@ -789,12 +728,10 @@ private final class Failures: @unchecked Sendable {
         }
         #expect(changed > 0 && others == 0, "\(changed) changed, \(others) elsewhere")
         #expect(Field.bits(third, slice: 1) == before[1], "the other slice is untouched")
-        // What is in the array is what a fresh bake would write.
         let expected = try fresh(gpu, masks.replacing(dragged))
         for slice in 0..<third.sliceCount { #expect(Field.bits(third, slice: slice) == expected[slice]) }
     }
 
-    /// Slots shift when a mask leaves the middle. Nothing bakes; each field moves by value and lands as a fresh bake would.
     @Test func deletingFromTheMiddleBakesNothing() throws {
         let gpu = try GPU()
         let cache = Field.cache(on: gpu)
@@ -806,19 +743,16 @@ private final class Failures: @unchecked Sendable {
         #expect(cache.statistics.bakes == counts.bakes, "no field is new")
         #expect(cache.statistics.moves == counts.moves + 5)
         let expected = try fresh(gpu, fewer)
-        // Channels past the set are 0 in both, since this array is new too.
         for slice in 0..<coverage.sliceCount {
             let bits = Field.bits(coverage, slice: slice)
             #expect(bits == expected[slice], "slice \(slice)")
         }
-        // The undo finds the old array whole.
         let bakes = cache.statistics
         let undone = try #require(try cache.coverage(for: masks, picture: Self.picture))
         #expect(cache.statistics.bakes == bakes.bakes && cache.statistics.moves == bakes.moves && cache.statistics.allocations == bakes.allocations)
         #expect(undone.sliceCount == 2)
     }
 
-    /// At a limit that holds one array, a deletion moves the fields within it, in slot order, so each is read before it is written over.
     @Test func atATightLimitADeletionMovesWithinTheArray() throws {
         let gpu = try GPU()
         let slice = MaskFieldSize(picture: Self.picture).bytesPerSlice
@@ -833,7 +767,6 @@ private final class Failures: @unchecked Sendable {
         for slot in 0..<3 { #expect(coverage.values(slot: slot) == expected.values(slot: slot), "slot \(slot)") }
     }
 
-    /// Keyed by value: a copy with new ids, and two masks of one shape, bake once.
     @Test func theCacheKeysByValueNotID() throws {
         let gpu = try GPU()
         let cache = Field.cache(on: gpu)
@@ -850,7 +783,6 @@ private final class Failures: @unchecked Sendable {
         #expect(coverage.values(slot: 1) == coverage.values(slot: 2))
     }
 
-    /// A mask that is off holds a slot, needs no bake, and moves nothing when it comes back.
     @Test func aMaskThatIsOffKeepsItsSlotAndIsNotBaked() throws {
         let gpu = try GPU()
         let cache = Field.cache(on: gpu)
@@ -865,7 +797,6 @@ private final class Failures: @unchecked Sendable {
             #expect(cache.statistics.bakes == 4, "it did not need baking for the render")
             #expect(coverage.values(slot: 1).allSatisfy { $0 == 0 }, "a channel never baked reads 0")
         }
-        // On again: only its own channel is written, in place, and no other slot's layout moved.
         let bits = cache.statistics
         var on = off; on.isEnabled = true
         let back = try masks.replacing(on)
@@ -874,14 +805,12 @@ private final class Failures: @unchecked Sendable {
         let coverage = try #require(try cache.coverage(for: back, picture: Self.picture))
         #expect(cache.statistics.bakes == bits.bakes + 1 && cache.statistics.moves == bits.moves && cache.statistics.allocations == bits.allocations)
         #expect(coverage.sliceCount == 2)
-        // Off once more, and on: the field stayed in its channel, so neither writes.
         let bakes = cache.statistics.bakes
         _ = try cache.coverage(for: masks, picture: Self.picture)
         _ = try cache.coverage(for: back, picture: Self.picture)
         #expect(cache.statistics.bakes == bakes)
     }
 
-    /// All off: nothing to bake, and a set a render can route to today's kernels.
     @Test func everyMaskOffBakesNothing() throws {
         let gpu = try GPU()
         let cache = Field.cache(on: gpu)
@@ -891,8 +820,6 @@ private final class Failures: @unchecked Sendable {
         #expect(coverage.values(slot: 0).allSatisfy { $0 == 0 })
     }
 
-    /// A Follow edges stroke that kept no measured shape (the brush itself bakes: `BrushCoverageTests`; a measured one: `FollowEdgesTests`);
-    /// a smart selection not made yet; and a smart selection with no decode to be refined on (`MaskRefiner`) each refuse.
     @Test func aSmartMaskOrAFollowEdgesStrokeRefusesRatherThanBakeAsZero() throws {
         let gpu = try GPU()
         let cache = Field.cache(on: gpu)
@@ -914,7 +841,6 @@ private final class Failures: @unchecked Sendable {
         #expect(cache.statistics.bakes == 0 && !cache.hasPipelines, "it refuses before Metal")
         #expect(MaskCoverageError.unbakedShape("smart").description.contains("smart"))
         #expect(throws: MaskCoverageError.unbakedShape("smart")) { try MaskCoverage.reference(Mask(components: [smart]), at: MaskPoint(x: 0, y: 0)) }
-        // Off, it is not read, so it does not stop the frame.
         let off = try MaskSet(masks: [Field.mask(Self.shapes[0]), Mask(isEnabled: false, components: [smart])])
         let coverage = try #require(try cache.coverage(for: off, picture: Self.picture))
         #expect(coverage.slots.activeCount == 1)
@@ -926,7 +852,6 @@ private final class Failures: @unchecked Sendable {
         #expect(throws: MaskError.digestOnly) { try Field.cache(on: gpu).coverage(for: digest, picture: Self.picture) }
     }
 
-    /// The byte limit, `evict` and `removeAll`, with a render still holding what they let go of.
     @Test func theLimitEvictsOldestAndARenderKeepsWhatItHolds() throws {
         let gpu = try GPU()
         let slice = MaskFieldSize(picture: Self.picture).bytesPerSlice
@@ -941,7 +866,6 @@ private final class Failures: @unchecked Sendable {
         let heldC = try #require(try cache.coverage(for: c, picture: Self.picture))
         #expect(cache.residentBytes <= 2 * slice, "A went; it is still held below")
         #expect(heldA.values(slot: 0) == aBefore)
-        // A again: the cache no longer has it, so it bakes once more into a new array.
         let bakes = cache.statistics.bakes
         _ = try cache.coverage(for: a, picture: Self.picture)
         #expect(cache.statistics.bakes == bakes + 1)
@@ -952,20 +876,17 @@ private final class Failures: @unchecked Sendable {
         #expect(cache.residentBytes == 0)
         #expect(heldB.values(slot: 0).contains { $0 > 0.9 } && heldC.values(slot: 0).contains { $0 > 0.5 }, "still readable")
 
-        // Past the limit with nothing held, it writes over the oldest array rather than freeing one and allocating another.
         let tight = Field.cache(on: gpu, maximumBytes: slice)
         do { _ = try tight.coverage(for: a, picture: Self.picture) }
         do { _ = try tight.coverage(for: b, picture: Self.picture) }
         #expect(tight.statistics.allocations == 1 && tight.residentBytes == slice)
 
-        // A limit below one array still answers.
         let none = Field.cache(on: gpu, maximumBytes: 0)
         let lone = try #require(try none.coverage(for: a, picture: Self.picture))
         #expect(none.residentBytes == 0)
         #expect(lone.values(slot: 0).contains { $0 > 0.9 })
     }
 
-    /// Each lane may ask at once. Every answer is right, and a field asked for at once is baked once.
     @Test func lanesMayAskAtOnce() throws {
         let gpu = try GPU()
         let cache = Field.cache(on: gpu)
@@ -990,8 +911,6 @@ private final class Failures: @unchecked Sendable {
         #expect(cache.statistics.bakes <= 10, "\(cache.statistics.bakes)")
     }
 
-    /// A bake's cost, to compare with R8's gate of 2 ms for 16 components. Timing is an integration gate (`docs/ci-regression.md`), so
-    /// this only keeps the bake from being far off; the figure itself is in the task's report.
     @Test func sixteenComponentsBakeInTime() throws {
         let gpu = try GPU()
         let size = MaskFieldSize(picture: Self.picture)
@@ -1010,7 +929,6 @@ private final class Failures: @unchecked Sendable {
     }
 }
 
-/// The reference over a whole raster, for the overlay: every pixel the point reference at its centre, the program compiled once.
 @Suite struct MaskReferenceRasterTests {
     @Test func aRasterIsThePointReferenceAtEachPixelsCentre() throws {
         let mask = Mask(components: [
@@ -1029,7 +947,6 @@ private final class Failures: @unchecked Sendable {
             }
         }
         #expect(try MaskCoverage.reference(mask, width: 0, height: 4).isEmpty)
-        // What the bake refuses, the raster refuses too; a brush with no stroke covers nothing.
         let brush = Mask(components: [MaskComponent(shape: .brush(BrushPaint(frame: try MaskFrame(orientation: 1, width: 600, height: 400,
                                                                                                        decoder: .apple, lensCorrection: false),
                                                                                strokes: [])))])

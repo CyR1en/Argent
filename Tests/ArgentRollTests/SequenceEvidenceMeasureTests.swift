@@ -5,62 +5,16 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// The sequence evidence (`SequenceEvidence.links`) on the development split of the frozen sequence
-/// benchmark: the matcher rule of docs/research/auto/sequence-consistency.md section 3 ("Tuning, on dev
-/// only": recall of dev P pairs with false links at most 5 % of dev changed-light pairs and of dev pairs
-/// labelled different within 120 s). Runs only with ARGENT_MEASURE=1 and the protocol:
-///
-///     ARGENT_MEASURE=1 ARGENT_CUBEPP_GRID=cells \
-///       ARGENT_CUBEPP_COHORT=$PWD/docs/research/auto/gate-protocol/cubepp-cohort-2234.txt \
-///       ARGENT_SEQUENCE_PROTOCOL=<evidence root>/benchmark/protocol.json ARGENT_SEQUENCE_OUT=<folder> \
-///       swift test -c release -Xswiftc -enable-testing --skip-build --filter SequenceEvidenceMeasureTests
-///
-/// The protocol must hash to `protocolDigest`. Only frames of development sessions are measured,
-/// described or matched; of the test split this counts pairs and nothing else.
-///
-/// - **Cube++** (Ershov et al., IEEE Access 2020; CC BY 4.0), as `SeriesMeasureTests` reads it: each frame's
-///   cell grid, its analysis as `SeriesMeasureTests.analysis` makes it with the faces of the cache's boxes
-///   metered on it, and `SequenceDescriptor(grid:)`. Sessions are the benchmark's (`cubepp/sessions.csv`
-///   beside the protocol, checked against its pairs). P: dev pairs labelled same whose cube passes
-///   `SeriesMeasureTests`' same-light rule. Overlap: dev pairs labelled overlap. Changed light: every
-///   dev neighbour and skip-one of one body within 600 s whose cube the rule calls changed (the
-///   protocol keeps only pairs within half a stop, so they are enumerated here). Different: dev pairs
-///   labelled different within 120 s. The shift's error is |shift − Δ gray| of the cube on linked
-///   same-light pairs (the cube is masked out of the matching).
-/// - **a7 IV**: the development sessions' raws decoded as the sheet decodes them (`FilmPreviews`' direct
-///   960-pixel decode) and measured with `ExposureAnalyzer.measure`, faces included; cached under the
-///   output folder. P: dev pairs whose boxes lie on the same physical surface. Reported besides: the
-///   same pairs matched alone, whatever their distance in the roll, and links across the labelled
-///   boundaries.
-/// - **Unrelated textures** (`SequenceScenes.unrelated`): 60 pairs of synthetic scenes, so chance links
-///   show whatever the data.
-///
-/// Settings (`settings()`): ARGENT_SEQUENCE_BASE moves the shipped constants; ARGENT_SEQUENCE_SWEEP=grid
-/// crosses the values ARGENT_SEQUENCE_GRID lists, and `axes` varies each alone about the base. The
-/// shipped constants came from these runs (2026-10-22, logs under the evidence root's
-/// `evidence/` and `logs/`):
-///
-///     ARGENT_SEQUENCE_SWEEP=grid ARGENT_SEQUENCE_BASE="detailCorrelation=0.2" \
-///       ARGENT_SEQUENCE_GRID="minimumCorrelation=0.4|0.5|0.6;agreeingBlocks=3|4;blockSide=8|10;blockShift=0.25|0.35"
-///     ARGENT_SEQUENCE_SWEEP=axes ARGENT_SEQUENCE_GRID="minimumCorrelation=0.3|0.4|0.6|0.7|0.8;agreeingBlocks=2|4|5|6;…"
-///
-/// Each run appends a line a setting to runs.csv and writes summary.md, pairs.csv (each P pair, each
-/// overlap pair and each false link under the base) and missed.csv (where matching stops for each P pair
-/// left unlinked) under ARGENT_SEQUENCE_OUT, which must lie outside the repository and the photographs.
 @Suite(.serialized) struct SequenceEvidenceMeasureTests {
     typealias G = GateMeasureTests
     typealias L = LabBalanceMeasureTests
     typealias M = FrameViewMeasureTests
     typealias S = SeriesMeasureTests
 
-    /// SHA-256 of the frozen protocol (docs/research/auto/sequence-consistency.md, section 2).
     static let protocolDigest = "f17bec3859f959bf7929bf22c3188b1638aab67ccafe9a25b1e6d3f90dcba17a"
-    /// The matcher rule's ceilings on false links.
     static let falseLinkLimit = 0.05
 
     static var environment: [String: String] { ProcessInfo.processInfo.environment }
-
-    // MARK: The protocol
 
     struct BenchmarkProtocol: Decodable {
         struct CubePair: Decodable {
@@ -113,7 +67,6 @@ import Testing
         var units: [String: String]
     }
 
-    /// The protocol ARGENT_SEQUENCE_PROTOCOL names, refused unless it is the frozen one.
     static func loadProtocol() throws -> (BenchmarkProtocol, URL) {
         let url = URL(fileURLWithPath: try #require(environment["ARGENT_SEQUENCE_PROTOCOL"], "ARGENT_SEQUENCE_PROTOCOL names protocol.json"))
         let data = try Data(contentsOf: url)
@@ -122,7 +75,6 @@ import Testing
         return (try JSONDecoder().decode(BenchmarkProtocol.self, from: data), url)
     }
 
-    /// ARGENT_SEQUENCE_OUT, made if need be; refused inside the repository or any of `refusing`.
     static func outputFolder(refusing folders: [URL]) throws -> URL {
         let out = URL(fileURLWithPath: try #require(environment["ARGENT_SEQUENCE_OUT"], "ARGENT_SEQUENCE_OUT names the output folder"))
         let path = out.canonicalPath + "/"
@@ -133,10 +85,6 @@ import Testing
         return out
     }
 
-    // MARK: The development split
-
-    /// One development frame: its key (Cube++ id, or folder/file), the frame, its measurement and the
-    /// cube's gray in the decode where there is one.
     struct Shot: Sendable {
         var key: String
         var frame: Frame
@@ -145,7 +93,6 @@ import Testing
         var gray: Double?
     }
 
-    /// One development session's frames in capture order: a roll as the evidence sees it.
     struct Session: Sendable {
         var name: String
         var source: String
@@ -159,24 +106,20 @@ import Testing
         }
     }
 
-    /// The evidence reads no stock.
     static let stock = Stock(id: "none", displayName: "None", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
                              exposurePerUnit: SIMD3(0.8, 0.85, 0.8), negative: LUT3D.identity(size: 2), print: LUT3D.identity(size: 2))
 
-    /// A labelled pair of development frames, by key.
     struct Pair: Hashable, Sendable {
         var a: String
         var b: String
         var source: String
         var id: String
-        /// The cube's Δ gray (later less earlier, stops in the decode), Cube++ only.
         var deltaGray: Double?
         var seconds: Double
 
         var key: String { a + "|" + b }
     }
 
-    /// The development split's sessions and labelled pairs.
     struct Split: Sendable {
         var sessions: [Session]
         var primary: [Pair]
@@ -188,8 +131,6 @@ import Testing
         var testCounts: [String: Int]
     }
 
-    /// The cube's light rule of `SeriesMeasureTests`: same (⅓ stop, 10 mired, 0.1 green), changed (past ⅔
-    /// stop, 20 mired or 0.2 green), or between (`nil`).
     static func cubeLight(_ a: S.Shot, _ b: S.Shot) -> Bool? {
         let light = abs(a.absoluteGray - b.absoluteGray)
         let (rbA, gA) = AutoBalance.axes(a.light), (rbB, gB) = AutoBalance.axes(b.light)
@@ -200,10 +141,8 @@ import Testing
     static func cubeSplit(_ benchmark: BenchmarkProtocol, protocolURL: URL) throws -> Split {
         let cameras = try S.loadShots()
         try #require(cameras.reduce(0, { $0 + $1.count }) == L.expectedFrameCount, "Cube++ sequence cohort is incomplete")
-        // The benchmark's sessions, checked against every pair of the protocol.
         let table = try String(contentsOf: protocolURL.deletingLastPathComponent().appendingPathComponent("cubepp/sessions.csv"), encoding: .utf8)
         var sessionOf: [String: String] = [:]
-        // Written with CRLF line ends, one grapheme each.
         for line in table.split(whereSeparator: \.isNewline).dropFirst() {
             let fields = line.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
             if fields.count >= 2 { sessionOf[fields[0]] = fields[1] }
@@ -219,7 +158,6 @@ import Testing
         var split = Split(sessions: [], primary: [], overlap: [], changed: [], different: [], sameLight: [], boundaries: [], testCounts: counts)
         var protocolDev = 0, enumeratedDev = 0
         for shots in cameras {
-            // Development frames only, by session, in capture order.
             let dev = shots.filter { sessionOf[$0.id].flatMap { benchmark.units[$0] } == "dev" }
             var runs: [[S.Shot]] = []
             for shot in dev {
@@ -238,7 +176,6 @@ import Testing
                                               gray: shot.gray))
                 }
                 split.sessions.append(session)
-                // Neighbours and skip-ones within 600 s, labelled by the cube and the labellers.
                 for i in run.indices {
                     for j in (i + 1)..<min(i + 3, run.count) {
                         let a = run[i], b = run[j], seconds = b.date.timeIntervalSince(a.date)
@@ -266,7 +203,6 @@ import Testing
         return split
     }
 
-    /// The measurements of a7 IV development frames, cached by folder, file and size.
     struct Cached: Codable {
         var key: String
         var bytes: Int
@@ -348,15 +284,12 @@ import Testing
         return split
     }
 
-    // MARK: Runs
-
     struct Setting: Sendable {
         var name: String
         var parameters: SequenceAims.Parameters
         var tuning: SequenceEvidence.Tuning
     }
 
-    /// What one setting links on the development split.
     struct Row: Sendable {
         var setting: Setting
         var links: [String: SequenceAims.Link]
@@ -367,14 +300,11 @@ import Testing
         var changed: (Int, Int)
         var different: (Int, Int)
         var boundaries: (Int, Int)
-        /// The same at confidence `minimumConfidence` or more.
         var confidentPrimary: Int
         var confidentChanged: Int
         var confidentDifferent: Int
         var shiftErrors: [Double]
-        /// The same over pairs the labellers called the same subject or overlapping.
         var labelledShiftErrors: [Double]
-        /// Pairs of unrelated synthetic textures matched (`SequenceScenes.unrelated`): chance links.
         var chance: (Int, Int)
 
         var feasible: Bool {
@@ -382,7 +312,6 @@ import Testing
         }
     }
 
-    /// Unrelated synthetic scenes, the same for every setting.
     static let unrelated = SequenceScenes.unrelated(60)
 
     static func run(_ setting: Setting, on splits: [Split]) async -> Row {
@@ -457,7 +386,6 @@ import Testing
             .map { $0.contains(",") ? "\"\($0)\"" : $0 }.joined(separator: ",")
     }
 
-    /// Sets the constant `name` of `setting` to `value`; false for a name it does not know.
     static func set(_ name: String, _ value: Double, in setting: inout Setting) -> Bool {
         let v = Float(value)
         switch name {
@@ -484,10 +412,6 @@ import Testing
         return true
     }
 
-    /// The settings asked for. ARGENT_SEQUENCE_BASE moves the shipped constants, as `name=value`
-    /// separated by commas. ARGENT_SEQUENCE_SWEEP is `grid`, every combination of the values that
-    /// ARGENT_SEQUENCE_GRID lists as `name=value|value` separated by semicolons, or `axes`, each value
-    /// of each name it lists varied alone about the base; unset, the base alone.
     static func settings() -> [Setting] {
         var base = Setting(name: "shipped", parameters: SequenceAims.Parameters(), tuning: .standard)
         for assignment in (environment["ARGENT_SEQUENCE_BASE"] ?? "").split(separator: ",") {
@@ -529,8 +453,6 @@ import Testing
         }
     }
 
-    /// Where matching `a` and `b` stops: the first of ever looser settings, from `base`, under which their
-    /// descriptors match, with the match; time and order left aside.
     static func ladder(_ a: Shot, _ b: Shot, from base: Setting) -> String {
         let rungs: [(String, (inout Setting) -> Void)] = [
             ("shipped", { _ in }),
@@ -571,7 +493,6 @@ import Testing
               + "overlap \(cube.overlap.count), changed light \(cube.changed.count), different within 120 s \(cube.different.count), "
               + "same light \(cube.sameLight.count), a7 IV boundaries \(a7.boundaries.count)")
 
-        // Every setting asked for.
         var rows: [Row] = []
         for setting in Self.settings() {
             let row = await Self.run(setting, on: splits)
@@ -585,7 +506,6 @@ import Testing
         try handle.write(contentsOf: Data(rows.map { Self.line($0) + "\n" }.joined().utf8))
         try handle.close()
 
-        // The shipped constants: each P pair and each false link, and the time a pair takes.
         let shipped = try #require(rows.first { $0.setting.name == "shipped" } ?? rows.first)
         var lines = ["kind,id,a,b,seconds,linked,shift,lightChange,deltaGray,overlap,correlation,confidence,samples"]
         func number(_ x: Float?) -> String { x.map { String(format: "%.3f", $0) } ?? "" }
@@ -606,7 +526,6 @@ import Testing
         describe("boundary", a7.boundaries, onlyLinked: true)
         try (lines.joined(separator: "\n") + "\n").write(to: out.appendingPathComponent("pairs.csv"), atomically: true, encoding: .utf8)
 
-        // Each P pair the shipped constants leave unlinked: the first of ever looser settings that matches it.
         let shots = Dictionary(uniqueKeysWithValues: splits.flatMap(\.sessions).flatMap(\.shots).map { ($0.key, $0) })
         var missed = ["id,a,b,seconds,rung,structured,agreeing,correlation,detail,overlap,scale,turns,shift,lightChange,redBlue,greenMagenta"]
         for pair in splits.flatMap(\.primary) where shipped.links[pair.key] == nil {
@@ -616,7 +535,6 @@ import Testing
         }
         try (missed.joined(separator: "\n") + "\n").write(to: out.appendingPathComponent("missed.csv"), atomically: true, encoding: .utf8)
 
-        // The matcher alone on each a7 IV P pair, whatever lies between its frames.
         let byKey = Dictionary(uniqueKeysWithValues: a7.sessions.flatMap(\.shots).map { ($0.key, $0) })
         var alone = 0
         for pair in a7.primary {
@@ -627,7 +545,6 @@ import Testing
                                      parameters: shipped.setting.parameters, tuning: shipped.setting.tuning) != nil { alone += 1 }
         }
 
-        // Time: the Cube++ development sessions one at a time, per pair compared.
         var compared = 0
         for session in cube.sessions {
             let frames = session.shots.map(\.frame)
@@ -645,8 +562,6 @@ import Testing
             elapsed += clock.measure { _ = SequenceEvidence.links(input, parameters: shipped.setting.parameters, tuning: shipped.setting.tuning) }
         }
         let perPair = M.ms(elapsed) / Double(max(compared, 1))
-        // Each pair alone, its frames' pyramids built: the search and verification. And synthetic frames of
-        // one scene, landscape against portrait, which search three turns.
         var each: [Double] = []
         for session in cube.sessions {
             let pyramids = session.shots.map { SequenceEvidence.Pyramid($0.descriptor, minimumDetail: shipped.setting.parameters.minimumDetail) }

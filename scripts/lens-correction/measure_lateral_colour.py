@@ -23,7 +23,6 @@ CENTRAL = (POSITIONS >= -8) & (POSITIONS <= 8)
 
 
 def sample(image, x, y):
-    """Bilinear taps, with all coordinates already inside the image."""
     ix, iy = np.floor(x).astype(int), np.floor(y).astype(int)
     fx, fy = (x - ix)[..., None], (y - iy)[..., None]
     return ((image[iy, ix] * (1 - fx) + image[iy, ix + 1] * fx) * (1 - fy)
@@ -34,7 +33,6 @@ def edges(camera):
     h, w = camera.shape[:2]
     g = camera[..., 1]
     found = []
-    # One strongest radial edge per 48-pixel tile prevents one object dominating.
     for y in range(32, h - 64, 48):
         for x in range(32, w - 64, 48):
             yy, xx = np.mgrid[y:y+48, x:x+48]
@@ -85,7 +83,6 @@ def offsets(profile):
             scores.append(np.sum(moved * target, axis=1))
         scores = np.array(scores).T
         best = scores.argmax(axis=1)
-        # Parabolic refinement of the correlation peak, below the 0.05 px grid.
         index = np.clip(best, 1, len(SHIFTS) - 2)
         row = np.arange(len(index))
         a, b, c = scores[row, index-1], scores[row, index], scores[row, index+1]

@@ -3,15 +3,9 @@ import ArgentRoll
 import Foundation
 import SwiftUI
 
-/// Remove's model's download: shown from the Remove tab while the model is not here, it says what the model is and under which
-/// terms, and downloads it only when the user agrees (`RemoveModelPack`). The model is not Argent's and not under its licence: the
-/// screen is where its terms are shown, the Stable Diffusion XL licence's use restrictions among them, as the licences ask and
-/// the owner chose (2026-11-30). Its state and its screen are every pack's (`ModelPackDownload`, `ModelPackSheet`); its words are
-/// below.
 typealias RemoveModelDownload = ModelPackDownload<RemoveModelPack>
 
 extension ModelPackWords {
-    /// What Remove's model's screen says.
     static let removeModel = ModelPackWords(
         title: "Remove’s model",
         intro: """
@@ -33,7 +27,6 @@ extension ModelPackWords {
         texts: { RemoveModelTexts.all })
 }
 
-/// The bundled licence texts, in `scripts/models/remove-licences.txt` order (`scripts/build-app.sh` copies both), read once.
 private enum RemoveModelTexts {
     static let all: [(name: String, text: String)] = {
         guard let resources = Bundle.main.resourceURL else { return [] }
@@ -41,8 +34,6 @@ private enum RemoveModelTexts {
     }()
 }
 
-/// Remove's model's screen, asked for by the Remove tab or by Settings. Return opens it from the tab, so Return does not agree
-/// in it: Agree and Download is clicked.
 struct RemoveModelSheet: View {
     @Environment(RollModel.self) private var model
 

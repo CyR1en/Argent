@@ -1,12 +1,3 @@
-"""Records the tensors a Swift port of ObjectClear is tested against (docs/remove-plan.md, package H1; H2 reads them).
-Runs the reference PyTorch pipeline unchanged (ObjectClear at c052d91, on MPS, half precision, as the research measured it) and saves every
-boundary a port crosses, by wrapping the pipeline's own calls: nothing here re-implements a step, so a file holds what the pipeline computed.
-
-usage: objectclear_record.py --repo OBJECTCLEAR_REPO --weights WEIGHTS/ObjectClear --out GOLDENS_DIR [--seed 42] [--text-states DIR]
-                             --run NAME:IMAGE.png:MASK.png:STEPS:GUIDANCE [--run ...]
-Each run is written to GOLDENS_DIR/NAME-STEPS-GUIDANCE/ as float32 .npy files (the pipeline's half floats, widened exactly), PNGs and a
-manifest.json that names each file, its shape and dtype and what it is. GOLDENS_DIR/README.md says how a run is laid out.
-Needs the research environment (torch, diffusers, transformers, opencv), not the conversion's locked packages: it is the reference, not the recipe."""
 import argparse, hashlib, json, os, platform, sys, time, warnings
 warnings.filterwarnings("ignore")
 ap = argparse.ArgumentParser()
@@ -23,8 +14,8 @@ import objectclear.pipelines.pipeline_objectclear as pipeline_module
 from objectclear.pipelines import ObjectClearPipeline
 
 PROMPT = "remove the instance of object"
-FUSE_INDEX = 5   # the pipeline's own constant: the token "object"
-ATTN_LAYER = "down_blocks.1.attentions.0.transformer_blocks.0.attn2"   # the pipeline's TARGET_LAYER
+FUSE_INDEX = 5
+ATTN_LAYER = "down_blocks.1.attentions.0.transformer_blocks.0.attn2"
 
 
 def sha(path):
@@ -35,7 +26,6 @@ def sha(path):
 
 
 class Recorder:
-    """One run's files. `put` saves a tensor as float32 (or integers as they are) and notes it for the manifest, in the order made."""
     def __init__(self, folder):
         self.folder = folder; self.entries = []; self.on = False; os.makedirs(folder, exist_ok=True)
     def put(self, name, value, what):
@@ -62,7 +52,6 @@ pipe = ObjectClearPipeline.from_pretrained_with_custom_modules(args.weights, tor
 pipe.to(device)
 load_seconds = time.time() - t0
 
-# ---- wraps, each around one of the pipeline's own calls ------------------------------------------------------------------------------
 def wrap(owner, name, after):
     original = getattr(owner, name)
     def wrapped(*a, **k):
@@ -184,7 +173,6 @@ def recording_fusion(ori, removed, attn_map, *a, **k):
     out = original_fusion(ori, removed, attn_map, *a, **k); fusion.update(ori=ori, removed=removed, attn=attn_map, fused=out); return out
 pipeline_module.attention_guided_fusion = recording_fusion
 
-# ---- the fixed text states, once ---------------------------------------------------------------------------------------------------------
 tokens = [pipe.tokenizer(PROMPT, padding="max_length", max_length=77, truncation=True).input_ids,
           pipe.tokenizer_2(PROMPT, padding="max_length", max_length=77, truncation=True).input_ids]
 if args.text_states:
@@ -197,7 +185,6 @@ if args.text_states:
                "computed": f"by the reference pipeline's encode_prompt on {args.device} in {dtype}; the bundled file is made by the pinned recipe instead (objectclear_text_states.py)"},
               open(os.path.join(args.text_states, "reference.json"), "w"), indent=1)
 
-# ---- the runs -------------------------------------------------------------------------------------------------------------------------------
 def weights_note():
     files = ["unet/diffusion_pytorch_model.fp16.safetensors", "vae/diffusion_pytorch_model.fp16.safetensors", "image_prompt_encoder/model.fp16.safetensors",
              "postfuse_module/model.fp16.safetensors", "text_encoder/model.fp16.safetensors", "text_encoder_2/model.fp16.safetensors"]

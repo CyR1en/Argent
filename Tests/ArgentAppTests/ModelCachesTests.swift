@@ -3,9 +3,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// A model left to either of its Caches defaults, the sheet's disk cache or the digests' file, stops a
-/// test process before it is made, as one left to Application Support's library does (`CachesTests`,
-/// docs/ci-regression.md, "Test libraries"), so no App test reaches the user's Caches by leaving one out.
 @Suite struct ModelCachesTests {
     @Test(.enabled(if: ProcessInfo.isRunningTests))
     func aModelLeftToACachesDefaultStops() async throws {

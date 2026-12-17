@@ -3,10 +3,7 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Shared frames, masks and readers for the masked kernels' gate (plan section 8). `LocalScene` is the arithmetic's reference, tested on
-/// its own; this is the GPU against it, and the film around it.
 enum MaskRender {
-    /// Prints where a measurement's number is wanted in the evidence: the tests' bounds are what passes or fails.
     static func report(_ line: @autoclosure () -> String) {
         if ProcessInfo.processInfo.environment["ARGENT_MASK_EVIDENCE"] != nil { print("[evidence] " + line()) }
     }
@@ -15,9 +12,7 @@ enum MaskRender {
         try [LightCompilerBaselineTests.toyStock()] + LightCompilerBaselineTests.bakedStocks.map { try Stock.load(from: $0) }
     }
 
-    /// Coverage exactly 1 on every pixel: its Full point lies far enough past the picture that all of it is before the profile's start.
     static let everywhere = MaskComponent(shape: .linear(.init(full: MaskPoint(x: 0, y: 3), zero: MaskPoint(x: 0, y: 4))))
-    /// Coverage exactly 0 on every pixel.
     static let nowhere = MaskComponent(shape: .linear(.init(full: MaskPoint(x: 0, y: -4), zero: MaskPoint(x: 0, y: -3))))
 
     static func linear(_ fx: Float, _ fy: Float, _ zx: Float, _ zy: Float) -> MaskComponent {
@@ -33,7 +28,6 @@ enum MaskRender {
         Mask(isEnabled: isEnabled, components: [component], amount: amount, adjustments: adjustments, balance: balance)
     }
 
-    /// One pixel of a rendered texture, without reading the rest.
     static func pixel(_ texture: MTLTexture, x: Int, y: Int) -> SIMD3<Float> {
         var values = [Float16](repeating: 0, count: 4)
         values.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0) }
@@ -44,7 +38,6 @@ enum MaskRender {
         try ManualRenderSettings(adjustments: panel.settingMasks(try MaskSet(masks: masks)), referenceStops: reference)
     }
 
-    /// A frame of `pixels`, row 0 as a texture's row 0, the picture's bottom. `picture` as a decoder would set it.
     static func frame(_ gpu: GPU, _ pixels: [SIMD3<Float>], width: Int, picture: MaskSpace? = nil) throws -> LinearFrame {
         let height = pixels.count / width
         let texture = try gpu.makeTexture(width: width, height: height)
@@ -73,17 +66,14 @@ enum MaskRender {
 
     static func half(_ rgb: SIMD3<Float>) -> SIMD3<Float> { SIMD3(Float(Float16(rgb.x)), Float(Float16(rgb.y)), Float(Float16(rgb.z))) }
 
-    /// How far apart two pixels are, in their farthest channel.
     static func apart(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { max(abs(a.x - b.x), abs(a.y - b.y), abs(a.z - b.z)) }
 
     static func lightness(_ rgb: SIMD3<Float>) -> Float { ManualToneTables.lightness(ManualRenderSettings.luminance(rgb)) }
 
-    /// Half floats' order as integers, so "one half-ulp" is a difference of one.
     static func ordered(_ value: UInt16) -> Int {
         value & 0x8000 == 0 ? Int(value & 0x7fff) : -Int(value & 0x7fff)
     }
 
-    /// How many of two renders' values differ, and by how many half-ulps at most. Runs of equal values are skipped by the block.
     static func difference(_ a: [UInt16], _ b: [UInt16]) -> (count: Int, worst: Int) {
         var count = 0, worst = 0
         a.withUnsafeBytes { first in
@@ -105,7 +95,6 @@ enum MaskRender {
         return (count, worst)
     }
 
-    /// The film on the CPU: `LocalScene` at each pixel with its base from `ToneBaseField`'s reference, both LUTs. No halation, grain or sharpening.
     static func reference(_ pixels: [SIMD3<Float>], width: Int, stock: Stock, settings: DevelopSettings,
                           sliders: (Int) -> LocalSliders, exposedBase: Bool = false) throws -> [SIMD3<Float>] {
         let input = pixels.map(half)
@@ -121,7 +110,6 @@ enum MaskRender {
             func encode(_ v: Float) -> Float {
                 min(max((log2(max(v, 1e-6) / encoding.midGray) + rated + encoding.stopsBelowMidGray) / encoding.range, 0), 1)
             }
-            // A layer-log stock, which a schema 3 bake is, reads its negative through the layer exposure, as the film pass does.
             let negative = half(stock.negativeCoordinateSpace == .layerLog
                 ? stock.negativeAmounts(exposed: adjusted * exp2(rated), filter: settings.monochromeFilter,
                                         illuminantID: settings.captureIlluminantID)
@@ -131,8 +119,6 @@ enum MaskRender {
         }
     }
 
-    /// The Negative LUT pass alone, today's or masked as settings say, with the halation field the render would make or a given one.
-    /// A stock's LUT takes seconds to make in a debug build, so it is made once.
     final class Negative {
         let gpu: GPU
         let renderer: FilmRenderer
@@ -172,7 +158,6 @@ enum MaskRender {
     }
 }
 
-/// The generated kernels themselves: that they exist, keep what today's have, and that an edit that stops applying says so.
 @Suite struct LocalMaskKernelTests {
     @Test func theParameterBlocksHaveTheKernelsLayout() {
         #expect(MemoryLayout<LocalMaskParameters>.stride == 592)
@@ -181,7 +166,6 @@ enum MaskRender {
         #expect(MemoryLayout<LocalMaskRefinement>.stride == 32)
     }
 
-    /// A library-compile test for every generated kernel, each with the threadgroup today's kernel has, and sharpening as it was.
     @Test func everyGeneratedKernelCompilesAndKeepsItsThreadgroup() throws {
         let gpu = try GPU()
         let library = try gpu.device.makeLibrary(source: try ShaderSource.localMaskLibrary(), options: nil)
@@ -202,7 +186,6 @@ enum MaskRender {
         #expect(try PrintPass(gpu: gpu).canSharpen)
     }
 
-    /// The source the first library compiles does not name a mask: rule 4's "their text does not change" holds by what it has.
     @Test func todaysKernelsAreNotTouched() {
         for text in [ShaderSource.lut3D, ShaderSource.printTone, ShaderSource.toneBase] {
             #expect(!text.contains("masked") && !text.contains("LocalMask") && !text.contains("maskCoverage"))
@@ -210,7 +193,6 @@ enum MaskRender {
     }
 
     @Test func anEditThatStopsApplyingFailsLoudly() throws {
-        // Every real kernel passes, and has the masks' signature and call in place of today's.
         for name in ["apply_lut3d", "apply_lut3d_halation", "halation_source"] {
             let kernel = try ShaderSource.localMaskKernel(name, in: ShaderSource.lut3D)
             #expect(kernel.contains("maskCoverage [[texture(5)]]") && kernel.contains("maskRefined3 [[texture(9)]]"))
@@ -219,8 +201,6 @@ enum MaskRender {
         let toned = try ShaderSource.localMaskKernel("apply_lut3d_toned", in: ShaderSource.printTone)
         #expect(toned.contains("print_tone_colour(scene_masked_at("))
         #expect(try ShaderSource.localMaskKernel("halation_mix", in: ShaderSource.lut3D).contains("65504"))
-        // A mask's balance joins the dye amounts once in each of the four Negative kernels, behind its flag and not on a monochrome
-        // stock (`params.silverR`), and in neither halation kernel.
         let balance = "if (masks.balanceAny != 0u && params.silverR == 0.0f) { rgb += local_balance_at(float3(pixel.rgb), uv, maskCoverage, masks, maskRefinement,"
         for (name, source) in [("apply_lut3d", ShaderSource.lut3D), ("apply_lut3d_halation", ShaderSource.lut3D),
                                ("apply_lut3d_toned", ShaderSource.printTone), ("apply_lut3d_halation_toned", ShaderSource.printTone)] {
@@ -240,26 +220,21 @@ enum MaskRender {
         #expect(throws: LocalMaskShaderError.editDidNotApply(kernel: "apply_lut3d", text: call, count: 0)) {
             try ShaderSource.localMaskKernel("apply_lut3d", in: kernel(signature + " other_call()"))
         }
-        // A Negative kernel whose LUT read is written another way has nowhere for a mask's balance to go.
         let sample = "float3 rgb = sample_tetrahedral(lut, encoded, params.lutSize);"
         #expect(throws: LocalMaskShaderError.editDidNotApply(kernel: "apply_lut3d", text: sample, count: 0)) {
             try ShaderSource.localMaskKernel("apply_lut3d", in: kernel(signature + call))
         }
-        // A kernel read twice has to be looked at: the generator cannot know which is which.
         #expect(throws: LocalMaskShaderError.editDidNotApply(kernel: "apply_lut3d", text: call, count: 2)) {
             try ShaderSource.localMaskKernel("apply_lut3d", in: kernel(signature + call + call))
         }
-        // A new read of the scene, however it is written, leaves the plain mapping in a masked kernel.
         #expect(throws: LocalMaskShaderError.unmaskedRead(kernel: "apply_lut3d")) {
             try ShaderSource.localMaskKernel("apply_lut3d", in: kernel(signature + call + " float3 rgb = sample_tetrahedral(lut, encoded, params.lutSize); manual_scene_at(other)"))
         }
-        // The real kernel's text with one word changed fails the same way. This is what a future edit of `Shaders.swift` meets.
         let changed = ShaderSource.lut3D.replacingOccurrences(of: "float3 encoded = encode_log(scene_at(float3(pixel.rgb), uv,",
                                                               with: "float3 encoded = encode_log(scene_at(float3(pixel.bgr), uv,")
         #expect(throws: (any Error).self) { try ShaderSource.localMaskKernel("apply_lut3d", in: changed) }
     }
 
-    /// Without its kernels the source compiles and holds nothing the first library has to give: the first use's cost is what the report says.
     @Test func theSecondLibraryHoldsOnlyItsOwnKernels() throws {
         let gpu = try GPU()
         let library = try gpu.device.makeLibrary(source: try ShaderSource.localMaskLibrary(), options: nil)
@@ -268,9 +243,7 @@ enum MaskRender {
     }
 }
 
-/// Rule 4: no masks means today's kernels, by choice of pipeline, compiled in a second library on first use.
 @Suite struct LocalMaskBypassTests {
-    /// Whether the two renders' digests agree, and that nothing of the masks was compiled for it.
     private func expectToday(_ edits: [ManualRenderSettings], against plain: [ManualRenderSettings], tone: PrintTone = .identity) throws {
         let gpu = try GPU()
         for stock in try MaskRender.stocks() {
@@ -289,7 +262,6 @@ enum MaskRender {
         #expect(!gpu.hasLocalMaskPipelines && !gpu.maskFields.hasPipelines)
     }
 
-    /// A mask list that changes nothing: every slider 0, Amount 0, a mask that is off, all of them with a panel. The bytes are today's.
     @Test(arguments: [false, true])
     func masksThatChangeNothingTakeTodaysKernels(toned: Bool) throws {
         let tone = toned ? LightCompilerBaselineTests.toneStep : .identity
@@ -301,7 +273,6 @@ enum MaskRender {
             [MaskRender.mask(MaskRender.everywhere, values, isEnabled: false)],
             [MaskRender.mask(MaskRender.radial(0.5, 0.3, 0.2, 0.2), values, amount: 0), MaskRender.mask(MaskRender.linear(0, 0, 1, 0), .identity),
              MaskRender.mask(MaskRender.everywhere, values, isEnabled: false)],
-            // A balance is a slider as the six are: at Amount 0 or switched off it changes nothing either.
             [MaskRender.mask(MaskRender.everywhere, .identity, amount: 0, balance: MaskBalance(warmth: 80, magenta: -40))],
             [MaskRender.mask(MaskRender.everywhere, values, isEnabled: false, balance: MaskBalance(warmth: -100, magenta: 100))],
         ]
@@ -313,8 +284,6 @@ enum MaskRender {
         }
     }
 
-    /// A smart selection not made yet does not stop a frame while no slider of it does anything, and does when one does; so does one
-    /// whose seed no store gives the render.
     @Test func aSmartMaskWithNoSliderTakesTodaysKernelsAndWithOneRefuses() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: LightCompilerBaselineTests.toyStock())
@@ -336,9 +305,6 @@ enum MaskRender {
 
     private static let panelWithTone = try! ManualAdjustments(exposureEV: 0.65, contrast: 40, highlights: -70, shadows: 55, whites: -30, blacks: 20)
 
-    /// How far masked kernels at coverage 0 lie from today's on `frame`, through the Negative pass with and without the tone step and with
-    /// and without the halation field, the same field for both, since this is the kernels' own difference. The largest share and half-ulps,
-    /// with and without the tone step.
     private func coverageZero(_ gpu: GPU, frame: LinearFrame, stock: Stock, reference: Float, name: String) throws -> (untoned: Double, toned: Double, worst: Int) {
         let values = try ManualAdjustments(exposureEV: -1.5, contrast: 60, highlights: -40, shadows: 30, whites: 50, blacks: -60)
         let zero = [MaskRender.mask(MaskRender.nowhere, values), MaskRender.mask(MaskRender.nowhere, values, amount: 2)]
@@ -359,11 +325,8 @@ enum MaskRender {
         return (shares[false] ?? 0, shares[true] ?? 0, worst)
     }
 
-    /// Masked kernels at coverage 0 over a panel with tone: at most one half-ulp, on a share of values that depends on the kernel, the panel and the
-    /// frame. The plan's 0.002 % is L1c's measure on the toned kernel on a real frame, held below; this frame spends more of itself on the tables' knots.
     @Test func coverageZeroIsTodaysToOneHalfUlp() throws {
         let gpu = try GPU()
-        // A 1.5 MP frame of the baseline's spread of light: each value a chance to differ.
         let width = 1536, height = 1024
         let pattern = LightCompilerBaselineTests.pixels(), w = LightCompilerBaselineTests.width, h = LightCompilerBaselineTests.height
         let pixels = (0..<(width * height)).map { i -> SIMD3<Float> in
@@ -383,7 +346,6 @@ enum MaskRender {
         .appendingPathComponent("samples/ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW")
     private static var hasSample: Bool { FileManager.default.fileExists(atPath: sample.path) }
 
-    /// What the count depends on, for the report: each panel on the sample at 4912 px, on Portra 400.
     @Test(.enabled(if: Self.hasSample && ProcessInfo.processInfo.environment["ARGENT_MASK_EVIDENCE"] != nil))
     func coverageZeroByPanel() throws {
         let gpu = try GPU()
@@ -416,8 +378,6 @@ enum MaskRender {
         }
     }
 
-    /// End to end at coverage 0 with a mask that can raise a pixel, for the report: the bound raises the storage scale whatever the coverage, so
-    /// the field rounds on another grid. Densities and the finished print, on the sample at 4912 px.
     @Test(.enabled(if: Self.hasSample && ProcessInfo.processInfo.environment["ARGENT_MASK_EVIDENCE"] != nil))
     func coverageZeroEndToEndWithARaisingMask() throws {
         let gpu = try GPU()
@@ -442,8 +402,6 @@ enum MaskRender {
         }
     }
 
-    /// The same on the sample at 4912 px, as L1c measured it. With the tone step or halation the kernels are today's to the bit here (measured:
-    /// 0 of 64 million), under the plan's 0.002 %. The plain kernel, with neither, reaches 0.00215 % on Ektar 100, each one half-ulp: over it, reported.
     @Test(.enabled(if: Self.hasSample))
     func coverageZeroOnARealFrame() throws {
         let gpu = try GPU()
@@ -459,8 +417,6 @@ enum MaskRender {
         }
     }
 
-    /// The halation source at coverage 0: its own rounding where the bound leaves the storage scale alone. A mask that can raise a pixel
-    /// raises the scale, whatever its coverage, so its field rounds on another grid, which is the bound's cost and no kernel's.
     @Test func coverageZeroInTheHalationSourceIsTodaysToOneHalfUlpAtTheSameScale() throws {
         let gpu = try GPU()
         let width = LightToneFrame.width
@@ -485,9 +441,7 @@ enum MaskRender {
     }
 }
 
-/// The evaluation's core against `LocalScene`, with no sampler in the way (plan section 8's 1e-4 stops).
 @Suite struct LocalMaskCoreParityTests {
-    /// Random masks, as a stack of `count` would be: values on and off the knots, small ones for the blend band, Amount to 2.
     private func masks(_ count: Int, _ rng: inout SplitMix64) throws -> [Mask] {
         func tone() -> Float {
             switch Int.random(in: 0..<5, using: &rng) {
@@ -509,25 +463,8 @@ enum MaskRender {
                      shadows: mask.adjustments.shadows, whites: mask.adjustments.whites, blacks: mask.adjustments.blacks)
     }
 
-    /// The largest difference over `samples` random pixels of the kernel from the reference, in stops, for `t` and for the summed Exposure.
-    /// The kernel sums each slider as four dot products and `LocalSliders.add` one mask at a time, so with three or more masks the sums
-    /// can differ in their last bits, and summed Exposure moves the level `t` is read at one for one. `t` is therefore read at the kernel's
-    /// own summed Exposure, which the core writes beside it and which is held to the reference's sum on its own: so `t` compares the
-    /// evaluation and not the order of an addition. Where the map is steep in stops that order shows: measured 2026-11-23, sixteen masks
-    /// on Portra 160 summing to Exposure 9.402155 against the kernel's 9.402157 (two ulps), Contrast 331 and Whites 265 over a pixel
-    /// 11.8 stops under the reference, where the map rises 78 stops a stop into the print's white (T̃ at its floor of 1 L* a stop):
-    /// `t` 2.6109157 against 2.6111248, 2.1e-4 stops and as many L*. At the kernel's Exposure the two are the same bits.
-    ///
-    /// The level's own rounding shows there as well. The kernel and the reference add the level up in floats, each in its own order,
-    /// so the two can read the map a few ulps apart, and where it rises tens of stops a stop that is more than 1e-4 of `t`. Measured
-    /// 2026-12-10, twelve streams of samples for each stock at 5 and 16 masks (12.3 million samples): 17 are over 1e-4, at most
-    /// 3.0e-4 (`kodak-ektar-100`), every one where the map rises 14 to 152 stops a stop, and each is within 1e-4 of the reference
-    /// read with the pixel and its base moved by up to 7 of their ulps (15 of them by 1 or 2). A sample over 1e-4 is therefore
-    /// compared at the nearest such level within `levelUlps`. On an ordinary sample that many ulps move `t` by a millionth of a
-    /// stop, so the comparison is as strict as it was: adding 1.5e-4 to every `t` fails it.
     private static let levelUlps = 8
 
-    /// `value` moved by `steps` of its own ulps.
     private static func nudged(_ value: Float, by steps: Int) -> Float {
         var moved = value
         for _ in 0..<abs(steps) { moved = steps > 0 ? moved.nextUp : moved.nextDown }
@@ -553,7 +490,6 @@ enum MaskRender {
         var sums: [(x: Float, xb: Float, sliders: LocalSliders)] = []
         sums.reserveCapacity(samples)
         for _ in 0..<samples {
-            // Across and past the tables, the pixel's base near it or far from it.
             let x = Float.random(in: -22...12, using: &rng) - reference
             let xb = Bool.random(using: &rng) ? x : x + Float.random(in: -6...6, using: &rng)
             let coverage: [Float] = (0..<16).map { slot in
@@ -637,7 +573,6 @@ enum MaskRender {
         #expect(worstE <= 1e-4, "\(worstE)")
     }
 
-    /// The blend band and the fade alone, where every sample takes those paths: the random stacks above reach them only some of the time.
     @Test func theBlendBandAndTheFadeMatch() throws {
         let gpu = try GPU()
         var rng = SplitMix64(state: 0xB1E4D)
@@ -656,7 +591,6 @@ enum MaskRender {
         #expect(worstT <= 1e-4, "\(worstT)")
     }
 
-    /// Past 16 masks' ±200 and ±32, where the clamps act.
     @Test func theClampsAreTheReferences() throws {
         let gpu = try GPU()
         var rng = SplitMix64(state: 0xC1A)
@@ -671,7 +605,6 @@ enum MaskRender {
     }
 }
 
-/// A mask over the whole frame against the panel and against `LocalScene`, through the film.
 @Suite struct LocalMaskWholeFrameTests {
     private static let pixels = LightToneFrame.pixels()
     private static let width = LightToneFrame.width
@@ -709,7 +642,6 @@ enum MaskRender {
         MaskRender.report("whole frame Exposure, all: \(values) differ, worst \(worst)")
     }
 
-    /// Highlights and Shadows at ±100: the panel itself, since k is 1 there.
     @Test func aWholeFrameMaskEqualsThePanelForHighlightsAndShadowsAtTheEnds() throws {
         let gpu = try GPU()
         for stock in try MaskRender.stocks() {
@@ -723,16 +655,11 @@ enum MaskRender {
                 let difference = MaskRender.difference(a, b)
                 MaskRender.report("whole frame H \(highlights) S \(shadows) \(stock.id): \(difference.count) of \(a.count) differ, worst \(difference.worst)")
                 #expect(difference.worst <= 4, "\(stock.id) \(highlights) \(shadows): \(difference)")
-                // 0.002 until the bake's Jacobian (colour audit A2) moved the frames' print offset: then Cinestill 800T's
-                // Shadows -100 took 78 values of 24,576 (0.32 %) and Vision3 500T Cinema's Highlights -100 took 60, each
-                // within the worst bound, where every other stock and side stays at 44 or fewer.
                 #expect(Double(difference.count) / Double(a.count) <= 0.004, "\(stock.id) \(highlights) \(shadows): \(difference)")
             }
         }
     }
 
-    /// Every control of a whole-frame mask, on and off the knots, against `LocalScene` through the film on the CPU, as the panel's own test
-    /// holds it to 0.004. For Highlights and Shadows that reference is the panel's table × k; for Whites, Blacks and Contrast, the local targets.
     @Test func aWholeFrameMasksEveryControlIsLocalScene() throws {
         let gpu = try GPU()
         var overall: Float = 0
@@ -758,7 +685,6 @@ enum MaskRender {
         MaskRender.report("whole frame GPU against LocalScene through the film: \(overall)")
     }
 
-    /// H and S read the pre-Exposure base: Exposure ±1.5 beside them matches the unexposed-base reference, and an exposed base would not.
     @Test func highlightsAndShadowsReadTheBaseBeforeExposure() throws {
         let gpu = try GPU()
         var crossed = false
@@ -767,7 +693,6 @@ enum MaskRender {
             for stops in [Float(-1.5), 1.5] {
                 for s in [LocalSliders(exposureEV: stops, highlights: -100), LocalSliders(exposureEV: stops, shadows: 100), LocalSliders(exposureEV: stops, highlights: -50, shadows: 50)] {
                     let values = try ManualAdjustments(exposureEV: s.exposureEV, highlights: s.highlights, shadows: s.shadows)
-                    // Two masks, one holding Exposure and one the tone, which is the same sum: nothing may depend on which holds which.
                     let run = settings(try MaskRender.manual(masks: [MaskRender.mask(MaskRender.everywhere, try ManualAdjustments(exposureEV: stops)),
                                                                      MaskRender.mask(MaskRender.everywhere, try values.setting(.exposure, to: 0))], reference: 0.3))
                     let gpuOut = MaskRender.read(try renderer.render(try MaskRender.frame(gpu, Self.pixels, width: Self.width), settings: run).image.texture)
@@ -787,13 +712,11 @@ enum MaskRender {
     }
 }
 
-/// `LightToneGPUTests`' frame, for suites outside it: gradients, flat blocks, a specular patch and signed and zero pixels.
 enum LightToneFrame {
     static let width = LightToneGPUTests.width
     static func pixels() -> [SIMD3<Float>] { LightToneGPUTests.pixels() }
 }
 
-/// What a list of masks is: its order, its Amounts, and masks that are off.
 @Suite struct LocalMaskLawTests {
     private let pixels = LightToneFrame.pixels(), width = LightToneFrame.width
 
@@ -819,7 +742,6 @@ enum LightToneFrame {
         }
     }
 
-    /// Addition does not associate, so sixteen can differ, by what the core says: under 1e-4 stops, here at most a few half-ulps of the output.
     @Test func sixteenMasksInEitherOrderAgreeToATenThousandthOfAStop() throws {
         let gpu = try GPU()
         var rng = SplitMix64(state: 0x16)
@@ -837,7 +759,6 @@ enum LightToneFrame {
             MaskRender.report("sixteen masks reversed \(stock.id): \(difference.count) of \(a.count), worst \(difference.worst) half-ulp")
             #expect(difference.worst <= 8, "\(stock.id): \(difference)")
         }
-        // On the core, where the number is stops: every coverage random, the two orders' sums through the reference.
         let scene = LocalScene(referenceStops: 0, stock: LightCompilerBaselineTests.toyStock(), settings: DevelopSettings())
         for _ in 0..<2000 {
             let entries = masks.map { mask -> (mask: LocalSliders, coverage: Float, amount: Float) in
@@ -852,7 +773,6 @@ enum LightToneFrame {
         }
     }
 
-    /// One mask with Amount 0 beside another is that other alone, in whichever slot.
     @Test func amountZeroIsANoOp() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: LightCompilerBaselineTests.toyStock())
@@ -863,7 +783,6 @@ enum LightToneFrame {
         #expect(try render(gpu, renderer, [silent, kept]) == alone)
     }
 
-    /// A disabled mask renders as none, though its channel holds the field it had when it was on (T5's warning).
     @Test func aDisabledMaskRendersAsNone() throws {
         let gpu = try GPU()
         for stock in try [LightCompilerBaselineTests.toyStock()] + LightCompilerBaselineTests.bakedStocks.prefix(1).map({ try Stock.load(from: $0) }) {
@@ -873,14 +792,12 @@ enum LightToneFrame {
             let both = try render(gpu, renderer, masks)
             let bakes = gpu.maskFields.statistics.bakes
             masks[1].isEnabled = false
-            // The array that served both still holds the second field, and serves this one too.
             #expect(try render(gpu, renderer, masks) == alone, "\(stock.id)")
             #expect(gpu.maskFields.statistics.bakes == bakes, "turning a mask off bakes nothing")
             #expect(both != alone)
         }
     }
 
-    /// A slider or Amount only writes the block: no table, no field. A key's change builds the tables once.
     @Test func aSliderBuildsNoTableAndNoField() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: LightCompilerBaselineTests.toyStock())
@@ -898,11 +815,9 @@ enum LightToneFrame {
             mask.amount = 0.5 + abs(value)
             try run(settings(mask))
         }
-        // The panel's sliders, tone included, are no part of the key either.
         try run(settings(mask, panel: try ManualAdjustments(exposureEV: 1, contrast: 40, highlights: 20)))
         #expect(renderer.localTablesBuilt == 1)
         #expect(gpu.maskFields.statistics.bakes == fields)
-        // Reference, print exposure: each a new transfer. And back, since the cache holds the latest only.
         try run(settings(mask, reference: 0.5))
         #expect(renderer.localTablesBuilt == 2)
         try run(settings(mask, reference: 0.5, print: 0.25))
@@ -938,7 +853,6 @@ enum LightToneFrame {
         }
     }
 
-    /// The print stage is as it was: curves on a masked frame act on what the masks leave, as a panel's Exposure would.
     @Test func curvesActAfterTheMasks() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: LightCompilerBaselineTests.toyStock())
@@ -954,7 +868,6 @@ enum LightToneFrame {
         for i in plain.indices { #expect(MaskRender.apart(compiled.applying(to: plain[i]), curved[i]) <= 0.002) }
     }
 
-    /// The render key: a slider moves the settings and not the coverage's identity, a shape moves both, and neither is a compiler's change.
     @Test func theRenderKeyFollowsTheSetAndItsSliders() throws {
         let picture = try MaskSpace(width: 96, height: 64)
         var mask = MaskRender.mask(MaskRender.linear(0, 0, 0.9, 0.6), try ManualAdjustments(exposureEV: -1))
@@ -972,13 +885,10 @@ enum LightToneFrame {
         let moved = DevelopSettings(manual: try MaskRender.manual(masks: [mask]))
         #expect(moved != slid)
         #expect(try MaskSlots(masks: moved.manual.adjustments.masks, picture: picture).identity != identity)
-        // A rename lives in ManualEdit.maskNotes, not here: `MaskRecipeTests` holds the settings and `RenderedImageKey` to it.
     }
 }
 
-/// Tier 2's slots exist and work, with no refinement behind them yet: what Phase 2 binds.
 @Suite struct LocalMaskRefinementSlotTests {
-    /// Constant coefficients: k.w is the value at every pixel.
     private func coefficients(_ gpu: GPU, value: Float) throws -> MTLTexture {
         let texture = try gpu.makeTexture(width: 2, height: 2, usage: .shaderRead)
         var filled = [Float16](repeating: 0, count: 16)
@@ -1000,12 +910,10 @@ enum LightToneFrame {
         #expect(dark.densities != plain.densities)
 
         let one = try coefficients(gpu, value: 1), zero = try coefficients(gpu, value: 0)
-        // Flag off: the textures are not read.
         let off = try negative.run(frame, settings: none) { scene in
             scene.masks?.refinedCoefficients = [one, one, one, one]
         }
         #expect(off.densities == plain.densities)
-        // On, for slot 1, in coefficient texture 2: the same as a field of 1 in that slot, whatever the field holds.
         let on = try negative.run(frame, settings: none) { scene in
             scene.masks?.refinedCoefficients[2] = one
             scene.masks?.refinement.refined = 0b0100
@@ -1013,7 +921,6 @@ enum LightToneFrame {
         }
         #expect(on.densities == dark.densities)
         #expect(on.field == dark.field)
-        // Inverted, a coefficient of 0 is coverage 1; a coefficient of 1 is coverage 0.
         let inverted = try negative.run(frame, settings: none) { scene in
             scene.masks?.refinedCoefficients[3] = zero
             scene.masks?.refinement.refined = 0b1000
@@ -1024,7 +931,6 @@ enum LightToneFrame {
     }
 }
 
-/// The halation source's storage scale: the bound from the sliders, and what no highlight loses under it.
 @Suite struct LocalMaskStorageTests {
     @Test func theGainBoundHoldsOnEveryStackAndIsNotTheLawsLimit() throws {
         var rng = SplitMix64(state: 0x60)
@@ -1064,7 +970,6 @@ enum LightToneFrame {
         }
     }
 
-    /// What the scale comes to for ordinary edits: their own bound, nowhere near +40.
     @Test func anOrdinaryMasksScaleIsItsOwn() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: LightCompilerBaselineTests.toyStock())
@@ -1082,12 +987,10 @@ enum LightToneFrame {
         #expect(try stops([MaskRender.mask(MaskRender.everywhere, exposure(5), amount: 2), MaskRender.mask(MaskRender.everywhere, exposure(5), amount: 2)]) == 16)
         let tone = try stops([MaskRender.mask(MaskRender.everywhere, ManualAdjustments(whites: 50))])
         #expect(tone >= 0 && tone <= 3, "\(tone)")
-        // The limit: 16 masks at +5 EV and Amount 2.
         let all = (0..<16).map { _ in MaskRender.mask(MaskRender.everywhere, (try? exposure(5)) ?? .identity, amount: 2) }
         #expect(try stops(all, rated: 3) == LocalMaskInputs.storageStopsLimit)
     }
 
-    /// A frame with two bright patches, far apart, on dim light.
     private func patches(_ value: Float, dim: Float = 0.01) -> (pixels: [SIMD3<Float>], width: Int) {
         let width = 512, height = 256
         var pixels = [SIMD3<Float>](repeating: SIMD3(repeating: dim), count: width * height)
@@ -1107,7 +1010,6 @@ enum LightToneFrame {
         return MaskRender.read(try HalationField(gpu: gpu).field(for: frame, exposureStops: 0, halation: halation, scene: scene).texture)
     }
 
-    /// Whole-frame gains up to the half float's top: the masked source holds the same light as a frame that truly had it.
     @Test func noHighlightLosesPrecisionUnderAWholeFrameMask() throws {
         let gpu = try GPU()
         let stock = LightCompilerBaselineTests.toyStock()
@@ -1126,14 +1028,12 @@ enum LightToneFrame {
         #expect(worst <= 2e-3, "\(worst)")
     }
 
-    /// The extreme: one patch under a mask holding the law's limits, and one under nothing. The second keeps its halo; the first whites out
-    /// around it and is finite everywhere, whatever the source's limit clipped.
     @Test func atTheLawsLimitsAHighlightWithNoGainKeepsItsHalo() throws {
         let gpu = try GPU()
         for stock in try MaskRender.stocks() where stock.halation != nil {
             let renderer = try FilmRenderer(gpu: gpu, stock: stock)
             let (pixels, width) = patches(40)
-            let left = MaskRender.linear(0.2, 0, 0.3, 0)      // coverage 1 on the left patch, 0 on the right one
+            let left = MaskRender.linear(0.2, 0, 0.3, 0)
             let values = try ManualAdjustments(exposureEV: 5, contrast: 100, highlights: 100, shadows: 100, whites: 100, blacks: 100)
             let masks = (0..<16).map { _ in MaskRender.mask(left, values, amount: 2) }
             let plain = try field(gpu, renderer: renderer, stock: stock, pixels: pixels, width: width, masks: [])
@@ -1154,9 +1054,7 @@ enum LightToneFrame {
     }
 }
 
-/// Finite at the extremes (plan section 8).
 @Suite struct LocalMaskExtremeTests {
-    /// The baseline's frame with NaN and infinities among its signed and zero pixels.
     private func pixels() -> [SIMD3<Float>] {
         var out = LightCompilerBaselineTests.pixels()
         for i in stride(from: 11, to: out.count, by: 97) { out[i] = SIMD3(.nan, 0.2, 0.3) }
@@ -1191,10 +1089,8 @@ enum LightToneFrame {
     }
 }
 
-/// Preview against develop: one field for every size of a picture, through the frame's own `picture`, and what the film makes of it.
 @Suite struct LocalMaskPreviewTests {
     private static let picture = try! MaskSpace(width: 7008, height: 4672)
-    /// The sizes the app renders a 7008 × 4672 frame at, as T5's check has them.
     private static let sizes: [(Int, Int)] = [(4912, 3275), (3800, 2533), (2190, 1460), (960, 640)]
 
     private final class Sampler {
@@ -1221,7 +1117,6 @@ enum LightToneFrame {
             commandBuffer.commit()
             commandBuffer.waitUntilCompleted()
         }
-        /// The first slot's coverage at a render's pixels, as a kernel samples it.
         func sampled(_ array: MTLTexture, width: Int, height: Int) throws -> MTLTexture {
             let out = try target(width: width, height: height)
             try run(sample, array, out)
@@ -1264,13 +1159,10 @@ enum LightToneFrame {
         """
     }
 
-    /// A frame of no pixels that matter, for what a render asks of the cache.
     private func frame(_ gpu: GPU, width: Int, height: Int, picture: MaskSpace?) throws -> LinearFrame {
         LinearFrame(image: PooledTexture(unpooled: try gpu.makeTexture(width: 4, height: 4)), decoderVersion: "mask-test", scale: Float(width) / 7008, picture: picture)
     }
 
-    /// T5's check, through `LinearFrame.picture`: Feather 0, 5 and 10 and the soft shapes, at every size the app renders, against the
-    /// develop's field area-averaged. A render's frame hands its picture to the cache, and one field serves them all.
     @Test func everySizeOfAPictureReadsTheDevelopsField() throws {
         let gpu = try GPU()
         let sampler = try Sampler(gpu)
@@ -1295,14 +1187,12 @@ enum LightToneFrame {
                 var worst: Float = 0
                 for i in preview.indices { worst = max(worst, abs(preview[i] - resized[i])) }
                 MaskRender.report("preview field \(name) at \(width): worst \(worst)")
-                // R8 says a field cannot hold a hard edge, and the plan's gate is for soft gradients. Feather 0 is reported, not held to it.
                 if !name.hasSuffix("feather 0") { #expect(worst <= 0.0032, "\(name) at \(width): \(worst)") }
             }
             #expect(cache.statistics.bakes == 1 && cache.statistics.allocations == 1, "\(name): \(cache.statistics)")
         }
     }
 
-    /// A smooth scene with soft gradients at two sizes, the larger area-averaged, through the whole film with its halation: |ΔL*| p99 under 0.1.
     @Test func aPreviewAgreesWithTheDevelopThroughTheFilm() throws {
         let gpu = try GPU()
         let large = (width: 2190, height: 1460), small = (width: 960, height: 640)
@@ -1342,12 +1232,10 @@ enum LightToneFrame {
         }
     }
 
-    /// A ±5 EV gradient over a smooth frame at a preview's size: no step between neighbours that a print would show.
     @Test(arguments: [Float(-5), 5])
     func aStrongGradientHasNoBands(stops: Float) throws {
         let gpu = try GPU()
         let width = 4912, height = 16
-        // Flat light, in the middle of the film's range after the gain's half.
         let light: Float = 0.18 * exp2(-stops / 2)
         let pixels = [SIMD3<Float>](repeating: SIMD3(repeating: light), count: width * height)
         for stock in try MaskRender.stocks() {
@@ -1362,8 +1250,6 @@ enum LightToneFrame {
                 worst = max(worst, abs(step))
                 if step > 0 { rises += 1 } else if step < 0 { falls += 1 }
             }
-            // The film's own steps, from a frame that truly holds this light with no mask: what the pipeline's half floats give any ramp, the
-            // density's half-float step through the film's steepest slope. The mask's own share is its coverage's half-float step, 0.064 L* (R5).
             let ramp = (0..<width).map { x -> SIMD3<Float> in
                 let t = (Float(x) + 0.5) / Float(width)
                 return SIMD3(repeating: light * exp2(stops * (1 - (1 - cos(.pi * min(max((t + 0.046) / 1.017, 0), 1))) / 2)))
@@ -1374,8 +1260,6 @@ enum LightToneFrame {
             var own: Float = 0
             for x in 1..<width { own = max(own, abs(plainRow[x] - plainRow[x - 1])) }
             MaskRender.report("banding \(stops) EV \(stock.id): neighbours at most \(worst) L*, \(rises) rises, \(falls) falls; the same ramp in the scene with no mask \(own) L*")
-            // The brief's 0.1 L* is not reachable on a baked stock: the ramp with no mask is over it too. So the bound is what the film gives
-            // the same ramp, and one display code is 0.36 L*. The map never turns back.
             #expect(worst <= own + 0.01, "\(stock.id): \(worst), the film alone \(own)")
             #expect(worst < 0.2, "\(stock.id): \(worst)")
             #expect(stops < 0 ? falls == 0 : rises == 0, "\(stock.id): \(rises) rises, \(falls) falls")
@@ -1383,7 +1267,6 @@ enum LightToneFrame {
     }
 }
 
-/// `LinearFrame.picture`, from the decoders: a preview knows the develop's size.
 @Suite struct LinearFramePictureTests {
     private static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("samples")
@@ -1402,8 +1285,6 @@ enum LightToneFrame {
         #expect(try told.maskPicture == (try MaskSpace(width: 800, height: 533)))
     }
 
-    /// Every scaled decode of every mode names the picture the full-size decode really is, for RAW 8, RAW 9 where the file offers it, and the
-    /// in-house decoder.
     @Test(.enabled(if: Self.hasSamples))
     func everyDecodeKnowsTheFullSizePicture() throws {
         let gpu = try GPU()
@@ -1450,14 +1331,11 @@ enum LightToneFrame {
     }
 }
 
-/// What a mask costs: GPU ms over the unmasked kernel, as L1c measured it (a kernel a command buffer, 12 warm-ups after a 1.5 s burn-in, the
-/// minimum of 40), on the sample through Portra 400 with the tone step and halation. Run with `ARGENT_MASK_COST=1` on a quiet Mac; the numbers go to the log.
 @Suite(.serialized) struct LocalMaskCostTests {
     private static let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("samples/ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW")
     private static var enabled: Bool { ProcessInfo.processInfo.environment["ARGENT_MASK_COST"] != nil && FileManager.default.fileExists(atPath: sample.path) }
 
-    /// L1c's `benchLayers`: R9's tone sets and exposures, cycled, scaled so sums of a few stay in range.
     private func masks(_ count: Int, typical: Bool) throws -> [Mask] {
         let tone: [(Float, Float, Float, Float, Float)] = [(30, -60, 40, -20, 10), (-20, -100, 30, 10, -10), (50, -30, 60, -40, 20), (10, -80, 20, 30, -30)]
         let exposures: [Float] = [-1, -0.5, 0.7, -1.5]
@@ -1550,7 +1428,6 @@ enum LightToneFrame {
                 print("[cost] \(name) round \(round): unmasked Negative \(negativeToday), halation source \(sourceToday)")
                 for typical in [true, false] {
                     for (kind, make) in [("tone", { try self.masks($0, typical: typical) }),
-                                         // Without Blacks no pixel takes the stretch or its blend with the two tables, which L1c's kernels did not have.
                                          ("tone, no Blacks", { count in try self.masks(count, typical: typical).map { mask in
                                              var only = mask
                                              only.adjustments = try mask.adjustments.setting(.blacks, to: 0)

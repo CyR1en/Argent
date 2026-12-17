@@ -5,21 +5,14 @@ import Testing
 import Vision
 @testable import ArgentCore
 
-/// A picture drawn for the selector's tests: plain shapes of clearly different colour on a ground with texture and noise, so each
-/// has edges a segmenter can find, and which shape every pixel belongs to. Nothing sits at the picture's centre or mirrors
-/// another shape, so a prompt read with an axis flipped lands on the ground.
 struct SnapScene: Sendable {
     let width: Int
     let height: Int
     let image: CGImage
-    /// Each pixel's shape, by its place in the scene's list from 1, and 0 for the ground.
     let labels: [UInt8]
 
-    /// A shape's colour, red, green and blue, with the channel that carries its noise.
     typealias Paint = (red: Double, green: Double, blue: Double, noisy: Int)
 
-    /// `shapes` painted in order, a later one over an earlier, each given a pixel's place as fractions of the picture and in
-    /// pixels at a width of 1200, the size the selector's measurements were made at.
     init(width: Int = 1200, height: Int = 800, shapes: [(inside: @Sendable (_ fx: Double, _ fy: Double, _ px: Double, _ py: Double) -> Bool, paint: Paint)]) {
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
         var labels = [UInt8](repeating: 0, count: width * height)
@@ -48,7 +41,6 @@ struct SnapScene: Sendable {
                         provider: CGDataProvider(data: Data(pixels) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
     }
 
-    /// A red disc up left and a blue square down right, far apart.
     static func shapes(width: Int = 1200, height: Int = 800) -> SnapScene {
         SnapScene(width: width, height: height, shapes: [
             ({ _, _, px, py in (px - 300) * (px - 300) + (py - 224) * (py - 224) < 110 * 110 }, (205, 40, 45, 0)),
@@ -73,7 +65,6 @@ struct SnapScene: Sendable {
     static let twoShapes = shapes()
     static let oneFigure = figure()
 
-    /// A stroke through `points`, fractions of the picture from its top left, with a round brush `brush` pixels wide.
     func stroke(_ points: [(x: Double, y: Double)], brush: Double) -> ObjectSelector.Prompt {
         .scribble(width: width, height: height, coverage: Self.paint(width: width, height: height, points, brush: brush))
     }
@@ -99,7 +90,6 @@ struct SnapScene: Sendable {
         return coverage
     }
 
-    /// Of a shape's pixels, the share `selection` holds.
     func share(of shape: Int, in selection: RemovalPipeline.Selection) -> Double {
         var inside = 0, held = 0
         for i in 0..<labels.count where labels[i] == UInt8(shape) {
@@ -109,7 +99,6 @@ struct SnapScene: Sendable {
         return Double(held) / Double(max(inside, 1))
     }
 
-    /// How well `selection` is the shapes named and nothing else: the pixels in both over the pixels in either.
     func overlap(of selection: RemovalPipeline.Selection, with shapes: Int...) -> Double {
         var both = 0, either = 0
         for i in 0..<labels.count {
@@ -121,8 +110,6 @@ struct SnapScene: Sendable {
     }
 }
 
-/// What the selector does without the model: a prompt in Vision's terms, a stroke read at the middle of its paint, Vision's mask
-/// as a selection, and strokes combined (docs/remove-plan.md, section 4.6).
 @Suite struct ObjectSelectorTests {
     private static func isPaint(_ point: (x: Float, y: Float), _ coverage: [UInt8], _ width: Int, _ height: Int) -> Bool {
         coverage[min(height - 1, Int(point.y * Float(height))) * width + min(width - 1, Int(point.x * Float(width)))] >= 128
@@ -142,8 +129,6 @@ struct SnapScene: Sendable {
         return buffer
     }
 
-    // MARK: a prompt in Vision's terms
-
     @Test func aPromptCountsDownFromTheTopAndVisionUpFromTheBottom() throws {
         let asked = try ObjectSelector.asked(.point(x: 0.25, y: 0.28), excluded: [(x: 0.72, y: 0.68)], reading: .middle)
         guard case .point(let seed) = asked.seed else {
@@ -162,28 +147,23 @@ struct SnapScene: Sendable {
 
     @Test func aStrokeIsReadHalfWayAlongItsPaint() throws {
         let (width, height) = (1200, 800)
-        // A straight stroke: its middle.
         let straight = SnapScene.paint(width: width, height: height, [(0.2, 0.3), (0.6, 0.5)], brush: 24)
         let middle = ObjectSelector.middles(width: width, height: height, paint: straight)
         #expect(middle.count == 1)
         #expect(abs(middle[0].x - 0.4) < 0.02 && abs(middle[0].y - 0.4) < 0.02, "\(middle)")
         #expect(Self.isPaint(middle[0], straight, width, height))
 
-        // A stroke that turns a corner: half-way along it, 380 of its 760 pixels, which is on the paint; the paint's centre of
-        // mass, near (0.27, 0.57), is not.
         let bent = SnapScene.paint(width: width, height: height, [(0.2, 0.2), (0.2, 0.7), (0.5, 0.7)], brush: 20)
         let corner = ObjectSelector.middles(width: width, height: height, paint: bent)
         #expect(corner.count == 1 && Self.isPaint(corner[0], bent, width, height))
         #expect(abs(corner[0].x - 0.2) < 0.05 && abs(corner[0].y - 0.675) < 0.06, "\(corner)")
 
-        // A line one pixel thin: still one piece, and its point is on the line itself.
         var thin = [UInt8](repeating: 0, count: width * height)
         for x in 100..<700 { thin[400 * width + x] = 255 }
         let hair = ObjectSelector.middles(width: width, height: height, paint: thin)
         #expect(hair.count == 1 && Self.isPaint(hair[0], thin, width, height))
         #expect(abs(hair[0].x - 400.0 / 1200) < 0.01 && hair[0].y == 400.5 / 800, "\(hair)")
 
-        // Two pieces of paint: a middle each, the larger piece first.
         var two = SnapScene.paint(width: width, height: height, [(0.7, 0.2), (0.7, 0.3)], brush: 20)
         for (i, value) in straight.enumerated() where value >= 128 { two[i] = 255 }
         let both = ObjectSelector.middles(width: width, height: height, paint: two)
@@ -192,7 +172,6 @@ struct SnapScene: Sendable {
         let asked = try ObjectSelector.asked(.scribble(width: width, height: height, coverage: two), excluded: [], reading: .middle)
         #expect(asked.included.count == 1, "the second piece is a point that is the object's too")
 
-        // Spray is read at its largest pieces only.
         var spray = [UInt8](repeating: 0, count: width * height)
         for dab in 0..<12 {
             let more = SnapScene.paint(width: width, height: height, [(0.05 + 0.075 * Double(dab), 0.5)], brush: Double(10 + 2 * dab))
@@ -211,7 +190,6 @@ struct SnapScene: Sendable {
                 try ObjectSelector.asked(.scribble(width: 4, height: 2, coverage: [255]), excluded: [], reading: reading)
             }
         }
-        // Through the selector these are known before the model is asked for, so they hold on a Mac without it.
         let picture = SnapScene.twoShapes.image
         await #expect(throws: ObjectSelector.Failure.nothingSelected) { try await ObjectSelector().select(empty, in: picture) }
         await #expect(throws: ObjectSelector.Failure.nothingSelected) {
@@ -237,8 +215,6 @@ struct SnapScene: Sendable {
         #expect(read == paint)
     }
 
-    // MARK: Vision's mask as a selection
-
     @Test func aMaskBecomesASelectionWhereItIsOneHalfOrMore() throws {
         // What Vision returns: half floats that run a little under 0 and over 1.
         let values: [Float16] = [0, 0.49, 0.5, 1.03,
@@ -248,7 +224,6 @@ struct SnapScene: Sendable {
         let same = try ObjectSelector.selection(from: half, width: 4, height: 2)
         #expect(same.width == 4 && same.height == 2 && same.coverage == wanted)
 
-        // A mask smaller than the picture is stretched over it.
         let stretched = try ObjectSelector.selection(from: half, width: 8, height: 4)
         var twice = [UInt8](repeating: 0, count: 32)
         for i in 0..<32 { twice[i] = wanted[(i / 16) * 4 + (i % 8) / 2] }
@@ -277,8 +252,6 @@ struct SnapScene: Sendable {
         #expect(ObjectSelector.Failure.notReady(.downloading) != .notReady(.unavailable("offline")))
     }
 
-    // MARK: more strokes
-
     @Test func aStrokeAddsWhatItFindsAndAnOptionStrokeRemovesItAndNothingElseMoves() throws {
         func selection(_ rows: [String], scale: Int = 1) throws -> RemovalPipeline.Selection {
             let marks = rows.map { Array($0) }
@@ -303,13 +276,10 @@ struct SnapScene: Sendable {
                                                                                                 "...."]))
         #expect(throws: ObjectSelector.Failure.nothingSelected) { try ObjectSelector.combined(held, with: held, subtracting: true) }
 
-        // A painted selection at another size is stretched to the picture's, which is the size of what the request found.
         let large = try selection([".##.", "....", "...#"], scale: 2)
         let joined = try ObjectSelector.combined(held, with: large, subtracting: false)
         #expect(joined == (try selection(["###.", "##..", "...#"], scale: 2)))
     }
-
-    // MARK: the plan's rules
 
     /// The plan's proof for this package (section 5, G): no request here is given a compute device, which killed the masking
     /// research's process. The word may stand in a comment that says so, and nowhere in the code.
@@ -323,8 +293,6 @@ struct SnapScene: Sendable {
         #expect(lines.contains { $0.contains("compute device") }, "and it says why")
     }
 
-    /// Where the model is not ready the selector says so, and a selection is refused with what it said before any request runs:
-    /// the Remove tab then keeps what was painted. This Mac has the model, so here it only shows that the answer is `ready`.
     @Test func availabilityAnswersAndASelectionIsRefusedWhereTheModelIsNotReady() async throws {
         let selector = ObjectSelector()
         let availability = await selector.availability()
@@ -341,14 +309,10 @@ struct SnapScene: Sendable {
     }
 }
 
-/// Whether Vision's model for the request is on this Mac, asked once for every suite that needs it.
 enum SnapModel {
     static func isReady() async -> Bool { await ObjectSelector().availability() == .ready }
 }
 
-/// The selections themselves, on drawn pictures, by the model macOS has on this Mac (docs/remove-plan.md, section 4.6). Skipped,
-/// and said to be, where the model is not ready; `ObjectSelectorTests` then shows that a selection is refused.
-///
 /// Every overlap asked for here is far under what was measured on 2026-11-16 (0.99 and more for a whole shape, under 0.001 for
 /// one left out), since the model is an asset Apple can refresh.
 @Suite(.enabled("Vision's segmentation model is not ready on this Mac, so Snap to Object's selections are not run here",
@@ -357,7 +321,6 @@ struct ObjectSelectorModelTests {
     private let selector = ObjectSelector()
     private var scene: SnapScene { SnapScene.twoShapes }
 
-    /// The disc is up and to the left, so a prompt read with either axis flipped is on the ground and selects no disc.
     @Test func aClickInsideAShapeSelectsThatShapeAndLittleElse() async throws {
         let disc = try await selector.select(.point(x: SnapScene.discCentre.x, y: SnapScene.discCentre.y), in: scene.image)
         #expect(disc.width == scene.width && disc.height == scene.height, "at the picture's size")
@@ -376,13 +339,10 @@ struct ObjectSelectorModelTests {
                 #expect(scene.share(of: SnapScene.disc, in: selection) <= 0.01, "\(ground)")
                 #expect(scene.share(of: SnapScene.square, in: selection) <= 0.01, "\(ground)")
             } catch ObjectSelector.Failure.nothingSelected {
-                // Nothing there is as good an answer.
             }
         }
     }
 
-    /// The case the snap is for (plan section 3): paint over a small part of an object must select all of it. The first stroke
-    /// covers a sixteenth of the disc; the second runs past it on both sides.
     @Test func aStrokeAcrossPartOfAShapeSelectsTheWholeShape() async throws {
         let short = scene.stroke([(0.22, 0.25), (0.29, 0.31)], brush: 20)
         let selection = try await selector.select(short, in: scene.image)

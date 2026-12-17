@@ -2,30 +2,15 @@ import ArgentCore
 import Foundation
 import simd
 
-/// Print levels for a roll that keep a subject photographed again in the same light at one
-/// brightness, while each frame's own placement stays the starting point
-/// (docs/research/auto/sequence-consistency.md, the pre-registration; the plan is
-/// docs/auto-exposure-consistency-plan.md). Frames that nearby captures show to share a subject
-/// and light are linked by matched regions (`Link`), and their levels are moved, within bounds,
-/// until those regions agree. A frame with no link keeps `AutoPrint.levelStops` exactly. Colour is
-/// transferred by the sequence-consistent method only on verified uniform-light overlaps.
-/// Its dense evidence uses the measured RAW cells. Sparse rescue additionally reads
-/// the frame’s upright preview for geometry and verifies light on the RAW cells.
 public enum SequenceAims {
-    /// One roll as the methods see it.
     public struct Input: Sendable {
-        /// The roll's frames in capture order.
         public var frames: [Frame]
         public var analyses: [URL: ExposureAnalysis]
         public var descriptors: [URL: SequenceDescriptor]
         public var stock: Stock
-        /// The roll's controls, and each frame's own where it has any.
         public var controls: RollControls
         public var frameControls: [URL: FrameControls]
-        /// Effective stock views, including any selected process and print medium.
-        /// A missing entry inherits the effective roll stock.
         public var frameStocks: [URL: Stock]
-        /// Confirmed drive/merge membership. An exposure-changing burst alone is ambiguous.
         public var confirmedBracketMembers: Set<URL>
 
         public init(frames: [Frame], analyses: [URL: ExposureAnalysis], descriptors: [URL: SequenceDescriptor],
@@ -41,30 +26,17 @@ public enum SequenceAims {
             self.confirmedBracketMembers = confirmedBracketMembers
         }
 
-        /// What `url` develops with.
         public func controls(for url: URL) -> RollControls {
             frameControls[url].map { $0.applied(to: controls) } ?? controls
         }
     }
 
-    /// Which rule sets the levels.
     public enum Method: String, Sendable, Codable, CaseIterable {
-        /// Roll smoothing as shipped (`RollSmoothing.aims`): the comparison.
         case control
-        /// Roll smoothing followed by the stock-aware textured detail check.
         case detail
-        /// Roll smoothing and detail protection, then color and lightness solving
-        /// on verified same-light overlaps using each frame's protected tone.
         case hybrid
-        /// Candidate A: frames grouped by links, and roll smoothing's pull and cap applied to their
-        /// levels once each is expressed at the group's exposure (the link shifts;
-        /// `smoothedLevels`).
         case smoothing
-        /// Candidate B: levels solved so that linked regions print at one lightness through the
-        /// stock, against each frame's own placement, within bounds (`renderedLevels`). With
-        /// `Parameters.faceReliability` it is the ablation R, which does not ship.
         case render
-        /// Correct only independently verified same-light pairs, in EV100 + print level coordinates.
         case sequenceConsistent
 
         var readsFrameStocks: Bool { usesDetailPrior || self == .sequenceConsistent || self == .render }
@@ -72,33 +44,19 @@ public enum SequenceAims {
         package var usesDetailPrior: Bool { self == .detail || self == .hybrid }
     }
 
-    /// Two frames shown to share a subject in the same light, and the regions that show it.
     public struct Link: Sendable, Equatable {
-        /// Indices into `Input.frames`, `earlier` before `later`.
         public var earlier: Int
         public var later: Int
-        /// The later frame's matched region against the earlier's in the decodes, in stops: its
-        /// light is 2^shift times the earlier's.
         public var shift: Float
-        /// `shift` less the change in the camera's exposure, when both headers give one: how much
-        /// brighter the scene itself became.
         public var lightChange: Float?
-        /// How far the link is trusted, 0 to 1.
         public var confidence: Float
-        /// The matched share of the smaller frame, and the matched regions' correlation.
         public var overlap: Float
         public var correlation: Float
-        /// The matched points' light in each frame (linear working-space RGB, paired by index) and
-        /// each point's weight; bounded in number.
         public var earlierSamples: [SIMD3<Float>]
         public var laterSamples: [SIMD3<Float>]
         public var weights: [Float]
-        /// Spatial regions of the verified scene-color samples, in the same order.
         var regions: [Int] = []
-        /// Later minus earlier in red–blue and green–magenta stops. Zero where
-        /// the registered regions do not support a small, uniform change.
         var castChange: SIMD2<Float> = .zero
-        /// Local log luminance relative to 18% gray, paired with the scene samples.
         var earlierBaseStops: [Float] = []
         var laterBaseStops: [Float] = []
 
@@ -117,37 +75,19 @@ public enum SequenceAims {
         }
     }
 
-    /// The methods' constants. Defaults are the starting points of the pre-registration, the
-    /// evidence's (`neighbours` to `maximumSamples`) as the matcher rule chose them on the development
-    /// split (`SequenceEvidence`; `SequenceEvidenceMeasureTests`); the frozen candidates are
-    /// `frozenSmoothing` and `frozenRender`.
     public struct Parameters: Sendable, Equatable, Codable {
-        /// Frames after each that it may be linked to, in capture order.
         public var neighbours = 3
-        /// The longest gap between linked captures, in seconds.
         public var maximumGap: Double = 600
-        /// The least share of the smaller frame two aligned frames must share.
         public var minimumOverlap: Float = 0.4
-        /// The least correlation of a verification block's log luminance for it to agree.
         public var minimumCorrelation: Float = 0.5
-        /// Cells flatter than this (`SequenceDescriptor.detail`, stops) do not count as structure.
         public var minimumDetail: Float = 0.03
-        /// A scene that became this much brighter or darker, in stops, is not the same light.
         public var lightTolerance: Float = 0.5
         public var maximumSamples = 256
-        /// Links trusted less than this are left out.
         public var minimumConfidence: Float = 0.5
-        /// Candidate B: the matched regions' weight against each frame's own placement, the
-        /// lightness difference in L* that the robust loss scales by, the farthest a level may move
-        /// from its own placement in stops, and the weight against newly clipped detail
-        /// (`renderedLevels` has the objective).
         public var matchWeight: Float = 4
         public var lightnessScale: Float = 20
         public var maximumMove: Float = 0.75
         public var clipWeight: Float = 1
-        /// The ablation R: faces count by how reliable they are (confidence, skin, clipping) in the
-        /// level each candidate starts a frame from (`reliablyWeighted`). It changes the FiveK-fitted
-        /// placement, so it is reported and never ships.
         public var faceReliability = false
 
         public init() {}
@@ -170,7 +110,6 @@ public enum SequenceAims {
             faceReliability = try c.decodeIfPresent(Bool.self, forKey: .faceReliability) ?? faceReliability
         }
 
-        /// Every constant given, as a freeze states them.
         init(neighbours: Int, maximumGap: Double, minimumOverlap: Float, minimumCorrelation: Float, minimumDetail: Float,
              lightTolerance: Float, maximumSamples: Int, minimumConfidence: Float, matchWeight: Float, lightnessScale: Float,
              maximumMove: Float, clipWeight: Float, faceReliability: Bool) {
@@ -189,34 +128,20 @@ public enum SequenceAims {
             self.faceReliability = faceReliability
         }
 
-        /// Candidate A as frozen on the development split (docs/research/auto/sequence-consistency.md,
-        /// section 4; benchmark/runs/tune-A-01 and tune-A-02-g6): of the 24 settings, the smallest
-        /// development G1 ratio that G3, G5 and G6 allow, 0.722 (G1 asks 0.70), with the fewest links.
-        /// It is every default; B's four constants are unread.
         public static let frozenSmoothing = Parameters(
             neighbours: 3, maximumGap: 600, minimumOverlap: 0.4, minimumCorrelation: 0.5, minimumDetail: 0.03,
             lightTolerance: 0.5, maximumSamples: 256, minimumConfidence: 0.5, matchWeight: 4, lightnessScale: 20,
             maximumMove: 0.75, clipWeight: 1, faceReliability: false)
-        /// Candidate B as frozen on the development split (docs/research/auto/sequence-consistency.md,
-        /// section 4; benchmark/runs/tune-B-01, tune-B-02-g6 and tune-B-03-clip): of the 146 settings,
-        /// the smallest development G1 ratio that G3, G5 and G6 allow, 0.388, at the clip weight 0.
         public static let frozenRender = Parameters(
             neighbours: 6, maximumGap: 600, minimumOverlap: 0.4, minimumCorrelation: 0.5, minimumDetail: 0.03,
             lightTolerance: 0.5, maximumSamples: 256, minimumConfidence: 0.3, matchWeight: 16, lightnessScale: 10,
             maximumMove: 0.75, clipWeight: 0, faceReliability: false)
     }
 
-    /// The aims and what they rest on.
     public struct Result: Sendable {
-        /// Every measured frame's aim; unmeasured frames have none, as with `RollSmoothing.aims`.
         public var aims: [URL: PrintAim]
-        /// Each measured frame's own level, `AutoPrint.levelStops`; with
-        /// `Parameters.faceReliability`, the reliably weighted level the candidate started from.
         public var initial: [URL: Float]
-        /// The links that counted, in their canonical order (`usableLinks`); none for control.
         public var links: [Link]
-        /// The lightness difference left between linked regions, per frame, in L*, where any: under
-        /// B, the mean |ΔL*| over the frame's links at the solution. A renders nothing and gives none.
         public var residual: [URL: Float]
 
         public init(aims: [URL: PrintAim], initial: [URL: Float], links: [Link] = [], residual: [URL: Float] = [:]) {
@@ -227,7 +152,6 @@ public enum SequenceAims {
         }
     }
 
-    /// The roll's aims by `method`, the candidates on the links `SequenceEvidence` finds.
     public static func resolve(_ input: Input, method: Method, parameters: Parameters = Parameters()) -> Result {
         let links: [Link]
         if method == .sequenceConsistent || method == .hybrid {
@@ -240,10 +164,6 @@ public enum SequenceAims {
         return resolve(input, links: links, method: method, parameters: parameters)
     }
 
-    /// The roll's aims by `method` on `links`, in any order (SequenceSolver.swift has the rules).
-    /// Control is `RollSmoothing.aims` exactly and reads no link. A candidate starts each measured
-    /// frame from its own level (`ownLevel`), moves only frames that a usable link joins
-    /// (`usableLinks`; for B, also with a point to print) and gives every frame roll smoothing's cast.
     package static func resolve(_ input: Input, links: [Link], method: Method, parameters: Parameters) -> Result {
         if method == .sequenceConsistent { return consistent(input, links: links, parameters: parameters) }
         if method == .hybrid { return hybrid(input, links: links, parameters: parameters) }
@@ -294,7 +214,7 @@ extension SequenceAims {
             let z = smooth(0.002, 0.0075, face.area)
             guard z > 0 else { continue }
             let x = face.box[0] + face.box[2] / 2 - 0.5, y = face.box[1] + face.box[3] / 2 - 0.5
-            let d = (2 * (x * x + y * y)).squareRoot() // center to corner, normalized to one
+            let d = (2 * (x * x + y * y)).squareRoot()
             let u = skin / face.area * (1 - clipped)
             let w = z * smooth(0.55, 0.88, c) * (1 - 0.35 * smooth(0.45, 0.90, d))
                 * smooth(0.50, 0.75, u) * (1 - (1 - z) * smooth(0.9, 1.8, m - face.levelStops))
@@ -312,8 +232,6 @@ extension SequenceAims {
         return p.isFinite ? min(AutoPrint.darkenLimit, max(-AutoPrint.bound, p)) : AutoPrint.levelStops(a)
     }
 
-    /// One vote per independent neutral tile. A spatially divided illuminant or an
-    /// anchor that would move a measured skin cast appreciably cannot transfer filtration.
     static func sharedColor(_ input: Input, links: [Link], own: [URL: PrintAim]) -> [URL: PrintAim] {
         typealias Vote = (cast: SIMD2<Float>, indoor: Float, weight: Float)
         var accepted: [(edge: Link, vote: Vote)] = []
@@ -360,8 +278,6 @@ extension SequenceAims {
             incident[link.earlier, default: []].append(cast)
             incident[link.later, default: []].append(cast)
         }
-        // Two different illuminants anchored on the same frame make that frame a
-        // color boundary even when each overlap, considered alone, was uniform.
         let divided = Set(incident.compactMap { i, casts -> Int? in
             let rb = casts.map(\.x), gm = casts.map(\.y)
             return rb.max()! - rb.min()! > 0.12 || gm.max()! - gm.min()! > 0.10 ? i : nil
@@ -375,9 +291,6 @@ extension SequenceAims {
             let rb = SequenceEvidence.weightedMedian(samples.map { $0.cast.x }, weights)
             let gm = SequenceEvidence.weightedMedian(samples.map { $0.cast.y }, weights)
             guard samples.allSatisfy({ abs($0.cast.x-rb) <= 0.12 && abs($0.cast.y-gm) <= 0.10 }) else { continue }
-            // An evenly coloured wall can pass every spatial test. An overlap may reconcile
-            // measured casts, but cannot establish a new illuminant outside their range.
-            // With no measured gray the overlap is still the only evidence available.
             var low = SIMD3<Float>(repeating: .infinity), high = -low
             var measuredLow = SIMD2<Float>(repeating: .infinity), measuredHigh = -measuredLow
             var firstCast: SIMD3<Float>?
@@ -397,8 +310,6 @@ extension SequenceAims {
             }
             var target = SIMD3(rb, gm, SequenceEvidence.weightedMedian(samples.map(\.indoor), weights))
             if firstCast != nil {
-                // Smoothing may include frames outside the overlap. Extend its range only
-                // as far as every direct estimate supports, independently on each axis.
                 low.x = min(low.x, measuredHigh.x)
                 low.y = min(low.y, measuredHigh.y)
                 high.x = max(high.x, measuredLow.x)
@@ -407,7 +318,7 @@ extension SequenceAims {
             }
             let cast: SIMD3<Float>
             if let firstCast, low.x == high.x, low.y == high.y {
-                cast = firstCast // Preserve a unanimous estimate bit for bit.
+                cast = firstCast
             } else {
                 cast = AutoBalance.cast(redBlue: target.x, greenMagenta: target.y)
             }
@@ -460,7 +371,6 @@ extension SequenceAims {
         var links = usableLinks(links, own: original, parameters: parameters)
         let move = min(0.75, max(0, parameters.maximumMove))
         var aims = own, edges: [BalancedEdge] = []
-        // A rejected response must not contribute color to a surviving neighbor.
         while !links.isEmpty {
             aims = sharedColor(input, links: links, own: own)
             edges = renderedLinks(input, links: links, aims: aims, maximumMove: move).compactMap {
@@ -489,8 +399,6 @@ extension SequenceAims {
         init(_ value: T) { self.value = value }
     }
 
-    /// Start with independent corrections. Only verified repeats with conflicting
-    /// shadow lifts can need another print prediction.
     static func protectAll(in input: Input, aims: inout [URL: PrintAim], shadowContrasts: [URL: Float] = [:],
                            repeatLinks: [Link] = []) {
         struct Job {
@@ -531,14 +439,11 @@ extension SequenceAims {
             var lifts = [Float](repeating: 0, count: input.frames.count)
             for (k, job) in jobs.enumerated() { lifts[job.index] = results[k].dodge - job.prior.dodge }
             let limits = AutoDetail.repeatLiftLimits(in: input, links: repeatLinks, lifts: lifts)
-            // Subtracting two different base dodges can put the same 1/16-stop
-            // trial on opposite sides of the cutoff by a rounding error.
             let tolerance = FittedTone.dodgeLimit.ulp
             var retry: [(Int, Float)] = []
             for (k, job) in jobs.enumerated() {
                 guard let cap = limits[job.index], lifts[job.index] - cap > tolerance else { continue }
                 if cap + tolerance < AutoDetail.minimumLift {
-                    // The independently accepted burn is still valid without the dodge.
                     results[k].dodge = job.prior.dodge
                 } else {
                     retry.append((k, max(AutoDetail.minimumLift, cap)))
@@ -558,9 +463,6 @@ extension SequenceAims {
         for (k, job) in jobs.enumerated() { aims[job.url] = results[k] }
     }
 
-    /// Sensor gain can shift the decoded color of a fixed scene even at the same
-    /// camera white balance. Restore only differences erased by a common cast
-    /// that the two gray estimates and the registered regions independently show.
     static func restoreRepeatColor(_ input: Input, links: [Link], aims: inout [URL: PrintAim]) {
         var bounds = [RepeatColor.AxisBounds(), RepeatColor.AxisBounds()]
         for link in links where link.castChange != .zero {
@@ -594,8 +496,6 @@ extension SequenceAims {
         let initial = input.analyses.mapValues { AutoPrint.levelStops($0) }
         let frames = input.frames, original = frames.map { initial[$0.url] }
         var links = usableLinks(links, own: original, parameters: parameters)
-        // Fix burn and dodge before building the print responses. Applying a second
-        // lift after the solve changes the very lightness we matched across frames.
         let contrasts = AutoDetail.shadowContrasts(in: input, links: links, lightTolerance: parameters.lightTolerance)
         protectAll(in: input, aims: &baseline, shadowContrasts: contrasts, repeatLinks: links)
         guard !links.isEmpty else { return Result(aims: baseline, initial: initial) }

@@ -11,7 +11,6 @@ public enum ToneCurveError: Error, Sendable, LocalizedError {
     }
 }
 
-/// Integer display-tone coordinates make keyboard entry, saved intent and graph handles agree.
 public struct CurvePoint: Sendable, Equatable, Hashable, Codable {
     public let input: Int
     public let output: Int
@@ -71,7 +70,6 @@ public struct ChannelCurve: Sendable, Equatable, Hashable, Codable {
     public let points: [CurvePoint]
     public let regions: CurveRegions
     public var isIdentity: Bool { self == Self.identity }
-    /// Collinear added handles remain editable intent, but their renderer bypass is exact.
     public var hasEffect: Bool { points.contains { $0.input != $0.output } || !regions.isIdentity }
     public init(points: [CurvePoint], regions: CurveRegions = .identity) throws {
         guard (2...Self.maximumPoints).contains(points.count), points.first?.input == 0, points.last?.input == 255,
@@ -88,26 +86,20 @@ public struct ChannelCurve: Sendable, Equatable, Hashable, Codable {
         try self.init(points: c.decode([CurvePoint].self, forKey: .points), regions: c.decode(CurveRegions.self, forKey: .regions))
     }
 
-    /// Shape-preserving cubic Hermite interpolation. Neighboring opposing slopes get a
-    /// zero tangent; each interval stays inside its endpoint range, including inverted curves.
     public func compiled() -> CompiledChannelCurve {
         isIdentity ? Self.currentIdentity : compiled(sampleCount: CompiledChannelCurve.sampleCount)
     }
 
-    /// Graphs and renders share the recorded compiler, including its sampling grid.
     public func compiled(version: String) throws -> CompiledChannelCurve {
         guard ToneCurves.supports(version: version) else { throw ToneCurveError.unsupportedVersion(version) }
         if version == ToneCurves.currentVersion { return compiled() }
         return isIdentity ? Self.legacyIdentity : compiled(sampleCount: Self.legacySampleCount)
     }
 
-    // Reuse the original Hermite samples for untouched channels. Collinear handles can change
-    // their rounding, so only the two-handle identity shares this table.
     private static let legacySampleCount = 1025
     private static let currentIdentity = identity.compiled(sampleCount: CompiledChannelCurve.sampleCount)
     private static let legacyIdentity = identity.compiled(sampleCount: legacySampleCount)
 
-    // The Gaussian falloffs depend only on the recorded sampling grid, shared by all channels.
     private static let currentFalloffs = falloffs(count: CompiledChannelCurve.sampleCount)
     private static let legacyFalloffs = falloffs(count: legacySampleCount)
     private static func falloffs(count: Int) -> [SIMD4<Float>] {
@@ -152,12 +144,9 @@ public struct ChannelCurve: Sendable, Equatable, Hashable, Codable {
             let u2 = u * u, u3 = u2 * u
             let base = (2 * u3 - 3 * u2 + 1) * y[interval] + (u3 - 2 * u2 + u) * h * tangents[interval]
                 + (-2 * u3 + 3 * u2) * y[interval + 1] + (u3 - u2) * h * tangents[interval + 1]
-            // Smooth regional shifts act in perceptual tone, taper to zero at black and white,
-            // and compose after the point curve. They don't alter the saved point handles.
             var value = base
             if let falloffs {
                 let shifts = amounts * falloffs[i]
-                // Preserve the recorded compiler's left-to-right Float rounding.
                 let shift = shifts.x + shifts.y + shifts.z + shifts.w
                 value += shift * (4 * t * (1 - t))
             }
@@ -168,7 +157,6 @@ public struct ChannelCurve: Sendable, Equatable, Hashable, Codable {
 }
 
 public struct CompiledChannelCurve: Sendable {
-    /// Four intervals per integer input keep every saved point on a table sample.
     public static let sampleCount = 255 * 4 + 1
     public let samples: [Float]
     public let active: Bool
@@ -183,7 +171,6 @@ public struct CompiledChannelCurve: Sendable {
     }
 }
 
-/// Saved separately from the six sliders. Curve versioning never reinterprets older slider mappings.
 public struct ToneCurves: Sendable, Equatable, Hashable, Codable {
     public enum Channel: String, Sendable, CaseIterable, Codable {
         case tone, red, green, blue
@@ -243,8 +230,6 @@ public struct ToneCurves: Sendable, Equatable, Hashable, Codable {
         tone = try c.decode(ChannelCurve.self, forKey: .tone); red = try c.decode(ChannelCurve.self, forKey: .red)
         green = try c.decode(ChannelCurve.self, forKey: .green); blue = try c.decode(ChannelCurve.self, forKey: .blue)
         let recordedVersion = try c.decode(String.self, forKey: .version)
-        // A known compiler's canonical identity has no pixels to preserve. Neutral extra
-        // handles and unavailable versions still retain their recorded edit intent.
         version = Self.supports(version: recordedVersion) && [tone, red, green, blue].allSatisfy(\.isIdentity)
             ? Self.currentVersion : recordedVersion
     }
@@ -257,8 +242,6 @@ public struct ToneCurves: Sendable, Equatable, Hashable, Codable {
 public struct CompiledToneCurves: Sendable {
     public let channels: [CompiledChannelCurve]
     public var isActive: Bool { channels.contains(where: \.active) }
-    /// sRGB's perceptual transfer applied in working Rec.2020 primaries, with signed toe
-    /// and over-white continuation. This is a tuning domain, not an output-space conversion.
     public static func encode(_ linear: Float) -> Float {
         linear <= 0.0031308 ? 12.92 * linear : 1.055 * pow(linear, 1 / 2.4) - 0.055
     }
@@ -271,8 +254,6 @@ public struct CompiledToneCurves: Sendable {
         if channels[0].active {
             let luminance = ManualRenderSettings.luminance(rgb)
             let mapped = Self.decode(channels[0].value(at: Self.encode(luminance)))
-            // A finite, positive gain preserves chroma away from black; endpoint shifts are
-            // neutral through the toe, rather than amplifying chroma noise at zero.
             let t = mapped >= 0 ? min(1, max(0, luminance / 0.02)) : 0
             let blend = t * t * (3 - 2 * t)
             let gain = luminance > 0 && mapped >= 0 ? mapped / max(luminance, 1e-6) : 1

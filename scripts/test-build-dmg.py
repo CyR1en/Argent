@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Run the disk image script with fake tools and a disposable package tree."""
 
 import os
 from pathlib import Path

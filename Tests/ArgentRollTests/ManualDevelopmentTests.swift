@@ -47,8 +47,6 @@ import Testing
             return recipe
         }
 
-        /// Another raw, `name` in `folder` of the scene, its 4096 bytes all `byte`: the scene's own
-        /// frame's bytes unless told otherwise.
         func raw(_ name: String, in folder: String = "roll", byte: UInt8 = 71) throws -> Frame {
             let directory = root.appendingPathComponent(folder, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -57,7 +55,6 @@ import Testing
             return Frame(id: 1, url: url, info: ARWFrameInfo(captureDate: Date(timeIntervalSince1970: 1000)))
         }
 
-        /// `recipe` as a develop leaves it, with the receipt of `name`, which it writes.
         func exported(_ recipe: Recipe, to name: String) throws -> (recipe: Recipe, output: URL) {
             let output = root.appendingPathComponent("out", isDirectory: true).appendingPathComponent(name)
             try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -111,9 +108,6 @@ import Testing
         #expect(bytes == scene.sha)
     }
 
-    /// An edit keeps the Light compiler it was recorded with through saving, restoring, resolving
-    /// and its develop receipts; a new edit takes the current one. A develop made under the older
-    /// compiler still matches, so it is not made again.
     @Test(arguments: [ManualRenderSettings.regionsVersion, ManualRenderSettings.exposedBaseVersion, ManualRenderSettings.currentVersion])
     func eachLightCompilerRoundTripsThroughRecipesAndResolvesAsRecorded(version: String) async throws {
         let scene = try Scene()
@@ -131,8 +125,6 @@ import Testing
             let restored = try #require(try await scene.writer.load(for: scene.frame, library: scene.library))
             #expect(restored.manual?.curveVersion == version && restored.render.manual?.version == version)
             #expect(restored.develops.last?.render.manual?.version == version)
-            // The receipt's render version is the one this build gives the restored settings, so the
-            // develop is not made again (`Recipe.lastDevelopMatches`).
             #expect(restored.develops.last?.renderVersion == RenderGraph.version(for: restored.render.settings))
             #expect(restored.develops.last?.renderVersion == RenderGraph.version + "+manual-" + version)
             #expect(restored.develops.last?.file == output.path)
@@ -212,7 +204,6 @@ import Testing
         let diff = (balanced.labBalance - base.labBalance) - balance.paperStops
         #expect(abs(diff.x) < 1e-5 && abs(diff.y) < 1e-5 && abs(diff.z) < 1e-5)
 
-        // Monochrome stocks ignore whole-frame colour balance.
         let mono = Stock(id: "mono", displayName: "Mono", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
                          exposurePerUnit: SIMD3(repeating: 1), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5),
                          monochrome: .triX)
@@ -227,7 +218,6 @@ import Testing
             controls: scene.controls, aim: scene.aim, manual: monoEdit, grain: 0, grainSeed: 0)
         #expect(monoResolved.labBalance == monoBase.labBalance)
 
-        // Recipe round-trip requires v21 when Balance is set and keeps v2 when neutral.
         var recipe = try Recipe.make(frame: scene.frame, byteCount: 4096, stock: scene.stock,
                                      stockDigest: scene.stock.digest, roll: scene.controls, own: FrameControls(),
                                      aim: scene.aim, manual: edit)
@@ -243,7 +233,6 @@ import Testing
                                     aim: scene.aim)
         #expect(plain.requiredVersion == 2)
 
-        // Pinned 2026-11-28-1 baseline keeps its legacy Warm/Cool + AutoBalance resolution.
         let legacyAim = PrintAim(cast: AutoBalance.cast(redBlue: 1.8, greenMagenta: 0.32), indoorBalance: 1)
         let legacyBase = RollControls(labBalance: .auto).legacySettings(for: scene.stock, aim: legacyAim,
             neutralCorrection: NeutralAuto.legacy2026_11_28WhiteBalanceCorrection)
@@ -259,7 +248,6 @@ import Testing
             neutralCorrection: NeutralAuto.legacy2026_11_28WhiteBalanceCorrection).labBalance)
         #expect(legacyCool.labBalance != currentCool.labBalance)
 
-        // Indoor balance on active pin, held pin, or scene-color match also requires recipe v21.
         let indoorPin = AutomaticBaseline(sourceSHA256: scene.baseline().sourceSHA256, stockID: scene.stock.id,
             stockDigest: scene.stock.digest, controls: scene.controls, aim: legacyAim,
             analysisVersion: ExposureAnalysis.currentVersion,
@@ -370,7 +358,6 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: RecipeStore.besideRaw(scene.frame.url).appendingPathExtension("v1-backup").path))
         let lineage = try #require(saved.editLineage)
         #expect(FileManager.default.fileExists(atPath: RecipeWriter.journalURL(sha256: scene.sha, lineage: lineage, library: scene.library).path))
-        // What an old binary does: ignores v2 and writes its ordinary v1 sidecar.
         legacy.develops.append(.init(date: Date(timeIntervalSince1970: 2100), software: "Argent v1", output: OutputSettings(),
             file: scene.root.appendingPathComponent("legacy.jpg").path, width: 40, height: 20, render: legacy.render,
             decode: nil, readback: nil, stockDigest: scene.stock.digest, renderVersion: RenderGraph.version))
@@ -395,7 +382,6 @@ import Testing
             file: output.path, width: 40, height: 20, render: saved.render, decode: nil, readback: nil,
             stockDigest: scene.stock.digest, renderVersion: RenderGraph.version(for: saved.render.settings), outputSource: SourceStamp.of(output)))
         _ = try await scene.writer.mergeExport(recipe: exported, for: scene.frame, library: scene.library)
-        // Another writer saw the edit before its export receipt, then published newer intent.
         var newer = try scene.recipe(exposure: 1.4, revision: 13, previous: saved)
         newer.editDate = Date(timeIntervalSince1970: 2300)
         #expect(newer.version == 2 && newer.develops.isEmpty)
@@ -493,9 +479,6 @@ import Testing
             lineage: try #require(saved.editLineage), library: scene.library).path))
     }
 
-    /// Two byte-identical raws of one roll, as when sony_a7_iv_09 was replaced by a copy of 13
-    /// (smoke test, 2026-10-22): one roll's lineage, the same SHA-256, two files. Each keeps its
-    /// own working record, edit and receipts, so neither develops into the other's output.
     @Test func twinRawsOfOneRollKeepTheirOwnRecordsAndReceipts() async throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -520,17 +503,12 @@ import Testing
             let sidecar = try Recipe.decodeStrict(Data(contentsOf: RecipeStore.besideRaw(raw.url)))
             #expect(sidecar.raw.fileName == raw.url.lastPathComponent && sidecar.develops.count == 1)
         }
-        // A later save of the copy under the roll's lineage, made before it learned its own, still lands on its record.
         let again = try await scene.writer.commit(recipe: scene.recipe(exposure: -0.6, revision: 14, lineage: "roll", for: twin),
                                                   for: twin, library: scene.library)
         #expect(again.editLineage == copy.editLineage && again.develops.map(\.file) == [theirs.output.path])
         #expect(try await scene.writer.load(for: scene.frame, library: scene.library)?.manual?.adjustments.exposureEV == 0.7)
     }
 
-    /// A raw replaced by bytes another roll has a working record of, under that roll's lineage, as
-    /// DSC04059 was by a copy of sony_a7_iv_38 (smoke test, 2026-10-22): its save, which holds the
-    /// edit of the bytes it had, is neither refused for the other lineage nor given the other roll's
-    /// record, and that record stays as it was. Under another name, as there, or the same.
     @Test(arguments: ["other.ARW", "frame.ARW"])
     func aRawReplacedByAnotherRollsRawSavesUnderItsOwnLineage(otherName: String) async throws {
         let scene = try Scene()
@@ -548,7 +526,6 @@ import Testing
         } catch RecipeWriter.Failure.sourceChanged(let held) {
             #expect(held.manual == edit)
         }
-        // What the app saves on finding the raw replaced: the edit held, under its roll's lineage.
         var held = try Recipe.make(frame: scene.frame, byteCount: 4096, stock: scene.stock, stockDigest: scene.stock.digest,
             roll: scene.controls, own: FrameControls(), aim: scene.aim, previous: mine, manual: nil,
             editRevision: 13, editLineage: "this-roll", heldManual: edit)
@@ -562,7 +539,6 @@ import Testing
         #expect(untouched.manual == theirs.manual && untouched.editRevision == theirs.editRevision)
     }
 
-    /// Twins on a locked card, where only the journal keeps each one's edit: each keeps its own record.
     @Test func twinsOnALockedCardKeepTheirOwnJournalRecords() async throws {
         let scene = try Scene()
         let twin = try scene.raw("twin.ARW"), roll = scene.frame.url.deletingLastPathComponent()
@@ -581,8 +557,6 @@ import Testing
         #expect(copy?.raw.fileName == "twin.ARW" && copy?.manual?.adjustments.exposureEV == -0.4)
     }
 
-    /// On a locked card, an untouched twin's develop arrives under the roll's lineage, as the app gives
-    /// a frame with no recipe: its receipt goes to its own record, and the frame keeps its own.
     @Test func anUntouchedTwinsReceiptLeavesTheFramesRecordOnALockedCard() async throws {
         let scene = try Scene()
         let twin = try scene.raw("twin.ARW"), roll = scene.frame.url.deletingLastPathComponent()
@@ -604,8 +578,6 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: receipt.output.deletingPathExtension().appendingPathExtension("argent").path))
     }
 
-    /// A frame developed and then copied over another of its roll, the smoke test's order: the copy,
-    /// read before it is ever saved, has none of the frame's record, and develops to its own name.
     @Test func aTwinReadBeforeItsFirstSaveTakesNoneOfTheFramesRecord() async throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -623,9 +595,6 @@ import Testing
         #expect(files.map(\.lastPathComponent) == ["twin.jpg"])
     }
 
-    /// What a build before 2026-10-22 left of twins: the twin's save over the frame's record, the
-    /// frame's receipt merged into it, and that record republished beside the twin and then beside
-    /// the frame. Neither is taken for the other's, and the twin does not develop into the frame's output.
     @Test func twinsMergedByAnEarlierBuildAreReadApart() async throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -652,9 +621,6 @@ import Testing
         #expect(overwritten?.raw.fileName != "twin.ARW" && overwritten?.manual?.adjustments.exposureEV != -0.4)
     }
 
-    /// A raw replaced by its roll's twin, its edit saved held under the twin lineage beside the other
-    /// raw's record, and put back while the app was closed: it opens to its own record, edit and
-    /// receipts, and the other raw's record is as it was.
     @Test func aRawPutBackWhileClosedAfterItsTwinReplacedItOpensToItsOwnRecord() async throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -681,8 +647,6 @@ import Testing
         #expect(kept.raw.fileName == "other.ARW" && kept.manual == theirs.manual)
     }
 
-    /// Two rolls' records of one raw under its name and two lineages, and a third copy with neither a
-    /// sidecar nor a binding: its save is refused, as its opening is, rather than written over either.
     @Test func aCopyOfARawTwoRollsEditedApartIsNotSavedOverEither() async throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -699,9 +663,6 @@ import Testing
         #expect(kept.manual == mine.manual && kept.editRevision == mine.editRevision)
     }
 
-    /// Two locked cards mounted in turn at one path, each with the same file name and edited in its
-    /// own session: the first card back opens with its edit, saves it to its one record, and a copy of
-    /// its raws elsewhere opens with the newest edit.
     @Test func aLockedCardsEditComesBackAfterAnotherCardAtTheSamePath() async throws {
         let scene = try Scene()
         let card = scene.root.appendingPathComponent("card", isDirectory: true)
@@ -730,9 +691,6 @@ import Testing
         #expect(try await scene.writer.load(for: copied, library: scene.library)?.manual?.adjustments.exposureEV == 0.9)
     }
 
-    /// Raws renumbered after the first is deleted (DSC2 to DSC1, DSC3 to DSC2), with their sidecars
-    /// or without: each opens with the edit of its own bytes, never the deleted frame's, though its
-    /// records name a file beside it.
     @Test(arguments: [true, false])
     func renumberedRawsKeepTheirOwnEdits(sidecarsMoved: Bool) async throws {
         let scene = try Scene()
@@ -758,8 +716,6 @@ import Testing
         #expect(second?.manual?.adjustments.exposureEV == 0.2)
     }
 
-    /// A raw renamed alone, its old name gone, and then edited: its save continues its one record,
-    /// so a copy of the roll with neither sidecars nor bindings opens with the edit.
     @Test func aRenamedRawsSaveKeepsItsOneRecord() async throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -777,8 +733,6 @@ import Testing
         #expect(try await scene.writer.load(for: copy, library: scene.library)?.manual?.adjustments.exposureEV == 0.9)
     }
 
-    /// Twins an earlier build merged, the copy named as a numbered develop of the frame would be
-    /// ("frame 2"): the frame's develop does not take the copy's output for its own.
     @Test func aFramesDevelopLeavesATwinNamedAsItsNumberedOutput() async throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -792,9 +746,6 @@ import Testing
         #expect(files.map(\.lastPathComponent) == ["frame.jpg"])
     }
 
-    /// A develop's receipt whose journal write failed stays to be saved; once the raw
-    /// it was made from is replaced, a flush lets it go rather than fail on it every time. An edit
-    /// still waiting for a replaced raw is still refused, for the app to save it again.
     @Test func aStaleReceiptIsLetGoAndAStaleEditIsNot() async throws {
         let scene = try Scene()
         let journal = RecipeWriter.journalURL(sha256: scene.sha, lineage: "roll", library: scene.library).deletingLastPathComponent()
@@ -837,8 +788,6 @@ import Testing
         #expect(restored.manual?.adjustments.exposureEV == 0.7 && restored.editRevision == 12)
     }
 
-    /// A flush is one library's: another library's failing write neither fails it nor is retried by it,
-    /// and waits for its own library's flush, as each model flushes only the library it saves to.
     @Test func aFlushLeavesAnotherLibrarysFailingWriteToItsOwnFlush() async throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -859,8 +808,6 @@ import Testing
         #expect(try await scene.writer.load(for: scene.frame, library: scene.library)?.editLineage == "roll")
     }
 
-    /// A flush takes its library's writes before it persists any, so the first, which creates a library
-    /// reached through a symlink, cannot leave the rest pending as another library's.
     @Test func aFlushThatCreatesItsLibraryPersistsEveryWriteOfIt() async throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -869,7 +816,6 @@ import Testing
         try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
         let library = link.appendingPathComponent("library", isDirectory: true)
-        // A file where the library goes, so each commit fails and stays pending.
         try Data("not a directory".utf8).write(to: real.appendingPathComponent("library"))
         let frames = try [("a.ARW", UInt8(72)), ("b.ARW", 73), ("c.ARW", 74)].map { try scene.raw($0.0, in: "copy", byte: $0.1) }
         for frame in frames {
@@ -1031,24 +977,18 @@ import Testing
             Issue.record("Saving to the locked journal succeeded")
         } catch { }
         await scene.writer.discardPending(for: [scene.frame], library: scene.library)
-        // The directory stays locked: success proves that the barrier no longer retries rev13.
         try await scene.writer.flush(library: scene.library)
         #expect(try Data(contentsOf: journal) == priorBytes)
         let restored = try #require(try await scene.writer.load(for: scene.frame, library: scene.library))
         #expect(restored.editRevision == 12 && restored.manual == saved.manual)
     }
 
-    /// The Original starting point of the scene's raw through its stock with `controls`
-    /// (docs/manual-development.md, "Starting from Original").
     private func original(_ scene: Scene, controls: RollControls? = nil) -> AutomaticBaseline {
         let controls = controls ?? scene.controls
         return .original(sourceSHA256: scene.sha, stockID: scene.stock.id, stockDigest: scene.stock.digest, controls: controls,
                          baseRender: Recipe.Render(settings: controls.settings(for: scene.stock, aim: PrintAim()), grain: .off))
     }
 
-    /// An Original prints at the neutral aim whatever Auto aims the frame at: with Lab balance on Auto
-    /// at the daylight reference, as Neutral does, its cast being zero; Neutral, Warm and Cool as
-    /// chosen; and with Rated at's lab compensation, which is a control, not Auto. Its Light reference is 0.
     @Test(arguments: RollControls.LabBalance.allCases)
     func anOriginalResolvesAtTheNeutralAimUnderEachLabBalanceAndRating(labBalance: RollControls.LabBalance) throws {
         let scene = try Scene()
@@ -1059,7 +999,6 @@ import Testing
             let neutral = RollControls(ratedAt: ratedAt, labBalance: .neutral).settings(for: scene.stock)
             #expect(ratedAt == .boxSpeed || neutral.labBalance != .zero, "Rated at \(ratedAt) has no lab compensation to keep")
             let expected = labBalance == .auto ? neutral.labBalance : neutral.labBalance + labBalance.printBalance
-            // Pinned under these controls, and pinned under others and resolved under these.
             for pinned in [controls, RollControls()] {
                 let edit = ManualEdit(adjustments: .identity, baseline: original(scene, controls: pinned))
                 let resolved = try DevelopmentResolver.resolve(stock: scene.stock, stockDigest: scene.stock.digest,
@@ -1076,13 +1015,10 @@ import Testing
                 #expect(adjusted.labBalance == expected && adjusted.manual.referenceStops == 0)
             }
         }
-        // Auto with a neutral aim is the same print: the origin, not the aim, tells them apart.
         let automatic = RollControls(labBalance: .auto)
         #expect(automatic.settings(for: scene.stock, aim: PrintAim()) == RollControls(labBalance: .neutral).settings(for: scene.stock))
     }
 
-    /// An Original with identity values is kept through recipe write, read and validation, at
-    /// version 4; it never reads back as an Auto pin, and an Auto pin is written as before.
     @Test func anIdentityOriginalPersistsAtV4AndNeverReadsAsAnAutoPin() async throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -1105,12 +1041,10 @@ import Testing
         #expect(sidecar.manual?.baseline.origin == .original)
         #expect(RestoredRoll(frames: [scene.frame], recipes: [restored]).manualEdits[scene.frame.url] == edit)
 
-        // Labelled for a reader before Original, it is refused rather than read as an Auto pin.
         var mislabeled = recipe; mislabeled.version = 3
         #expect(throws: Recipe.ReadFailure.invalid("an Original starting point requires recipe version 4")) {
             try Recipe.decodeStrict(mislabeled.encoded())
         }
-        // So is an origin this build does not know, and an Original away from the neutral aim.
         let unknown = String(decoding: encoded, as: UTF8.self).replacingOccurrences(of: #""origin" : "original""#,
                                                                                    with: #""origin" : "elsewhere""#)
         #expect(throws: Recipe.ReadFailure.self) { try Recipe.decodeStrict(Data(unknown.utf8)) }
@@ -1123,19 +1057,14 @@ import Testing
             try DevelopmentResolver.resolve(stock: scene.stock, stockDigest: scene.stock.digest, controls: scene.controls,
                                             aim: scene.aim, manual: movedEdit, grain: 0, grainSeed: 0)
         }
-        // A held Original needs version 4 as well.
         var held = recipe; held.manual = nil; held.heldManual = edit
         #expect(held.requiredVersion == 4)
-        // An Auto pin, even at the neutral aim, is written without an origin and stays at version 2.
         var neutralAuto = scene.baseline(); neutralAuto.aim = PrintAim()
         let auto = try scene.recipe(baseline: neutralAuto)
         #expect(auto.version == 2 && auto.manual?.baseline.origin == .auto)
         #expect(!String(decoding: try auto.encoded(), as: UTF8.self).contains("origin"))
     }
 
-    /// Develop's recipe for an Original carries it, and renders apart from Auto's where Auto's aim is
-    /// not neutral, so a develop made under Auto is made again; where Auto's aim is neutral the two are
-    /// one print, and one file.
     @Test func anOriginalsDevelopRecipeCarriesItAndRendersApartFromAuto() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -1155,7 +1084,6 @@ import Testing
             lensCorrection: true, scale: 1, draftMode: false)
         let output = scene.root.appendingPathComponent("frame.jpg")
         try Data([1, 2, 3]).write(to: output)
-        /// `recipe` with the receipt of a develop of it to `output`.
         func developed(_ recipe: Recipe) -> Recipe {
             var developed = recipe
             developed.develops.append(.init(date: Date(), software: "Argent test", output: OutputSettings(), file: output.path,

@@ -186,7 +186,6 @@ private func call(_ tool: String, arguments: AgentObject, count: Int, on connect
     }
 }
 
-// The SPI is used only by the fixture binary to confirm how macOS launched each mode.
 private func sandboxStatus() -> Int32 {
     typealias Check = @convention(c) (pid_t, UnsafePointer<CChar>?, Int32) -> Int32
     guard let handle = dlopen(nil, RTLD_LAZY) else { return -1 }

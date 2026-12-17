@@ -1,8 +1,3 @@
-"""Depth Anything 3 Mono-Large (sky and depth heads) to Core AI: fp16, one fixed shape 1 x 1 x 3 x 756 x 756.
-Standalone: reads the weights and the DA3 source from the directories it is given, writes one .aimodel. Run it through scripts/convert-da3-sky.zsh.
-usage: convert_da3_sky.py --weights-dir DIR --code-dir DIR --out PATH.aimodel
-The graph is R4's (src/e2_convert.py) with the sky and depth outputs of the head. Differences from R4's script: fixed shape 756 x 756, no eager reference
-forward (R4: 149 s of CPU, not needed to export), asset metadata with a fixed creation date, no logging into another report's folder."""
 import argparse, json, os, shutil, sys, time, warnings
 warnings.filterwarnings("ignore")
 ap = argparse.ArgumentParser()

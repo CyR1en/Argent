@@ -30,13 +30,10 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "references" / "lightroom-probe"
 # Newest first, as an item keeps the id it was first exported under.
 JOBS = ("m07-law", "m06-confirm", "m05-extra", "m04-base", "m02-overlap", "m01-partial", "m00-smoke")
-# The output L* grid, as LightroomToneTargets'.
 LIGHTNESS = np.round(np.arange(0, 100.001, 2.5), 2)
 BLOCK = 4
 PROPHOTO_Y = np.array([0.2880402, 0.7118741, 0.0000857])
 
-# Values with a row that a render measures, to +-100, then the +-200 axis. Past 100 only 200 is measured
-# (Amount 2), and 150 for Whites + (Amount 1.5); `full_axis` fills the rest.
 VALUES = [-100, -75, -50, -25, 25, 50, 75, 100]
 AXIS = [-200, -175, -150, -125, -100, -75, -50, -25, 25, 50, 75, 100, 125, 150, 175, 200]
 STRETCH_AXIS = list(range(-200, 201, 25))
@@ -45,17 +42,12 @@ TABLE_NAMES = {"C": "contrast", "W": "whites", "B": "blacks"}
 
 
 def fmt(value):
-    """+50, -1.5, +0.25: a signed number, as the session's item ids have it."""
     return f"{value:+g}"
-
-
-# MARK: Reading
 
 TYPES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 16: 8}
 
 
 def read_tiff(path):
-    """An uncompressed 8- or 16-bit TIFF's first three channels in 0...1, and its ICC profile."""
     b = Path(path).read_bytes()
     e = "<" if b[:2] == b"II" else ">"
     off = struct.unpack(e + "I", b[4:8])[0]
@@ -83,7 +75,6 @@ def read_tiff(path):
 
 
 def icc_gamma(icc):
-    """The pure gamma of an ICC profile's rTRC, or None when it is a table or parametric curve."""
     count = struct.unpack(">I", icc[128:132])[0]
     for i in range(count):
         sig, o, _ = struct.unpack(">4sII", icc[132 + 12 * i:144 + 12 * i])
@@ -93,7 +84,6 @@ def icc_gamma(icc):
 
 
 def lightroom_luminance(path):
-    """Linear luminance of a Lightroom export: 16-bit ProPhoto RGB with its pure-gamma rTRC."""
     img, icc = read_tiff(path)
     gamma = icc_gamma(icc) if icc else None
     if gamma is None:
@@ -107,14 +97,11 @@ def block_mean(a, k=BLOCK):
 
 
 def lstar(Y):
-    """CIE L* of relative luminance, white Y = 1 at L* 100."""
     Y = np.maximum(Y, 0)
     return 116 * np.where(Y > (6 / 29) ** 3, np.cbrt(Y), Y / (3 * (6 / 29) ** 2) + 4 / 29) - 16
 
 
 class Exports:
-    """The session's exports by item id, as L* of 4 x 4 blocks averaged in linear light."""
-
     def __init__(self, data=DATA):
         self.data = Path(data)
         self.memo = {}
@@ -137,14 +124,7 @@ class Exports:
     def column(self, item):
         return np.median(self.blocks(item), axis=0)
 
-
-# MARK: The ramp
-
 class Ramp:
-    """The ramp as data: each column's level, the chart's transfer from its Exposure series, and
-    Lightroom's local response F(control, slider, input L*) from a gradient's coverage family."""
-
-    # The chart's global Exposure renders; R-gE+1 is in the smoke job, the rest in m01.
     GLOBAL_EXPOSURES = (1, -3, -2, -1.5, -1, -0.5, -0.25, 0.25, 0.5, 0.75, 1.5, 2, 3)
 
     def __init__(self, exports):
@@ -162,7 +142,6 @@ class Ramp:
         self.families = {}
 
     def _transfer(self):
-        """T(level) in L*: a column at level x under global Exposure e shows T(x + e)."""
         xs, ls = [self.x], [self.base]
         for e in self.GLOBAL_EXPOSURES:
             xs.append(self.x + e)
@@ -188,7 +167,6 @@ class Ramp:
         return self.exports.column(f"R-g{control}{fmt(value)}")
 
     def _coverage_profiles(self):
-        """c(row) from local Exposure on the gradient: stops moved over the full render's stops."""
         out = {}
         for e in (2, 1, -1, -2):
             observed = self.exports.blocks(f"R-q1-G1-E{fmt(e)}")
@@ -198,8 +176,6 @@ class Ramp:
         return out
 
     def family(self, control, sign):
-        """Coverage ascending, and output L* [coverage, column], with the base and the full render
-        as coverage 0 and 1."""
         key = (control, sign)
         if key not in self.families:
             observed = self.exports.blocks(f"R-q1-G1-{control}{fmt(100 * sign)}")
@@ -211,7 +187,6 @@ class Ramp:
         return self.families[key]
 
     def response(self, control, slider, lightness):
-        """Output L* at `slider` (-100...100) for input `lightness`: the mask's whole-frame curve."""
         if slider == 0:
             return np.asarray(lightness, dtype=np.float64)
         grid, rows = self.family(control, 1 if slider > 0 else -1)
@@ -221,19 +196,9 @@ class Ramp:
         return np.interp(lightness, self.base, (1 - t) * rows[j - 1] + t * rows[j])
 
     def amount(self, control, value, amount):
-        """Output L* of the whole-frame mask at `value` and Amount `amount`, on the ramp's own columns."""
         return self.exports.column(f"R-q3-{control}{fmt(value)}-a{amount:g}")
 
-
-# MARK: The targets
-
 def measured_rows(ramp, control):
-    """The change of L* at each grid column for each value to +-100.
-
-    L1c (`local_targets.py`) set the column at L* 100 to 0, as the panel's file does. That holds for
-    every control but Whites below 0, whose white point is above 100, so white itself falls: Whites
-    -100 takes it from 100 to 79.7. The measured column stays; under 0.1 it reads as white stays white.
-    """
     rows = {}
     for value in VALUES:
         row = ramp.response(control, value, LIGHTNESS) - LIGHTNESS
@@ -249,7 +214,6 @@ def amount_row(ramp, control, value, amount):
 
 
 def through_three(x, y, s):
-    """The quadratic through three (x, y) at s. `y` may be arrays, per column."""
     (x0, x1, x2), (y0, y1, y2) = x, y
     return (y0 * (s - x1) * (s - x2) / ((x0 - x1) * (x0 - x2))
             + y1 * (s - x0) * (s - x2) / ((x1 - x0) * (x1 - x2))
@@ -261,7 +225,6 @@ def stretch(lightness, black, white):
 
 
 def golden_minimum(f, low, high, steps=90):
-    """The minimum of a unimodal `f` on [low, high]."""
     ratio = (np.sqrt(5) - 1) / 2
     a, b = low, high
     c, d = b - ratio * (b - a), a + ratio * (b - a)
@@ -279,9 +242,6 @@ def golden_minimum(f, low, high, steps=90):
 
 
 def fit_point(ramp, control, curve):
-    """Whites' white point or Blacks' black point: the single stretch closest to `curve`, least
-    squares over the chart's levels. The same estimator at every value, so the rows are one family
-    (L1c's 72.18 and 67.78 past 100 were a median ratio, which reads about 0.5 under this at +100)."""
     ok = ramp.usable & (ramp.base > 1.0) & (ramp.base < 99.0)
     if control == "W":
         return golden_minimum(lambda p: float(np.sum((stretch(ramp.base, 0.0, p) - curve)[ok] ** 2)), 30.0, 400.0)
@@ -295,9 +255,6 @@ def point_rms(ramp, control, curve, point):
 
 
 def warped_row(ramp, control, anchors, curves, s):
-    """A row where a clip moves with the slider (Whites above 0, Blacks below 0): the anchors' outputs
-    are interpolated at the same place in the stretch, not at the same input L*, so the kink stays
-    one kink. Per column it would be smeared across every column it passes."""
     points = [fit_point(ramp, control, curves[a]) for a in anchors]
     point = through_three(anchors, points, s)
     if control == "W":
@@ -314,8 +271,6 @@ def clip_moves(control, sign):
 
 
 def filled_row(ramp, control, sign, anchors, curves, s):
-    """A row between measured ones: warped where a clip moves, else the quadratic per column,
-    which keeps the response's curvature. `report["pastHundred"]` holds the test that chose them."""
     if clip_moves(control, sign):
         return warped_row(ramp, control, anchors, curves, s)
     rows = [np.interp(LIGHTNESS, ramp.base, curves[a]) - LIGHTNESS for a in anchors]
@@ -323,7 +278,6 @@ def filled_row(ramp, control, sign, anchors, curves, s):
 
 
 def full_axis(ramp, control):
-    """Rows at every value of `AXIS`, and how each past 100 was made."""
     rows = measured_rows(ramp, control)
     how = {}
     for sign in (-1, 1):
@@ -344,9 +298,6 @@ def full_axis(ramp, control):
 
 
 def fill_test(ramp):
-    """What fills 125 to 175, tried where the answer is known. Value 75 from 37.5, 50, 100 has the
-    same ratios as 150 from 75, 100, 200, on both signs of every control, and slider scaling gives
-    all four; Whites +150 itself is the one render past 100. rms and worst change of L*."""
     def score(d):
         return {"rms": float(np.sqrt(np.mean(d[1:-1] ** 2))), "max": float(np.abs(d[1:-1]).max())}
 
@@ -373,9 +324,6 @@ def fill_test(ramp):
 
 
 def scales(ramp, control):
-    """k(|s|) by sign: the least-squares ratio of the mask's change to the panel's on the chart, the
-    100 fixed at exactly 1 (the panel itself; measured 1.000 to 1.011), so a whole-frame mask at
-    +-100 is the panel's table bit for bit."""
     ok = ramp.usable & (ramp.base > 3) & (ramp.base < 97)
     fitted = {}
     for sign in (-1, 1):
@@ -390,9 +338,6 @@ def scales(ramp, control):
 
 
 def stretch_points(ramp):
-    """The rows of the single stretch: white point from Whites alone, black point from Blacks alone
-    below 0, and above 0 the output floor its negative black point means. Past 100 measured where a
-    render exists, else the quadratic in |s| through 75, 100, 200 (100, 150, 200 where 150 is)."""
     curves = {
         "B": {**{s: ramp.response("B", s, ramp.base) for s in VALUES}, -200: ramp.amount("B", -100, 2), 200: ramp.amount("B", 100, 2)},
         "W": {**{s: ramp.response("W", s, ramp.base) for s in VALUES}, -200: ramp.amount("W", -100, 2), 200: ramp.amount("W", 100, 2),
@@ -421,14 +366,10 @@ def stretch_points(ramp):
         floor.append(0.0 if s < 0 else -100.0 * b / (100.0 - b))
     return black, floor, white, fits
 
-
-# MARK: ManualToneTables' construction over any transfer, for the errors below
-
 MIN_SLOPE, MIN_TARGET_SLOPE, KNEE, LIMIT = 1.0, 0.05, 2.0, 4.0
 
 
 def tangents(x, y):
-    """`ToneCurves`' tangents, as ManualToneTables.Target's."""
     n = len(x)
     slopes = [(y[i + 1] - y[i]) / (x[i + 1] - x[i]) for i in range(n - 1)]
     tg = [0.0] * n
@@ -453,8 +394,6 @@ def tangents(x, y):
 
 
 class Target:
-    """One control's lightness change at its value: ManualToneTables.Target over any rows."""
-
     def __init__(self, rows, values, lightness, value):
         values = [float(v) for v in values]
         table = [list(r) for r in rows]
@@ -488,7 +427,6 @@ class Target:
 
 
 def regularize(transfer, step):
-    """The print's lightness 0...100 and its slope-floored copy T~ (ManualToneTables.init)."""
     t = np.asarray(transfer, dtype=np.float64)
     black = t[0]
     own = 100 * (t - black) / max(t[-1] - black, 1.0)
@@ -504,7 +442,6 @@ def regularize(transfer, step):
 
 
 def inverse(lightness, reg, start, step):
-    """The stops where T~ reaches `lightness`, at the minimum slope beyond the samples."""
     last = len(reg) - 1
     if lightness <= reg[0]:
         return start + (lightness - reg[0]) / MIN_SLOPE
@@ -529,7 +466,6 @@ def limited(gain):
 
 
 def gains(targets, reg, start, step):
-    """`x' - x` at every sample, `x'` where T~ reaches the composed targets of T~(x), softly limited."""
     n = len(reg)
     if not targets:
         return np.zeros(n)
@@ -547,8 +483,6 @@ def gains(targets, reg, start, step):
 
 
 class System:
-    """A neutral transfer's geometry: Lightroom's own from the ramp, or a stock's from the Swift tables."""
-
     def __init__(self, name, start, step, reg):
         self.name, self.start, self.step = name, start, step
         self.reg = np.asarray(reg, dtype=np.float64)
@@ -569,18 +503,12 @@ def lightroom_system(ramp):
     step = 17.5 / (count - 1)
     return System("LR", start, step, regularize(ramp.t(start + step * np.arange(count)), step))
 
-
-# MARK: The errors, against L1c's
-
 def picture_weights(exports, grid):
-    """The real picture's L* histogram on the input grid: "rms_pic" in L1c, as the audit's."""
     counts, _ = np.histogram(exports.blocks("P-base").ravel(), bins=np.append(grid - 0.5, grid[-1] + 0.5))
     return counts / counts.sum()
 
 
 def table_errors(ramp, exports, rows, system):
-    """A single control on a knot through `system`, against the mask's measured curve: L1c's
-    "full coverage" rows. rms over levels weighted by the picture, and the worst level."""
     grid = np.arange(3, 97.01, 1.0)
     weights = picture_weights(exports, grid)
     x = system.x_of(grid)
@@ -599,9 +527,6 @@ def table_errors(ramp, exports, rows, system):
 def pool(errors, values):
     sel = [errors[k] for k in errors if k[1] in values]
     return float(np.sqrt(np.mean([e[0] ** 2 for e in sel]))), float(max(e[1] for e in sel))
-
-
-# MARK: The Swift file
 
 def swift_number(v):
     return f"{v:.2f}".rstrip("0").rstrip(".") if abs(v) >= 0.005 else "0"
@@ -657,9 +582,6 @@ public enum LightroomLocalToneTargets {{
 """
     Path(path).write_text(body)
 
-
-# MARK: What L1c published, for the printout
-
 L1C_SCALE = {
     ("H", -1): [1.30, 1.19, 1.09, 1.00], ("H", 1): [1.23, 1.12, 1.05, 1.00],
     ("S", -1): [1.26, 1.15, 1.07, 1.00], ("S", 1): [1.34, 1.24, 1.12, 1.00],
@@ -685,20 +607,17 @@ def main():
     system = lightroom_system(ramp)
     report = {"data": str(args.data), "chart": "mask-ramp.dng", "lightness": LIGHTNESS.tolist()}
 
-    # The rows.
     targets, how = {}, {}
     for control in TABLE_NAMES:
         targets[control], how[control] = full_axis(ramp, control)
     report["rowsPastHundred"] = how
     report["targets"] = {TABLE_NAMES[c]: {fmt(v): [round(float(x), 3) for x in targets[c][v]] for v in AXIS} for c in targets}
 
-    # What fills 125 to 175, tried where the answer is known.
     report["pastHundred"] = fill_test(ramp)
     print("Rows past 100, each method on a value it did not see (rms / worst change of L*):")
     for name, entry in report["pastHundred"].items():
         print(f"  {name:6s}" + "".join(f"  {k} {v['rms']:.2f} / {v['max']:.2f}" for k, v in entry.items()))
 
-    # Amount 2's effect over Amount 1, the sign m06 did not try included (the coordinator's reading).
     selection = (ramp.base > 5) & (ramp.base < 95)
     ratios = {}
     for control, value in (("W", 100), ("W", -100), ("B", -100), ("B", 100), ("C", 100), ("C", -100)):
@@ -708,7 +627,6 @@ def main():
     report["amountTwoOverOne"] = ratios
     print("Amount 2 over Amount 1, mean |dL*| at L* 5 to 95:", {k: round(v, 2) for k, v in ratios.items()})
 
-    # k(|s|).
     fitted = {c: scales(ramp, c) for c in "HS"}
     scale = {c: {sign: [1.0 if size == 100 else round(fitted[c][sign * size]["k"], 3) for size in SCALE_MAGNITUDES]
                  for sign in (-1, 1)} for c in "HS"}
@@ -723,7 +641,6 @@ def main():
     print(f"  worst |mine - L1c| {worst_k:.4f}")
     report["scaleWorstAgainstL1c"] = worst_k
 
-    # The stretch's rows.
     black, floor, white, points = stretch_points(ramp)
     report["stretch"] = {"values": STRETCH_AXIS, "blackPoint": black, "outputFloor": floor, "whitePoint": white, "fits": points}
     index = {s: i for i, s in enumerate(STRETCH_AXIS)}
@@ -742,7 +659,6 @@ def main():
     print(f"  single-control fits, rms L*: {min(moderate):.2f} to {max(moderate):.2f} at +-50 and +-100 (L1c: 0.4 to 0.6 at +-50, up to 0.73 at +-100);"
           f" past 100: {', '.join(f'{k} {v:.2f}' for k, v in fits.items() if abs(float(k[1:])) > 100)}")
 
-    # The tables, through Lightroom's own transfer.
     tables = {c: dict(targets[c]) for c in targets}
     errors = table_errors(ramp, exports, tables, system)
     moderate, strong = pool(errors, (-50, -25, 25, 50)), pool(errors, (-100, 100))

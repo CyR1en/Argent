@@ -6,7 +6,6 @@ struct ImportCellInputs: Equatable {
     var frame: ImportFrame
     var badge: ImportBadge?
     var match: AlreadyImportedMatch? = nil
-    /// How many frames are in the bracket this one goes with; `nil` outside a bracket the cull keeps whole.
     var bracket: Int? = nil
     var isKept: Bool
     var isChanged: Bool
@@ -28,11 +27,8 @@ extension ImportCellInputs {
 struct ImportCell: View {
     let inputs: ImportCellInputs
     let loader: ThumbnailLoader
-    /// A click, by the keys held with it (`ImportReview.click`).
     let toggle: () -> Void
-    /// The frame sent the other way, as a plain click sends it: VoiceOver's press, which holds no keys.
     var press: () -> Void = {}
-    /// The frame joins the frames selected, or leaves them.
     var select: () -> Void = {}
     @Environment(\.displayScale) private var displayScale
     @State private var isHovered = false
@@ -68,7 +64,6 @@ struct ImportCell: View {
         .accessibilityAddTraits(inputs.isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint("Changes where it goes. Space.")
         .accessibilityAction(.default, press)
-        // VoiceOver's way to several frames: this one joins those selected, or leaves them, as a Command-click does.
         .accessibilityAction(named: inputs.isSelected ? "Remove from Selection" : "Add to Selection", select)
         .task(id: inputs.isActive ? frame.map { PreviewRequest(frame: $0.url, pixelSize: pixelSize) } : nil) {
             guard inputs.isActive, let frame else { return }
@@ -142,7 +137,6 @@ struct ImportCell: View {
         let match = inputs.match.map { match in
             match.state == .inRoll ? "Already in \(match.rollName)" : glyphHelp(match)
         }
-        // A bracket kept whole goes together, so a click sends all of it.
         if let count = inputs.bracket {
             if inputs.isKept {
                 return "To import, one of a bracket of \(count). " + (match.map { "\($0). " } ?? "")
@@ -184,9 +178,6 @@ struct ImportCell: View {
     }
 }
 
-/// A badge at the foot of a review cell's picture, a symbol and what it says on a translucent pill in the theme's
-/// colours, over two lines in a narrow well, and the small glyph after the frame name. Keeping the drawn images
-/// avoids laying out text again when a cell is recycled or resampling the previews under live glass.
 @MainActor enum ImportBadgeImage {
     private final class Entry {
         let image: CGImage
@@ -285,7 +276,6 @@ private struct HostedImportCell: View {
 /// (`SheetCollectionView`, `ImportMenu`): SwiftUI would take either as a click that sends the frame the other way.
 /// It keeps what the press it last took asks of the tap that follows, as the sheet's cells do (`SheetCellHost`).
 private final class ImportCellHost: NSHostingView<HostedImportCell> {
-    /// What the last press on the cell asks of the tap that follows it; `nil` for one that opened the menu.
     private(set) var click: SelectionClick? = .alone
 
     private var sheet: SheetCollectionView? {
@@ -316,7 +306,6 @@ final class ImportItem: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("ImportItem")
     private var host: ImportCellHost?
     private(set) var inputs: ImportCellInputs?
-    /// What the last press on the cell asks of the tap that follows it (`ImportCellHost.click`).
     var click: SelectionClick? { host.map(\.click) ?? .alone }
 
     private let cell = HostedCellView()

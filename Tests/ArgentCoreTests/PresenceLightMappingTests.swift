@@ -4,19 +4,15 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// The Light mapping has one source. `manual_scene_at` keeps its text, and the two-input form Presence's Dehaze calls is made from it
-/// by exact edits checked when the library is built (`ShaderSource.manualSceneOf`, `manualSceneMaskedOf`).
 @Suite struct PresenceLightMappingTests {
     private static func sha256(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
 
-    /// `name`'s text in `source`, from its declaration to its closing brace.
     private static func function(_ name: String, in source: String) throws -> String {
         let start = try #require(source.range(of: "static inline float3 \(name)("))
         let end = try #require(source.range(of: "\n}", range: start.upperBound..<source.endIndex))
         return String(source[start.lowerBound..<end.upperBound])
     }
 
-    /// The two one-input mappings as e33bc6f compiled them, by SHA-256 of their text: every render without Presence still compiles them.
     @Test func todaysLightMappingsKeepTheirText() throws {
         #expect(Self.sha256(try Self.function("manual_scene_at", in: ShaderSource.lut3D))
                 == "55b4679af02a59aea5793ec26d52ee20dccb3d8387a8b5a2b3dd1151f2b4329d")
@@ -28,14 +24,12 @@ import Testing
     @Test func theTwoInputFormsAreMadeFromThem() throws {
         #expect(try Self.function("manual_scene_of", in: ShaderSource.lut3D) == ShaderSource.manualSceneOf)
         #expect(try Self.function("manual_scene_masked_of", in: try ShaderSource.localMaskLibrary()) == ShaderSource.manualSceneMaskedOf)
-        // Spelled out once, so a reader sees what the edits make: the light is mapped, the local base read at the untouched pixel.
         #expect(ShaderSource.manualSceneOf.contains("float3 exposed = light * p.exposureGain;"))
         #expect(ShaderSource.manualSceneOf.contains("tone_base_log2(untouched, uv, base) + p.baseOffset"))
         #expect(ShaderSource.manualSceneOf.contains("manual_table(tables, guide + p.guideOffset + local, p)"))
         #expect(ShaderSource.manualSceneMaskedOf.contains("local_coverage_at(rgb, uv, coverage"))
     }
 
-    /// A change of the one-input text that the edits no longer find, or a new read of the untouched pixel, fails the library's build.
     @Test func aDriftedLightMappingFailsTheDerivation() {
         let reordered = ShaderSource.manualSceneAt.replacingOccurrences(of: "float3 exposed = rgb * p.exposureGain;",
                                                                          with: "float3 exposed = p.exposureGain * rgb;")
@@ -49,8 +43,6 @@ import Testing
         }
     }
 
-    /// On the GPU, `manual_scene_of(rgb, rgb, …)` is `manual_scene_at(rgb, …)` for every recorded Light compiler, on a spread of light
-    /// and a base field that varies across the frame.
     @Test func withTheSameLightTheTwoFormsAgreeOnEveryRecordedCompiler() throws {
         let gpu = try GPU()
         let stock = LightCompilerBaselineTests.toyStock()
@@ -110,10 +102,6 @@ import Testing
         #expect(compared == edits.count * pixels.count)
     }
 
-    /// With the light Dehaze leaves apart from the untouched pixel, the two-input form is the CPU reference's mapping of the light given
-    /// the base at the untouched pixel, on every recorded compiler. On the gain-table compilers Highlights and Shadows read that base, so
-    /// their result moves away from `manual_scene_at(light, …)`, whose base reads the light. `2026-10-09-1` has no base: its Highlights and
-    /// Shadows weigh the mapped light's own level, so there the two-input form is `manual_scene_at(light, …)` bit for bit.
     @Test func highlightsAndShadowsReadTheUntouchedBaseWhereTheCompilerHasOne() throws {
         let gpu = try GPU()
         let pipeline = try Self.unequalPipeline(gpu)
@@ -147,9 +135,6 @@ import Testing
         #expect(readingTheBase == [ManualRenderSettings.exposedBaseVersion, ManualRenderSettings.currentVersion])
     }
 
-    /// On `2026-10-09-1`, a neutral pixel at the reference, 0.18, that Dehaze took to 0.36, with Highlights at +100: Highlights weigh
-    /// the dehazed level, a stop over the reference, for 1.5 × logistic(0) = 0.75 stops. The untouched level would give
-    /// 1.5 × logistic(-0.5), about 0.566.
     @Test func onTheOldestCompilerHighlightsWeighTheDehazedLevel() throws {
         let gpu = try GPU()
         let manual = try ManualRenderSettings(adjustments: ManualAdjustments(highlights: 100), referenceStops: 0,
@@ -159,8 +144,6 @@ import Testing
         #expect(abs(log2(of[0].y / 0.36) - 0.75) < 1e-5, "\(log2(of[0].y / 0.36)) stops")
     }
 
-    /// `LightCompilerBaselineTests`' pixels as the untouched frame, each with the light a Dehaze could leave of it, `A + (I - A) G` at
-    /// a gain that varies from pixel to pixel, and the uv of its place in that frame.
     private static let dehazedPixels: [(untouched: SIMD3<Float>, light: SIMD3<Float>, uv: SIMD2<Float>)] = {
         let airlight = SIMD3<Float>(0.3, 0.32, 0.36), width = LightCompilerBaselineTests.width, height = LightCompilerBaselineTests.height
         return LightCompilerBaselineTests.pixels().enumerated().map { i, rgb in
@@ -191,8 +174,6 @@ import Testing
         return try gpu.device.makeComputePipelineState(function: try #require(library.makeFunction(name: "light_unequal")))
     }
 
-    /// `manual_scene_of(light, untouched, …)` and `manual_scene_at(light, …)` on the GPU for each pixel, with `manual`'s block and tables
-    /// and `baseCoefficients` as the base field.
     private static func mapUnequal(_ manual: ManualRenderSettings, tables: ManualToneTables?,
                                    pixels: [(untouched: SIMD3<Float>, light: SIMD3<Float>, uv: SIMD2<Float>)], gpu: GPU,
                                    pipeline: MTLComputePipelineState) throws -> (of: [SIMD3<Float>], atLight: [SIMD3<Float>]) {

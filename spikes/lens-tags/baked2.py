@@ -1,4 +1,3 @@
-"""Noise over level by radius on flat blocks: a baked radial gain g multiplies the shot term by g."""
 import os
 import sys
 import numpy as np
@@ -20,7 +19,6 @@ hb, wb = g1.shape[0] // B, g1.shape[1] // B
 def blk(a): return a[:hb * B, :wb * B].reshape(hb, B, wb, B)
 noise = blk(g1 - g2).var((1, 3)) / 2
 lvl = blk(0.5 * (g1 + g2)).mean((1, 3))
-# texture: variance of g1 after removing a plane, against the noise
 b1 = blk(g1)
 yy, xx = np.mgrid[0:B, 0:B]
 A = np.stack([np.ones(B * B), xx.ravel(), yy.ravel()], 1)

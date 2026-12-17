@@ -2,8 +2,6 @@ import Testing
 @testable import ArgentCore
 
 @Suite struct SequenceDescriptorBlockTests {
-    /// The grids cover block widths one through eight. The narrow portrait rounds to a
-    /// single descriptor column, so all nine grid columns take the general path together.
     @Test(arguments: [(63, 37), (97, 49), (160, 240), (240, 160), (316, 211),
                       (352, 53), (416, 39), (479, 47), (9, 479)])
     func blockMeansAndDetailKeepTheirBits(width: Int, height: Int) {

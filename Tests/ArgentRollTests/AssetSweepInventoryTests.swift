@@ -39,7 +39,6 @@ import Testing
 
         let permissions = try #require(manager.attributesOfItem(atPath: unreadable.path)[.posixPermissions] as? NSNumber)
         defer { try? manager.setAttributes([.posixPermissions: permissions], ofItemAtPath: unreadable.path) }
-        // Keep the library traversable so the sweep could still reach the asset stores by their known paths.
         try manager.setAttributes([.posixPermissions: directory == .library ? 0o100 : 0], ofItemAtPath: unreadable.path)
         let listingError = try #require(throws: CocoaError.self) {
             try manager.contentsOfDirectory(at: unreadable, includingPropertiesForKeys: nil)

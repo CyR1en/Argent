@@ -1,18 +1,6 @@
 """The canary of a converted mask model: its output hash on one fixed picture, which names what the model computes when the file's own hash cannot
-(conversions are not byte-deterministic). Runs the model through the Python Core AI runtime (USE_OS_COREAI=1) and prints one line per fact:
-  INPUT <sha256 of the fp16 input tensor>
-  CANARY <sha256 of the fp16 outputs>      or  CANARY unstable: N distinct hashes
-usage: canary_check.py --kind da3|eomt --model MODEL.aimodel --picture canary-DSC06673.png
-
-The picture is the CC0 sample ILCE-7M4_DSC06673's neutral print (argent-spike --decoder raw9 --long-edge 2560, as P0-S5 made it), area-resized to
-768 x 512: exactly the content of the 768 square S5 hashed (input tensor 3af48f15..., output 63bdb66c...), stored losslessly.
-  eomt: the 768 x 512 picture centred in 768 x 768, the edge rows repeated (128 above, 128 below), ImageNet mean and std, planar fp16, 1 x 3 x 768 x 768.
-        The output is "maps", 1 x 3 x 192 x 192 fp16 (water, sky, class index), hashed as stored.
-  da3:  the picture's centre 756 x 504 (columns 6 to 761, rows 4 to 507: a crop, so no resampler stands between Python and Swift), padded as the
-        app pads it (126 rows above and below, repeated), normalised the same way, 1 x 1 x 3 x 756 x 756. The outputs are "sky" then "depth",
-        each 756 x 756 fp16, hashed one after the other.
-Argent's Swift canary (`MaskModelCanaryTests`) builds the same tensors and must print the same hashes: S1b and S5 found Swift and Python bit-identical
-on the same tensor."""
+(conversions are not byte-deterministic).
+"""
 import argparse, asyncio, hashlib, sys, warnings
 warnings.filterwarnings("ignore")
 import numpy as np

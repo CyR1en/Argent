@@ -1,13 +1,3 @@
-"""Writes Tests/ArgentCoreTests/PresencePrintFixture.swift: fit_colour.py's sat_lightroom and vib_hsv on synthetic print colours.
-Run from the repository root:
-
-    .venv/bin/python -I scripts/presence/print/print_fixture.py
-
-The colours sweep the skin window by Oklab hue, HSV saturation from 0 to 1 through the knee, and lightness, with black, greys, light
-above white and negative channels. They are made in linear ProPhoto, taken to linear Rec. 2020 as the print stage reads light, and
-rounded to float32, which both sides read. Vibrance's constants come from the repository's scripts/presence/<version>/colour.json, so a
-refresh of the inputs is followed by running this again. Every output is float64 rounded to float32, stored as little-endian bytes.
-"""
 import base64
 import json
 import sys

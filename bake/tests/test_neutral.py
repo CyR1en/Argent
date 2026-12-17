@@ -42,18 +42,15 @@ def test_tone_curve_has_moderate_contrast_open_shadows_and_soft_highlights():
     def at_stop(ev):
         return float(neutral.tone_curve(MID_GRAY * 2.0 ** ev))
 
-    # Moderate midtone contrast: steeper than linear (15.3 L*/EV), gentler than Portra 400 (22.9 L*/EV).
     mid_slope = (float(_lstar(at_stop(1.0))) - float(_lstar(at_stop(-1.0)))) / 2.0
     assert 16.5 < mid_slope < 20.0
 
-    # Open shadows: -2 EV and -3 EV stay well above Portra 400 (L* 13.8 and 7.0) with strong separation.
     l_minus2 = float(_lstar(at_stop(-2.0)))
     l_minus3 = float(_lstar(at_stop(-3.0)))
     assert l_minus2 > 18.0
     assert l_minus3 > 10.0
     assert l_minus2 - l_minus3 > 7.0
 
-    # Soft highlight roll-off: headroom at +2 EV, smooth compression through +3 and +4 EV with no hard clip.
     y_plus2, y_plus3, y_plus4 = at_stop(2.0), at_stop(3.0), at_stop(4.0)
     assert 0.65 < y_plus2 < 0.76
     assert 0.85 < y_plus3 < 0.94
@@ -61,19 +58,17 @@ def test_tone_curve_has_moderate_contrast_open_shadows_and_soft_highlights():
 
 
 def test_develop_preserves_exact_camera_colour_for_in_gamut_colours():
-    # Neutral grays stay strictly equal across channels.
     grays = np.repeat((MID_GRAY * 2.0 ** np.linspace(-6, 6, 25))[:, None], 3, axis=1)
     out_grays = neutral.develop(grays)
     assert np.max(np.abs(out_grays[:, 0] - out_grays[:, 1])) == 0.0
     assert np.max(np.abs(out_grays[:, 1] - out_grays[:, 2])) == 0.0
 
-    # In-gamut saturated colours keep their exact RGB chromaticity ratios.
     colours = np.array([
-        [0.40, 0.22, 0.16],  # skin
-        [0.10, 0.25, 0.55],  # sky blue
-        [0.50, 0.12, 0.08],  # red
-        [0.12, 0.35, 0.10],  # foliage green
-        [0.30, 0.26, 0.08],  # warm yellow
+        [0.40, 0.22, 0.16],
+        [0.10, 0.25, 0.55],
+        [0.50, 0.12, 0.08],
+        [0.12, 0.35, 0.10],
+        [0.30, 0.26, 0.08],
     ])
     developed = neutral.develop(colours)
     for src, dst in zip(colours, developed):
@@ -83,9 +78,9 @@ def test_develop_preserves_exact_camera_colour_for_in_gamut_colours():
 
 def test_develop_rolls_off_bright_saturated_highlights_without_hue_shift():
     bright = np.array([
-        [1.80, 0.70, 0.15],  # bright sunset orange
-        [0.20, 0.60, 2.40],  # bright blue sky
-        [3.00, 0.40, 0.30],  # bright red light
+        [1.80, 0.70, 0.15],
+        [0.20, 0.60, 2.40],
+        [3.00, 0.40, 0.30],
     ])
     developed = neutral.develop(bright)
     assert np.all(developed >= 0.0) and np.all(developed <= 1.0)
@@ -94,7 +89,6 @@ def test_develop_rolls_off_bright_saturated_highlights_without_hue_shift():
     y_actual = developed @ neutral.REC2020_LUMA
     assert y_actual == pytest.approx(y_expected, abs=1e-9)
 
-    # Deviation from neutral (Y, Y, Y) stays collinear with the input chroma direction (zero hue skew).
     for src, dst, yi, yo in zip(bright, developed, y_in, y_actual):
         d_in = src - yi
         d_out = dst - yo
@@ -140,8 +134,6 @@ def test_baked_neutral_mid_gray_and_exposure_offset(baked_neutral):
     printed = trilinear(print_lut, dyes)[0]
     assert printed == pytest.approx(np.full(3, MID_GRAY), abs=1e-5)
 
-    # +1 stop of print exposure shifts dye input by log10(2) / (exposurePerUnit * densityRange)
-    # and must match developing 2 * MID_GRAY directly.
     one_stop_offset = math.log10(2.0) / (result.exposure_per_unit * result.density_range)
     shifted = trilinear(print_lut, np.clip(dyes + one_stop_offset, 0.0, 1.0))[0]
     expected = neutral.develop(np.full(3, MID_GRAY * 2.0))

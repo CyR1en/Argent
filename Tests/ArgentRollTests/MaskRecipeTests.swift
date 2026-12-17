@@ -5,21 +5,10 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// A roll's frame, its pin and its recipes, with fixed revision, lineage and receipts, so a recipe's bytes are the same on every
-/// run and in every build. Each test has a temporary library of its own.
 private struct Scene {
-    /// The Light compiler the golden recipes were written under. It stays supported, so naming it keeps their bytes when a
-    /// newer compiler becomes current.
     static let recordedLight = "2026-10-29-1"
-    /// The tone step's version the golden recipes were written under. It stays supported, so a frame saved on it keeps its
-    /// bytes, as one on `recordedLight` does.
     static let recordedTone = "2026-11-05-2"
-    /// The render graph the golden recipes' receipts were written under (`main` 3f67969, before scene gamut compression moved
-    /// `RenderGraph.version` to `2026-11-19-1`). Fixing the leading base version keeps the v5 fixture's bytes independent of
-    /// later render changes while still checking any suffixes `RenderGraph.version(for:)` appends.
     static let recordedRenderGraph = "2026-10-09-1"
-    /// The exposure analysis and the Auto resolver the golden recipes were written under. The resolver stays supported as
-    /// `recordedLight` does (`DevelopmentResolver.resolve`), so naming both keeps the v5 fixture's bytes when Auto is retuned.
     static let recordedAnalysis = "2026-11-05-1"
     static let recordedResolver = "2026-10-09-1"
 
@@ -45,11 +34,9 @@ private struct Scene {
         let digests = SourceDigests(settle: 0)
         sha = try digests.digest(of: raw).sha256
         writer = RecipeWriter(digests: digests)
-        // The library holds the Sky mask's seed, as a selection leaves it before the mask names it: the writer refuses one it lacks.
         try MaskRasterStore(library: library).store(Self.seed)
     }
 
-    /// The Sky mask's seed: a smooth sky over a soft horizon, at a matte's size.
     static let seed: MaskRaster = try! MaskRaster(width: 756, height: 504, plane: (0..<(756 * 504)).map { i in
         let row = i / 756, column = i % 756
         return UInt8(max(0, min(255, 255 - (row - 200 - column / 12) * 4)))
@@ -62,13 +49,11 @@ private struct Scene {
                                  baseRender: Recipe.Render(settings: controls.settings(for: stock, aim: aim), grain: .off), origin: origin)
     }
 
-    /// What the recorded resolver made of `aim`.
     func recordedRender(_ aim: PrintAim) -> Recipe.Render {
         Recipe.Render(settings: controls.legacySettings(for: stock, aim: aim, neutralCorrection: NeutralAuto.legacyWhiteBalanceCorrection),
                       grain: .off)
     }
 
-    /// The pin of an edit made under the recorded analysis and resolver, holding that resolver's filtration.
     func recordedBaseline(origin: AutomaticBaseline.Origin = .auto) -> AutomaticBaseline {
         let aim = origin == .original ? PrintAim() : self.aim
         return AutomaticBaseline(sourceSHA256: sha, stockID: stock.id, stockDigest: stock.digest, controls: controls, aim: aim,
@@ -76,8 +61,6 @@ private struct Scene {
                                  baseRender: recordedRender(aim), origin: origin)
     }
 
-    /// `recorded` makes the recipe as the golden ones were: on the recorded analysis, and a frame with no edit on the recorded
-    /// resolver's filtration, as an edit's pin is by `recordedBaseline`.
     func recipe(_ manual: ManualEdit?, held: ManualEdit? = nil, aim override: PrintAim? = nil, receipts: Int = 0,
                 revision: UInt64 = 12, previous: Recipe? = nil, renderGraph: String? = nil, tone: String? = nil,
                 recorded: Bool = false) throws -> Recipe {
@@ -87,7 +70,6 @@ private struct Scene {
                                      manual: manual, editRevision: revision, editLineage: "golden-lineage", heldManual: held)
         recipe.raw.sha256 = sha
         if recorded && manual == nil { recipe.render.labBalance = recordedRender(override ?? aim).labBalance }
-        // A frame saved on an older tone step version holds it; a new one takes the current version.
         if let tone { recipe.render.tone?.version = tone }
         let fullVersion = RenderGraph.version(for: recipe.render.settings)
         let renderVersion: String
@@ -140,11 +122,6 @@ private struct Scene {
 private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
 
 @Suite struct MaskRecipeBytesTests {
-    /// The bytes of the real v5 code (main 3f67969, R6's `out/golden-v5.txt`), for six recipes with no masks. A frame with no masks writes
-    /// what it wrote: if one of these moves, it is the code that moved. The recipes name what they were written under (the Light
-    /// compiler, the tone step, the render graph, the exposure analysis and the Auto resolver), so a newer one of those leaves them
-    /// alone. A change that is meant to move recipes without masks, a new recipe field, is a new set of values made from that change,
-    /// never from this one.
     @Test func recipesWithoutMasksEncodeByteForByteAsVersion5Did() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -185,9 +162,7 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         #expect(required(try scene.recipe(ManualEdit(adjustments: try ManualAdjustments(exposureEV: 1), baseline: baseline))) == 2)
         #expect(required(try scene.recipe(nil, aim: PrintAim(level: -0.3, burn: 0.6, dodge: 0.4))) == 5)
         #expect(required(try scene.recipe(ManualEdit(adjustments: masked, baseline: baseline))) == 6)
-        // Held, the frame's own edit having none.
         #expect(required(try scene.recipe(nil, held: ManualEdit(adjustments: masked, baseline: baseline))) == 6)
-        // Only in a receipt: a reset leaves the record at v6 while its newest 20 hold a digest, as curves leave one at v3.
         var withReceipt = try scene.recipe(nil)
         let masksRender = try scene.recipe(ManualEdit(adjustments: masked, baseline: baseline)).render
         withReceipt.develops.append(.init(date: Date(timeIntervalSince1970: 3000), software: "Argent test", output: OutputSettings(), file: "/tmp/x.jpg",
@@ -216,17 +191,13 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         #expect(read.manual == recipe.manual && read.manual?.maskNotes == scene.notes())
         #expect(read.render == recipe.render && read.render.manual?.adjustments.masks.masks == set.masks)
         #expect(read.manual?.adjustments.masks.masks == set.masks)
-        // Receipts: a digest, equal to what they came from, that cannot print.
         #expect(read.develops.count == 20)
         #expect(read.develops.allSatisfy { $0.render.manual?.adjustments.masks.isDigestOnly == true && $0.render == recipe.render })
         #expect(throws: MaskError.digestOnly) { try read.develops[0].render.settings.manual.validateSupportedVersion() }
-        // The set appears in the manual edit and the resolved render, and in no receipt.
         let text = String(decoding: bytes, as: UTF8.self)
         #expect(text.components(separatedBy: "\"list\"").count - 1 == 2)
         #expect(text.components(separatedBy: "\"digest\" : \"\(set.digest)\"").count - 1 == 20)
-        // Writing again changes nothing, the receipts already digests.
         #expect(try read.encoded() == bytes)
-        // Twenty full copies would be far larger, and that is why they are not written.
         let whole = JSONEncoder()
         whole.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         whole.dateEncodingStrategy = .iso8601
@@ -242,7 +213,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         #expect(throws: Recipe.ReadFailure.invalid("masks require recipe version 6")) { try Recipe.decodeStrict(try recipe.encoded()) }
     }
 
-    /// Only a receipt may hold a digest: a current edit that does would print nothing it could read.
     @Test func aDigestInACurrentEditFailsTheRead() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -273,8 +243,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         #expect(loaded?.heldManual?.adjustments.masks.masks == set.masks && loaded?.heldManual?.maskNotes == scene.notes())
     }
 
-    /// Everything a v6 reader cannot read is preserved, and nothing overwrites it: a newer recipe version, a masks schema, and a
-    /// shape, kind or operation it does not know, through the writer's own load and commit.
     @Test(arguments: [("a newer recipe version", "\"version\" : 6", "\"version\" : \(Recipe.currentVersion + 1)"),
                       ("a masks schema newer than this build", "\"schema\" : 1", "\"schema\" : 7"),
                       ("a mask shape this build does not know", "\"type\" : \"linear\"", "\"type\" : \"depth\""),
@@ -328,7 +296,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         #expect(current.develops[0].render == exported.render && current.develops[0].render != current.render)
     }
 
-    /// A read-only card: the library keeps the record with its masks, as it keeps sliders.
     @Test func aLockedCardKeepsItsMasksInTheLibrary() async throws {
         let scene = try Scene()
         let roll = scene.frame.url.deletingLastPathComponent()
@@ -349,14 +316,12 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
         let set = try Scene.masks(), notes = scene.notes(), base = scene.baseline()
-        // Empty: no key, so a frame with no masks writes what it wrote.
         let plain = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 1), baseline: base)
         #expect(try plain.maskNotes == .none && !String(decoding: JSONEncoder().encode(plain), as: UTF8.self).contains("maskNotes"))
         var edit = ManualEdit(adjustments: try ManualAdjustments(masks: set), baseline: base, maskNotes: notes)
         #expect(edit.maskNotes == notes)
         #expect(String(decoding: try JSONEncoder().encode(edit), as: UTF8.self).contains("maskNotes"))
         #expect(try JSONDecoder().decode(ManualEdit.self, from: JSONEncoder().encode(edit)) == edit)
-        // A name goes with its mask, a seed's provenance with its seed.
         edit.adjustments = edit.adjustments.settingMasks(try set.removing(Scene.id(1)))
         #expect(edit.maskNotes == .none)
         var kept = ManualEdit(adjustments: try ManualAdjustments(masks: set), baseline: base, maskNotes: notes)
@@ -364,7 +329,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         #expect(kept.maskNotes == notes)
         kept.adjustments = kept.adjustments.settingMasks(try set.forAnotherPicture(freshIDs: false))
         #expect(kept.maskNotes.names == notes.names && kept.maskNotes.rasters.isEmpty)
-        // Clearing the masks clears them all, and notes for what is not there are not written or read.
         kept.adjustments = .identity
         #expect(kept.maskNotes == .none)
         #expect(ManualEdit(adjustments: .identity, baseline: base, maskNotes: notes).maskNotes == .none)
@@ -374,7 +338,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
 }
 
 @Suite struct MaskFingerprintTests {
-    /// A name is not pixels; a raster, a slider, a shape and an Amount are.
     @Test func aRenameChangesNoFingerprintAndARenderInputDoes() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -412,7 +375,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         }
     }
 
-    /// `Mask.coverage` holds no slider: a drag on a mask keeps its cache key, and moves the render's.
     @Test func aSliderChangesTheSettingsAndNotThatMasksCoverageKey() throws {
         let set = try Scene.masks()
         var slid = set.masks[0]
@@ -421,7 +383,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         #expect(try set.replacing(slid) != set && slid.coverage == set.masks[0].coverage)
     }
 
-    /// A mask-only edit is a manual render: the Auto picture Compare shows stays in Auto's slot while a mask moves.
     @Test func aMaskOnlyEditTakesTheManualSlotAndCompareSurvivesADrag() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -432,7 +393,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         #expect(!settings.manual.isIdentity && settings.manual.referenceStops == baseline.aim.level)
         let key = RenderedImageKey.film("frame|source|apple", stock: 0, stockID: "toy", settings: settings, pixels: 100)
         #expect(key.isManual && key.renderVersion == RenderGraph.version(for: settings))
-        // Compare to Auto takes the masks away with the rest of the edit.
         var auto = settings
         auto.manual = .identity
         #expect(auto.manual.adjustments.masks.isEmpty)
@@ -459,7 +419,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
                                     shouldInterpolate: false, intent: .defaultIntent))
     }
 
-    /// Whether a develop is made again: not for a rename, which changes no pixel, and yes for a change that does.
     @Test func aDevelopIsMadeAgainWhenAMaskChangesAndNotWhenItIsRenamed() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -485,7 +444,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         var unmade = set.masks[0]
         unmade.components = [MaskComponent(shape: .smart(SmartSelection(kind: .sky)))]
         #expect(!(try recipe(try set.replacing(unmade), previous: read)).lastDevelopMatches(file: output, output: OutputSettings()))
-        // A develop made before the masks does not stand for the frame with them.
         var plain = try scene.recipe(ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.25), baseline: baseline))
         plain.develops.append(.init(date: Date(timeIntervalSince1970: 2000), software: "Argent test", output: OutputSettings(), file: output.path, width: 40, height: 20,
             render: plain.render, decode: DecodePins.testPins, readback: nil, stockDigest: scene.stock.digest,
@@ -495,7 +453,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         #expect(!added.lastDevelopMatches(file: output, output: OutputSettings()))
     }
 
-    /// The resolver is where preview, comparison and export meet: an old edit cannot take a mask, and a new one carries them.
     @Test func theResolverRefusesMasksOnOlderLightCompilersAndCarriesThemOnTheCurrentOne() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -516,7 +473,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
 }
 
 @Suite struct MaskDevelopTests {
-    /// Through the real developer, whose stand-in raw cannot be decoded: a skip decodes nothing, and a develop made again fails there.
     @Test func anUnchangedFrameWithMasksIsSkippedARenameTooAndAChangeIsMadeAgain() async throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -526,7 +482,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
         let developer = try RollDeveloper(stocks: [scene.stock], software: "Argent test", library: scene.library,
                                           digests: SourceDigests(settle: 0), decoderChoices: DecoderChoices(route: .apple))
         let made = try scene.recipe(ManualEdit(adjustments: try ManualAdjustments(masks: set), baseline: baseline))
-        // The receipt as a saved record holds it: a digest, read back.
         var written = made
         written.develops = [.init(date: Date(timeIntervalSince1970: 2000), software: "Argent test", output: OutputSettings(), file: file.path, width: 40, height: 20,
                                   render: made.render, decode: DecodePins.testPins, readback: nil, stockDigest: scene.stock.digest,
@@ -551,7 +506,6 @@ private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { Stri
 }
 
 private extension DecodePins {
-    /// The pins this build records for a full-size decode: a develop compares their versions.
     static var testPins: DecodePins {
         DecodePins(version: DecodePins.currentVersion, decoderVersion: AppleRawDecoder.pinnedDecoderVersion, baselineExposure: 0, shadowBias: 0, sharpness: 0,
                    boost: 0, boostShadow: 0, gamutMapping: false, highlightRecovery: true, extendedDynamicRange: 1,
@@ -561,9 +515,6 @@ private extension DecodePins {
     }
 }
 
-/// A smart selection's Feather (decision 19) through recipe v6: written only where it is set, with the masks schema 2 that makes a
-/// build from before Feather refuse the record and keep it rather than print the mask without it; read back exactly, through the
-/// writer's own commit and load, into the render it resolves to.
 @Suite struct MaskFeatherRecipeTests {
     private static func feathered(_ set: MaskSet, _ feather: Float) throws -> MaskSet {
         var sky = set.masks[0]
@@ -581,7 +532,6 @@ private extension DecodePins {
         let recipe = try scene.recipe(edit, receipts: 2)
         #expect(recipe.version == 6 && recipe.requiredVersion == 6)
         let bytes = try recipe.encoded(), text = String(decoding: bytes, as: UTF8.self)
-        // In the edit and in its resolved render; receipts keep the digest, which an older build may read.
         #expect(text.components(separatedBy: "\"feather\" : 35").count - 1 == 2)
         #expect(text.components(separatedBy: "\"schema\" : 2").count - 1 == 2 && text.components(separatedBy: "\"schema\" : 1").count - 1 == 2)
         let read = try Recipe.decodeStrict(bytes)
@@ -592,19 +542,15 @@ private extension DecodePins {
         #expect(saved.manual?.adjustments.masks == set && loaded?.manual?.adjustments.masks.masks == set.masks)
         guard case .smart(let selection) = loaded?.manual?.adjustments.masks.masks[0].components[0].shape else { Issue.record("no Sky"); return }
         #expect(selection.feather == 35)
-        // The render resolves with it, and a Feather moves what a develop compares, as a shape does.
         #expect(try scene.settings(read.manual).manual.adjustments.masks == set)
         #expect(try scene.settings(read.manual) != scene.settings(ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.3, masks: plain), baseline: scene.baseline())))
-        // Without a Feather the same edit is schema 1 and names no feather: the bytes a build from before Feather wrote and reads.
         let before = String(decoding: try scene.recipe(ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.3, masks: plain), baseline: scene.baseline(),
                                                                   maskNotes: scene.notes()), receipts: 2).encoded(), as: UTF8.self)
-        func feathers(_ text: String) -> Int { text.components(separatedBy: "\"feather\" :").count - 1 }   // the radial's and strokes' too
+        func feathers(_ text: String) -> Int { text.components(separatedBy: "\"feather\" :").count - 1 }
         #expect(!before.contains("\"schema\" : 2") && feathers(before) == feathers(text) - 2)
     }
 }
 
-/// A selection's edge (masks schema 4) through recipe v6: written only for a `crisp` or `matte` selection, read back exactly, through the writer's own
-/// commit and load, into the render it resolves to; a build that cannot read 4 refuses and keeps the record, as a schema it does not know.
 @Suite struct SmartEdgeRecipeTests {
     private static func edged(_ set: MaskSet, _ edge: SmartEdge) throws -> MaskSet {
         var sky = set.masks[0]
@@ -623,7 +569,6 @@ private extension DecodePins {
         let recipe = try scene.recipe(edit, receipts: 2)
         #expect(recipe.version == 6 && recipe.requiredVersion == 6)
         let bytes = try recipe.encoded(), text = String(decoding: bytes, as: UTF8.self)
-        // In the edit and its resolved render, schema 4; a receipt keeps the digest, which an older build may read.
         #expect(text.components(separatedBy: "\"edge\" : \"matte\"").count - 1 == 2)
         #expect(text.components(separatedBy: "\"schema\" : 4").count - 1 == 2 && text.components(separatedBy: "\"schema\" : 1").count - 1 == 2)
         let read = try Recipe.decodeStrict(bytes)
@@ -633,7 +578,6 @@ private extension DecodePins {
         let loaded = try await scene.writer.load(for: scene.frame, library: scene.library)
         guard case .smart(let selection) = loaded?.manual?.adjustments.masks.masks[0].components[0].shape else { Issue.record("no selection"); return }
         #expect(selection.edge == .matte)
-        // A shape's edge moves what a develop compares; the same edit on today's edge names no edge and keeps its schema.
         #expect(try scene.settings(read.manual) != scene.settings(ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.3, masks: plain), baseline: scene.baseline())))
         let before = String(decoding: try scene.recipe(ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.3, masks: plain), baseline: scene.baseline(), maskNotes: scene.notes()), receipts: 2).encoded(), as: UTF8.self)
         #expect(!before.contains("\"edge\"") && !before.contains("\"schema\" : 4"))

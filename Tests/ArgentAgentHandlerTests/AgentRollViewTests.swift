@@ -367,7 +367,6 @@ struct AgentRollViewTests {
         #expect(pending.fields["reason"] == .string("raw_settling"))
         #expect(try AgentFrameReference(#require(pending.fields["reference"])).frameID == old.frameID)
 
-        // The replacement must settle on disk so the shared digest store can keep its revision.
         try await Task.sleep(for: .milliseconds(2100))
         let ready = try await fixture.run("view_roll", page)
         let tiles = try photoMap(ready, key: "tiles")

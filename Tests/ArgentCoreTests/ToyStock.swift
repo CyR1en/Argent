@@ -1,23 +1,18 @@
 import Foundation
 @testable import ArgentCore
 
-/// A small stock built in code, so render-graph tests need neither the bake tool nor a
-/// raw file. Both LUTs mix their channels a little, so a swapped or dropped channel shows.
 enum ToyStock {
     static let boxSpeed: Float = 400
     static let densityRange: Float = 3
-    /// Unequal and not one, so an offset that forgets to divide by it shows.
     static let exposurePerUnit = SIMD3<Float>(0.82, 0.84, 0.79)
     static var exposurePerUnitList: [Float] { [exposurePerUnit.x, exposurePerUnit.y, exposurePerUnit.z] }
 
-    /// Log-encoded exposure to normalized dye amounts.
     static func negative(_ e: SIMD3<Float>) -> SIMD3<Float> {
         SIMD3(0.15 + 0.60 * e.x + 0.05 * e.y,
               0.20 + 0.55 * pow(e.y, 1.2) + 0.05 * e.z,
               0.25 + 0.50 * e.z + 0.05 * e.x)
     }
 
-    /// Normalized dye amounts to display-linear light. Denser negatives print lighter, as on paper.
     static func print(_ d: SIMD3<Float>) -> SIMD3<Float> {
         SIMD3(0.9 * pow(d.x, 1.5) + 0.05 * d.y,
               0.9 * pow(d.y, 1.5) + 0.05 * d.z,
@@ -44,9 +39,6 @@ enum ToyStock {
               exposurePerUnit: exposurePerUnit, negative: lut(size: size, negative), print: lut(size: size, print))
     }
 
-    /// The manifest `argent-bake` writes, as a dictionary so tests can break one field at a
-    /// time. Schema 2 is the default; `schema: 1` gives the older shape, which names no
-    /// binary files and carries no `exposurePerUnit`.
     static func manifest(size: Int = 9, schema: Int = 2) -> [String: Any] {
         var negative: [String: Any] = [
             "file": "negative.cube",
@@ -77,9 +69,6 @@ enum ToyStock {
         return manifest
     }
 
-    /// Writes a stock folder into a fresh temporary directory and returns it. The `.cube`
-    /// files are always written; `binary` also writes the `.lut3d` files the schema 2
-    /// manifest names, as the bake does.
     static func write(size: Int = 9, manifest: [String: Any]? = nil, binary: Bool = false) throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("argent-toy-stock-\(UUID().uuidString)")

@@ -2,8 +2,6 @@ import Foundation
 import Testing
 @testable import ArgentCore
 
-/// Clarity's and Texture's tone weights are `fit_texture_clarity.py`'s `weight_at` at the CIE L* the stock's neutral transfer gives
-/// each sample (design/synthesis.md, Decisions closed here), on the grid the Light tables use.
 @Suite struct PresenceToneWeightsTests {
     private static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 

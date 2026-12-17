@@ -5,8 +5,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// The new Subject through the app's real engine: a lost model, and on the CC0 sample with every model, the seed path, Background and the settle. The frozen flow's decisions are `SubjectDesignTests`',
-/// the bit-for-bit proof `SubjectClickMeasureTests`'.
 @Suite(.serialized, .rawDecodes, .enabled(if: FileManager.default.fileExists(atPath: MaskCanary.sample.path)))
 struct SubjectClickTests {
     static func film(in support: URL) throws -> FilmPreviews {
@@ -18,8 +16,6 @@ struct SubjectClickTests {
         try #require(await RollScanner.scan(MaskCanary.sample.deletingLastPathComponent()).frames.first { $0.name == MaskCanary.cc0 })
     }
 
-    /// A build without the mask models: Sky, Subject and Background offer their download, Subject and Background instead of a Vision stand-in, and a click
-    /// that comes anyway fails and says which model is missing, with no model loaded and no preparation.
     @Test func withoutItsModelsSubjectOffersTheDownloadAndNeverFallsBackToVision() async throws {
         let support = FileManager.default.temporaryDirectory.appendingPathComponent("argent-subject-lost-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
@@ -55,7 +51,6 @@ struct SubjectClickTests {
         await models.unloadAll()
     }
 
-    /// The real models on the CC0 frame, through "Preparing masks" first: the seed path, the decisions recorded, Background's raster and edge, the models unloaded after, and the settle.
     @Test(.enabled(if: MaskCanary.enabled)) func theClickOnTheSampleRunsThroughEveryStage() async throws {
         let support = FileManager.default.temporaryDirectory.appendingPathComponent("argent-subject-click-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)

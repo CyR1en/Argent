@@ -8,9 +8,6 @@ import Testing
 @Suite struct GeometryStageTests {
     private typealias G = GeometrySettings
 
-    // MARK: Fixtures
-
-    /// A texture whose picture, top row first, holds `value(x, yTop)`: row `height - 1 - yTop` of the texture.
     private func texture(_ gpu: GPU, width: Int, height: Int, _ value: (Int, Int) -> SIMD4<Float>) throws -> PooledTexture {
         let image = try gpu.texturePool.acquire(width: width, height: height)
         var pixels = [Float16](repeating: 0, count: width * height * 4)
@@ -25,7 +22,6 @@ import Testing
         return image
     }
 
-    /// The picture in `texture`, top row first: `[yTop][x]`.
     private func picture(_ texture: MTLTexture) -> [[SIMD4<Float>]] {
         let raw = ExposureAnalyzer.pixels(of: texture), width = texture.width, height = texture.height
         return (0..<height).map { yTop in
@@ -39,8 +35,6 @@ import Testing
     private static let orientations: [G.Orientation] = (0..<4).flatMap { turns in
         [G.Orientation(quarterTurns: turns), G.Orientation(quarterTurns: turns, flipHorizontal: true)]
     } + [G.Orientation(flipVertical: true), G.Orientation(quarterTurns: 1, flipVertical: true)]
-
-    // MARK: The exact path
 
     @Test func ephemeralGPUsReuseBothGeometryPipelines() throws {
         let firstGPU = try GPU(maxIdlePoolBytes: 0)
@@ -74,13 +68,11 @@ import Testing
         let resolved = try ResolvedGeometry(intentOnly, sourceWidth: 20, sourceHeight: 18)
         #expect(resolved.isIdentity && resolved.isExactPixelMap)
         #expect(try stage.apply(input, resolved: resolved) === input)
-        // The Crop tab's uncropped canvas of a frame that is only cropped is the input too.
         let cropped = G.identity.settingCrop(try G.CropRect(x: 0.2, width: 0.8))
         #expect(try ResolvedGeometry(cropped, sourceWidth: 20, sourceHeight: 18, applyCrop: false).isIdentity)
         #expect(throws: ManualDevelopmentError.self) {
             try stage.apply(input, resolved: ResolvedGeometry(cropped, sourceWidth: 21, sourceHeight: 18))
         }
-        // Tiny (< 16 px) frames still treat identity geometry as identity without stretching.
         let tiny = try texture(gpu, width: 10, height: 10) { x, y in SIMD4(Float(x), Float(y), 0, 1) }
         let tinyResolved = try ResolvedGeometry(.identity, sourceWidth: 10, sourceHeight: 10)
         #expect(tinyResolved.isIdentity && tinyResolved.outputWidth == 10 && tinyResolved.outputHeight == 10)
@@ -106,7 +98,6 @@ import Testing
                 let L = Double(max(width, height))
                 for yTop in 0..<resolved.outputHeight {
                     for x in 0..<resolved.outputWidth {
-                        // Where the solver says this pixel's centre comes from, in the source's own top-down pixels.
                         let source = resolved.outputToSource(CGPoint(x: (Double(x) + 0.5) / Double(resolved.outputWidth),
                                                                      y: (Double(yTop) + 0.5) / Double(resolved.outputHeight)))
                         let sx = Int((Double(source.x) * L).rounded(.down)), sy = Int((Double(source.y) * L).rounded(.down))
@@ -129,7 +120,6 @@ import Testing
             return (at(0, 0), at(p[0].count - 1, 0), at(0, p.count - 1))
         }
         let w = Float(width - 1), h = Float(height - 1)
-        // Clockwise: the source's bottom left comes to the top left, its top left to the top right.
         let cw = try corners(G.Orientation(quarterTurns: 1))
         #expect(cw.topLeft == SIMD2(0, h) && cw.topRight == SIMD2(0, 0) && cw.bottomLeft == SIMD2(w, h))
         let half = try corners(G.Orientation(quarterTurns: 2))
@@ -140,14 +130,11 @@ import Testing
         #expect(mirror.topLeft == SIMD2(w, 0) && mirror.bottomLeft == SIMD2(w, h))
         let upsideDown = try corners(G.Orientation(flipVertical: true))
         #expect(upsideDown.topLeft == SIMD2(0, h) && upsideDown.topRight == SIMD2(w, h))
-        // A crop keeps the canvas's top left: the top fifth of a picture is its top rows.
         let top = try ResolvedGeometry(G.identity.settingCrop(try G.CropRect(x: 0, y: 0, width: 1, height: 0.2)), sourceWidth: width,
                                        sourceHeight: height)
         let topRows = picture(try stage.apply(input, resolved: top).texture)
         #expect(topRows.count == 16 && topRows[0][0] == SIMD4(0, 0, 0, 1) && topRows[3][5] == SIMD4(5, 3, 0, 1))
     }
-
-    // MARK: The solver
 
     @Test func homographiesRoundTrip() throws {
         let cases: [G] = [
@@ -163,7 +150,6 @@ import Testing
         for settings in cases {
             for (width, height) in [(6000, 4000), (2000, 3000), (517, 389)] {
                 let r = try ResolvedGeometry(settings, sourceWidth: width, sourceHeight: height)
-                // The stage's two float matrices undo each other, to a hundredth of a texel at 6000 pixels.
                 for (x, y) in [(0.5, 0.5), (Double(r.outputWidth) - 0.5, 0.5), (Double(r.outputWidth) / 3, Double(r.outputHeight) - 0.5)] {
                     let s = r.inverseHomography * SIMD3<Float>(Float(x), Float(y), 1)
                     let o = r.forwardHomography * (s / s.z)
@@ -173,8 +159,6 @@ import Testing
                     let source = r.outputToSource(CGPoint(x: nx, y: ny))
                     let back = r.sourceToOutput(source)
                     #expect(abs(back.x - nx) < 1e-4 && abs(back.y - ny) < 1e-4)
-                    // The stage's float matrix agrees with the solver: output texture coordinates (rows from the bottom) to source
-                    // texture coordinates.
                     let o = SIMD3<Float>(Float(nx * Double(r.outputWidth)), Float((1 - ny) * Double(r.outputHeight)), 1)
                     let s = r.inverseHomography * o
                     let L = Float(max(width, height))
@@ -197,7 +181,6 @@ import Testing
         #expect(tiny.outputWidth == 16 && tiny.outputHeight == 16)
         let quad = r.orientedQuadInCanvas
         #expect(quad.count == 4)
-        // Turned clockwise, the source's top left is the canvas's top right.
         #expect(abs(quad[0].x - 1) < 1e-6 && abs(quad[0].y) < 1e-6)
     }
 
@@ -212,7 +195,6 @@ import Testing
             let shown = r.sourceToOutput(MaskPoint(x: corner.x * extent.x, y: corner.y * extent.y))
             #expect(abs(shown.x - target.x) < 1e-6 && abs(shown.y - target.y) < 1e-6)
         }
-        // The refinement acts after the quad: Scale 200 doubles the centre's neighbourhood, as with the sliders.
         let refined = try ResolvedGeometry(try G(perspective: G.Perspective(scale: 200), warpMode: .quad(quad)), sourceWidth: width,
                                            sourceHeight: height, applyCrop: false)
         let centre = r.outputToSource(CGPoint(x: 0.5, y: 0.5))
@@ -222,7 +204,6 @@ import Testing
 
     @Test func guidedUprightRectifiesItsGuides() throws {
         let extent = SIMD2<Double>(1, 2.0 / 3)
-        // A picture taken with a tilted camera: straight lines through this keystone's inverse.
         let tilt = GeometrySolver.keystone(vertical: 55, horizontal: -30).inverse
         func guide(_ axis: G.GuideLine.Axis, _ a: SIMD2<Double>, _ b: SIMD2<Double>) throws -> G.GuideLine {
             func distorted(_ p: SIMD2<Double>) -> MaskPoint {
@@ -247,25 +228,21 @@ import Testing
                 if line.axis == .vertical { #expect(abs(a.x - b.x) < 1e-5, "\(lines.count) guides") }
                 else { #expect(abs(a.y - b.y) < 1e-5, "\(lines.count) guides") }
             }
-            // The centre stays, and so does the area there.
             let centre = h * SIMD3(0, 0, 1)
             #expect(abs(centre.x / centre.z) < 1e-9 && abs(centre.y / centre.z) < 1e-9)
             #expect(abs(h[0][0] * h[1][1] - h[1][0] * h[0][1] - h[2][2] * h[2][2]) < 1e-6)
         }
-        // Through the whole resolve: the guides come out upright on the output.
         let r = try ResolvedGeometry(try G(warpMode: .guided([left, right, top])), sourceWidth: 1500, sourceHeight: 1000, applyCrop: false)
         for line in [left, right] {
             let a = r.sourceToOutput(MaskPoint(x: line.start.x, y: line.start.y * 2 / 3))
             let b = r.sourceToOutput(MaskPoint(x: line.end.x, y: line.end.y * 2 / 3))
             #expect(abs(a.x - b.x) < 1e-5)
         }
-        // Guides that are not what they claim to be are refused.
         let flat = try G.GuideLine(axis: .vertical, start: MaskPoint(x: 0.1, y: 0.5), end: MaskPoint(x: 0.9, y: 0.52))
         let flat2 = try G.GuideLine(axis: .vertical, start: MaskPoint(x: 0.1, y: 0.6), end: MaskPoint(x: 0.9, y: 0.6))
         #expect(throws: ManualDevelopmentError.self) {
             try ResolvedGeometry(try G(warpMode: .guided([flat, flat2])), sourceWidth: 1500, sourceHeight: 1000)
         }
-        // Duplicate or collinear guides have no unique vanishing point and are deterministically rejected.
         let colA = try G.GuideLine(axis: .vertical, start: MaskPoint(x: 0.5, y: 0.1), end: MaskPoint(x: 0.5, y: 0.4))
         let colB = try G.GuideLine(axis: .vertical, start: MaskPoint(x: 0.5, y: 0.6), end: MaskPoint(x: 0.5, y: 0.9))
         #expect(throws: ManualDevelopmentError.self) {
@@ -302,9 +279,7 @@ import Testing
                 }
             }
         }
-        // Unturned and unwarped, the whole picture fits.
         #expect(G.identity.constrainedCrop(sourceWidth: 600, sourceHeight: 400) == .full)
-        // Turned by θ, the largest centred crop of the picture's own shape is 1 / (cos θ + (W/H) sin θ) of it.
         for degrees: Float in [3, 10, 25] {
             let crop = try G(straighten: degrees).constrainedCrop(sourceWidth: 6000, sourceHeight: 4000)
             let theta = Double(degrees) * .pi / 180
@@ -312,28 +287,23 @@ import Testing
             #expect(abs(Double(crop.width) - expected) < 1e-3 && abs(Double(crop.height) - expected) < 1e-3)
             #expect(abs(crop.midX - 0.5) < 1e-5 && abs(crop.midY - 0.5) < 1e-5)
         }
-        // A small crop that fits keeps its size and place.
         let small = try G.CropRect(x: 0.3, y: 0.3, width: 0.2, height: 0.2)
         let kept = try G(crop: small, aspectLock: .free, straighten: 5).constrainedCrop(sourceWidth: 600, sourceHeight: 400)
         #expect(abs(kept.x - small.x) < 1e-5 && abs(kept.width - small.width) < 1e-5 && abs(kept.height - small.height) < 1e-5)
-        // One that does not fit keeps its size and moves in as little as it can.
         let corner = try G.CropRect(x: 0, y: 0, width: 0.2, height: 0.2)
         let moved = try G(crop: corner, aspectLock: .free, straighten: 10).constrainedCrop(sourceWidth: 600, sourceHeight: 400)
         #expect(abs(moved.width - 0.2) < 1e-5 && moved.x > 0 && moved.y > 0)
-        // Constrain to Image off leaves the crop alone.
         let loose = try G(crop: corner, straighten: 10, constrainToImage: false)
         #expect(loose.constrained(sourceWidth: 600, sourceHeight: 400) == loose)
     }
 
     @Test func singularWarpsAreRefused() throws {
-        // The sides meet inside the picture, so the warp's horizon crosses it.
         let wedge = try G.CornerQuad(topLeft: MaskPoint(x: 0.45, y: 0.4), topRight: MaskPoint(x: 0.55, y: 0.4),
                                      bottomRight: MaskPoint(x: 1, y: 1), bottomLeft: MaskPoint(x: 0, y: 1))
         #expect(throws: ManualDevelopmentError.self) {
             try ResolvedGeometry(try G(warpMode: .quad(wedge)), sourceWidth: 600, sourceHeight: 400)
         }
         #expect(throws: ManualDevelopmentError.self) { try ResolvedGeometry(.identity, sourceWidth: 0, sourceHeight: 400) }
-        // The sliders' extremes stay well clear of the horizon — both uncropped and unconstrained cropped.
         let extreme = try G(straighten: 45, perspective: G.Perspective(vertical: 100, horizontal: -100, aspect: -100, scale: 50,
                                                                        offsetX: 100, offsetY: -100), constrainToImage: false)
         #expect(throws: Never.self) {
@@ -342,19 +312,15 @@ import Testing
         #expect(throws: Never.self) {
             try ResolvedGeometry(extreme, sourceWidth: 600, sourceHeight: 400, applyCrop: true)
         }
-        // A wedge's constrained crop gives up and keeps the crop.
         let settings = try G(warpMode: .quad(wedge))
         #expect(settings.constrainedCrop(sourceWidth: 600, sourceHeight: 400) == settings.crop)
     }
-
-    // MARK: The warp path
 
     private func weights(_ t: Double) -> [Double] {
         let t2 = t * t, t3 = t2 * t
         return [-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1, -1.5 * t3 + 2 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2]
     }
 
-    /// The warp kernel on the CPU, without supersampling, in texture rows.
     private func reference(_ input: MTLTexture, _ r: ResolvedGeometry) -> [Double] {
         let raw = ExposureAnalyzer.pixels(of: input), width = input.width, height = input.height
         let m = r.inverseHomography
@@ -419,7 +385,6 @@ import Testing
         let input = try texture(gpu, width: width, height: height) { x, y in SIMD4(Float(x) / 32, Float(y) / 20, 0.25, 1) }
         for orientation in Self.orientations {
             let exact = try ResolvedGeometry(try G(orientation: orientation), sourceWidth: width, sourceHeight: height)
-            // A thousandth of a degree takes the warp path and moves nothing by a visible amount.
             let warped = try ResolvedGeometry(try G(orientation: orientation, straighten: 0.001), sourceWidth: width, sourceHeight: height)
             #expect(exact.isExactPixelMap && !warped.isExactPixelMap)
             let a = picture(try stage.apply(input, resolved: exact).texture)
@@ -433,7 +398,6 @@ import Testing
     @Test func limiterKeepsEdgesFromRinging() throws {
         let gpu = try GPU(), stage = try GeometryStage(gpu: gpu)
         let width = 48, height = 32
-        // A hard edge and a bright line, enlarged and turned: Catmull-Rom alone would undershoot below zero beside them.
         let input = try texture(gpu, width: width, height: height) { x, y in
             let v: Float = x < 20 ? 0 : (x == 30 || y == 12 ? 8 : 1)
             return SIMD4(v, v, v, 1)
@@ -450,14 +414,11 @@ import Testing
         let gpu = try GPU(), stage = try GeometryStage(gpu: gpu)
         let width = 64, height = 48
         let input = try texture(gpu, width: width, height: height) { _, _ in SIMD4(0.25, 0.5, 0.75, 1) }
-        // Scale 50 halves the picture: two source texels to an output texel, past the supersampling threshold.
         let resolved = try ResolvedGeometry(try G(straighten: 10, perspective: G.Perspective(scale: 50), constrainToImage: false),
                                             sourceWidth: width, sourceHeight: height, applyCrop: false)
         let p = picture(try stage.apply(input, resolved: resolved).texture)
-        // The middle is the source; the corners, far outside it, are black.
         #expect(simd_reduce_max(simd_abs(p[24][32] - SIMD4(0.25, 0.5, 0.75, 1))) < 1e-3)
         #expect(p[0][0] == SIMD4(0, 0, 0, 1) && p[47][63] == SIMD4(0, 0, 0, 1))
-        // Across the edge the coverage falls smoothly: along the middle row from inside to outside, each value at most the last.
         let row = p[24].map(\.x)
         #expect(zip(row.dropFirst(32), row.dropFirst(33)).allSatisfy { $1 <= $0 + 1e-3 })
     }
@@ -487,7 +448,6 @@ import Testing
             #expect(minChannel >= 0.999, "\(base): edge darkened to \(minChannel)")
         }
 
-        // Tapered quad accepted by containsCrop and reduced preview renders with snapConstrainedToCoverage retain full GPU coverage.
         let taperedQuad = try G.CornerQuad(
             topLeft: MaskPoint(x: 0.2, y: 0), topRight: MaskPoint(x: 0.8, y: 0.2),
             bottomRight: MaskPoint(x: 0.8, y: 0.8), bottomLeft: MaskPoint(x: 0.2, y: 1)
@@ -498,7 +458,6 @@ import Testing
         for i in taperedPixels.indices where i % 4 != 3 { taperedMin = min(taperedMin, Float(taperedPixels[i])) }
         #expect(taperedMin >= 0.999, "tapered quad darkened to \(taperedMin)")
 
-        // Reduced preview renders with clampConstrainedEdges retain 100% GPU coverage without shifting crop origin/dimensions.
         let edgeCrop = try G(crop: .init(x: 0.241, y: 0.4, width: 0.2, height: 0.2),
                              perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: true)
         for (pw, ph) in [(4840, 3227), (1400, 933)] {
@@ -514,7 +473,6 @@ import Testing
             for i in previewPixels.indices where i % 4 != 3 { previewMin = min(previewMin, Float(previewPixels[i])) }
             #expect(previewMin >= 0.999, "reduced \(pw)×\(ph) preview edge darkened to \(previewMin)")
         }
-        // Genuinely overhanging crops do not clamp edges and still fade to black outside the warped image.
         let smallWhite = try texture(gpu, width: 120, height: 80) { _, _ in SIMD4(1, 1, 1, 1) }
         let overhang = try G(crop: .init(x: 0.15, y: 0.4, width: 0.2, height: 0.2),
                              perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: true)
@@ -529,7 +487,6 @@ import Testing
 
     @Test func multiBandCopyWarpAndMixedParityAreExact() throws {
         let gpu = try GPU(), stage = try GeometryStage(gpu: gpu)
-        // Mixed parity (odd width × even height) across all orientations.
         let mixed = try texture(gpu, width: 37, height: 24) { x, y in SIMD4(Float(x), Float(y), 0, 1) }
         for orientation in [G.Orientation(quarterTurns: 1), G.Orientation(quarterTurns: 3), G.Orientation(flipHorizontal: true)] {
             let resolved = try ResolvedGeometry(try G(crop: G.CropRect(x: 0.1, y: 0.15, width: 0.7, height: 0.6), orientation: orientation),
@@ -546,13 +503,11 @@ import Testing
                 }
             }
         }
-        // Multi-band (> GeometryStage.bandRows = 512) copy and warp paths both produce seamless bands.
         let w = 640, h = 620
         let large = try texture(gpu, width: w, height: h) { x, y in SIMD4(Float(x) / Float(w), Float(y) / Float(h), 0.5, 1) }
         let copyResolved = try ResolvedGeometry(try G(orientation: G.Orientation(quarterTurns: 1)), sourceWidth: w, sourceHeight: h)
         let copyOut = picture(try stage.apply(large, resolved: copyResolved).texture)
         #expect(copyOut.count == w && copyOut[0].count == h)
-        // Sample straddling the 512-row band boundary in the output.
         for yTop in [510, 511, 512, 513] {
             let expected = SIMD4<Float>(Float(yTop) / Float(w), Float(h - 1 - 10) / Float(h), 0.5, 1)
             #expect(simd_reduce_max(simd_abs(copyOut[yTop][10] - expected)) < 2e-3)
@@ -560,7 +515,6 @@ import Testing
         let warpResolved = try ResolvedGeometry(try G(straighten: 5, constrainToImage: false), sourceWidth: w, sourceHeight: h, applyCrop: false)
         let warpOut = picture(try stage.apply(large, resolved: warpResolved).texture)
         #expect(warpOut.count == h && warpOut[0].count == w)
-        // Across the 512-row band seam (near output texture row 512 -> yTop = h - 512 = 108), adjacent rows vary smoothly.
         let seamY = h - stage.bandRows
         for x in stride(from: 100, to: w - 100, by: 40) {
             #expect(simd_reduce_max(simd_abs(warpOut[seamY][x] - warpOut[seamY - 1][x])) < 0.01)

@@ -2,7 +2,6 @@ import ArgentCore
 import Foundation
 
 extension SequenceAims {
-    /// Each candidate changes the tone reference as well as print exposure.
     struct FramePrint: Sendable {
         let batch: PrintPatchBatch
         let first: Int
@@ -62,12 +61,6 @@ extension SequenceAims {
         }
     }
 
-    /// A link's matched points in one of its frames, printed through the stock at each level from
-    /// `-AutoPrint.bound` to `AutoPrint.darkenLimit` in sixteenths of a stop, and linear between
-    /// them: their weighted mean L* and the weighted share of them the print clips.
-    ///
-    /// PrintPatchResponse uses the per-level tone table, filtration, rating, negative
-    /// and paper. Each patch is printed before averaging its L* and clipping indicator.
     struct Response: Sendable, Equatable {
         static let step: Float = 1.0 / 16
         static let levels: [Float] = {
@@ -75,12 +68,9 @@ extension SequenceAims {
             return (0..<count).map { -AutoPrint.bound + Float($0) * step }
         }()
 
-        /// Per level of `levels`.
         var lightness: [Float]
         var clipped: [Float]
 
-        /// `samples` weighted by `weights`, paired by index, each finite and its weight finite and
-        /// above zero (`RenderedLink.points`).
         init(samples: [SIMD3<Float>], weights: [Float], print: FramePrint, stock _: Stock? = nil, baseStops: [Float] = []) {
             let levelCount = print.levelCount
             guard levelCount > 0 else {
@@ -129,7 +119,6 @@ extension SequenceAims {
         func lightness(at level: Float) -> Float { Self.interpolate(lightness, row: 0, at: level) }
         func clipped(at level: Float) -> Float { Self.interpolate(clipped, row: 0, at: level) }
 
-        /// Row `row` of `table`, rows of `levels.count` values one after another, at `level`.
         @inline(__always)
         static func interpolate(_ table: [Float], row: Int, at level: Float) -> Float {
             let t = (min(max(level, -AutoPrint.bound), AutoPrint.darkenLimit) + AutoPrint.bound) / step
@@ -138,14 +127,11 @@ extension SequenceAims {
         }
     }
 
-    /// A link that counts for candidate B, with its matched points' response in each frame.
     struct RenderedLink: Sendable {
         var link: Link
         var earlier: Response
         var later: Response
 
-        /// The matched points that can be printed: finite in both frames and weighted above zero, in
-        /// the link's order; `nil` when none is, or their weights do not add up to a finite amount.
         static func points(_ link: Link) -> (earlier: [SIMD3<Float>], later: [SIMD3<Float>], weights: [Float],
                                              earlierBases: [Float], laterBases: [Float])? {
             @inline(__always) func finite(_ v: SIMD3<Float>) -> Bool { v.x.isFinite && v.y.isFinite && v.z.isFinite }
@@ -176,8 +162,6 @@ extension SequenceAims {
         }
     }
 
-    /// L* of display-linear luminance `y`, clamped to 0...1, by the gates' convention
-    /// (`GateMeasureTests.lightness`).
     @inline(__always)
     static func lightness(_ y: Float) -> Float {
         let v = min(max(y, 0), 1)
@@ -193,9 +177,6 @@ extension SequenceAims {
         let value: Element
     }
 
-    /// A frame’s effective stock and full aim determine every patch response. Build and render
-    /// in bounded link batches and release each frame’s trace of tone tables once its last edge
-    /// is rendered, so peak memory stays bounded on large rolls.
     static func renderedLinks(_ input: Input, links: [Link], aims: [URL: PrintAim], maximumMove: Float? = nil) -> [RenderedLink] {
         guard !links.isEmpty else { return [] }
         var remaining: [Int: Int] = [:]

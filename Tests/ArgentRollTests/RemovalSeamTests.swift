@@ -5,21 +5,15 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// The seam of docs/remove-plan.md, section 4.3, in the previews: a removal that is on names a frame's decode and one that is off
-/// does not; it reaches the sheet's and the frame view's pictures as the lens stage lays it; Auto measures the decode and never a
-/// removal; a Light slider builds nothing in the stage; and the model's input is cut from the full-size decode. No model runs:
-/// the patches are made here and held in memory. Runs where the CC0 samples are.
 @Suite(.serialized, .rawDecodes) struct RemovalSeamTests {
     private static let samples = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples")
-    /// 7008 by 4672, for the previews; and the same camera's small raw, 3480 by 2320 once trimmed, for the full-size decodes.
     private static let large = samples.appendingPathComponent("ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW")
     private static let small = samples.appendingPathComponent("ILCE-7M4_DSC06676_FullFrame-LossLess-Compressed-Small.ARW")
     private static var hasSamples: Bool {
         FileManager.default.fileExists(atPath: large.path) && FileManager.default.fileExists(atPath: small.path)
     }
 
-    /// A folder of the test's own with a copy of `sample` and a toy stock.
     private func scene(_ sample: URL = RemovalSeamTests.large) throws -> (URL, Frame, [Stock]) {
         let folder = try temporaryFolder()
         let raw = folder.appendingPathComponent("frame.ARW")
@@ -28,8 +22,6 @@ import Testing
         return (folder, Frame(id: 0, url: raw, info: try ARWFrameInfo.read(from: raw)), StockLibrary.load(from: folder).stocks)
     }
 
-    /// A patch over `box` of the full-size decode: light far brighter than the scene's, so it shows in any picture, mixed in over
-    /// the box's middle with a soft rim; the object's alpha is the smaller.
     private func patch(x: Int, y: Int, width: Int, height: Int, light: Float16 = 6) throws -> RemovalPatch {
         let (wide, high) = (64, 48)
         var rgb = [Float16](repeating: 0, count: wide * high * 3)
@@ -51,7 +43,6 @@ import Testing
 
     private func bytes(_ image: CGImage) throws -> Data { try #require(image.dataProvider?.data as Data?) }
 
-    /// `frame`'s red, green and blue over `box`, the picture's top row first: a crop as the model is given it.
     private func cut(_ frame: LinearFrame, _ box: RemovalPatch.Box) -> [Float16] {
         let pixels = ExposureAnalyzer.pixels(of: frame.texture)
         var out = [Float16]()
@@ -62,8 +53,6 @@ import Testing
         }
         return out
     }
-
-    // MARK: keys
 
     @Test(.enabled(if: RemovalSeamTests.hasSamples))
     func aRemovalThatIsOnNamesTheDecodeAndOneThatIsOffDoesNot() throws {
@@ -77,18 +66,14 @@ import Testing
             let key = films.key(frame, lens: values)
             let lens = try #require(films.lensCorrection(for: frame, settings: values))
             #expect(key.hasSuffix("|" + lens.digest) && !key.contains("+remove-"))
-            // On: the same key with the removals' digest after it, so the decode before it is the same family of pictures.
             let on = try values.settingRemovals([a, b]), digest = try #require([a, b].renderDigest)
             #expect(films.key(frame, lens: on) == key + "+remove-" + digest)
             #expect(films.lensCorrection(for: frame, settings: on)?.removals == [a, b])
-            // Off: the key of the frame with nothing removed, which the cache may still hold.
             #expect(films.key(frame, lens: try values.settingRemovals([a.setting(isOn: false), b.setting(isOn: false)])) == key)
             #expect(films.key(frame, lens: try values.settingRemovals([a.setting(isOn: false), b])) == films.key(frame, lens: try values.settingRemovals([b])))
-            // The order and each one's alpha are what the stage composites, so each is a key of its own.
             let others = [[a], [b], [b, a], [a.setting(includesEffects: false), b]]
             let keys = try others.map { films.key(frame, lens: try values.settingRemovals($0)) } + [key, films.key(frame, lens: on)]
             #expect(Set(keys).count == keys.count)
-            // The render graph's version follows the same digest.
             let settings = try develop([a, b], lens: arguments), plain = try develop([], lens: arguments)
             let removed = try #require(films.lensCorrection(for: frame, settings: on))
             #expect(RenderGraph.version(for: settings, lens: removed) == RenderGraph.version(for: settings, lens: lens) + "+remove-" + digest)
@@ -99,8 +84,6 @@ import Testing
         }
         #expect(films.decodeCount == 0 && films.removalStatistics == (0, 0), "a key decodes nothing and lays nothing")
     }
-
-    // MARK: pictures
 
     @Test(.enabled(if: RemovalSeamTests.hasSamples))
     func aRemovalReachesTheSheetsAndTheFrameViewsPicturesAsTheStageLaysIt() async throws {
@@ -115,7 +98,6 @@ import Testing
             let settings = try develop(removals, lens: arguments), plain = try develop([], lens: arguments)
             let lens = LensResolver.correction(for: frame.url, settings: settings.lens)
             #expect(lens.removals == removals && lens.isIdentity == (arguments != "default"))
-            // The sheet: its own decode, staged with the removal.
             var options = DecodeOptions()
             options.maxLongSide = FilmPreviews.previewLongSide
             options.lensCorrection = false
@@ -127,7 +109,6 @@ import Testing
             #expect(try bytes(shown) == bytes(expected), "\(arguments)")
             let without = try #require(await films.film(frame, stock: 0, settings: plain, maxPixelSize: 336))
             #expect(try bytes(shown) != bytes(without), "\(arguments): the removal shows on the sheet")
-            // The frame view: the decode it holds is the stage's scene, and its pictures are made from that.
             let pixels = 1201
             let neutral = try #require(await films.frameNeutral(frame, lens: settings.lens, pixels: pixels))
             let held = try #require(films.frameDecode(of: frame, lens: settings.lens, pixels: pixels))
@@ -142,8 +123,6 @@ import Testing
             let film = try #require(await films.frameFilm(frame, stock: 0, settings: settings, pixels: pixels))
             #expect(try bytes(film) == bytes(films.displayImage(renderer.render(scene, settings: settings).image.texture, space: .displayP3,
                                                                      gamut: settings.outputGamut, maxPixelSize: pixels)))
-            // Hidden, the frame view stages the decode it kept again, and that decode is still the raw's own: the removal went
-            // into a copy.
             let hidden = try develop(removals.map { $0.setting(isOn: false) }, lens: arguments)
             let decodes = films.decodeCount
             _ = try #require(await films.frameNeutral(frame, lens: hidden.lens, pixels: pixels))
@@ -152,31 +131,24 @@ import Testing
             #expect(ExposureAnalyzer.pixels(of: again.texture) == ExposureAnalyzer.pixels(of: try stage.correct(input, with: lens.removing([])).texture),
                     "\(arguments)")
         }
-        // A previews given no patches finds none and skips the removal: the frame's own picture.
         let bare = try FilmPreviews(stocks: stocks, decoderChoices: DecoderChoices(route: .apple))
         let skipped = try #require(await bare.film(frame, stock: 0, settings: try develop(removals), maxPixelSize: 336))
         let own = try #require(await bare.film(frame, stock: 0, settings: try develop([]), maxPixelSize: 336))
         #expect(try bytes(skipped) == bytes(own) && bare.removalStatistics == (0, 0))
     }
 
-    // MARK: Auto
-
     @Test(.enabled(if: RemovalSeamTests.hasSamples))
     func autoMeasuresTheDecodeAndNeverARemoval() async throws {
         let (folder, frame, stocks) = try scene()
         defer { try? FileManager.default.removeItem(at: folder) }
-        // A third of the frame, eight stops over a mid-gray: Auto would not miss it.
         let made = try patch(x: 1200, y: 600, width: 4600, height: 3400, light: 40)
         let removals = [Removal(patch: made.ref)]
-        // What Auto reads of the frame with nothing removed.
         let plain = try FilmPreviews(stocks: stocks, decoderChoices: DecoderChoices(route: .apple))
         let own = try #require(await plain.film(frame, stock: 0, settings: try develop([]), maxPixelSize: 336))
         let expected = try #require(plain.cachedMeasurement(frame)), descriptor = try #require(plain.cachedDescriptor(frame))
         let workingSpace = try GPU().workingColorSpace
 
         for arguments in ["default", "distortion=off"] {
-            // The first thing asked of the frame is its picture with the removal, so its sheet decode is measured as it is staged
-            // with one; with Distortion off the stage's identity path is the one that hands the decode back.
             let films = try FilmPreviews(stocks: stocks, decoderChoices: DecoderChoices(route: .apple), patches: FixedPatchSource([made]))
             let removed = try #require(await films.film(frame, stock: 0, settings: try develop(removals, lens: arguments), maxPixelSize: 336))
             #expect(films.removalStatistics == (1, 1) && films.decodeCount == 1)
@@ -185,7 +157,6 @@ import Testing
             #expect(films.cachedDescriptor(frame) == descriptor, "\(arguments)")
             #expect(await films.measure(frame) == .measured(expected, descriptor), "\(arguments)")
             #expect(await films.analysis(frame) == expected.analysis && films.decodeCount == 1, "\(arguments)")
-            // The picture itself is another frame to a meter: measured, the staged scene would read brighter.
             let lens = try develop(removals, lens: arguments).lens
             _ = try #require(await films.frameNeutral(frame, lens: lens, pixels: FilmPreviews.previewLongSide))
             let scene = try #require(films.frameDecode(of: frame, lens: lens, pixels: FilmPreviews.previewLongSide))
@@ -194,8 +165,6 @@ import Testing
             #expect(films.cachedMeasurement(frame) == expected, "\(arguments)")
         }
     }
-
-    // MARK: sliders
 
     @Test(.enabled(if: RemovalSeamTests.hasSamples))
     func aLightSliderBuildsNothingInTheStageAndALensSliderLaysTheKeptPatchAgain() async throws {
@@ -208,12 +177,9 @@ import Testing
         let staged = try #require(films.frameDecode(of: frame, lens: lens, pixels: side))
         let built = films.removalStatistics, decodes = films.decodeCount, held = films.heldBytes
         #expect(built == (1, 1) && decodes == 1)
-        // What is held is what a previews with no patch holds of the same frame, and the patch with its chain: 4095 texels, ten
-        // bytes each. The develop's gate counts it.
         let bare = try FilmPreviews(stocks: stocks, decoderChoices: DecoderChoices(route: .apple))
         _ = try #require(await bare.frameFilm(frame, stock: 0, settings: try develop(removals), pixels: side))
         #expect(held == bare.heldBytes + 40_950)
-        // A drag of Exposure: each value is another film from the scene already staged.
         var pictures = [try bytes(first)]
         for exposure in stride(from: Float(-1), through: 1, by: 0.25) where exposure != 0 {
             let film = try #require(await films.frameFilm(frame, stock: 0, settings: try develop(removals, exposure: exposure), pixels: side))
@@ -222,19 +188,15 @@ import Testing
             #expect(films.frameDecode(of: frame, lens: lens, pixels: side)?.image === staged.image, "exposure \(exposure)")
         }
         #expect(Set(pictures).count == pictures.count, "each value made a picture of its own")
-        // The sheet's picture of the same frame comes down from that scene too.
         _ = try #require(await films.film(frame, stock: 0, settings: try develop(removals, exposure: 0.5), maxPixelSize: 336, frameViewSide: side))
         #expect(films.removalStatistics == built)
 
-        // A drag of Distortion's amount stages the kept decode again: the patch is laid each time, and uploaded never.
         for (index, amount) in [110, 120, 130, 140].enumerated() {
             let settings = try develop(removals, lens: "distortion-amount=\(amount)")
             _ = try #require(await films.frameFilm(frame, stock: 0, settings: settings, pixels: side))
             #expect(films.removalStatistics == (built.uploads, built.composites + index + 1) && films.decodeCount == decodes)
             #expect(films.frameDecode(of: frame, lens: settings.lens, pixels: side)?.lens?.removals == removals)
         }
-        // While a develop runs the stage keeps half as much of patches, as the masks' caches do; its trim lets the texture go
-        // with the rest.
         #expect(films.keptPatchLimit == LensStage.defaultKeptPatchBytes)
         films.isDevelopRunning = true
         #expect(films.keptPatchLimit == FilmPreviews.developPatchBytes && FilmPreviews.developPatchBytes == 64 << 20)
@@ -247,8 +209,6 @@ import Testing
         #expect(films.removalStatistics.uploads == built.uploads + 1, "uploaded again after the trim")
     }
 
-    // MARK: the model's input
-
     @Test(.enabled(if: RemovalSeamTests.hasSamples))
     func theModelsInputIsCutFromTheFullSizeDecodeWithTheEarlierRemovalsLaid() async throws {
         let (folder, frame, stocks) = try scene(Self.small)
@@ -258,7 +218,6 @@ import Testing
         let films = try FilmPreviews(stocks: stocks, decoderChoices: DecoderChoices(route: .apple), patches: source)
         let notes = Notes()
         films.observeWork = { notes.add($0) }
-        // The develop's own decode of the frame: whole, in its tiles, with no lens correction.
         let gpu = try GPU(), stage = try LensStage(gpu: gpu, patches: source)
         var options = DecodeOptions()
         options.tileSize = RollDeveloper.decodeTile
@@ -268,13 +227,11 @@ import Testing
         #expect(decoded.scale == 1 && LensStage.isFullSize(decoded))
         let before = ExposureAnalyzer.pixels(of: decoded.texture)
 
-        // With nothing removed, the decode's own pixels over the box, whatever the lens values.
         let box = try RemovalPatch.Box(x: 1300, y: 800, width: 700, height: 520)
         let plain = try await films.removalInput(frame, lens: try LensSettings(arguments: "distortion-amount=150,vignette=30"), box: box)
         #expect(plain.box == box && plain.decoder == decoded.decoderVersion)
         #expect(plain.rgb == cut(decoded, box))
         #expect(notes.count("removal-input-decode \(frame.name) +") == 1, "no decode is held, so one is made")
-        // With an earlier removal, the stage's composite of it over that decode, and one that is off is not there.
         let removed = try await films.removalInput(frame, lens: try LensSettings.default.settingRemovals(removals), box: box)
         #expect(removed.rgb == (try stage.removalInput(decoded, removals: removals, box: box)))
         #expect(removed.rgb != plain.rgb, "the earlier removal is in the crop")
@@ -283,7 +240,6 @@ import Testing
         #expect(hidden == plain)
         #expect(notes.count("removal-input-decode \(frame.name) +") == 3 && films.removalStatistics == (1, 1))
 
-        // The frame view at 100 % holds the whole raw's decode: the input is cut from it, and it is left as it was.
         let flat = try LensSettings(arguments: "distortion=off")
         await films.holdFrameDecode(frame, lens: flat, pixels: 8000)
         let held = try #require(films.frameDecode(of: frame, lens: flat, pixels: 8000))
@@ -298,7 +254,6 @@ import Testing
         #expect(notes.count("removal-input \(frame.name) +") == 5 && notes.count("removal-input \(frame.name) -") == 5)
         #expect(ExposureAnalyzer.pixels(of: held.texture) == whole, "the frame view's decode is left as it was")
 
-        // What it refuses.
         await #expect(throws: RemovalError.invalid("a removal's input lies inside the frame")) {
             try await films.removalInput(frame, lens: .default, box: try RemovalPatch.Box(x: 3000, y: 2000, width: 700, height: 520))
         }
@@ -307,7 +262,6 @@ import Testing
     }
 }
 
-/// What the previews said they did (`FilmPreviews.observeWork`), from whichever thread.
 private final class Notes: @unchecked Sendable {
     private let lock = NSLock()
     private var said: [String] = []

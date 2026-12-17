@@ -1,14 +1,3 @@
-"""Parity of the analysis' Python port of R5's arithmetic with R5's own Swift reference.
-
-R5's `SceneCPU.gains` (harness/cpuref.swift, compiled unmodified with its snapshot of Sources/ArgentCore and `main.swift`
-here) and `mask_models.RampTables.r5_level` are run on the same random tables, levels, bases, exposures and coverages; the
-tone gains in stops must agree to float32 rounding. The tables here are arrays of gains on a grid, which is what
-`ManualToneTables` holds; in the analysis the same tables come from Lightroom's own renders.
-
-    swiftc -O -swift-version 5 -module-name Harness -o parity $(find $R5/snapshot/ArgentCore -name '*.swift') \
-        $R5/harness/cpuref.swift main.swift                    # about 25 s, DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-    python -I run_parity.py ./parity [cases]
-"""
 import json
 import subprocess
 import sys
@@ -22,8 +11,6 @@ import mask_models as mm  # noqa: E402
 
 
 class ArrayTables(mm.RampTables):
-    """RampTables whose layers carry R5's two tables as arrays ('_L' local, '_G' global) on a grid, read by linear interpolation."""
-
     def __init__(self, grid):
         self.grid = grid
 
@@ -60,7 +47,6 @@ def main():
         case = {"x": x, "xb": float(x + rng.uniform(-2.5, 2.5)), "E0": float(rng.choice([0.0, rng.uniform(-2, 2)])),
                 "c": [float(rng.choice([0.0, 1.0, rng.random()])) for _ in layers], "layers": layers, "panel": panel}
         cases.append(case)
-        # the Python port
         t = ArrayTables(grid)
         py_layers = [{"E": l["exposure"], "_L": l["local"], "_G": l["global"]} for l in layers]
         py_panel = {"E": case["E0"], "_L": panel["local"], "_G": panel["global"]}

@@ -2,7 +2,6 @@ import ArgentCore
 import ArgentRoll
 import Foundation
 
-/// Pixel measurements use the same oriented, trimmed canvas and rounding as ResolvedGeometry.
 struct CropSizing {
     typealias Size = ARWLayout.Size
     enum Axis { case width, height }
@@ -19,15 +18,12 @@ struct CropSizing {
         return Size(width: size.width, height: size.height)
     }
 
-    /// Lock the current shape without moving the frame. Keep ratios small enough to read where possible.
     static func ratio(width: Int, height: Int) -> GeometrySettings.AspectRatio {
         var x = width, y = height
         while y != 0 { (x, y) = (y, x % y) }
         return .custom(width: width / max(x, 1), height: height / max(x, 1))
     }
 
-    /// Accept common output dimensions as well as short ratios, including the exact
-    /// pixel pair produced when a free crop is locked.
     static func customRatio(width: String, height: String) -> GeometrySettings.AspectRatio? {
         func component(_ text: String) -> Int? {
             guard let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -40,8 +36,6 @@ struct CropSizing {
 
     private var framing: GeometrySettings.CropRect { settings.straightenReference ?? settings.crop }
 
-    /// A preset changes the shape at the same fraction of a full frame. Repeatedly inscribing the
-    /// new shape inside the old one loses most of the photograph after just a few orientation swaps.
     func selecting(_ lock: GeometrySettings.AspectRatio) throws -> GeometrySettings {
         let next = try settings.settingAspectLock(lock)
         guard let ratio = lock.ratio(canvasWidth: canvas.width, canvasHeight: canvas.height) else { return next }
@@ -79,8 +73,6 @@ struct CropSizing {
         return result
     }
 
-    /// A typed size is a promise. Keep the centre if possible, move the box if necessary, and
-    /// refuse a size that would require a different number of pixels or expose a blank corner.
     func resized(_ axis: Axis, to value: Int) throws -> GeometrySettings {
         let size = pixels
         guard value > 0, value <= (axis == .width ? canvas.width : canvas.height) else {
@@ -88,8 +80,6 @@ struct CropSizing {
         }
         if value == (axis == .width ? size.width : size.height) { return settings }
         let ratio = settings.aspectLock.ratio(canvasWidth: canvas.width, canvasHeight: canvas.height)
-        // A free crop's other side keeps its own extent, not its count of whole pixels: the smallest crop of a 7008-pixel
-        // canvas is 350.4 pixels wide, and 350 is under the least a crop may be.
         let width = axis == .width ? Double(value) : ratio.map { Double(value) * $0 } ?? Double(settings.crop.width) * Double(canvas.width)
         let height = axis == .height ? Double(value) : ratio.map { Double(value) / $0 } ?? Double(settings.crop.height) * Double(canvas.height)
         guard width <= Double(canvas.width) + 0.00001, height <= Double(canvas.height) + 0.00001 else {
@@ -154,11 +144,7 @@ extension RollModel {
     }
 
     func resizeCrop(_ axis: CropSizing.Axis, to value: Int, for frame: Frame) {
-        // A typed size counts the raw's own pixels: of the raw the size was read from, still the one on disk. Checked here,
-        // at the one edit that promises a count, and not where the size is only drawn or dragged against, which ask at
-        // every step and must not go to the disk for it.
         guard nativeCropSize(for: frame) != nil else { return }
-        // Said, not dropped: the field keeps what was typed and Done stays, as for any size that cannot be had.
         guard pictureSource(for: frame).isCurrent else {
             cropEditor.validationMessage = "This photo’s file has changed. Try again once it reloads."
             return

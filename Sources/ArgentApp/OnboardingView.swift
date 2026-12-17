@@ -1,9 +1,6 @@
 import ArgentRoll
 import SwiftUI
 
-/// First-launch welcome and setup flow inside the workspace: welcomes the user, lets them pick a live theme and
-/// appearance mode, adjust core workspace/develop/update preferences, and optionally start downloading the smart mask
-/// models in the background (with full licence terms shown before download).
 struct OnboardingView: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -23,7 +20,6 @@ struct OnboardingView: View {
                 OpenRollBackdrop(column: cardFrame, heroZone: nil, hero: .ready, reduceMotion: reduceMotion)
                     .accessibilityHidden(true)
             }
-            // Empty space around the card moves the window, as on the Rolls page.
             Color.clear
                 .contentShape(Rectangle())
                 .gesture(WindowDragGesture())
@@ -91,8 +87,6 @@ struct OnboardingView: View {
         .graphiteCard(cornerRadius: 18)
     }
 
-    // MARK: - Step bar
-
     private func stepBar(_ onboarding: OnboardingController) -> some View {
         HStack(spacing: Graphite.Metric.s) {
             HStack(spacing: 6) {
@@ -110,8 +104,6 @@ struct OnboardingView: View {
             }
         }
     }
-
-    // MARK: - Step content
 
     @ViewBuilder private func stepContent(onboarding: OnboardingController, settings: AppearanceSettings) -> some View {
         let slideEdge: Edge = onboarding.navigationDirection >= 0 ? .trailing : .leading
@@ -137,8 +129,6 @@ struct OnboardingView: View {
         .id(onboarding.step)
         .transition(transition)
     }
-
-    // MARK: Step 1 — Welcome
 
     private var welcomeStep: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -169,8 +159,6 @@ struct OnboardingView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: Step 2 — Appearance
-
     private func appearanceStep(settings: AppearanceSettings) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             stepHeading(
@@ -181,8 +169,6 @@ struct OnboardingView: View {
                 .padding(.top, 16)
         }
     }
-
-    // MARK: Step 3 — Preferences
 
     private func preferencesStep(settings: AppearanceSettings) -> some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -198,8 +184,6 @@ struct OnboardingView: View {
             .padding(.top, 16)
         }
     }
-
-    // MARK: Step 4 — Mask models
 
     private func maskModelsStep(onboarding: OnboardingController) -> some View {
         let download = model.maskModels
@@ -400,8 +384,6 @@ struct OnboardingView: View {
         }
     }
 
-    // MARK: - Footer
-
     private func footer(_ onboarding: OnboardingController) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
@@ -504,8 +486,6 @@ struct OnboardingView: View {
     }
 }
 
-// MARK: - Supporting Views
-
 private struct StepChip: View {
     let step: OnboardingStep
     let current: OnboardingStep
@@ -585,7 +565,6 @@ private struct OnboardingPreferencesContent: View {
         let border = contrast == .increased ? Graphite.strongBorder : Graphite.border
 
         VStack(alignment: .leading, spacing: Graphite.Metric.m) {
-            // Frame view live preview + Ambient Surround
             SplitCardLayout(leadingFraction: 0.30) {
                 FrameSurroundSpecimen(
                     palette: settings.palette,
@@ -634,7 +613,6 @@ private struct OnboardingPreferencesContent: View {
             .clipShape(shape)
             .overlay { shape.strokeBorder(border, lineWidth: 1) }
 
-            // Workspace, Develop & Updates
             VStack(spacing: 0) {
                 SettingsRow(
                     title: "Window shell transparency",

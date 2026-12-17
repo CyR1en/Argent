@@ -17,11 +17,9 @@ def test_weights_are_normalized_and_peak_where_the_standard_says():
 
 
 def test_weights_extend_beyond_the_table_with_the_end_slopes():
-    # Status M red: table ends at 770 nm with -0.040 log10 per nm beyond it, so 780 nm is 0.4 log lower.
     w = status_weights("M")
     red_770, red_780 = w[WAVELENGTHS == 770.0, 0][0], w[WAVELENGTHS == 780.0, 0][0]
     assert np.log10(red_770 / red_780) == pytest.approx(0.4)
-    # Status M blue: 400 nm sits 10 nm below the first entry at 410 with +0.250 per nm.
     blue_400, blue_410 = w[WAVELENGTHS == 400.0, 2][0], w[WAVELENGTHS == 410.0, 2][0]
     assert np.log10(blue_410 / blue_400) == pytest.approx(2.5)
 
@@ -34,12 +32,10 @@ def test_a_flat_density_reads_as_itself():
 
 
 def test_status_m_of_the_portra_400_minimum_density_spectrum(stocks):
-    # Measured in Phase 1 on the reviewed extraction: 0.195, 0.622, 0.800.
     assert status_density(stocks["portra400"].base, status_weights("M")) == pytest.approx([0.195, 0.622, 0.800], abs=0.003)
 
 
 def test_status_a_cross_talk_of_the_endura_dyes(endura):
-    # Phase 1, rows R, G, B and columns C, M, Y, dye spectra held at their end values.
     matrix = np.stack([status_density(endura.dyes[:, k], status_weights("A")) for k in range(3)], axis=1)
     expected = [[0.9156, 0.0609, 0.0095], [0.1023, 0.8922, 0.0874], [0.0358, 0.0801, 0.9617]]
     np.testing.assert_allclose(matrix, expected, atol=0.003)
@@ -69,7 +65,6 @@ def test_inversion_recovers_known_amounts_and_pins_at_zero_when_it_must():
     amounts, residuals = invert_curves(targets, base, dyes, weights)
     assert amounts == pytest.approx(truth, abs=1e-7)
     assert np.abs(residuals).max() < 1e-9
-    # A target below what the base reads in one channel cannot be met: that amount pins at zero.
     low = status_density(base, weights) - np.array([0.05, 0.0, 0.0])
     a, r, _ = dye_amounts_for(low, base, dyes, weights)
     assert a[0] == 0.0 and a.min() >= 0.0 and abs(r[0]) > 0.01 and np.abs(r[1:]).max() < 1e-6
@@ -77,9 +72,6 @@ def test_inversion_recovers_known_amounts_and_pins_at_zero_when_it_must():
 
 
 def test_the_solver_never_ends_worse_than_it_started():
-    # Overlapping dyes and a warm start where a blocked step's line search fails. The old
-    # solver zeroed the blocked amount before that search and returned it anyway, reading
-    # 0.255 from a start that read 0.170; the amounts that come back must never be worse.
     weights = status_weights("M")
     dyes = np.stack([gaussian(637.1010199227926, 62.52916396), gaussian(594.5115366205181, 50.67820896),
                      gaussian(480.37862688123073, 78.30342295)], axis=1)

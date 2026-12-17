@@ -1,10 +1,6 @@
 import ArgentRoll
 import SwiftUI
 
-/// Over the open roll, the offer of a card just inserted: Not now until it is inserted again, Import,
-/// or Open, which waits for a develop to finish since opening a roll stops one. Not a dialog: it takes
-/// no focus and goes when the card is ejected or turned down. The card's name shortens in the
-/// middle, so its count stays.
 struct CardOfferNotice: View {
     let card: Card
     @Environment(RollModel.self) private var model
@@ -26,8 +22,6 @@ struct CardOfferNotice: View {
     }
 }
 
-/// Over the open roll, a line about a roll that could not be opened while this one is, or another
-/// message for it, with a close.
 struct MessageNotice: View {
     let message: String
     @Environment(RollModel.self) private var model

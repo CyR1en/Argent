@@ -6,21 +6,9 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// The in-house decoder's noise reduction against Apple's production decode, behind
-/// docs/decoder.md, section 10. Gated like the other measurement suites (ARGENT_MEASURE=1, a
-/// release build, one test at a time); they read the CC0 samples, the git-ignored corpus and
-/// build/stocks.
-///
-/// Two ISO ladders: RawNIND's a7C ladder of one museum scene (CC BY-SA 4.0, the set the strengths
-/// were chosen on, with the CC0 samples) and Imaging Resource's a7 IV still life (evaluation only,
-/// by its terms, so it is the held-out check). Both are uncompressed, so the decoder's GPU half runs
-/// on their mosaics. The a7C has its own sensor: its frames go through a colour matrix fitted here
-/// to Apple's decode, for measuring only, with the level-noise tables simulated for that matrix.
 @Suite(.serialized) struct InHouseNoiseMeasureTests {
     static var enabled: Bool { FrameViewMeasureTests.enabled }
     typealias M = InHouseDecoderMeasureTests
-
-    // MARK: The ladders
 
     struct Frame {
         var iso: Int
@@ -29,15 +17,10 @@ import Testing
 
     struct Ladder {
         var name: String
-        /// The frames to measure, by ISO.
         var frames: [Frame]
-        /// The cleanest frame, whose Apple decode with noise reduction off chooses the flat patches.
         var reference: URL
-        /// The ColorChecker edges and the gray card (Imaging Resource's still life only).
         var stillLife: Bool
-        /// Replaces the camera matrix and the gain, for another camera.
         var matrix: [[Double]]?
-        /// Each frame chooses its own patches, for frames of one ISO that are not one framing.
         var ownPatches = false
         var shotNoise: [SIMD3<Float>] = InHouseNoiseReduction.shotNoise
         var readNoise: [SIMD3<Float>] = InHouseNoiseReduction.readNoise
@@ -49,15 +32,10 @@ import Testing
         return Ladder(name: "still life (a7 IV)", frames: isos.map { Frame(iso: $0, url: url($0)) }, reference: url(50), stillLife: true)
     }()
 
-    /// The CC0 samples, the only a7 IV raws whose licence allows choosing constants on them: one
-    /// scene at ISO 250, lossless L and uncompressed.
     static let samples = Ladder(name: "CC0 samples (a7 IV)", frames: [
         Frame(iso: 250, url: M.lossless), Frame(iso: 250, url: M.root.appendingPathComponent("samples/ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW")),
     ], reference: M.root.appendingPathComponent("samples/ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW"), stillLife: false, ownPatches: true)
 
-    /// The a7C's ladder, its matrix fitted to Apple's decode of the ISO 100 frame with noise
-    /// reduction off, and its level-noise tables simulated for that matrix (`InHouseNoiseReductionTests`
-    /// with ARGENT_SIM_MATRIX; printed by `a7cMatrix`).
     static func a7c(gpu: GPU, decoder: InHouseDecoder, apple: AppleRawDecoder) throws -> Ladder {
         let folder = M.corpus("rawnind-a7c")
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
@@ -78,7 +56,6 @@ import Testing
         return ladder
     }
 
-    /// The a7C's level noise through its fitted matrix, simulated with the matrix `a7cMatrix` prints.
     static let a7cShotNoise: [SIMD3<Float>] = [
         SIMD3(0.7456, 0.6978, 0.9576), SIMD3(0.3372, 0.5288, 0.6311), SIMD3(0.1698, 0.2891, 0.3615),
         SIMD3(0.0853, 0.1496, 0.1867), SIMD3(0.0426, 0.0748, 0.0937), SIMD3(0.0214, 0.0374, 0.0467),
@@ -90,8 +67,6 @@ import Testing
         SIMD3(0.0150, 0.0275, 0.0296),
     ]
 
-    /// White-balanced camera RGB (the a7 IV's gains) to Apple's output for `url`, gain included,
-    /// by weighted least squares on 16-pixel block means, as `InHouseDecoderMeasureTests/colourFit`.
     static func fitMatrix(_ url: URL, gpu: GPU, decoder: InHouseDecoder, apple: AppleRawDecoder) throws -> [[Double]] {
         let source = try MeasureMosaic.load(url, device: gpu.device)
         let identity: [[Double]] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
@@ -110,7 +85,6 @@ import Testing
         return Matrix3.transpose(Matrix3.multiply(Matrix3.invert(xtx), xty))
     }
 
-    /// Prints the a7C's fitted matrix, for simulating its level-noise tables.
     @Test(.enabled(if: InHouseNoiseMeasureTests.enabled))
     func a7cMatrix() throws {
         let gpu = try GPU()
@@ -122,18 +96,12 @@ import Testing
         print("MEASURE a7C frames: " + ladder.frames.map { "\($0.iso)" }.joined(separator: ", "))
     }
 
-    // MARK: Patches, noise and detail
-
-    /// A 64-pixel square of a frame, in texture coordinates (rows bottom up).
     struct Patch {
         var x: Int
         var y: Int
         static let side = 64
     }
 
-    /// Up to three of the flattest non-overlapping patches in each of four luminance bands, on
-    /// `frame` (Apple's decode of the cleanest frame with noise reduction off): flattest by the
-    /// standard deviation of luminance over its mean, a plane taken out.
     static func flatPatches(_ frame: Pixels) -> [Patch] {
         let side = Patch.side, step = side / 2
         let l = AutoMeasureTests.lightness(frame.values, linear: true)
@@ -161,8 +129,6 @@ import Testing
         return chosen
     }
 
-    /// Noise in a patch at mid-gray: the patch scaled so its mean luminance is 0.18, then the
-    /// standard deviation of L* and of a* and b* together, each with a plane taken out.
     static func patchNoise(_ frame: Pixels, _ patch: Patch) -> (lightness: Double, chroma: Double) {
         let side = Patch.side
         var y: [Double] = [], rgb: [SIMD3<Double>] = []
@@ -180,15 +146,11 @@ import Testing
         return (deviation(lab.map { Float($0.x) }), (sa * sa + sb * sb).squareRoot())
     }
 
-    /// The medians over the patches.
     static func noise(_ frame: Pixels, _ patches: [Patch]) -> (lightness: Double, chroma: Double) {
         let n = patches.map { patchNoise(frame, $0) }
         return (Stats.median(n.map(\.lightness)), Stats.median(n.map(\.chroma)))
     }
 
-    /// The noise's spectrum: the RMS of L*, and of a* and b* together, in the three bands of
-    /// `AutoMeasureTests.bands` (near 0.31, 0.15 and 0.08 cycles a pixel) over each patch's middle,
-    /// at mid-gray as in `patchNoise`, the median over the patches.
     static func noiseBands(_ frame: Pixels, _ patches: [Patch]) -> (lightness: [Double], chroma: [Double]) {
         let side = Patch.side
         var lBands: [[Double]] = [[], [], []], cBands: [[Double]] = [[], [], []]
@@ -219,9 +181,6 @@ import Testing
         zip(a, b).map { String(format: "%.2f", $0 / $1) }.joined(separator: ", ")
     }
 
-    /// Detail: the three bands of `AutoMeasureTests.bands` over the central square, in L* of the
-    /// decode, and on the still life the 10 to 90 percent rise of the white and middle-gray edges
-    /// in scene-linear luminance.
     struct Detail {
         var bands: [Float]
         var white: Float?
@@ -240,15 +199,12 @@ import Testing
         return d
     }
 
-    /// The three bands of `AutoMeasureTests.bands` as images of the central square, in L*.
     static func bandImages(_ frame: Pixels) -> [[Float]] {
         let (square, side) = AutoMeasureTests.centre(AutoMeasureTests.lightness(frame.values), width: frame.width)
         let blurs = [0.5, 1, 2, 4].map { AutoMeasureTests.blurred(square, side: side, sigma: Float($0)) }
         return (0..<3).map { b in zip(blurs[b], blurs[b + 1]).map { $0 - $1 } }
     }
 
-    /// Detail retained against a clean frame of the same scene, per band: the share of the clean
-    /// frame's band that the noisy one holds, `<noisy, clean> / <clean, clean>`.
     static func retained(_ noisy: [[Float]], _ clean: [[Float]]) -> [Double] {
         zip(noisy, clean).map { n, c in
             var nc = 0.0, cc = 0.0
@@ -265,8 +221,6 @@ import Testing
         return text
     }
 
-    /// The in-house decode of a loaded mosaic with `tuning`, or with the options' noise reduction
-    /// when `tuning` is nil.
     static func render(_ source: MeasureMosaic, ladder: Ladder, decoder: InHouseDecoder, options: DecodeOptions = DecodeOptions(),
                        tuning: InHouseNoiseReduction.Tuning?) throws -> LinearFrame {
         let iso = source.iso.map(Float.init)
@@ -277,14 +231,12 @@ import Testing
         }
         chosen?.shotNoise = ladder.shotNoise
         chosen?.readNoise = ladder.readNoise
-        // The fitted matrix holds the gain at ISO 100; below it the anchor adds more.
         let extra = Double(exp2(ExposureAnchor.gainStops(iso: iso) - ExposureAnchor.gainStops(iso: 100)))
         return try decoder.render(source.buffer, layout: source.layout, orientation: source.orientation,
                                   gainStops: ExposureAnchor.gainStops(iso: iso), iso: iso, options: options,
                                   matrix: ladder.matrix?.map { $0.map { $0 * extra } }, tuning: chosen).0
     }
 
-    /// The first four patches side by side, each 128 pixels around it, at mid-gray, as an sRGB PNG.
     static func dump(_ frame: Pixels, _ patches: [Patch], to url: URL) throws {
         let side = 128, count = min(4, patches.count)
         var bytes = [UInt8](repeating: 0, count: side * count * side * 4)
@@ -318,8 +270,6 @@ import Testing
         CGImageDestinationFinalize(destination)
     }
 
-    /// The strengths as fitted on the a7C ladder alone, before the a7 IV's anchor raised the low
-    /// tier and the high tier with it (`ARGENT_TUNINGS=a7c`).
     static func a7cTuning(iso: Float?) -> InHouseNoiseReduction.Tuning {
         let low: [(iso: Float, strength: Float)] = [(100, 0.05), (250, 0.30), (640, 0.43), (1600, 0.45)]
         let high: [(iso: Float, strength: Float)] = [(1600, 0.55), (6400, 0.65)]
@@ -331,13 +281,6 @@ import Testing
                                             impulse: extreme ? InHouseNoiseReduction.extremeImpulse : 0)
     }
 
-    // MARK: Prints
-
-    /// What a user sees: the in-house decode against Apple's production decode, both through
-    /// Portra 400 at box speed with grain, halation and capture sharpening as a develop has them, the
-    /// same grain seed, Delta E 2000 per pixel and on 8-pixel blocks; and the in-house decode with
-    /// its noise reduction off, against the same; and both against Apple's production decode with
-    /// its lens correction off. M1's five scenes and the still life up the ladder.
     @Test(.enabled(if: InHouseNoiseMeasureTests.enabled))
     func printsAgainstApple() throws {
         let gpu = try GPU(maxIdlePoolBytes: 600 << 20)
@@ -354,8 +297,6 @@ import Testing
             let ours = try [DecodeOptions(), M.inHouseOff].map {
                 Pixels(try renderer.render(try M.inHouse(url, decoder: decoder, gpu: gpu, options: $0), settings: settings).image.texture)
             }
-            // Apple's production decode, and the same with its lens correction off, which isolates
-            // the noise reduction where Apple corrects distortion.
             for lens in [true, false] {
                 let theirs = Pixels(try renderer.render(try apple.decode(url, options: M.appleOptions(lens: lens, noiseReduction: true)),
                                                         settings: settings).image.texture)
@@ -369,13 +310,6 @@ import Testing
         }
     }
 
-    // MARK: Choosing the strengths
-
-    /// Noise and detail against Apple's production decode across a ladder for a set of tunings.
-    /// ARGENT_LADDER picks `a7c` (the default) or `stilllife`; ARGENT_TUNINGS lists tunings as
-    /// `luminance,colour[,impulse[,flatLow,flatHigh]]` separated by `;`, and `tier` stands for the
-    /// committed strengths at the frame's ISO tier; ARGENT_LPROFILE and ARGENT_CPROFILE set the
-    /// level profiles.
     @Test(.enabled(if: InHouseNoiseMeasureTests.enabled))
     func tuningSweep() throws {
         let env = ProcessInfo.processInfo.environment
@@ -388,7 +322,6 @@ import Testing
         let specs = (env["ARGENT_TUNINGS"] ?? "tier").split(separator: ";").map(String.init)
         let patches = Self.flatPatches(Pixels(try apple.decode(ladder.reference, options: M.appleOptions(lens: false, noiseReduction: false)).texture))
         print("MEASURE \(ladder.name): \(patches.count) flat patches")
-        // A clean frame of the scene, each decoder's own: detail retained is measured against it.
         var clean: (apple: [[Float]], ours: [[Float]])?
         if ladder.matrix != nil {
             let source = try MeasureMosaic.load(ladder.reference, device: gpu.device)
@@ -436,7 +369,6 @@ import Testing
                 }
                 let ours = Pixels(try Self.render(source, ladder: ladder, decoder: decoder, tuning: tuning).texture)
                 if let dump = env["ARGENT_DUMP"] {
-                    // The flat patches, or on the still life the ColorChecker's edges, 512 by 256 from (3150, 3880) down the picture.
                     let shown = ladder.stillLife ? [Patch(x: 3150 + 32, y: ours.height - 3880 - 256 + 32), Patch(x: 3150 + 128 + 32, y: ours.height - 3880 - 256 + 32),
                                                     Patch(x: 3150 + 256 + 32, y: ours.height - 3880 - 256 + 32), Patch(x: 3150 + 384 + 32, y: ours.height - 3880 - 256 + 32)] : patches
                     try Self.dump(ours, shown, to: URL(fileURLWithPath: dump).appendingPathComponent("\(frame.iso)-\(spec).png"))

@@ -4,27 +4,12 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// The model behind a folder: the app's client of `RemovalFolder`, which the bundled helper serves (docs/remove-plan.md,
-/// section 4.5). It writes the app's wish and its jobs, reads what the server writes, and knows nothing of a model. Every file it
-/// writes goes under a temporary name beside its own and is renamed into place.
-///
-/// The server is a process a closure starts on the folder. With no process the engine is `idle`, present and holding nothing;
-/// `load` starts one, and that process's exit, asked for or not, is the model unloaded. `unload` writes the wish and returns
-/// when the process has exited, ending it if it has not gone within `unloadLimit`.
-///
-/// Safe to call from any thread.
 public final class FolderEngine: RemovalEngine, @unchecked Sendable {
-    /// Starts a server on the folder and returns its process, running.
     public typealias Launcher = @Sendable (_ root: URL) throws -> Process
 
-    /// How often a run reads its job's status, and an unload looks for the server's going.
     public static let poll: Duration = .milliseconds(50)
-    /// How long `unload` waits for a server to go: what a develop will wait for (docs/remove-plan.md, section 4.5).
     public static let unloadLimit: TimeInterval = 2
-    /// How long a server is given to hear a wish to load. Until then `state` answers `loading` for an idle server that was just
-    /// asked, so the queue never takes the moment between the wish and its hearing for a model that will not load.
     static let hearing: TimeInterval = 2 * RemovalFolder.beatInterval
-    /// How old a job's folder is before a later run removes it: its client died and nothing else would.
     static let abandonedAge: TimeInterval = 3600
 
     public let root: URL
@@ -33,15 +18,12 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
     private let unloadLimit: TimeInterval
 
     private let lock = NSLock()
-    /// The process this engine launched, while it has one; why the last launch failed, if it did.
     private var process: Process?
     private var failure: String?
-    /// The wish last written, and when it last was `loaded`.
     private var wish: RemovalFolder.Want?
     private var asked: Date?
     private var prepared: RemovalFolder.Prepare?
 
-    /// - Parameter launcher: starts a server on `root`.
     public init(root: URL, launcher: @escaping Launcher, poll: Duration = FolderEngine.poll,
                 unloadLimit: TimeInterval = FolderEngine.unloadLimit) {
         self.root = root
@@ -51,8 +33,6 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
     }
 
     private var jobs: URL { root.appendingPathComponent(RemovalFolder.jobsFolder, isDirectory: true) }
-
-    // MARK: The engine
 
     public var state: RemovalEngineState {
         let (served, asked, failure) = lock.withLock { (server(), self.asked, self.failure) }
@@ -68,14 +48,12 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
     public func load() {
         lock.withLock {
             let served = server()
-            // The wish is in the folder before the server starts, so it reads it as its first.
             try? FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
             wishLoaded(served)
             guard case .none = served else { return }
             do {
                 process = try launcher(root)
                 failure = nil
-                // A size announced to the last process is news to this one, which takes only what is written after it starts.
                 prepared = nil
             } catch {
                 process = nil
@@ -88,8 +66,6 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
         let leaving = lock.withLock { () -> (process: Process, holdsNothing: Bool)? in
             asked = nil
             guard let process, process.isRunning else { return nil }
-            // A server that has loaded nothing has nothing to give back and may not go by itself: it is this engine's own
-            // process, and is told to. One that holds a model says `idle` only as its last word, and is left to go.
             var holdsNothing = true
             if case .serving(let engine) = server(), engine.state != .idle { holdsNothing = false }
             write(.unloaded)
@@ -106,7 +82,6 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
             await Self.pause(poll)
         }
         if process.isRunning {
-            // It did not go when asked, and it holds the memory a develop is waiting for.
             kill(process.processIdentifier, SIGKILL)
             while process.isRunning { await Self.pause(poll) }
         }
@@ -114,7 +89,6 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
     }
 
     public func run(_ job: RemovalJob, step: @escaping @Sendable (Int, Int) -> Void) async throws -> RemovalOutput {
-        // A run cancelled before it began asks nothing of the server.
         try Task.checkCancellation()
         load()
         if case .absent(let why) = state { throw RemovalRunFailure.failed(why) }
@@ -127,7 +101,6 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
                            at: folder.appendingPathComponent(RemovalFolder.imageFile))
             try Self.place(try Self.png(job.mask, width: job.width, height: job.height, channels: 1),
                            at: folder.appendingPathComponent(RemovalFolder.maskFile))
-            // Last: it is what tells the server the job is whole.
             try Self.place(try JSONEncoder().encode(RemovalFolder.Job(job)), at: folder.appendingPathComponent(RemovalFolder.jobFile))
         } catch {
             throw RemovalRunFailure.failed("The job could not be written: \(error.localizedDescription)")
@@ -143,7 +116,6 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
                 .flatMap { try? JSONDecoder().decode(RemovalFolder.Status.self, from: $0) }
             switch status?.state {
             case nil:
-                // Not taken yet. A server that started since the wish was written has not read it: it is made again.
                 lock.withLock {
                     let served = server()
                     if case .serving = served { wishLoaded(served) }
@@ -151,13 +123,11 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
             case .queued?: break
             case .running?:
                 count = status?.steps ?? count
-                // Every step is told, in order, though two may have ended between two looks.
                 if let done = status?.step, done > reported {
                     for finished in (reported + 1)...done { step(finished, count) }
                     reported = done
                 }
             case .done?:
-                // Asked to stop as the last step ended: the picture is there and nobody waits for it.
                 if asksToStop { throw CancellationError() }
                 if reported < count {
                     for finished in (reported + 1)...count { step(finished, count) }
@@ -177,31 +147,23 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
         }
     }
 
-    // MARK: The server
-
     private enum Server {
-        /// Nobody serves: no process has been launched, or the one that was has gone.
         case none
-        /// A launched process that has not yet written its own `engine.json`.
         case starting
         case serving(RemovalFolder.Engine)
     }
 
-    /// `engine.json` as it stands, whatever its age.
     private func engineFile() -> RemovalFolder.Engine? {
         (try? Data(contentsOf: root.appendingPathComponent(RemovalFolder.engineFile)))
             .flatMap { try? JSONDecoder().decode(RemovalFolder.Engine.self, from: $0) }
     }
 
-    /// Who serves the folder now. Under the lock.
     private func server() -> Server {
         guard let process, process.isRunning else { return .none }
-        // An `engine.json` of another process is the last server's.
         guard let engine = engineFile(), engine.pid == process.processIdentifier else { return .starting }
         return .serving(engine)
     }
 
-    /// Writes the wish to load, unless the server has heard it or was asked a moment ago. Under the lock.
     private func wishLoaded(_ served: Server) {
         if wish == .loaded {
             if case .serving(let engine) = served, engine.state != .idle { return }
@@ -210,8 +172,6 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
         if write(.loaded) { asked = Date() }
     }
 
-    /// The size the next job will have, for a server that compiles for a size (`RemovalFolder.prepareFile`). Written only where a
-    /// server is there to read it, and not twice for one size.
     public func prepare(width: Int, height: Int) {
         lock.withLock {
             let size = RemovalFolder.Prepare(width: width, height: height)
@@ -220,7 +180,6 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
         }
     }
 
-    /// Under the lock. False when the wish could not be written, so the next asking writes it.
     @discardableResult private func write(_ want: RemovalFolder.Want) -> Bool {
         do {
             try Self.place(Data(want.rawValue.utf8), at: root.appendingPathComponent(RemovalFolder.wantFile))
@@ -232,12 +191,10 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
         }
     }
 
-    /// Why the server is no longer there to finish a job, if it is not.
     private func departure() -> String? {
         lock.withLock { process?.isRunning == true } ? nil : "The model's process stopped"
     }
 
-    /// A wait that a cancelled task still waits: a run asked to stop goes on reading until the server says it has.
     private static func pause(_ duration: Duration) async {
         let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) * 1e-18
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -245,9 +202,6 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
         }
     }
 
-    // MARK: Files
-
-    /// Writes `data` under a temporary name beside `url` and renames it into place, so the server never reads a part.
     private static func place(_ data: Data, at url: URL) throws {
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
         try data.write(to: temporary)
@@ -258,8 +212,6 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
         }
     }
 
-    /// Removes the folders of jobs whose client died before it could: a run's folder lives for seconds, and these are an hour old.
-    /// Only a folder named as this client names one is touched.
     private func sweep() {
         let old = Date(timeIntervalSinceNow: -Self.abandonedAge)
         let folders = (try? FileManager.default.contentsOfDirectory(at: jobs, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
@@ -280,9 +232,6 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
                                  engine: engine.engine, weights: engine.weights)
     }
 
-    // MARK: Pictures
-
-    /// An 8-bit PNG of exactly `width` by `height`: gray for one channel, red, green and blue for three. Row 0 is the top.
     static func png(_ bytes: [UInt8], width: Int, height: Int, channels: Int) throws -> Data {
         let space = channels == 1 ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB()
         let out = NSMutableData()

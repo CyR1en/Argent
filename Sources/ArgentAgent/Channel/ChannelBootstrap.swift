@@ -10,7 +10,6 @@ public extension BuildStamp {
                 let stamp = String(decoding: UnsafeBufferPointer(start: bytes, count: Int(size)), as: UTF8.self)
                 if UUID(uuidString: stamp) != nil { return Self(stamp) }
             }
-            // SwiftPM builds outside the bundling scripts still carry their linker's UUID.
             var command = UnsafeRawPointer(header.advanced(by: 1))
             for _ in 0..<header.pointee.ncmds {
                 let load = command.load(as: load_command.self)

@@ -5,9 +5,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// Where a fake run waits until the test lets it go, so a suite sees a run's row on the way without a clock: `arrived` returns
-/// once that many runs have reached the engine, and `release` lets the oldest of them finish. A run whose task is cancelled
-/// leaves at once, as the queue's does between two steps.
 final class RunGate: @unchecked Sendable {
     private let lock = NSLock()
     private var held: [(id: Int, continuation: CheckedContinuation<Void, any Error>)] = []
@@ -28,7 +25,6 @@ final class RunGate: @unchecked Sendable {
                     return ready
                 }
                 for watcher in ready { watcher.resume() }
-                // Cancelled before it was held: the handler found nothing to stop.
                 if Task.isCancelled { leave(id) }
             }
         } onCancel: { leave(id) }
@@ -42,7 +38,6 @@ final class RunGate: @unchecked Sendable {
         found?.resume(throwing: CancellationError())
     }
 
-    /// Returns once `count` runs have reached the engine since the gate was made.
     func arrived(_ count: Int) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let already = lock.withLock { () -> Bool in
@@ -60,12 +55,9 @@ final class RunGate: @unchecked Sendable {
     }
 }
 
-/// The steps of a removal with no decode, no model and no file: each records what it was asked, the run waits at a gate when the
-/// test gives one, and a patch's pixels follow its seed, so Try Again draws another patch.
 final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
     struct Crop: Equatable {
         var frame: URL
-        /// The removals the lens settings held, by id, in order.
         var removals: [UUID]
         var box: RemovalPatch.Box
     }
@@ -95,10 +87,7 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
                             face: [Float]?.none, decoder: "decoder-1", frameDecoder: String?.some("decoder-1"), soft: false,
                             failure: (any Error)?.none, said: [RemovalQueue.Progress](), found: RemovalPipeline.Selection?.none,
                             heard: (@Sendable () async -> Void)?.none, heals: false, cancelsInHeal: false)
-    /// Each run waits here before its last step, when a test gives one.
     let gate: RunGate?
-    /// A library whose own patch store takes each patch too, for a suite whose edits are saved: the recipe writer refuses a
-    /// record whose patch its library does not hold, once it is built (package B).
     let library: URL?
 
     init(gate: RunGate? = nil, library: URL? = nil) {
@@ -110,7 +99,6 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
     var runs: [Run] { lock.withLock { recorded.runs } }
     var snaps: [Snap] { lock.withLock { recorded.snaps } }
     var events: [Event] { lock.withLock { recorded.events } }
-    /// The patches plans were made again from, and the patches stored, in order.
     var retried: [PatchID] { lock.withLock { recorded.retried } }
     var stored: [PatchID] { lock.withLock { recorded.stored } }
 
@@ -118,7 +106,6 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
         get { lock.withLock { settings.engine } }
         set { lock.withLock { settings.engine = newValue } }
     }
-    /// The engine is absent because Remove's model is not installed; what it becomes once it is, when the engine is forgotten.
     var needsModel: Bool {
         get { lock.withLock { missing.needsModel } }
         set { lock.withLock { missing.needsModel = newValue } }
@@ -141,27 +128,22 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
         get { lock.withLock { settings.snap } }
         set { lock.withLock { settings.snap = newValue } }
     }
-    /// What the segmenter finds; `nil` and it throws.
     var found: RemovalPipeline.Selection? {
         get { lock.withLock { settings.found } }
         set { lock.withLock { settings.found = newValue } }
     }
-    /// Whether a new selection's surroundings are smooth: its patch is then made with no run.
     var heals: Bool {
         get { lock.withLock { settings.heals } }
         set { lock.withLock { settings.heals = newValue } }
     }
-    /// The removal is cancelled while its patch is being made with no model.
     var cancelsInHeal: Bool {
         get { lock.withLock { settings.cancelsInHeal } }
         set { lock.withLock { settings.cancelsInHeal = newValue } }
     }
-    /// The face the next patches say they redrew.
     var face: [Float]? {
         get { lock.withLock { settings.face } }
         set { lock.withLock { settings.face = newValue } }
     }
-    /// The decoder the next crops come from, and the one the frame goes to now.
     var decoder: String {
         get { lock.withLock { settings.decoder } }
         set { lock.withLock { settings.decoder = newValue } }
@@ -170,34 +152,28 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
         get { lock.withLock { settings.frameDecoder } }
         set { lock.withLock { settings.frameDecoder = newValue } }
     }
-    /// The next patches lie over a box more than twice their raster's size.
     var soft: Bool {
         get { lock.withLock { settings.soft } }
         set { lock.withLock { settings.soft = newValue } }
     }
-    /// What the queue says of each run before it reaches the gate.
     var said: [RemovalQueue.Progress] {
         get { lock.withLock { settings.said } }
         set { lock.withLock { settings.said = newValue } }
     }
 
-    /// Called after the row has been told each of `said`, and its last step: where a test reads the row on the way.
     var heard: (@Sendable () async -> Void)? {
         get { lock.withLock { settings.heard } }
         set { lock.withLock { settings.heard = newValue } }
     }
 
-    /// The next run throws this instead of drawing.
     func failNext(_ failure: any Error) { lock.withLock { settings.failure = failure } }
 
-    /// A patch the library holds no more.
     func lose(_ id: PatchID) { lock.withLock { patches[id] = nil } }
 
     func patch(_ id: PatchID) -> RemovalPatch? { lock.withLock { patches[id] } }
 
     func frame(_ frame: Frame, lens: LensSettings) async throws -> RemovalFrame { Self.frame }
 
-    /// A small box whose corner is the selection's first pixel, so two selections plan two boxes.
     func plan(_ selection: RemovalPipeline.Selection, on frame: RemovalFrame) throws -> RemovalPipeline.Plan {
         let first = selection.coverage.firstIndex { $0 >= 128 } ?? 0
         let side = soft ? 4 * Self.side : Self.side
@@ -246,7 +222,6 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
 
     func finish(_ output: RemovalOutput, prepared: RemovalPipeline.Prepared, faces: [FaceMeasure]) throws -> RemovalPatch {
         let count = output.width * output.height, job = prepared.job
-        // The seed is in the pixels, so another seed is another patch.
         let value = Float16(Float(job.seed % 4096) / 4096)
         let notes = RemovalPatch.Notes(engine: output.engine, weights: output.weights, steps: job.steps, guidance: job.guidance, seed: job.seed,
                                        decoder: prepared.crop.decoder, frameWidth: prepared.plan.frameWidth, frameHeight: prepared.plan.frameHeight,
@@ -262,7 +237,6 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
         let notes = RemovalPatch.Notes(engine: RemovalPipeline.healEngine, seed: job.seed, decoder: prepared.crop.decoder,
                                        frameWidth: prepared.plan.frameWidth, frameHeight: prepared.plan.frameHeight)
         return try RemovalPatch(box: prepared.plan.box, width: job.width, height: job.height,
-                                // Never the pixels `finish` gives any seed, which are under 1: a patch is its pixels' hash.
                                 rgb: [Float16](repeating: Float16(2 + Float(job.seed % 4096) / 4096), count: count * 3),
                                 objectAlpha: [UInt8](repeating: 255, count: count), effectsAlpha: [UInt8](repeating: 255, count: count), notes: notes)
     }
@@ -297,7 +271,6 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
 
     func noteUse() { lock.withLock { recorded.events.append(.noteUse) } }
 
-    /// The working sizes the engine was told to expect, in order.
     var sizes: [[Int]] { lock.withLock { announced } }
     private var announced: [[Int]] = []
     func prepareSize(width: Int, height: Int) { lock.withLock { announced.append([width, height]) } }
@@ -307,15 +280,11 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
     func developDidEnd() { lock.withLock { recorded.events.append(.developDidEnd) } }
 }
 
-/// A roll of two frames whose first is ready to adjust, on fake steps, with an undo manager of its own that groups nothing by
-/// itself: what the Remove suites start from.
 @MainActor struct RemoveFixture {
     let model: RollModel
     let frame: Frame
     let folder: URL
     let steps: FakeRemovalSteps
-    /// What the model writes to the defaults when a suite opens the Remove tab, as it was: a later suite's model must not start
-    /// on that tab.
     private let shown = UserDefaults.standard.object(forKey: "manualInspectorShown")
     private let stored = UserDefaults.standard.object(forKey: AdjustInspectorTab.storageKey)
 
@@ -328,7 +297,6 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
         try Data(b).write(to: url, options: .atomic)
     }
 
-    /// The first frame holds `adjustments`, pinned on its raw as it is.
     init(_ adjustments: ManualAdjustments = try! ManualAdjustments(exposureEV: 0.5), gate: RunGate? = nil) async throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-remove-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -349,7 +317,6 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
         model.removalRuns.showsTab = true
     }
 
-    /// `frame` measured and its raw verified, with an edit holding `adjustments` when there are any.
     static func pin(_ frame: Frame, in model: RollModel, adjustments: ManualAdjustments?) throws {
         let verified = try SourceDigests.shared.digest(of: frame.url)
         model.manualReadySources[frame.url] = verified
@@ -373,7 +340,6 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
 }
 
 @MainActor extension RollModel {
-    /// A press, drags and a release of the Remove brush through `points`, fractions of the picture; one point is a click.
     func paintRemoval(_ points: [CGPoint], option: Bool = false, on frame: Frame) {
         func event(_ phase: MaskCanvasEvent.Phase, _ point: CGPoint) -> MaskCanvasEvent {
             MaskCanvasEvent(phase: phase, fractions: point, point: CGPoint(x: point.x * 900, y: point.y * 600),
@@ -385,7 +351,6 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
         removeBrush(event(.release, last), on: frame)
     }
 
-    /// Paints a short stroke at `x` across the picture and presses Return: one removal asked for.
     func removeObject(at x: CGFloat = 0.3, on frame: Frame) {
         removeTabShown(for: frame)
         paintRemoval([CGPoint(x: x, y: 0.4), CGPoint(x: x + 0.05, y: 0.45)], on: frame)

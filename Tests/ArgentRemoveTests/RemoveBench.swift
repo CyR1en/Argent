@@ -5,9 +5,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// What the Remove tab's suites stand on: a roll of two frames with the first open and ready to adjust, the inspector on the tab
-/// asked for, and a stand-in for the model's commands that says what was asked of it. The model's own are stubs until package E
-/// builds them, so a suite sees what the interface calls here and nowhere else.
 @MainActor final class RemoveBench {
     let model: RollModel, frame: Frame
     private let folder: URL
@@ -48,7 +45,6 @@ import Testing
         model.isAdjustmentsShown = true
     }
 
-    /// Puts back what the model wrote to the defaults, and lets go of the roll.
     func finish() {
         model.maskEditor.reset()
         model.remove.reset()
@@ -57,19 +53,15 @@ import Testing
         try? FileManager.default.removeItem(at: folder)
     }
 
-    /// An issue holds the frame, so it cannot be adjusted.
     func block(_ blocked: Bool) {
         model.manualPreparationErrors[frame.url] = blocked ? "Could not prepare adjustments: test" : nil
     }
 
-    /// Lets the main run loop turn until `ready` holds, for what SwiftUI draws a turn later. Counted in turns and not in time:
-    /// a wait on a clock grows fragile when the machine is busy.
     static func turns(until ready: () -> Bool) async {
         for _ in 0..<20_000 where !ready() { await Task.yield() }
     }
 }
 
-/// The model's Remove commands, written down as they are asked for: each call by its name and what it was given.
 @MainActor final class RemoveRecorder: RemoveCommands {
     private(set) var calls: [String] = []
     private(set) var ids: [UUID] = []
@@ -98,8 +90,6 @@ import Testing
     func showRemovalFace(_ id: UUID, on frame: Frame) { note("showRemovalFace", id, on: frame) }
 }
 
-/// Defaults that keep what is written in memory and touch no file, as the app suites' own of this name: a bundle cannot reach
-/// another's helpers.
 final class ScratchDefaults: UserDefaults {
     private let lock = NSLock()
     private var values: [String: Any] = [:]

@@ -4,7 +4,6 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// The disk cache as the app makes it (`LinearDiskCache(folder:)`, its writes on lanes), stored to twice under one key.
 @Suite struct LinearDiskCacheOrderTests {
     private static func frame(_ gpu: GPU, width: Int, height: Int, value: UInt16) throws -> LinearFrame {
         let texture = try gpu.texturePool.acquire(width: width, height: height)
@@ -16,8 +15,6 @@ import Testing
         return LinearFrame(image: texture, decoderVersion: "9", scale: 1)
     }
 
-    /// One queue wrote every entry, so the picture stored last under a key was the one kept. A large picture and then a small
-    /// one: on lanes of their own the small one's write ends first and the large one's lands over it.
     @Test func aKeyStoredTwiceKeepsThePictureStoredLast() throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -31,7 +28,6 @@ import Testing
             cache.flush()
             let kept = try #require(cache.load("a-key-stored-twice", pool: gpu.texturePool))
             #expect(kept.width == 64 && kept.height == 64, "trial \(trial): kept \(kept.width) by \(kept.height)")
-            // The size alone would pass on an earlier trial's small picture if both of this trial's writes were lost.
             var texel = [UInt16](repeating: 0, count: 4)
             texel.withUnsafeMutableBytes {
                 kept.texture.getBytes($0.baseAddress!, bytesPerRow: 8, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)

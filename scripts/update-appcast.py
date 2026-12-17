@@ -1,22 +1,4 @@
 #!/usr/bin/env python3
-"""Updates Argent's Sparkle 2 appcast.xml from per-release JSON manifests.
-
-Two-channel model:
-  - Stable releases (vN.N.N): default channel (no <sparkle:channel> element), keyed by
-    guid `argent-release-<version>`, keeping the newest `--keep-stable` releases.
-  - Nightly builds (main pushes) and pre-release tags (vN.N.N-suffix): `<sparkle:channel>nightly</sparkle:channel>`.
-    The rolling nightly is keyed by guid `argent-nightly` and replaced when a build is at least
-    as new as the recorded one; pre-release tags use `argent-release-<version>` and keep the newest
-    `--keep-prerelease` items.
-
-When `--manifests-dir` is given, every published release's manifest is stored as
-`<manifests-dir>/<guid>.json` and `appcast.xml` is rebuilt deterministically from all stored
-manifests, so concurrent publishes on different refs never overwrite each other's XML edits.
-
-Usage:
-    python3 scripts/update-appcast.py --manifests-dir pages/manifests --manifest dist/update-manifest.json --appcast pages/appcast.xml
-    python3 scripts/update-appcast.py --appcast pages/appcast.xml --manifest dist/update-manifest.json
-"""
 
 from __future__ import annotations
 
@@ -173,7 +155,6 @@ def _write_tree(appcast_path: Path, tree: ET.ElementTree, items: list[ET.Element
 
     ET.indent(tree, space="  ")
     xml_bytes = ET.tostring(tree.getroot(), encoding="utf-8", xml_declaration=True)
-    # Re-parse to verify well-formed XML before touching disk.
     ET.fromstring(xml_bytes)
 
     appcast_path.parent.mkdir(parents=True, exist_ok=True)

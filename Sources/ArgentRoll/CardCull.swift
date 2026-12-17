@@ -2,8 +2,6 @@ import ArgentCore
 import Foundation
 
 public struct CardCull: Sendable {
-    /// The raws `RollScanner.rawFiles` finds in the folder, in capture order; `verdicts[i]` is
-    /// `frames[i]`'s fate.
     public var frames: [CullInput]
     public var verdicts: [CullVerdict]
     package private(set) var candidates: [ImportedFrameIndex.Candidate] = []
@@ -39,13 +37,6 @@ public struct CardCull: Sendable {
         }
     }
 
-    /// Scores every raw in `folder` from its IFD0 preview, `lanes` at once, and decides each one's
-    /// fate with `settings`. The folder is only read. A raw whose header or preview cannot be read
-    /// has no scores; one that is gone by the end of the cull, as every raw on an ejected card is,
-    /// ends it with `Failure.rawGone`. `progress` hears how many frames are scored or found
-    /// unreadable and of how many: once before the first, then after each until the cull stops,
-    /// one call at a time, on no particular thread. Cancelling the task stops the cull between
-    /// frames and throws `CancellationError`.
     public static func run(folder: URL, settings: CullSettings = CullSettings(),
                            progress: @escaping @Sendable (_ scored: Int, _ total: Int) -> Void = { _, _ in }) async throws -> CardCull {
         var isDirectory: ObjCBool = false

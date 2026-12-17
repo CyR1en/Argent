@@ -3,7 +3,6 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// A key and its modifiers, in one form for the menu, the help tags and the tests.
 struct KeyChord: Hashable, Sendable {
     enum Modifier: Hashable, Sendable { case shift, option, command, control }
 
@@ -26,53 +25,40 @@ struct KeyChord: Hashable, Sendable {
         return KeyboardShortcut(KeyEquivalent(key), modifiers: flags)
     }
 
-    /// In a help tag's words: "Shift-M", as the rail says "Shift-Command-A".
     var words: String {
         let names: [(Modifier, String)] = [(.control, "Control"), (.option, "Option"), (.shift, "Shift"), (.command, "Command")]
         return (names.filter { modifiers.contains($0.0) }.map(\.1) + [String(key).uppercased()]).joined(separator: "-")
     }
 
-    /// In the inspector tabs' words: "⇧W", "⌥⌘3".
     var symbols: String {
         let names: [(Modifier, String)] = [(.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
         return names.filter { modifiers.contains($0.0) }.map(\.1).joined() + String(key).uppercased()
     }
 }
 
-/// What the Mask menu's items do. What is not built yet does nothing and stays disabled.
 enum MaskCommand: Hashable, Sendable {
     case showMasks
     case newMask(MaskEditor.Tool)
-    /// A smart mask, as its tile makes one: no key, so a keyboard reaches it through the menu (plan section 5).
     case newSmart(SmartKind)
-    /// What Return does on the photograph with a gradient tool in hand.
     case placeGradient
-    /// A tool for the selected mask's next component.
     case addShape(MaskEditor.Tool, MaskOperation)
     case addBrush, subtractBrush, newLikeSelected
     case showOverlay, nextOverlayColour
     case invert, showPins
     case nextMask, previousMask, renameMask, duplicateMask, switchMask
-    /// A component of the selected mask, for Invert, Delete and its numbers: a click on its row, for a keyboard.
     case nextComponent, previousComponent
-    /// A later component's Add, Subtract or Intersect, as its row's menu changes it.
     case componentOperation(MaskOperation)
-    /// What a smart mask's row offers under its name, whose buttons Tab does not reach.
     case smart(SmartRowStatus.Action)
     case largerBrush, smallerBrush, moreFeather, lessFeather
     case followEdges
-    /// Lightroom's digits: 1 is Flow 10 and so on, 0 is Flow 100.
     case flow(digit: Int)
     case deleteMask, resetMasks
-    /// Remove's (`RemoveKeys`): its tab, Return on a selection, and Escape on a run.
     case showRemove, removeObject, cancelRemoval
 }
 
-/// One item of the masks' key table.
 struct MaskKey: Sendable {
     let command: MaskCommand
     let title: String
-    /// None for Delete, which is the photograph's and the mask list's own (`MaskKeys.delete`).
     let chord: KeyChord?
     let isEnabled: @Sendable (MenuState) -> Bool
 
@@ -102,42 +88,34 @@ enum MaskKeys {
         state.canMask && state.page == .roll
     }
 
-    /// A mask is selected, on a frame that is open.
     @Sendable private static func maskIsSelected(_ state: MenuState) -> Bool {
         frameIsOpen(state) && state.hasSelectedMask
     }
 
-    /// A component after the first is selected: the first of a mask is always added.
     @Sendable private static func laterComponentIsSelected(_ state: MenuState) -> Bool {
         maskIsSelected(state) && (state.selectedComponent ?? 0) > 0
     }
 
-    /// The selected smart mask's row offers `action`.
     private static func smartOffers(_ action: SmartRowStatus.Action) -> @Sendable (MenuState) -> Bool {
         { state in maskIsSelected(state) && state.selectedSmartActions.contains(action) }
     }
 
-    /// The frame has a mask to go to.
     @Sendable private static func frameHasMasks(_ state: MenuState) -> Bool {
         frameIsOpen(state) && state.hasMasks
     }
 
-    /// The frame's masks have pins to show or hide: the Masks tab is open on a frame with masks.
     @Sendable private static func pinsCanShow(_ state: MenuState) -> Bool {
         frameHasMasks(state) && state.isMasksTabShown
     }
 
-    /// A gradient tool is in hand.
     @Sendable private static func gradientIsArmed(_ state: MenuState) -> Bool {
         frameIsOpen(state) && (state.armedMaskTool == .linear || state.armedMaskTool == .radial)
     }
 
-    /// The brush is in hand.
     @Sendable static func brushIsArmed(_ state: MenuState) -> Bool {
         frameIsOpen(state) && state.armedMaskTool == .brush
     }
 
-    /// A brush whose size can be stepped is in hand: the masks', or the Remove tab's (`RollModel.stepBrush`).
     @Sendable static func brushSizeIsArmed(_ state: MenuState) -> Bool {
         brushIsArmed(state) || (frameIsOpen(state) && state.isRemoveTabShown)
     }
@@ -146,16 +124,13 @@ enum MaskKeys {
         MaskKey(.addShape(tool, operation), "\(operation.title) \(tool.title)", nil, isEnabled: maskIsSelected)
     }
 
-    /// Mask > Mask Adjustments: Lightroom's key for its Masking panel.
     static let masksTab = MaskKey(.showMasks, "Mask Adjustments", KeyChord("w", [.shift]), isEnabled: frameIsOpen)
-    /// View > Mask Adjustments, beside the Light and Curve tabs' chords.
     static let masksTabView = MaskKey(.showMasks, "Mask Adjustments", KeyChord("3", [.option, .command]), isEnabled: frameIsOpen)
 
     static let newBrush = MaskKey(.newMask(.brush), "New Brush Mask", KeyChord("k"), isEnabled: frameIsOpen)
     static let newLinear = MaskKey(.newMask(.linear), "New Linear Gradient", KeyChord("m"), isEnabled: frameIsOpen)
     static let newRadial = MaskKey(.newMask(.radial), "New Radial Gradient", KeyChord("m", [.shift]), isEnabled: frameIsOpen)
 
-    /// The Mask menu, section by section between dividers. Flow's digits are `flowDigits`, a submenu.
     static let sections: [[MaskKey]] = [
         [masksTab],
         [newBrush, newLinear, newRadial,
@@ -163,7 +138,6 @@ enum MaskKeys {
          MaskKey(.addBrush, "Add a Brush", KeyChord("k", [.shift]), isEnabled: maskIsSelected),
          MaskKey(.subtractBrush, "Subtract a Brush", KeyChord("k", [.option]), isEnabled: maskIsSelected),
          MaskKey(.newLikeSelected, "New Mask Like Selected", KeyChord("n"), isEnabled: maskIsSelected)],
-        // The smart tiles, for a keyboard; each shows the Masks tab, whose tile says why when it cannot be made.
         [SmartKind.subject, .sky, .person, .background].map { MaskKey(.newSmart($0), "New \($0.rawValue.capitalized) Mask", nil, isEnabled: frameIsOpen) },
         [addingShape(.linear, .add), addingShape(.radial, .add),
          addingShape(.linear, .subtract), addingShape(.radial, .subtract),
@@ -172,19 +146,16 @@ enum MaskKeys {
          MaskKey(.nextOverlayColour, "Next Overlay Colour", KeyChord("o", [.shift]), isEnabled: maskIsSelected),
          MaskKey(.invert, "Invert Mask", KeyChord("'"), isEnabled: maskIsSelected),
          MaskKey(.showPins, "Show Pins", KeyChord("h"), isEnabled: pinsCanShow)],
-        // Lightroom's way through its list, Option with the arrows. The photograph keeps the plain ones.
         [MaskKey(.nextMask, "Next Mask", KeyChord(KeyEquivalent.downArrow.character, [.option]), isEnabled: frameHasMasks),
          MaskKey(.previousMask, "Previous Mask", KeyChord(KeyEquivalent.upArrow.character, [.option]), isEnabled: frameHasMasks),
          MaskKey(.renameMask, "Rename Mask", nil, isEnabled: maskIsSelected),
          MaskKey(.duplicateMask, "Duplicate Mask", nil, isEnabled: maskIsSelected),
          MaskKey(.switchMask, "Turn Mask On or Off", nil, isEnabled: maskIsSelected)],
-        // A component, and what its row's menu does: a keyboard cannot click its row (plan section 5).
         [MaskKey(.nextComponent, "Next Component", nil, isEnabled: maskIsSelected),
          MaskKey(.previousComponent, "Previous Component", nil, isEnabled: maskIsSelected),
          MaskKey(.componentOperation(.add), "Set Component to Add", nil, isEnabled: laterComponentIsSelected),
          MaskKey(.componentOperation(.subtract), "Set Component to Subtract", nil, isEnabled: laterComponentIsSelected),
          MaskKey(.componentOperation(.intersect), "Set Component to Intersect", nil, isEnabled: laterComponentIsSelected)],
-        // The smart row's own buttons. Remove is Delete Mask's.
         [MaskKey(.smart(.cancel), "Cancel Finding", nil, isEnabled: smartOffers(.cancel)),
          MaskKey(.smart(.retry), "Find Again", nil, isEnabled: smartOffers(.retry)),
          MaskKey(.smart(.paintInstead), "Paint Mask Instead", nil, isEnabled: smartOffers(.paintInstead)),
@@ -199,12 +170,10 @@ enum MaskKeys {
          MaskKey(.resetMasks, "Reset Masks", nil, isEnabled: frameHasMasks)],
     ]
 
-    /// 1 to 9 and 0: Flow 10 to 100, while a brush is armed; otherwise disabled, and 1 to 9 are the stocks'.
     static let flowDigits: [MaskKey] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map { digit in
         MaskKey(.flow(digit: digit), "Flow \(digit == 0 ? 100 : digit * 10)", KeyChord(Character(String(digit))), isEnabled: brushIsArmed)
     }
 
-    /// Every item that has a key in some menu, Remove's among them, so no two are ever bound at once.
     static let all: [MaskKey] = sections.flatMap { $0 } + flowDigits + [masksTabView] + RemoveKeys.items + [RemoveKeys.tabView]
 
     /// What Delete binds on the photograph and the mask list. Never a menu equivalent: a focused slider
@@ -227,35 +196,26 @@ enum MaskKeys {
 /// so Return still places a gradient and Escape still puts a tool down or closes the frame. Each asks the live state again when it
 /// fires (`RollModel.perform`). None is there while the Adjust inspector has no Remove tab (`MenuState.showsRemoveTab`).
 enum RemoveKeys {
-    /// The tab can open: this build has it, and a frame is open on the roll.
     @Sendable private static func tabCanOpen(_ state: MenuState) -> Bool {
         state.showsRemoveTab && state.canMask && state.page == .roll
     }
 
-    /// The tab is open on the frame.
     @Sendable private static func tabIsOpen(_ state: MenuState) -> Bool {
         tabCanOpen(state) && state.isRemoveTabShown
     }
 
-    /// Frame > Remove Tool.
     static let tab = MaskKey(.showRemove, "Remove Tool", KeyChord("q"), isEnabled: tabCanOpen)
-    /// View > Remove Tool, after the Lens tab's chord.
     static let tabView = MaskKey(.showRemove, "Remove Tool", KeyChord("5", [.option, .command]), isEnabled: tabCanOpen)
     static let removeObject = MaskKey(.removeObject, "Remove Object", KeyChord(KeyEquivalent.return.character)) { tabIsOpen($0) && $0.canRemoveObject }
     static let cancel = MaskKey(.cancelRemoval, "Cancel Removal", KeyChord(KeyEquivalent.escape.character)) { tabIsOpen($0) && $0.canCancelRemoval }
 
-    /// The Frame menu's section.
     static let items = [tab, removeObject, cancel]
 
-    /// Held at a stroke's press, it takes the stroke from the selection.
     static let subtracts = NSEvent.ModifierFlags.option
-    /// How far the pointer may stray, in points, between a press and its release and still be a click.
     static let clickTravel: CGFloat = 3
-    /// How many places of an Option-stroke are said not to be the object.
     static let excludedPoints = 8
 }
 
-/// Remove's section of the Frame menu. A build whose inspector has no Remove tab shows none of it.
 struct RemoveMenuItems: View {
     let model: RollModel
     let state: MenuState
@@ -380,8 +340,6 @@ extension RollModel {
 }
 
 extension RollModel {
-    /// Q, and View > Remove Tool: the Remove tab on the open frame, the keyboard on the photograph and the model wanted soon. Nothing
-    /// while the inspector has no such tab.
     func showRemoveTab() {
         guard removalRuns.showsTab, let frame = shownFrame else { return }
         showInspector(tab: .remove)
@@ -391,13 +349,11 @@ extension RollModel {
 }
 
 extension RollModel {
-    /// Next or Previous Mask: selects it, and says which, since nothing the keyboard is on changes.
     private func stepMask(by offset: Int, for frame: Frame) {
         selectMask(by: offset, for: frame)
         if let id = maskEditor.selection?.mask { announce("\(maskName(id, for: frame)) selected") }
     }
 
-    /// Next or Previous Component of the selected mask, round its ends: from the mask as a whole, the first or the last.
     func selectComponent(by offset: Int, for frame: Frame) {
         guard let mask = selectedMask(for: frame), !mask.components.isEmpty else { return }
         let count = mask.components.count

@@ -1,7 +1,5 @@
 """The canary of the converted S3OD-sod: its output hash on one fixed picture, which names what the model computes when the file's own hash cannot (conversions are not byte-deterministic).
-Runs the model through the Python Core AI runtime (USE_OS_COREAI=1) and prints:  INPUT <sha256 of the fp16 input tensor>   CANARY <sha256 of masks (fp16) then iou (fp32)>
-usage: canary_s3od.py --model MODEL.aimodel --picture canary-DSC06673.png [--write TENSOR.f16]
-The picture is the repository's CC0 canary (scripts/models/canary-DSC06673.png, 768 x 512) centred in the 1024 square with black all round (no resampler stands between Python and Swift), ImageNet normalised, planar fp16, 1 x 3 x 1024 x 1024."""
+"""
 import argparse, asyncio, hashlib, sys, warnings
 warnings.filterwarnings("ignore")
 import numpy as np

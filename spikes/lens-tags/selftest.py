@@ -1,5 +1,3 @@
-"""Does the channel registration recover a known radial scale? Resample our R plane by r -> r (1 + e)
-(e = 2 px at the corner) and measure R-G before and after."""
 import os
 import sys
 import numpy as np
@@ -11,7 +9,6 @@ H, W = a.shape[1:]
 c = np.array([(W - 1) / 2, (H - 1) / 2]); rmax = np.hypot(W / 2, H / 2)
 e = 2.0 / rmax
 yy, xx = np.mgrid[0:H, 0:W].astype(np.float64)
-# The feature at p moves to p (1 + e): out(q) = in(c + (q - c) / (1 + e)).
 moved = bilinear(a[0], c[0] + (xx - c[0]) / (1 + e), c[1] + (yy - c[1]) / (1 + e)).astype(np.float32)
 side, reach = 96, 12
 margin = side // 2 + reach + 4

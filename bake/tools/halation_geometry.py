@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Print the halation geometry of a 0.10 mm base: how much light it returns and how far it spreads.
-
-The physics is `argent_bake.halation`. This prints the ring's start, the share of the light
-returned and its radial quantiles over a range of undercoat densities, beside the render's kernel
-as it was until 2026-10-07; fits the kernel's six Gaussian weights (sigmas 0.5a to 16a, a = the
-profiles' radius) to the geometric profile by non-negative least squares on the radial energy; and
-prints the strengths the geometry allows over Kodak's undercoat range. `docs/research/film.md`
-section 4.4 has the numbers. Nothing here is fitted to a picture.
-
-    cd bake && PYTHONPATH=. ../.venv/bin/python tools/halation_geometry.py
-"""
 
 import numpy as np
 
@@ -18,7 +7,6 @@ from argent_bake.halation import (BASE_UM, HEAVY_TAILED, MIXTURE, RADIUS_UM, REF
 
 
 def fit_weights(grid: np.ndarray, target: np.ndarray, iterations: int = 50_000) -> np.ndarray:
-    """Non-negative weights summing to one whose mixture CDF is nearest `target` (projected gradient)."""
     columns = 1 - np.exp(-grid[:, None] ** 2 / (2 * (SCALES * RADIUS_UM) ** 2))
     system = np.vstack([columns, 50.0 * np.ones(SCALES.size)])
     goal = np.append(target, 50.0)

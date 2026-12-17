@@ -6,13 +6,6 @@ import ImageIO
 import os
 import Vision
 
-/// Paint or a click turned into the object under it, by macOS 27's iterative segmentation (docs/remove-plan.md, section 4.6). The
-/// model was measured not to find an object from a part of it, so a rough stroke is enough only because this finds the whole
-/// object first.
-///
-/// It runs in the app, on the picture smart masks are given (`MaskInputPicture.image`). Its model is an asset the system
-/// downloads; where that is not ready the Remove tab's selection is what was painted, and the tab says so.
-///
 /// What `GenerateIterativeSegmentationRequest` turned out to be, measured on 2026-11-16 (macOS 27.2, M5 Pro) on drawn shapes and
 /// on a 2560-pixel print of a sample frame. Each of these shapes the code below:
 ///
@@ -43,24 +36,16 @@ import Vision
 public struct ObjectSelector: Sendable {
     public enum Availability: Sendable, Equatable {
         case ready
-        /// The system is fetching the model.
         case downloading
-        /// Not on this Mac, and why: Snap to Object is then off.
         case unavailable(String)
     }
 
-    /// What was painted, as fractions of the picture from its top left.
     public enum Prompt: Sendable, Equatable {
-        /// A click.
         case point(x: Float, y: Float)
-        /// A stroke: its coverage over the whole picture, 0 outside and 255 inside, at any size.
         case scribble(width: Int, height: Int, coverage: [UInt8])
     }
 
-    /// How a stroke is put to the request.
     public enum StrokeReading: Sendable, Equatable {
-        /// As a click half-way along its paint, and one more for each further piece of paint: the reading that found the whole
-        /// object from a line across part of it. It cannot read a ring drawn around an object, whose middle is on the ring.
         case middle
         /// As the request's own scribble buffer, the paint at the size it was given: Vision stretches a buffer of any size and
         /// shape over the picture (the same answer from 256 by 256, half size and full size), so resampling it here would only
@@ -69,14 +54,9 @@ public struct ObjectSelector: Sendable {
         case scribble
     }
 
-    /// Why there is no selection.
     public enum Failure: Error, Equatable, LocalizedError, CustomStringConvertible {
-        /// The request ran and found nothing under the prompt, the stroke had no paint, or an Option-stroke took away all that
-        /// was selected. Not a fault: there is nothing to tint.
         case nothingSelected
-        /// The model is not on this Mac yet, and what `availability` said: the selection is what was painted.
         case notReady(Availability)
-        /// Vision failed, in its own words.
         case request(String)
 
         public var description: String {
@@ -97,12 +77,6 @@ public struct ObjectSelector: Sendable {
         self.strokes = strokes
     }
 
-    // MARK: the asset
-
-    /// Whether the model is on this Mac. Where the process does not hold it yet this asks macOS for it, which is also what
-    /// starts its download on a Mac without it; later calls then say `downloading` until it has come, or why it could not. One
-    /// ask is out at a time, and another is made only after one has failed. It waits at most `grace`, and only while an ask is
-    /// out.
     public func availability() async -> Availability {
         let status = await Self.keeper.assetStatus
         if case .ready = status { return .ready }
@@ -124,16 +98,12 @@ public struct ObjectSelector: Sendable {
     /// time. It is never performed.
     private static let keeper = GenerateIterativeSegmentationRequest(seedPoint: .zero)
 
-    /// The ask that is out, if one is.
     private static let asking = OSAllocatedUnfairLock<Task<String?, Never>?>(initialState: nil)
 
-    /// The ask that is out, or a new one: why the model could not be had, or `nil` once it is here.
     private static func ask() -> Task<String?, Never> {
         asking.withLock { out in
             if let out { return out }
             let ask = Task.detached { () -> String? in
-                // Cleared when it ends, so that a failure can be asked about again; a success never is, since the status
-                // then answers.
                 defer { asking.withLock { $0 = nil } }
                 do {
                     try await keeper.downloadAssets()
@@ -152,7 +122,6 @@ public struct ObjectSelector: Sendable {
         case going
     }
 
-    /// What an ask came to, or `going` when it is still out after `grace`.
     private static func settled(_ ask: Task<String?, Never>) async -> Ask {
         let (answers, answer) = AsyncStream<Ask>.makeStream()
         // Waiting on a task cannot be given up, so the wait and the clock each answer a stream and the first answer is taken.
@@ -171,7 +140,6 @@ public struct ObjectSelector: Sendable {
         return .going
     }
 
-    /// A status that says where the model is; `nil` for `notReady`, which does not.
     private static func known(_ status: DownloadableAssetsRequestStatus) -> Availability? {
         switch status {
         case .ready: return .ready
@@ -186,11 +154,6 @@ public struct ObjectSelector: Sendable {
         "Snap to Object needs a model macOS could not download. \(error.localizedDescription)"
     }
 
-    // MARK: a selection
-
-    /// The object under `prompt` in `picture`, as a selection at the picture's size; `excluded` are Option-clicks, places that are
-    /// not the object. Throws `Failure.nothingSelected` when the request finds nothing there, `Failure.notReady` without running
-    /// it where the model is not on this Mac, and `Failure.request` when Vision itself fails.
     public func select(_ prompt: Prompt, excluded: [(x: Float, y: Float)] = [], in picture: CGImage) async throws -> RemovalPipeline.Selection {
         let asked = try Self.asked(prompt, excluded: excluded, reading: strokes)
         let availability = await availability()
@@ -226,17 +189,12 @@ public struct ObjectSelector: Sendable {
         }
     }
 
-    /// The selection after one more stroke or click: the object under `prompt` joined to `selection`, or taken out of it when
-    /// `subtracting`, the Option-stroke. With no selection yet it is the object alone.
-    ///
     /// Each stroke is a selection of its own and the two are combined here, not one request refined stroke after stroke. What a
     /// request refines is the process's (see the type's comment), so a request kept between strokes would answer from whatever
     /// ran since. And a later stroke given to the same request as a point makes the model choose again, so that what nobody
     /// painted comes and goes: legs, then a point on the head, brought a fifth of the body between them, and a point taken
     /// back by an Option-point left two thirds of its shape selected. A selection each is exact: a stroke adds what it finds,
     /// an Option-stroke removes what it finds, and nothing else moves. Each costs one request, about 60 ms.
-    ///
-    /// Throws `Failure.nothingSelected` when the stroke finds nothing or leaves nothing; the caller then keeps what it had.
     public func select(_ prompt: Prompt, subtracting: Bool, from selection: RemovalPipeline.Selection?,
                        in picture: CGImage) async throws -> RemovalPipeline.Selection {
         guard let selection else {
@@ -246,8 +204,6 @@ public struct ObjectSelector: Sendable {
         return try Self.combined(selection, with: try await select(prompt, in: picture), subtracting: subtracting)
     }
 
-    /// `selection` with `object` joined to it or taken out of it, at `object`'s size, which is the picture's; a selection of
-    /// another size, a painted one, is stretched to it.
     static func combined(_ selection: RemovalPipeline.Selection, with object: RemovalPipeline.Selection,
                          subtracting: Bool) throws -> RemovalPipeline.Selection {
         let (width, height) = (object.width, object.height)
@@ -264,7 +220,6 @@ public struct ObjectSelector: Sendable {
                 }
             }
         }
-        // Eight pixels at a time: a byte of 128 or more is one with its top bit set, and that bit spread over its byte is 255.
         let count = width * height, words = count / 8
         var coverage = [UInt8](repeating: 0, count: count)
         held.withUnsafeBytes { held in
@@ -287,16 +242,10 @@ public struct ObjectSelector: Sendable {
         return try RemovalPipeline.Selection(width: width, height: height, coverage: coverage)
     }
 
-    // MARK: planes the picture's size
-
-    /// Whether any byte of `plane` is 255. These planes are the picture's size, 4.4 million bytes, and Argent is usually run as
-    /// a debug build, where a loop over one a byte at a time cost a quarter of a second against the request's own 60 ms
-    /// (measured). So here and below they are searched and thresholded by the C library and vImage, or eight bytes at a time.
     private static func isAnySelected(_ plane: [UInt8]) -> Bool {
         plane.withUnsafeBytes { memchr($0.baseAddress, 255, $0.count) != nil }
     }
 
-    /// `plane` with every byte of 128 or more at 255 and the rest at 0.
     static func binary(_ plane: [UInt8]) -> [UInt8] {
         guard !plane.isEmpty else { return [] }
         var made = [UInt8](repeating: 0, count: plane.count)
@@ -312,24 +261,17 @@ public struct ObjectSelector: Sendable {
 
     private static let halfAndOver: [Pixel_8] = (0...255).map { $0 >= 128 ? 255 : 0 }
 
-    // MARK: a prompt in Vision's terms
-
-    /// What a request starts from.
     enum Seed: Sendable, Equatable {
         case point(NormalizedPoint)
-        /// A stroke's paint, 255 inside and 0 outside.
         case scribble(width: Int, height: Int, paint: [UInt8])
     }
 
-    /// A prompt as the request takes it: its seed, then the points it is told are the object's too and those that are not.
     struct Asked: Sendable, Equatable {
         var seed: Seed
         var included: [NormalizedPoint] = []
         var excluded: [NormalizedPoint] = []
     }
 
-    /// At most this many pieces of one prompt's paint are read, the largest first: a stroke is one piece, and paint in more
-    /// than a few is spray, not objects.
     static let pieceLimit = 8
 
     static func asked(_ prompt: Prompt, excluded: [(x: Float, y: Float)], reading: StrokeReading) throws -> Asked {
@@ -360,20 +302,12 @@ public struct ObjectSelector: Sendable {
         return NormalizedPoint(x: CGFloat(min(max(x, 0), 1)), y: CGFloat(1 - min(max(y, 0), 1)))
     }
 
-    /// The middle of each piece of paint, the largest piece first, as fractions of the picture from its top left: the place
-    /// half-way along the piece, moved to the middle of the paint's width, and always on paint. Half-way along and not the
-    /// paint's centre of mass, which is off the paint of a curved stroke; and the middle and not the ends, which is where paint
-    /// runs past the object.
-    ///
-    /// `paint` is 255 inside and 0 outside (`binary`). The middles are found on a grid of cells at most 256 on the longer side,
-    /// a cell painted when any pixel in it is, so the thinnest stroke stays in one piece.
     static func middles(width: Int, height: Int, paint: [UInt8]) -> [(x: Float, y: Float)] {
         let cell = max(1, (max(width, height) + 255) / 256)
         let columns = (width + cell - 1) / cell, rows = (height + cell - 1) / cell
         var painted = [Bool](repeating: false, count: columns * rows)
         paint.withUnsafeBytes { paint in
             for y in 0..<height {
-                // From one painted pixel to the next past its cell, by the C library's search: most of a row has no paint.
                 let row = paint.baseAddress! + y * width
                 var x = 0
                 while x < width, let found = memchr(row + x, 255, width - x) {
@@ -384,8 +318,6 @@ public struct ObjectSelector: Sendable {
             }
         }
 
-        // How far each painted cell is from one that is not, in cells and counting diagonals as one: the middle of the paint's
-        // width is where this is greatest.
         var depth = [Int32](repeating: 0, count: columns * rows)
         func isEdge(_ x: Int, _ y: Int) -> Bool { x == 0 || y == 0 || x == columns - 1 || y == rows - 1 }
         for y in 0..<rows {
@@ -401,7 +333,6 @@ public struct ObjectSelector: Sendable {
             }
         }
 
-        /// The painted cells reached from `start`, in the order reached, each with the cell it was reached from.
         func spread(from start: Int, into parent: inout [Int32]) -> [Int] {
             var reached = [start], next = 0
             parent[start] = Int32(start)
@@ -421,7 +352,6 @@ public struct ObjectSelector: Sendable {
             return reached
         }
 
-        // Each piece, by the cell farthest from where it was first met, which is one of its two ends.
         var pieces: [(size: Int, end: Int)] = []
         var seen = [Int32](repeating: -1, count: columns * rows)
         for start in 0..<(columns * rows) where painted[start] && seen[start] < 0 {
@@ -431,7 +361,6 @@ public struct ObjectSelector: Sendable {
         pieces.sort { $0.size > $1.size }
 
         return pieces.prefix(pieceLimit).map { piece in
-            // From one end to the cell farthest from it, the other end, and back along the way that was taken.
             var parent = [Int32](repeating: -1, count: columns * rows)
             let reached = spread(from: piece.end, into: &parent)
             var path = [reached[reached.count - 1]]
@@ -448,7 +377,6 @@ public struct ObjectSelector: Sendable {
                 guard deepest != middle else { break }
                 middle = deepest
             }
-            // The cell's painted pixel nearest its centre, so that the point is on paint however thin the stroke.
             let (x0, y0) = (middle % columns * cell, middle / columns * cell)
             let centre = (x: Float(x0) + Float(cell) / 2, y: Float(y0) + Float(cell) / 2)
             var nearest = (x: centre.x, y: centre.y, distance: Float.infinity)
@@ -463,7 +391,6 @@ public struct ObjectSelector: Sendable {
         }
     }
 
-    /// The paint as the buffer `seedScribbleBuffer` takes: one byte a pixel at the paint's own size, top row first.
     static func scribbleBuffer(width: Int, height: Int, paint: [UInt8]) throws -> CVPixelBuffer {
         var made: CVPixelBuffer?
         guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_OneComponent8, nil, &made) == kCVReturnSuccess, let buffer = made else {
@@ -479,10 +406,6 @@ public struct ObjectSelector: Sendable {
         return buffer
     }
 
-    // MARK: Vision's mask as a selection
-
-    /// Vision's mask as a selection `width` by `height`: selected where the mask is one half or more. The mask has been the
-    /// picture's size in every run; one of another size is read at the nearest of its pixels.
     static func selection(from mask: CVPixelBuffer, width: Int, height: Int) throws -> RemovalPipeline.Selection {
         CVPixelBufferLockBaseAddress(mask, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }

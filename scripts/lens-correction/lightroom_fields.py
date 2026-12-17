@@ -71,11 +71,6 @@ def radius(shape):
 
 
 def phase_shift(a, b):
-    """Signal-weighted phase correlation, local inverse DFT sampled at 0.01 px.
-
-    Reject flat and one-dimensional patches (the aperture problem). Tapering
-    suppresses patch boundaries; weak Fourier bins are excluded from the phase.
-    """
     for patch in (a, b):
         gy, gx = np.gradient(patch.astype(float))
         covariance = np.array([[np.mean(gx * gx), np.mean(gx * gy)], [np.mean(gx * gy), np.mean(gy * gy)]])
@@ -98,7 +93,7 @@ def phase_shift(a, b):
         peak = np.array([ys[iy], xs[ix]])
     if np.any(np.abs(peak) >= np.array(a.shape) / 4):
         return None
-    return peak[::-1]  # dx, dy of B's features relative to A
+    return peak[::-1]
 
 
 def displacement(a, b, patch=256, step=256, rings=10):
@@ -139,11 +134,6 @@ def residual(values):
 
 
 def fit_displacement(rows, shape):
-    """Feature motion = translation + v * sum(c[j] t**(2*j)), independently per channel.
-
-    The constant radial term includes framing magnification. Residuals are vector
-    lengths, not the smaller rms of their individual coordinates. No outlier trim.
-    """
     h, w = shape[:2]
     result = {}
     for channel in "RGB":
@@ -175,10 +165,6 @@ def fit_gain(rows):
 
 
 def amount_law(amounts, fields, tolerance):
-    """Test a linear law in displacement or stops, relative to the accepted zero.
-
-    A collapsed or incomplete sweep cannot identify a law, even with zero residual.
-    """
     amounts, fields = np.asarray(amounts, float), np.asarray(fields, float)
     if sorted(amounts.tolist()) != [0, 50, 100, 150, 200]:
         return dict(law=None, error="accepted amounts do not cover 0, 50, 100, 150, 200", rms=None)
@@ -209,11 +195,6 @@ def border_scale(factor, shape):
 
 
 def distortion_laws(p, q, shape, knots=None, intact=None):
-    """Anchor at 100; predict with border framing or linear displacement.
-
-    Coordinates are centred. Only an output translation is fitted per amount.
-    The returned coefficients belong in private evidence, never in Git.
-    """
     h, w = shape[:2]
     rmax = np.hypot(w, h) / 2
     t = np.linalg.norm(q[2], axis=1) / rmax
@@ -273,7 +254,6 @@ def distortion_laws(p, q, shape, knots=None, intact=None):
 
 
 def sweep_points(paths, grid=False):
-    """Register accepted green exports without saved fields or a motion cutoff."""
     from scipy import ndimage
     from scipy.optimize import least_squares
     from scipy.spatial import cKDTree
@@ -300,8 +280,6 @@ def sweep_points(paths, grid=False):
         for dots in centroids[1:]:
             distance, index = cKDTree(dots).query(matched[-1])
             seed = valid & (distance < 35)
-            # The unambiguous matches seed a radial prediction for EVERY dot,
-            # including dots that moved farther than half the grid spacing.
             for _ in range(4):
                 co = np.linalg.lstsq(design.reshape(-1, 2, 7)[seed].reshape(-1, 7),
                                      (dots[index] - center)[seed].ravel(), rcond=None)[0]
@@ -312,7 +290,6 @@ def sweep_points(paths, grid=False):
             matched.append(dots[index])
             checks.append(dict(matched=int(seed.sum()), unmatched=int((~seed).sum()),
                                maximum_prediction_error_px=float(distance[seed].max())))
-        # Keep edge-cut centroids; their errors must remain in the score.
         points = np.array(matched)[:, valid] - center
         radii = t[valid]
         return points[0], points, dict(method="weighted dot centroids; radial prediction of all dots",
@@ -405,11 +382,6 @@ def gain(a, b, rings=10):
 
 
 def accepted_sweep(root, subject, control):
-    """Find a complete accepted Custom sweep, preferring explicit selection.
-
-    Reject the earlier jobs whose requested amounts were reset on export.
-    No source manifest rewrite or hand-made directory view is needed.
-    """
     candidates = sorted(root.glob(f"exports-*-amounts-{subject}*"), reverse=True)
     if subject == "sirui-own":
         candidates += sorted(root.glob("exports-*-sirui-own"), reverse=True)
@@ -512,11 +484,6 @@ def defringe(a, b, layout):
 
 
 def fit_defringe_response(amounts, response):
-    """Descriptive saturation law on the synthetic chart, not a recovered filter.
-
-    Fit R(a) = amplitude * (1 - exp(-(a/tau)**power)). The amplitude is
-    solved linearly at each of the 121 by 121 fixed tau/power candidates.
-    """
     a, y = np.asarray(amounts, float), np.asarray(response, float)
     tau = np.geomspace(0.25, 20, 121)[:, None, None]
     power = np.linspace(0.5, 8, 121)[None, :, None]
@@ -529,11 +496,6 @@ def fit_defringe_response(amounts, response):
 
 
 def hue_response(rows, threshold=0.05):
-    """Bracket affected runs on the sampled circular chart, at 5% removal.
-
-    Keep the continuous response as well: a threshold is a reporting convention,
-    not a claim that Lightroom's selection is a hard hue mask.
-    """
     hues = sorted({r["hue_degrees"] for r in rows if r["kind"] == "fringe" and r["fringe_width_px"] == 6})
     wheel = []
     for hue in hues:
@@ -590,19 +552,12 @@ def neutral_fringe(root, output):
 
 
 def edge_positions(distance, luminance, level):
-    """Linear crossings of a fixed clean-side half-height, in normal pixels."""
     indices = np.flatnonzero(np.diff(luminance >= level))
     return [float(distance[i] + (level - luminance[i]) * (distance[i + 1] - distance[i]) /
                   (luminance[i + 1] - luminance[i])) for i in indices]
 
 
 def donor_fit(before, after, dark, bright):
-    """Intersect the repair ray with the line of clean-side chromaticities.
-
-    The bright share is unconstrained: values outside [0,1] and residuals must
-    remain visible rather than forcing a donor conclusion. Equal clean colours
-    cannot distinguish sides. All inputs are RGB / mean(RGB) - 1.
-    """
     axis, delta = bright - dark, after - before
     matrix = np.column_stack((delta, -axis))
     if np.linalg.norm(axis) < 0.002 or np.linalg.matrix_rank(matrix, tol=1e-6) < 2:
@@ -613,7 +568,7 @@ def donor_fit(before, after, dark, bright):
 
 
 def blurred_response(a, b, layout):
-    weights = np.array([0.28804, 0.71187, 0.00009])  # linear ProPhoto Y
+    weights = np.array([0.28804, 0.71187, 0.00009])
     distance = np.arange(-120, 120.001, 0.25)
 
     def chroma(rgb):
@@ -631,8 +586,6 @@ def blurred_response(a, b, layout):
                    fy * ((1 - fx) * image[iy + 1, ix] + fx * image[iy + 1, ix + 1]))
         return sampled.mean(axis=0)
 
-    # A thin line has no clean dark interior; the neutral edge supplies that
-    # chart's rendered dark colour instead of assuming the source RGB survived.
     neutral = layout["stimuli"][0]
     clean_dark = profile(a, neutral, np.array([-180.]))[0]
     clean_dark_after = profile(b, neutral, np.array([-180.]))[0]
@@ -671,8 +624,6 @@ def blurred_response(a, b, layout):
                                      if np.linalg.norm(axis) >= 0.002 else None,
                                      ray_fit=donor_fit(ca[i], cb[i], *clean_c) if changed[i] else None))
         side_areas = {}
-        # Score the actual pixels, including slants. Resampled normal profiles
-        # are retained for colour comparisons and subpixel edge crossings only.
         x0, y0, x1, y1 = stimulus["box"]
         yy, xx = np.mgrid[y0:y1, x0:x1]
         cx, cy = stimulus["center"]
@@ -707,7 +658,6 @@ def blurred_response(a, b, layout):
 
 
 def neutral_round(root, output, number):
-    """The full neutral sweep is primary when its two complete jobs exist."""
     import matplotlib.pyplot as plt
     import lightroom_jobs
 
@@ -806,7 +756,6 @@ def neutral_round(root, output, number):
 
 
 def file_curves(path):
-    """Read only the public correction tags. Never copy identity fields to reports."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "spikes/lens-tags"))
     from tags import TIFF
     tiff = TIFF(str(path))
@@ -827,13 +776,6 @@ def curve(knots, t, placement="endpoints"):
 
 
 def distortinfo_relation(knots, info, rmax):
-    """Compare aux's even polynomial with the normalized file factor.
-
-    Fit one framing multiplier, with both endpoint and half-step placements.
-    Separately test factor(t/scale)/scale, the file's scaled-radius reading.
-    Also report the best even cubic approximation of the file itself, to separate
-    polynomial approximation error from disagreement with the aux field.
-    """
     t = np.linspace(0, 1, 1001)
     design = t[:, None] ** np.arange(0, 8, 2)
     polynomial = design @ np.asarray(info)
@@ -846,7 +788,6 @@ def distortinfo_relation(knots, info, rmax):
             predicted = (1 + curve(knots, t / scale, placement) / 16384) / scale
             return (predicted - polynomial) * t * rmax
 
-        # A bounded, one-dimensional fit; no polynomial coefficients are refitted.
         lo, hi = 0.9, 1.15
         ratio = (np.sqrt(5) - 1) / 2
         x, y = hi - ratio * (hi - lo), lo + ratio * (hi - lo)
@@ -870,7 +811,6 @@ def distortinfo_relation(knots, info, rmax):
 
 
 def compare_file(rows, shape, knots):
-    """Backward-map comparison using feature correspondences p -> q, fitting framing only."""
     h, w = shape[:2]
     group = [r for r in rows if r["channel"] == "G"]
     if not group:
@@ -897,11 +837,6 @@ def save_json(path, value):
 
 
 def lane(root, output, number):
-    """Run one frozen LC3 lane against the existing round-two manifest. Never queue jobs.
-
-    Plotting needs matplotlib; lane 3 also uses rawpy for LC2's untreated bilinear
-    decode. All outputs, including owner-derived fit coefficients, are private.
-    """
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -988,8 +923,6 @@ def lane(root, output, number):
     elif number == 3:
         path = export("03-profile-a063-75mm", "off")
         source = Path(jobs["lc3r2-03-profile-a063-75mm"]["source"])
-        # Same untreated, bilinear DefaultCrop decode used by LC2. Compare
-        # channel-relative motions to remove the common registration.
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "spikes/lens-tags"))
         from register import ours
         cache = output / "builtin-displacement.json"
@@ -1237,13 +1170,6 @@ def lane(root, output, number):
 
 
 def summary(root, output):
-    """One row per export, with an off-state reference for the same source.
-
-    Corner gain is the median ratio of four corner pixels. On photographs it
-    includes scene changes caused by geometry; only the flat isolates vignetting.
-    A missing file curve stays unavailable. Registration residuals accompany the
-    comparisons in summary-fields.json, so a poor fit cannot establish parity.
-    """
     jobs = json.loads((root / "lc3r2-plan.json").read_text())["jobs"]
     baselines = {}
     for job in jobs:
@@ -1298,7 +1224,6 @@ def summary(root, output):
 
 
 def self_test():
-    # Independent known crossings, and a partial repair toward a known mixture.
     d = np.arange(-10, 10.001, 0.05)
     p0 = edge_positions(d, 1 / (1 + np.exp(-d / 2)), 0.5)
     p1 = edge_positions(d, 1 / (1 + np.exp(-(d - 0.37) / 2)), 0.5)
@@ -1396,7 +1321,6 @@ def self_test():
         relation = distortinfo_relation(0.002 * t ** 2 * 16384, info, 640)
         assert abs(relation["endpoints"]["scaled_radius"]["scale"] - scale) < 1e-5
         assert relation["endpoints"]["scaled_radius"]["rms"] < 0.002
-        # A synthetic forward correspondence generated from the backward file map.
         q = np.array([[100., 100.], [200., 400.], [700., 300.], [900., 600.]])
         v = q - [(w - 1) / 2, (h - 1) / 2]
         ts = np.linalg.norm(v, axis=1) / 640
@@ -1422,8 +1346,6 @@ def self_test():
                 assert abs(row["area_fraction_removed"] - 1) < 0.001
             else:
                 assert row["rgb_change_norm"] < 1e-6 and abs(row["chroma_change"]) < 1e-6
-        # A wrapping hue interval and a width cutoff must both be recovered,
-        # including negative controls at the same hue with a wider fringe.
         selective = before.copy()
         for region in layout["regions"]:
             if (region["kind"] == "fringe" and
@@ -1455,8 +1377,6 @@ def self_test():
         print(f"PASS radial warp + channel shifts: {len(errors)} patches, max error {max(errors):.5f} px")
         print(f"PASS radial gain: {len(values)} rings, max error {gain_error:.6f} stop; defringe and protected colours")
         print("PASS defringe selectivity: hue interval 330 through 190 degrees, widths <= 6 px; protected colours unchanged")
-        # Independent synthetic source map: K(r)=1+0.10*r^2. Generate
-        # correspondences by a dense inverse, rather than the tested inverter.
         yy0, xx0 = np.mgrid[-2100:2101:300, -3300:3301:300]
         source = np.stack([xx0.ravel(), yy0.ravel()], axis=1).astype(float)
         rm = np.hypot(7008, 4672) / 2
@@ -1473,8 +1393,6 @@ def self_test():
         assert laws["scaled-radius"]["non_anchor"]["rms"] < 1e-6, laws
         assert laws["same-radius"]["non_anchor"]["rms"] > 1, laws
         print("PASS scaled-radius amount law recovered; same-radius law rejected with fixed border framing")
-        # Render an analytic texture through a known framed map, then register
-        # the TIFFs just like natural exports. No file curve guides registration.
         sh, sw = 1792, 2304
         sy, sx = np.mgrid[:sh, :sw]
         vx, vy = sx - (sw - 1) / 2, sy - (sh - 1) / 2

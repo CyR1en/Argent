@@ -52,7 +52,7 @@ import Testing
         #expect(cache.store(picture, for: a))
         #expect(cache.store(picture, for: b))
         #expect(cache.storedBytes == 256 && cache.count == 2)
-        #expect(cache.image(for: a) != nil) // b becomes the oldest.
+        #expect(cache.image(for: a) != nil)
         #expect(cache.store(picture, for: c))
         #expect(cache.image(for: b) == nil)
         #expect(cache.image(for: a) != nil && cache.image(for: c) != nil)
@@ -156,7 +156,6 @@ import Testing
         let pending = cache.beginRequest(for: competing)
         let operation = BlockOperation()
         cache.attach(operation, to: pending)
-        // Selecting the cached aim must still create demand before taking the cached image.
         let selectedAgain = cache.beginRequest(for: selected)
         #expect(cache.image(for: selected, ticket: selectedAgain) != nil)
         #expect(operation.isCancelled && !cache.isCurrent(pending))
@@ -186,7 +185,6 @@ import Testing
         #expect(duplicate.dependencies.contains { $0 === first })
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 2
-        // The second operation is enqueued first to exercise dependency ordering.
         queue.addOperations([duplicate, first], waitUntilFinished: true)
         #expect(renders.value == 1 && cache.count == 1)
     }
@@ -200,7 +198,6 @@ import Testing
         let fallback = RenderedImageKey.film("frame|source|apple", stock: 0, stockID: "test-stock",
                                              settings: settings, pixels: 100, frameSized: true)
         let original = cache.beginRequest(for: requested)
-        // Fallback remains cacheable when the actual decoder has no newer demand.
         #expect(cache.store(picture, for: fallback, ticket: original))
         var latestSettings = settings
         latestSettings.printExposure = 0.5
@@ -208,7 +205,7 @@ import Testing
                                            settings: latestSettings, pixels: 100, frameSized: true)
         let newer = cache.beginRequest(for: latest)
         #expect(cache.store(picture, for: latest, ticket: newer))
-        #expect(cache.isCurrent(original)) // The originating decoder alone cannot detect this race.
+        #expect(cache.isCurrent(original))
         #expect(!cache.store(picture, for: fallback, ticket: original))
         #expect(cache.image(for: latest) != nil && cache.image(for: fallback) == nil)
         #expect(cache.count == 1 && cache.storedBytes == picture.bytesPerRow * picture.height)
@@ -240,7 +237,7 @@ import Testing
         #expect(cache.image(for: baseline) != nil && cache.image(for: manual) != nil)
         cache.focus(on: "other")
         #expect(cache.image(for: manual) == nil && cache.image(for: baseline) != nil)
-        #expect(!cache.store(picture, for: manual)) // A late prefetch must not retain it again.
+        #expect(!cache.store(picture, for: manual))
         #expect(cache.storedBytes == 128)
     }
 
@@ -272,8 +269,6 @@ import Testing
         #expect(RenderedImageCache(byteLimit: Int.max).byteLimit == 256 << 20)
     }
 
-    /// A develop lowers the budget so the previews keep what is on screen: the pictures not focused go
-    /// at once, the focused frame's last, and the budget comes back after.
     @Test func aLoweredBudgetLetsTheUnfocusedPicturesGoAtOnce() throws {
         let cache = RenderedImageCache(byteLimit: 512)
         let picture = try image()

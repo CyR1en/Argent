@@ -3,7 +3,6 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// A card's cull reads each raw's header once and hands it to the bracket finder, so a bracket on the card is kept whole.
 @Suite struct CardCullBracketTests {
     @Test func aBracketOnTheCardIsKeptWhole() async throws {
         let card = try Self.card([
@@ -33,8 +32,6 @@ import Testing
         #expect(off.verdicts.allSatisfy { $0.bracket == nil })
     }
 
-    /// A card holding header-only ARWs in DCIM/100MSDCF: an a7 IV at f/8, ISO 100 and 35 mm, each frame with its own
-    /// capture time and shutter.
     static func card(_ frames: [(name: String, captured: String, subseconds: String, shutter: (Int, Int))]) throws -> URL {
         let card = try temporaryFolder()
         let dcim = card.appendingPathComponent("DCIM/100MSDCF")
@@ -46,8 +43,6 @@ import Testing
         return card
     }
 
-    /// A little-endian TIFF with IFD0's Model and Exif pointer, and an Exif IFD with the capture time, shutter,
-    /// aperture, ISO and focal length: what `ARWFrameInfo` reads for a bracket, and no picture.
     static func exposureARW(captured: String, subseconds: String, shutter: (Int, Int), aperture: (Int, Int) = (8, 1),
                             iso: Int = 100, focal: (Int, Int) = (35, 1), model: String = "ILCE-7M4") -> [UInt8] {
         typealias Entry = (tag: Int, type: Int, count: Int, value: [UInt8])

@@ -4,10 +4,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Plain brush strokes before Follow edges, byte for byte (the brief's rule: every earlier mask renders and writes what it did). The
-/// digests below were taken by this same test at `8f7bcb5`, before Follow edges was built, and are not to be moved by it. The second
-/// and third renders were taken again on `main` at `c4850806` on 2026-12-10: the black-and-white film path (#48) rewrote the print
-/// kernels, and one and two of their 960,000 pixels came out one half-float step away.
 @Suite struct BrushBeforeFollowEdgesTests {
     private static let picture = try! MaskSpace(width: 7008, height: 4672)
 
@@ -23,7 +19,6 @@ import Testing
          try Brush.stroke([MaskPoint(x: 0.1, y: 0.5), MaskPoint(x: 0.9, y: 0.55)], radius: 0.05, feather: 1, flow: 0.4)]
     }
 
-    /// Brushes alone, with a gradient, subtracted and inverted, over one and two masks.
     static func sets() throws -> [[Mask]] {
         let all = try strokes()
         let brush = MaskComponent(shape: .brush(BrushPaint(frame: Brush.frame, strokes: all)))
@@ -72,7 +67,6 @@ import Testing
                            "2cdf83754958767889f8a6e48ef16a6fb7b24c71751561334146b53b8d6dec8c"])
     }
 
-    /// A stroke painted live onto a brush with strokes, its canvas at the release, and the same strokes replayed from nothing.
     @Test func plainCanvasesAsBeforeFollowEdges() throws {
         let gpu = try GPU()
         let all = try Self.strokes()

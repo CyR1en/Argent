@@ -6,29 +6,6 @@ import Testing
 import Vision
 @testable import ArgentCore
 
-/// Snap to Object's times, and its selections on real pictures for the plan's check of 30 objects from the owner's rolls
-/// (docs/remove-plan.md, section 5, package G: usable on 25 or more, or the switch ships off). Not regressions. Off unless
-/// ARGENT_MEASURE=1, one test at a time:
-///
-///     ARGENT_MEASURE=1 swift test --filter ObjectSelectorMeasureTests/aClickAndARefinement
-///     ARGENT_MEASURE=1 ARGENT_SNAP_SET=<prompts.txt> swift test --filter ObjectSelectorMeasureTests/aSetOfPrompts
-///
-/// `aSetOfPrompts` reads ARGENT_SNAP_SET, a text file with a prompt a line, beside the pictures it names (anything ImageIO
-/// reads; a name has no space in it):
-///
-///     # The picture, what was done, and where: fractions of the picture from its top left, or pixels of the file when over 1.
-///     DSC01234.jpg click 0.42 0.61
-///     DSC01234.jpg click 0.42 0.61 not 0.50 0.70
-///     DSC01234.jpg stroke 40 0.38 0.62 0.45 0.70
-///
-/// A click may be followed by `not` and the places of its Option-clicks. A stroke is its brush's width, in pixels of the file or
-/// as a fraction of its longer side, then the places it passes through. A picture longer than the mask input picture
-/// (`MaskInputPicture.longSide`) is reduced to it, since that is what the app gives the selector.
-///
-/// It writes into ARGENT_SNAP_OUT, or a folder `snap` beside the set: for each prompt `<line>-<picture>-<what>.png`, the picture
-/// with the selection tinted and outlined in magenta, the prompt in yellow (a ring where Vision was pointed, the edge of a
-/// stroke's paint) and Option-clicks in cyan; and `timings.txt`, a line a selection. A stroke is selected twice, as the app
-/// reads it (at the middle of its paint) and as the request's scribble buffer (`-scribble.png`), so the two can be compared.
 @Suite(.serialized) struct ObjectSelectorMeasureTests {
     static var environment: [String: String] { ProcessInfo.processInfo.environment }
     static var enabled: Bool { environment["ARGENT_MEASURE"] == "1" }
@@ -49,9 +26,6 @@ import Vision
         return getloadavg(&loads, 3) == 3 ? String(format: "%.1f", loads[0]) : "unknown"
     }
 
-    /// A click and a refinement against the masking plan's 55 ms and 15 ms (reported there, R2), on the drawn shapes at the
-    /// size of the picture the app is given: Vision's request by itself, then the selector, which adds the wait for its turn,
-    /// the mask's conversion and, for a stroke, the search for the middle of its paint.
     @Test(.enabled(if: ObjectSelectorMeasureTests.enabled))
     func aClickAndARefinement() async throws {
         guard await SnapModel.isReady() else {
@@ -100,8 +74,6 @@ import Vision
         for _ in 0..<rounds { search.append(await Self.milliseconds { ObjectSelector.middles(width: width, height: height, paint: coverage) }.time) }
         print("MEASURE snap the selector (\(build)), \(rounds) rounds: the middle of a stroke's paint alone \(Self.summary(search))")
 
-        // The mask's conversion alone, on a mask like Vision's of the disc, and inside it the selection's own check that it
-        // holds something (`RemovalPipeline.Selection.init`).
         var made: CVPixelBuffer?
         CVPixelBufferCreate(nil, scene.width, scene.height, kCVPixelFormatType_OneComponent16Half, nil, &made)
         let mask = try #require(made)
@@ -122,7 +94,6 @@ import Vision
         print("MEASURE snap the selector (\(build)), \(rounds) rounds: the mask as a selection alone \(Self.summary(conversion))")
         print("MEASURE snap the selector (\(build)), \(rounds) rounds: of that, the selection's own check that it holds something \(Self.summary(check))")
 
-        // That check reads the plane until it meets the selection, so it costs most for an object low in the picture.
         var low = [UInt8](repeating: 0, count: scene.width * scene.height)
         low[low.count - 1] = 255
         var lowest: [Double] = []
@@ -132,7 +103,6 @@ import Vision
         print("MEASURE snap the selector (\(build)), 5 rounds: that check for a selection in the picture's last row \(Self.summary(lowest))")
     }
 
-    /// The prompts of ARGENT_SNAP_SET, each as an overlay and a line of timing.
     @Test(.enabled(if: ObjectSelectorMeasureTests.enabled && ObjectSelectorMeasureTests.environment["ARGENT_SNAP_SET"] != nil))
     func aSetOfPrompts() async throws {
         let set = URL(fileURLWithPath: try #require(Self.environment["ARGENT_SNAP_SET"]))
@@ -162,7 +132,6 @@ import Vision
                 let photo = try #require(pictures[name])
                 let asked = try Asked(words.dropFirst(), in: photo)
                 if !warmed {
-                    // The model's load is the first request's, once a process, and not any prompt's.
                     let warm = await Self.milliseconds { try? await ObjectSelector().select(.point(x: 0.5, y: 0.5), in: photo.image) }
                     say(String(format: "the first request in the process, on %@ (%dx%d): %.0f ms, load %@", name, photo.width, photo.height, warm.time, Self.load()))
                     warmed = true
@@ -192,14 +161,10 @@ import Vision
         print("MEASURE snap wrote \(out.path)")
     }
 
-    // MARK: a picture of the set
-
-    /// A picture as the app would give it to the selector: upright, no longer than the mask input picture, 8-bit sRGB.
     struct Photo {
         let image: CGImage
         let width: Int
         let height: Int
-        /// The file's own size, upright, which is what a place given in pixels counts in.
         let fileWidth: Double
         let fileHeight: Double
         private let bytes: [UInt8]
@@ -225,7 +190,6 @@ import Vision
             fileHeight = onItsSide ? pixelWidth : pixelHeight
         }
 
-        /// The picture with `selection` tinted and outlined, and what was asked drawn over it.
         func overlay(_ selection: RemovalPipeline.Selection, asked: Asked, middles: Bool) -> Overlay {
             var pixels = bytes
             func paint(_ x: Int, _ y: Int, _ colour: (UInt8, UInt8, UInt8), mix: Int = 100) {
@@ -235,7 +199,6 @@ import Vision
                     pixels[i + channel] = UInt8((Int(pixels[i + channel]) * (100 - mix) + Int(value) * mix) / 100)
                 }
             }
-            /// Whether `plane` is on at a pixel and off at one beside it.
             func isEdge(_ plane: [UInt8], _ x: Int, _ y: Int) -> Bool {
                 guard plane[y * width + x] >= 128 else { return false }
                 return x == 0 || y == 0 || x == width - 1 || y == height - 1 || plane[y * width + x - 1] < 128
@@ -293,9 +256,6 @@ import Vision
         }
     }
 
-    // MARK: a line of the set
-
-    /// What a line asks for, in the selector's terms.
     struct Asked {
         let kind: String
         let prompt: ObjectSelector.Prompt
@@ -310,7 +270,6 @@ import Vision
                     return value
                 }
             }
-            /// Pairs as places: fractions as they are, pixels of the file over the file's size.
             func places(_ values: [Double]) throws -> [(x: Double, y: Double)] {
                 guard values.count >= 2, values.count % 2 == 0 else { throw MaskError.invalid("places are pairs of numbers") }
                 return stride(from: 0, to: values.count, by: 2).map {

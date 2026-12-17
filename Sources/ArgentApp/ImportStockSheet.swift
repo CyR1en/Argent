@@ -42,11 +42,9 @@ struct ImportStockSheet: View {
         let cubeLoaded: Bool
         let options: CubeImporter.Options
         let space: OutputSpace
-        /// The longer side the preview is rendered at: its pane's own pixels.
         let pixels: Int?
     }
 
-    /// The preview's pane, in points.
     private static let pane = CGSize(width: 330, height: 300)
 
     private var previewLayout: StockPreviewLayout { StockPreviewLayout(pane: Self.pane, displayScale: displayScale) }

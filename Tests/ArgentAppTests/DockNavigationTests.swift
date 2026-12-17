@@ -25,7 +25,6 @@ import Testing
 
     private func settle(_ host: NSView) async throws {
         host.layoutSubtreeIfNeeded()
-        // Let the dock transition finish while other windows can still handle their events.
         try await Task.sleep(for: .milliseconds(600))
         host.layoutSubtreeIfNeeded()
     }
@@ -58,7 +57,6 @@ import Testing
             try await gate.waitUntilWaiting(for: frames.count)
             let requests = gate.asked
 
-            // Mount just the dock so the only other measurement requests could come from its samples.
             let (window, host) = ContextMenuTests.window(WorkspaceDock().environment(model), size: CGSize(width: 700, height: 260))
             defer { window.close() }
             model.toggleStockPanel()
@@ -83,7 +81,6 @@ import Testing
             let undo = UndoManager()
             model.manualUndoManager = undo
 
-            // The eight-frame strip adds two thumbnail widths on each side of the palette.
             let button = NSPoint(x: host.bounds.midX - 190 - (inFrame ? 2 * FilmstripWindow.pitch : 0),
                                  y: Graphite.Metric.dockInset + Graphite.Metric.dockHeight / 2)
             for shown in [true, false, true, false] {
@@ -205,8 +202,6 @@ import Testing
                     return visible.minX <= leading && trailing <= visible.maxX
                 }
                 try await settle(host)
-                // Waited for, not timed: the strip scrolls to the frame in a turn after the layout a settle waits for, and
-                // later than one settle when other suites share the main actor.
                 for _ in 0..<40 where try !shown() { try await settle(host) }
                 #expect(try shown())
             }

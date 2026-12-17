@@ -46,13 +46,11 @@ import Testing
         let decoded = try JSONDecoder().decode(UserPreset.self, from: data)
         #expect(decoded == balanced && decoded.adjustments.balance == PrintBalance(warmth: 40, magenta: -8))
 
-        // Downgrading a Balance-carrying preset to version 1 must be refused.
         var downgraded = balanced
         downgraded.version = 1
         let badData = try JSONEncoder().encode(downgraded)
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(UserPreset.self, from: badData) }
 
-        // A preset excluding Light drops Balance and stays at version 1.
         let excluded = UserPreset(name: "Curves only", includedParts: [.curves],
                                   adjustments: try ManualAdjustments(balance: PrintBalance(warmth: 40)))
         #expect(excluded.version == 1 && excluded.requiredVersion == 1 && excluded.adjustments.balance.isNeutral)

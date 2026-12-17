@@ -1,7 +1,6 @@
 import ArgentRoll
 import SwiftUI
 
-/// The command bar's roll center. The parent supplies the glass and the stock/settings actions.
 struct RollDock: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -68,7 +67,6 @@ private struct RollDockLine: View {
     }
 }
 
-/// A two-line face backed by a native picker menu, including its checked value and keyboard access.
 private struct RollDockField<Value: Hashable, Items: View>: View {
     let title: String
     let value: String

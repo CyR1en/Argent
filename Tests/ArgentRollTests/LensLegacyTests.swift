@@ -14,7 +14,6 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         let raw = folder.appendingPathComponent("legacy.ARW")
         try FileManager.default.copyItem(at: Self.sample, to: raw)
-        // Camera Off, written into a copy of the CC0 raw. Its usable curve stays untouched.
         try {
             let handle = try FileHandle(forReadingFrom: raw)
             defer { try? handle.close() }
@@ -56,7 +55,6 @@ import Testing
         legacy.develops[0].renderVersion = RenderGraph.version(for: legacy.render.settings)
         legacy.develops[0].decode?.lensCorrection = true
         legacy.version = legacy.requiredVersion
-        // Replace every persisted copy of the receipt, including the protected journal and RAW sidecar.
         func persist(_ record: Recipe) throws {
             let records = try #require(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
             for case let url as URL in records where ["argent", "json"].contains(url.pathExtension) {
@@ -124,7 +122,6 @@ import Testing
         legacy.develops[0].renderVersion = RenderGraph.version(for: legacy.render.settings)
         legacy.develops[0].decode?.lensCorrection = true
         legacy.version = legacy.requiredVersion
-        // Replace every persisted copy of the receipt, including the protected journal and RAW sidecar.
         try {
             let records = try #require(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
             for case let url as URL in records where ["argent", "json"].contains(url.pathExtension) {

@@ -60,7 +60,6 @@ public struct MCPServer: Sendable {
         }
     }
 
-    // A quiet stream still needs to wake when stdout closes or the backend asks the bridge to exit.
     private static func read(_ fd: Int32) throws -> Data? {
         var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         let ready = poll(&descriptor, 1, 100)
@@ -374,7 +373,6 @@ private extension MCPServer {
         private func queue(_ bytes: Data, callID: UUID?, finalID: MCPID?, progress: Bool = false) -> Bool {
             guard !closed else { return false }
             guard output.count < Self.maximumOutputFrames, outputBytes + bytes.count <= Self.maximumOutputBytes else {
-                // A result that cannot be queued must end the connection so a host cannot wait for it.
                 if !progress { close() }
                 return false
             }

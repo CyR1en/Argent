@@ -56,7 +56,6 @@ import Testing
     }
 
     private func restore(_ roll: Roll, in model: RollModel) async throws {
-        // New files are too recent for the digest cache that journal restore reads.
         try await Task.sleep(for: .nanoseconds(SourceDigests.shared.settleNanoseconds))
         model.restoreManualSession(roll)
         let task = try #require(model.manualRestoreTask)

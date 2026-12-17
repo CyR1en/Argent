@@ -1,12 +1,4 @@
 extension ShaderSource {
-    /// `MaskRefiner`'s library, compiled the first time a frame has a smart mask, apart from `GPU.shaderLibrary()` (plan section 4, rule 4).
-    ///
-    /// The guided filter (He and Sun) at the seed's own pitch, R8's pipeline as S3 banded it: the guide frame area-averaged over each seed
-    /// pixel in linear light and taken to the refined guide, the products, four boxes, the 3 × 3 solve, one box of the result. Every pass
-    /// works on one horizontal band of the seed at a time, carried with 2 r rows of context on each side: the pipeline boxes twice, so a
-    /// row's result reads rows up to 2 r away, and with that margin a band's arithmetic is the whole seed's, value for value. The vertical
-    /// box clamps against the whole seed's height, as the unbanded pass does, and the last pass writes rows of the whole output. The
-    /// boxes are plain sums in a fixed order, not running sums, whose order would depend on where a band starts.
     static let maskRefiner = """
     #include <metal_stdlib>
     using namespace metal;

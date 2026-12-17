@@ -52,10 +52,8 @@ def test_transmission_requires_a_lab_aim_above_the_base():
 
 
 def test_dyes_and_sensitivities_follow_the_edge_rules(endura):
-    # The sheet's cyan is still 0.42 at the 700 nm cut and is held there, not dropped to zero.
     assert endura.dyes[WAVELENGTHS == 780, 0][0] == pytest.approx(endura.dyes[WAVELENGTHS == 700, 0][0])
     assert endura.dyes[WAVELENGTHS == 700, 0][0] == pytest.approx(0.42, abs=0.01)
-    # Sensitivity is zero outside each layer's plotted domain.
     assert endura.sensitivity[WAVELENGTHS == 380, 0][0] == 0.0 and endura.sensitivity[WAVELENGTHS == 780, 2][0] == 0.0
 
 
@@ -66,7 +64,7 @@ def test_the_base_reads_as_the_sheets_minimum_density():
     base, knot_wl, knots = fit_base(minimum, weights)
     assert status_density(base, weights) == pytest.approx(minimum, abs=1e-9)
     assert knots == pytest.approx([0.1049, 0.1066, 0.0786], abs=0.001)
-    assert base[0] == pytest.approx(knots[2]) and base[-1] == pytest.approx(knots[0])  # flat beyond the outer knots
+    assert base[0] == pytest.approx(knots[2]) and base[-1] == pytest.approx(knots[0])
 
 
 def test_the_inversion_reproduces_the_status_a_curves(endura):
@@ -74,7 +72,6 @@ def test_the_inversion_reproduces_the_status_a_curves(endura):
     reproduced = status_density(endura.base[None, :] + endura.curves @ endura.dyes.T, weights)
     residual = np.abs(reproduced - endura.status_curves).max(axis=1)
     pinned = (endura.curves <= 0).any(axis=1)
-    # Toe rows where the sheet dips below its own minimum density pin an amount at zero; the rest solve exactly.
     assert np.all(residual[~pinned] < 1e-6)
     assert residual[pinned].max() < 0.003 and np.all(endura.log_exposure[pinned] <= -2.2)
     assert endura.inversion_residual == pytest.approx(residual.max())
@@ -82,8 +79,6 @@ def test_the_inversion_reproduces_the_status_a_curves(endura):
 
 
 def test_the_d_max_amounts_are_on_record(endura):
-    # Phase 1 measured 2.93 / 2.17 / 2.16 with the dyes cut to zero beyond 700 nm; with the cyan held at
-    # 0.42 there, the red layer needs less cyan to reach the same Status A red.
     row = endura.status_curves[:, 0].argmax()
     assert endura.log_exposure[row] == pytest.approx(-0.40)
     assert endura.curves[row] == pytest.approx([2.749, 2.188, 2.167], abs=0.01)
@@ -168,10 +163,7 @@ def test_paper_names_cannot_read_profiles_outside_the_resource_directory(tmp_pat
     with pytest.raises(ValueError, match="no print paper named"):
         paper_named(name)
 
-
-# The papers digitized for work package E (docs/research/film-sim/print.md section 2) by tools/paper_from_sheet.py.
 DIGITIZED_2026_10_08 = {
-    # id: (publication, D-max R G B as the sheet's curves reach it, sensitivity peaks, dye peaks)
     "kodak-portra-endura": ("E-4021", (2.657, 2.655, 2.429), (700, 550, 475), (630, 550, 445)),
     "kodak-supra-endura": ("E-4021", (2.654, 2.590, 2.518), (700, 550, 475), (630, 550, 445)),
     "kodak-supra-endura-vc-digital": ("E-4042", (2.740, 2.607, 2.550), (695, 550, 475), (630, 565, 465)),

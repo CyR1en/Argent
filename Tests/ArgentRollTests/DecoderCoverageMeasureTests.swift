@@ -5,23 +5,10 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// Measurements behind docs/decoder.md section 17: the in-house decoder on the owner's raw modes,
-/// uncompressed beside lossless L, and above ISO 1250. Gated like the other measurement suites:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --skip-build --filter DecoderCoverageMeasureTests/<test>
-///
-/// They read the CC0 samples, the photographyblog frames in `references/corpus/photographyblog-a7iv`
-/// (its SOURCE.txt) and `build/stocks`.
 @Suite(.serialized, .syntheticRaws) struct DecoderCoverageMeasureTests {
     static var enabled: Bool { FrameViewMeasureTests.enabled }
     typealias M = InHouseDecoderMeasureTests
 
-    // MARK: Byte identity
-
-    /// SHA-256 of the in-house decode's pixels for the lossless L sample and copies of it with the
-    /// Exif ISO rewritten across the old range, at full size, the sheet's 960 pixels and the frame
-    /// view's 2190, with the production options: the frames the in-house decoder took before this
-    /// work, whose output must not change without a new `InHouseDecoder.version`.
     @Test(.enabled(if: DecoderCoverageMeasureTests.enabled))
     func losslessHashes() throws {
         let gpu = try GPU(maxIdlePoolBytes: 600 << 20)
@@ -42,18 +29,10 @@ import Testing
         }
     }
 
-    // MARK: The frames
-
     static let photographyblog = M.root.appendingPathComponent("references/corpus/photographyblog-a7iv")
 
     static let gallery = M.root.appendingPathComponent("references/corpus/imaging-resource-a7iv-gallery")
 
-    /// The real a7 IV frames here by ARGENT_FRAMES, comma separated (default `uncompressed`):
-    /// `uncompressed`, the CC0 uncompressed sample and the 14 photographyblog frames
-    /// (references/corpus/photographyblog-a7iv/SOURCE.txt); `stilllife`, Imaging Resource's 13;
-    /// `lossless`, the CC0 lossless L sample and Imaging Resource's gallery lossless L frames
-    /// (references/corpus/imaging-resource-a7iv-gallery/SOURCE.txt). By ISO; ARGENT_ISOS keeps those
-    /// ISOs, ARGENT_MIN_ISO and ARGENT_MAX_ISO bound them, ARGENT_FILES adds files.
     static func realFrames() throws -> [(iso: Int, url: URL)] {
         let env = ProcessInfo.processInfo.environment
         let sets = Set((env["ARGENT_FRAMES"] ?? "uncompressed").split(separator: ",").map(String.init))
@@ -90,38 +69,24 @@ import Testing
         return copy
     }
 
-    // MARK: Against Apple
-
-    /// One frame, in-house against Apple, with the measures that admitted lossless L (docs/decoder.md
-    /// sections 4, 14 and 16).
     struct Comparison {
         var name: String
         var iso: Int
-        /// Lens correction and noise reduction off on both: luminance in stops per pixel (signed mean)
-        /// and on 8-pixel blocks (|d| p95), mean chromaticity, and the plain print's dE2000 on 8-pixel
-        /// blocks.
         var offLuminance: Double
         var offBlockP95: Double
         var offChromaticity: Double
         var offPrintBlocks: Double
-        /// The production pins: the print with grain, halation and sharpening, dE2000 per pixel mean
-        /// and p95 and on 8-pixel blocks; and against Apple's with its lens correction off.
         var print: Stats.Summary
         var printBlocks: Double
         var printLensOff: Double
-        /// Flat-area noise at mid-gray, ours over Apple's production: L* and a*b*, and Apple's own.
         var lightness: Double
         var chroma: Double
         var appleLightness: Double
         var appleChroma: Double
         var patches: Int
-        /// Detail in the three bands of the decode's central square, ours over Apple's.
         var detail: [Float]
-        /// Where the central detail lines up best.
         var window: (dx: Int, dy: Int)
-        /// Auto development from each decoder's 960-pixel decode: level and lab balance, ours less Apple's.
         var level: Double
-        /// The analyses' own levels, ours less Apple's, before the print's bounds.
         var meanStops: Double
         var redBlueMired: Double
         var greenMagenta: Double
@@ -132,7 +97,6 @@ import Testing
         let url = try asA7IV(source)
         let info = try ARWFrameInfo.read(from: url)
         let settings = DevelopSettings(grain: 1, grainSeed: 7, halation: true, sharpen: true)
-        // Lens and noise reduction off.
         var off = M.inHouseOff
         off.lensCorrection = false
         let oursOff = try M.inHouse(url, decoder: decoder, gpu: gpu, options: off)
@@ -143,7 +107,6 @@ import Testing
         let offPrint = Stats.deltaE(Pixels(try renderer.render(oursOff, settings: DevelopSettings()).image.texture),
                                     Pixels(try renderer.render(theirsOff, settings: DevelopSettings()).image.texture), block: 8)
         let patches = InHouseNoiseMeasureTests.flatPatches(b0)
-        // Production.
         let ours = tuning == nil && InHouseDecoder.supports(url) ? try decoder.decode(url, options: options)
             : try M.inHouse(url, decoder: decoder, gpu: gpu, options: options, tuning: tuning)
         let theirs = try apple.decode(url, options: DecodeOptions())
@@ -156,12 +119,10 @@ import Testing
         let n = InHouseNoiseMeasureTests.noise(a, patches), m = InHouseNoiseMeasureTests.noise(b, patches)
         let da = AutoMeasureTests.bands(AutoMeasureTests.lightness(a.values), width: a.width)
         let db = AutoMeasureTests.bands(AutoMeasureTests.lightness(b.values), width: b.width)
-        // Auto development, from the sheet's decodes, as the app measures a frame.
         var small = DecodeOptions()
         small.maxLongSide = FilmPreviews.previewLongSide
         let x = ExposureAnalyzer.analyze(try M.inHouse(url, decoder: decoder, gpu: gpu, options: small), workingSpace: gpu.workingColorSpace, info: info)
         let y = ExposureAnalyzer.analyze(try apple.decode(url, options: small), workingSpace: gpu.workingColorSpace, info: info)
-        // The lab balance each prints: the corrected share of its cast, bounded (`AutoBalance.correction`).
         let cx = AutoBalance.axes(AutoBalance.correction(for: AutoBalance.cast(x)))
         let cy = AutoBalance.axes(AutoBalance.correction(for: AutoBalance.cast(y)))
         return Comparison(name: source.lastPathComponent, iso: iso, offLuminance: offLuminance.mean, offBlockP95: offBlocks.p95,
@@ -181,8 +142,6 @@ import Testing
                c.redBlueMired, c.greenMagenta)
     }
 
-    /// The largest gap in mean Rec. 2020 chromaticity, r or g, every 7th pixel above a dim floor, as
-    /// `InHouseDecoderSampleTests/landsWhereAppleDoes` reads it.
     static func chromaticity(_ a: Pixels, _ b: Pixels) -> Double {
         func stats(_ p: Pixels) -> (r: Double, g: Double) {
             var r = 0.0, g = 0.0, n = 0.0
@@ -199,7 +158,6 @@ import Testing
         return max(abs(sa.r - sb.r), abs(sa.g - sb.g))
     }
 
-    /// The offset of `a` against `b` at which a central 256-pixel patch's luminance detail correlates best.
     static func window(_ a: Pixels, _ b: Pixels) -> (dx: Int, dy: Int) {
         func detail(_ p: Pixels, _ x: Int, _ y: Int) -> Double {
             M.luminance(p.rgb(x, y)) - 0.25 * (M.luminance(p.rgb(x - 1, y)) + M.luminance(p.rgb(x + 1, y))
@@ -223,8 +181,6 @@ import Testing
         return (best.dx, best.dy)
     }
 
-    /// Every real uncompressed frame through the in-house decoder against Apple's, with the
-    /// measures that admitted lossless L, and a summary by ISO.
     @Test(.enabled(if: DecoderCoverageMeasureTests.enabled))
     func uncompressedAgainstApple() throws {
         let gpu = try GPU(maxIdlePoolBytes: 600 << 20)
@@ -250,13 +206,6 @@ import Testing
         }
     }
 
-    // MARK: Strengths above ISO 1250
-
-    /// The frames the strengths above ISO 1250 are matched on, by ARGENT_SETS: `real`, the real
-    /// frames (`realFrames`, model written back) from ISO 800; `stilllife`, Imaging Resource's ladder
-    /// from 800 to 12800; `neutral` and `flat`, synthetic neutral and four-tint flat patches with the
-    /// noise of ARGENT_FLAT_ISOS (1600, 3200, 6400); `simulated`, the CC0 scene at those ISOs. Each with
-    /// its reference for the flat patches: the frame itself for real frames, the clean frame otherwise.
     static func strengthCases() throws -> [(name: String, iso: Int, url: URL, reference: URL)] {
         let env = ProcessInfo.processInfo.environment
         let sets = Set((env["ARGENT_SETS"] ?? "real,stilllife,neutral,flat").split(separator: ",").map(String.init))
@@ -282,9 +231,6 @@ import Testing
             for iso in isos { cases.append(("DSC06673 simulated", iso, try SyntheticRaw.simulated(iso: iso), SyntheticRaw.base)) }
         }
         if sets.contains("stilllife-simulated") {
-            // The still life's real ISO 3200 frame with the noise of ARGENT_SIM_ISOS (4000, 5000, 6400)
-            // added, as `SyntheticRaw.simulated` raises the CC0 scene; at 6400 it checks itself against
-            // the real frame.
             let reference = try asA7IV(InHouseNoiseMeasureTests.stillLife.reference)
             let source = try asA7IV(InHouseNoiseMeasureTests.stillLife.frames.first { $0.iso == 3200 }!.url)
             let simISOs = env["ARGENT_SIM_ISOS"].map { $0.split(separator: ",").compactMap { Int($0) } } ?? [4000, 5000, 6400]
@@ -293,8 +239,6 @@ import Testing
         return cases
     }
 
-    /// A copy of the uncompressed frame `url`, shot at ISO `from`, with the noise ISO `to` adds under
-    /// the a7 IV's noise model (`SyntheticRaw.simulated`) and its Exif ISO set to `to`.
     static func simulated(_ url: URL, from: Int, to: Int, seed: UInt64 = 1) throws -> URL {
         let addShot = max(0, SyntheticRaw.shot(iso: Double(to)) - SyntheticRaw.shot(iso: Double(from)))
         let addRead = max(0, SyntheticRaw.read(iso: Double(to)) - SyntheticRaw.read(iso: Double(from)))
@@ -308,9 +252,6 @@ import Testing
         }
     }
 
-    /// The luminance and colour strengths at which each case's flat-patch L* and a*b* noise equal
-    /// Apple's production decode's, by bisection as `ProvenanceMeasureTests/noiseStrengths`, and how the
-    /// committed tuning lands.
     @Test(.enabled(if: DecoderCoverageMeasureTests.enabled))
     func strengthsAboveTheCutoff() throws {
         let gpu = try GPU(maxIdlePoolBytes: 600 << 20)
@@ -353,10 +294,6 @@ import Testing
         }
     }
 
-    /// Variants of the noise reduction for the sweeps, from ARGENT_VARIANTS: `name=key:value,...`
-    /// separated by `;`, keys `l` and `c` (strengths, or the committed tier's when absent), `neutral`
-    /// and `width` (`InHouseNoiseReduction.Tuning.colourNeutral`, `colourWidth`); `tier` alone is the
-    /// committed tuning.
     static func variants(iso: Float?) -> [(name: String, tuning: InHouseNoiseReduction.Tuning)] {
         let spec = ProcessInfo.processInfo.environment["ARGENT_VARIANTS"] ?? "tier"
         let committed = InHouseNoiseReduction.tuning(luminance: NoiseReduction.luminanceAmount(iso: iso), colour: 0.5, iso: iso)
@@ -380,9 +317,6 @@ import Testing
         }
     }
 
-    /// Flat-patch noise and the print against Apple's production decode for each variant
-    /// (`variants`) on the cases of `strengthCases`: L* and a*b* over Apple's, a*b* itself, and the
-    /// Portra 400 print's dE2000 per pixel with grain, halation and sharpening (ARGENT_PRINT=0 skips it).
     @Test(.enabled(if: DecoderCoverageMeasureTests.enabled))
     func colourDesign() throws {
         let gpu = try GPU(maxIdlePoolBytes: 600 << 20)
@@ -423,10 +357,6 @@ import Testing
         }
     }
 
-    // MARK: Consistency across the cutoff
-
-    /// Where a frame goes under a routing rule: lossless L up to `lossless`, uncompressed up to
-    /// `uncompressed` (0 for never), Apple's for the rest.
     struct Route {
         var name: String
         var lossless: Int
@@ -441,15 +371,6 @@ import Testing
         }
     }
 
-    /// Auto development and the print across the old and new cutoffs, on a roll of the frames in
-    /// ARGENT_ROLL (default the still life's ladder from ISO 800 to 12800, as one roll in capture
-    /// order), each frame decoded by the decoder each route gives it: measured from the sheet's
-    /// 960-pixel decode with its file's information, as the app measures it; aimed by roll smoothing
-    /// over the roll; printed through Portra 400 with the app's settings at 2048 pixels. For each
-    /// route the frames' level, lab balance and print (mean L*a*b*, and on the still life its gray
-    /// card's), and the step in the print from each frame to the next. ARGENT_ROUTES lists routes as
-    /// `name:lossless:uncompressed` separated by `;` (default before 1250 and none, after both at the
-    /// committed cutoff); ARGENT_PRINTS names a folder for the prints as JPEG.
     @Test(.enabled(if: DecoderCoverageMeasureTests.enabled))
     func consistencyAcrossTheCutoff() async throws {
         let env = ProcessInfo.processInfo.environment
@@ -465,7 +386,6 @@ import Testing
             let f = item.split(separator: ":").map(String.init)
             return Route(name: f[0], lossless: Int(f[1]) ?? 0, uncompressed: Int(f[2]) ?? 0)
         }
-        // The roll: copies with the model written back, in one folder, scanned as the app scans one.
         let folder = SyntheticRaw.folder.appendingPathComponent("consistency-roll")
         try? FileManager.default.removeItem(at: folder)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -481,7 +401,6 @@ import Testing
         let stillLife = env["ARGENT_ROLL"] == nil
         var small = DecodeOptions()
         small.maxLongSide = FilmPreviews.previewLongSide
-        // Each decoder's measurement of each frame, made once.
         var measured: [URL: (inHouse: ExposureAnalysis, apple: ExposureAnalysis)] = [:]
         for frame in roll.frames {
             let a = ExposureAnalyzer.analyze(try decoder.decode(frame.url, options: small), workingSpace: gpu.workingColorSpace, info: frame.info)
@@ -515,7 +434,6 @@ import Testing
                 let mean = sum / n
                 var card: SIMD3<Double>?
                 if stillLife {
-                    // The gray card, columns 4600 to 4900 and rows 60 to 280 from the top at full size.
                     let k = Double(pixels.width) / 7008
                     var c = SIMD3<Double>(0, 0, 0), m = 0.0
                     for row in Int(60 * k)..<Int(280 * k) {
@@ -538,8 +456,6 @@ import Testing
             }
             printed[route.name] = rows
         }
-        // Each frame from one decoder to the other (what a route change moves), and each route's steps
-        // from frame to frame.
         func de(_ p: SIMD3<Double>, _ q: SIMD3<Double>) -> Double { Colour.deltaE2000(p, q) }
         for (i, frame) in roll.frames.enumerated() {
             let a = measured[frame.url]!.inHouse, b = measured[frame.url]!.apple
@@ -558,7 +474,6 @@ import Testing
         }
     }
 
-    /// The SHA-256 of a texture's RGBA half floats, first 16 hex digits.
     static func hash(_ texture: MTLTexture) -> String {
         let values = Pixels(texture).values
         let digest = values.withUnsafeBytes { SHA256.hash(data: $0) }

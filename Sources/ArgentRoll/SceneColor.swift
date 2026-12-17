@@ -2,7 +2,6 @@ import ArgentCore
 import Foundation
 import simd
 
-/// A deliberate selection shares the median settled cast and keeps each frame's own Detail tone.
 package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
     let cast: SIMD3<Float>
     let rawSHA256: String
@@ -46,7 +45,6 @@ package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
 
     package static func hasLightingConflict(_ input: SequenceAims.Input, aims: [URL: PrintAim]) -> Bool {
         if hasLightingConflict(input.frames, analyses: input.analyses, descriptors: input.descriptors) { return true }
-        // Clipped print samples can hide a local change in the full set of RAW samples.
         let segments = SceneColor.segments(input, aims: aims)
         let links = SequenceEvidence.links(input, parameters: SequenceAims.Parameters(),
                                            tuning: .standard, sceneSegments: segments)
@@ -66,8 +64,6 @@ package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
         return false
     }
 
-    /// A selection supplies intent where registration is inconclusive. A reliable registration
-    /// that measures conflicting illumination still vetoes the match.
     package static func hasLightingConflict(_ frames: [Frame], analyses: [URL: ExposureAnalysis],
                                             descriptors: [URL: SequenceDescriptor]) -> Bool {
         let parameters = SequenceAims.Parameters(), tuning = SequenceEvidence.Tuning.standard
@@ -120,8 +116,6 @@ package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
                                 decoderVersions: [URL: String]) -> [URL: Self]? {
         let selected = frames.compactMap { aims[$0.url] }
         guard selected.count == frames.count, let cast = SceneColor.commonCast(selected.map(\.cast)) else { return nil }
-        // nil preserves each frame's own weight for legacy daylight matches. A mixed selection
-        // must pin even a zero median so the indoor frames take the same correction.
         let weights = selected.map(\.indoorBalance)
         let storedIndoor = weights.contains(where: { $0 > 0 }) ? RollSmoothing.median(weights) : nil
         var matches: [URL: Self] = [:]
@@ -136,7 +130,6 @@ package struct SceneColorSelection: Sendable, Equatable, Hashable, Codable {
     }
 }
 
-/// Capture eligibility and color-coherence helpers for selected scene-color matches and sequence color checks.
 package enum SceneColor {
     static let neighbours = 3
     static let minimumConfidence: Float = 0.55
@@ -174,8 +167,6 @@ package enum SceneColor {
         return distance > RollSmoothing.histogramDistance
     }
 
-    /// A missing measurement, a stock or lab override, or an existing shot/light boundary
-    /// breaks the run before any correspondence is searched.
     static func segments(_ input: SequenceAims.Input, aims: [URL: PrintAim]) -> [Int?] {
         var segment = 0, previous: Frame?
         return zip(input.frames, available(input, aims: aims)).map { frame, available in

@@ -4,8 +4,6 @@ import ArgentRoll
 import Foundation
 import os
 
-/// A removable drive the Import roll sheet offers: a disk without a camera card's DCIM folder, whose folder of raws is
-/// chosen in the open panel.
 struct ImportDrive: Identifiable, Equatable {
     let volume: URL
     let name: String
@@ -32,8 +30,6 @@ struct ImportEjectTarget: Equatable {
     }
 }
 
-/// What the last import came to, on the Rolls page: where its frames went, how many, how many were left at the
-/// source (including those already in a roll), and the source's volume when it can be ejected.
 struct ImportNotice: Equatable {
     let id = UUID()
     let roll: UUID?
@@ -44,10 +40,8 @@ struct ImportNotice: Equatable {
     private(set) var alreadyInRoll = 0
     let source: String
     let isFolder: Bool
-    /// The source's volume, when it is a card or a removable drive: the notice offers to eject it.
     var ejectable: ImportEjectTarget?
 
-    /// The ejectable volume's name, as Finder shows it.
     var ejectName: String? { ejectable?.name }
 
     @MainActor var text: String {
@@ -59,32 +53,21 @@ struct ImportNotice: Equatable {
     }
 }
 
-/// The Rolls page's library (docs/M2-shell.md, section 23): every folder Argent imported into or was given as a roll,
-/// kept as `BookmarkStore` keeps it, with a few of each roll's frames as its covers. A roll opened by any way, the
-/// page, a drop, Command-O or File > Open Recent, joins it, except a card opened where it is, which comes and goes.
-/// Removing a roll forgets it; its folder and files stay where they are.
 extension RollModel {
     private static let libraryLog = Logger(subsystem: "camera.argent.Argent", category: "library")
 
     func libraryRolls(matching filter: String = "", oldestFirst: Bool = false) -> [BookmarkStore.LibraryRoll] {
         let matched = librarySearch.filter(library, matching: filter)
-        // Rolls of one date, as a card imported twice in a day, list the one added last first.
         return matched.sorted { $0.date == $1.date ? $0.added > $1.added : oldestFirst ? $0.date < $1.date : $0.date > $1.date }
     }
 
-    /// The library roll open now, if the roll open now is one.
     var openLibraryRoll: BookmarkStore.LibraryRoll? {
         guard let path = roll?.folder.canonicalPath else { return nil }
         return library.first { $0.path == path }
     }
 
-    /// Frames across the library, as each roll last counted them.
     var libraryFrameCount: Int { library.reduce(0) { $0 + ($1.framesShown ?? 0) } }
 
-    // MARK: Opening
-
-    /// A click on a roll of the page: back to it when it is the roll open now, otherwise it opens. One that cannot be
-    /// reached says so, and the page marks it.
     func openLibraryRoll(id: UUID, onUnavailable: (() -> Void)? = nil) {
         guard let entry = bookmarks.roll(id: id) else { return }
         if entry.path == roll?.folder.canonicalPath {
@@ -106,22 +89,16 @@ extension RollModel {
         Task { await open(folder) }
     }
 
-    /// "Titos is on “T7 Shield”, which is not connected", or "Titos is not available".
     static func unavailableText(_ roll: BookmarkStore.LibraryRoll) -> String {
         if let volume = roll.volume { return "\(roll.name) is on \u{201C}\(volume)\u{201D}, which is not connected" }
         return "\(roll.name) is not available"
     }
 
-    /// Whether a roll in `folder` belongs in the library: not a card opened where it is, a whole removable volume that
-    /// comes and goes.
     static func joinsLibrary(_ folder: URL) -> Bool {
         let isVolume = (try? folder.resourceValues(forKeys: [.isVolumeKey]).isVolume) == true
         return !(isVolume && CardScanner.isCardLike(folder)) && !BookmarkStore.isVolumeRoot(folder.canonicalPath)
     }
 
-    /// Called once a roll has opened, while the app can still reach its folder: it joins the library, or is found
-    /// there, with when it was opened, how many frames it has and its first frame's time; and it gets covers if it has
-    /// none yet.
     func noteInLibrary(_ roll: Roll) {
         guard Self.joinsLibrary(roll.folder) else { return }
         guard let entry = bookmarks.addRoll(roll.folder, origin: .inPlace) else {
@@ -131,14 +108,12 @@ extension RollModel {
         let first = roll.frames.compactMap(\.info.captureDate).min()
         bookmarks.updateRoll(id: entry.id) {
             $0.opened = Date()
-            // Raws for the import record, a merged frame's members each; frames for the page.
             $0.count(raws: roll.rawCount, shown: roll.frames.count)
             $0.firstCapture = first ?? $0.firstCapture
         }
         unavailableRolls.remove(entry.id)
         library = bookmarks.rolls
         guard rollCovers[entry.id]?.isEmpty ?? true, !coverReads.contains(entry.id) else { return }
-        // Covers kept before are shown as they are; a roll without any has them read from its frames' previews.
         let id = entry.id, store = coverStore
         coverReads.insert(id)
         let generation = store.beginRead(for: id)
@@ -161,8 +136,6 @@ extension RollModel {
         }
     }
 
-    // MARK: Availability
-
     func refreshLibraryAvailability() {
         libraryAvailabilityTask?.cancel()
         let entries = library
@@ -183,10 +156,6 @@ extension RollModel {
         }
     }
 
-    // MARK: Covers
-
-    /// The page shows the library: each roll's covers are read from the cover store, and a roll with none kept, as one
-    /// carried over from the recents, has them read from its folder if it can be reached.
     @discardableResult
     func loadLibraryCovers(oldestFirst: Bool = false) -> Task<Void, Never> {
         let store = coverStore
@@ -218,8 +187,6 @@ extension RollModel {
         return Task { for scan in await load.value { await scan.value } }
     }
 
-    /// Reads the covers of the roll `id` from its folder, through its bookmark, with its frame count and first frame's
-    /// time.
     private func readFolderCovers(_ id: UUID) -> Task<Void, Never>? {
         guard let entry = bookmarks.roll(id: id), !coverReads.contains(id),
               let folder = bookmarks.resolve(entry) else { return nil }
@@ -253,7 +220,6 @@ extension RollModel {
         }
     }
 
-    /// Six header/preview walks overlap I/O without scaling with the library; persistence does not hold a scan slot.
     static let coverScanLimit = 6
 
     @discardableResult
@@ -282,7 +248,6 @@ extension RollModel {
         }
     }
 
-    /// Reads covers with `make` away from the main actor, keeps them and shows them.
     @discardableResult
     func readCovers(for id: UUID, _ make: @escaping @Sendable () -> [CGImage]) -> Task<Void, Never>? {
         guard !coverReads.contains(id) else { return nil }
@@ -301,9 +266,6 @@ extension RollModel {
         }
     }
 
-    // MARK: Changing the library
-
-    /// Rename… on a roll's menu: the name the page shows. The folder keeps its own; an empty name changes nothing.
     func renameLibraryRoll(id: UUID, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         renamingRoll = nil
@@ -375,8 +337,6 @@ extension RollModel {
         if covers.isEmpty { loadLibraryCovers() }
     }
 
-    /// Remove from Rolls: Argent forgets the roll, here and in File > Open Recent. Its folder and files stay where they
-    /// are, and it comes back when the folder is opened or imported into again. The roll open now stays open.
     func removeLibraryRoll(id: UUID) {
         guard let entry = bookmarks.roll(id: id) else { return }
         forgetLibraryRoll(entry, undo: nil)
@@ -387,7 +347,6 @@ extension RollModel {
         let removal = undo?.history ?? importHistory.removal(of: id)
         bookmarks.removeRoll(id: id, deferringCoverRemoval: undo != nil)
         bookmarks.removeRecent(path: entry.path)
-        // Finish reconciling the lookup's snapshot before forgetting the roll's records.
         if importLookupFrameCount != nil {
             rollsForgottenDuringImportLookup[id] = removal
         } else {
@@ -411,7 +370,6 @@ extension RollModel {
         rollCovers[id] = nil
     }
 
-    /// Show in Finder on a roll's menu: its folder, selected in its parent, through its bookmark's access.
     func showLibraryRollInFinder(id: UUID) {
         guard let entry = bookmarks.roll(id: id) else { return }
         guard let folder = bookmarks.resolve(entry) else {
@@ -431,16 +389,11 @@ extension RollModel {
         FinderReveal.show([folder])
     }
 
-    // MARK: Import roll
-
-    /// How far an import's copy is, for the rail's Rolls away from its page; `nil` with none under way.
     var importFraction: Double? {
         guard case .copying(_, _, let done, let total) = importSession, total > 0 else { return nil }
         return Double(done) / Double(total)
     }
 
-    /// File > Import Roll… and the page's Import roll: the sheet that chooses a card, a drive or a folder, over the
-    /// Rolls page. An import under way, a develop, or onboarding waits.
     func showImportSource() {
         guard canShowImportSource, !onboarding.isPresented else { return }
         showWorkspacePage(.rolls)
@@ -448,7 +401,6 @@ extension RollModel {
         isImportSourceShown = true
     }
 
-    /// An import waits for a develop, and for the import under way.
     var canShowImportSource: Bool { !isDeveloping && importSession == .idle }
 
     var importSourceHelp: String {
@@ -457,7 +409,6 @@ extension RollModel {
         return "Copy a card's or a folder's frames into a new roll. Command-I."
     }
 
-    /// The removable drives mounted now that hold no camera card's DCIM folder: a card is offered as one.
     func refreshDrives() {
         let cards = Set(cards.map { $0.volume.canonicalPath })
         let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: [.skipHiddenVolumes]) ?? []
@@ -467,8 +418,6 @@ extension RollModel {
         }
     }
 
-    /// Import from a folder…, or a drive's row: the open panel, at `directory` if given; the folder chosen is read
-    /// and its frames reviewed, then copied into a new roll.
     func chooseImportFolder(at directory: URL? = nil) {
         isImportSourceShown = false
         let panel = NSOpenPanel()
@@ -484,15 +433,11 @@ extension RollModel {
         }
     }
 
-    /// Add an existing folder…: the open panel (Command-O); the folder chosen opens as a roll where it is and joins
-    /// the library.
     func chooseExistingFolder() {
         isImportSourceShown = false
         isImporting = true
     }
 
-    /// The notice's Open roll: the roll imported, or, when it is the roll open now, that roll read again with the frames
-    /// just copied into it. Reading it again stops a develop, so it waits for one.
     func openImportedRoll() {
         guard let id = importNotice?.roll, let entry = bookmarks.roll(id: id) else { return }
         guard entry.path == roll?.folder.canonicalPath else {
@@ -510,11 +455,8 @@ extension RollModel {
         Task { await open(folder) }
     }
 
-    /// The notice is about the roll open now, whose Open roll reads it again.
     var importNoticeIsOpenRoll: Bool { importNotice?.roll != nil && importNotice?.roll == openLibraryRoll?.id }
 
-    /// The notice's Eject: the source's volume is unmounted and ejected; nothing on it is changed. A volume that will
-    /// not eject says why.
     @discardableResult
     func ejectImportSource() -> Task<Void, Never>? {
         guard let notice = importNotice, let target = notice.ejectable else { return nil }
@@ -524,7 +466,6 @@ extension RollModel {
         }
     }
 
-    /// The review and the finished notice both check that the volume still holds the source they name.
     func ejectImportSource(_ target: ImportEjectTarget, finished: @escaping (Bool) -> Void = { _ in }) -> Task<Void, Never> {
         enum Outcome: Sendable {
             case refused, ejected, failed(String)
@@ -550,7 +491,6 @@ extension RollModel {
         }
     }
 
-    /// The volume `url` is on, when it is a card or a removable drive Argent may offer to eject.
     static func ejectableVolume(of url: URL) -> URL? {
         let fresh = URL(fileURLWithPath: url.path)
         guard let volume = try? fresh.resourceValues(forKeys: [.volumeURLKey]).volume, CardScanner.isCardLike(volume) else { return nil }

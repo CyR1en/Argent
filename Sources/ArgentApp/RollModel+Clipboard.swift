@@ -2,25 +2,18 @@ import ArgentCore
 import ArgentRoll
 import Foundation
 
-/// The parts of a frame's adjustments a paste can carry (docs/context-menus-plan.md, section 2).
 struct AdjustmentParts: OptionSet, Hashable, Sendable {
     let rawValue: Int
     init(rawValue: Int) { self.rawValue = rawValue }
 
-    /// The six Light values, with the starting point they are measured from: Auto or Original.
     static let light = AdjustmentParts(rawValue: 1 << 0)
-    /// Texture, Clarity, Dehaze, Vibrance and Saturation.
     static let presence = AdjustmentParts(rawValue: 1 << 4)
-    /// The Tone, Red, Green and Blue curves.
     static let curve = AdjustmentParts(rawValue: 1 << 1)
-    /// The masks, as another picture takes them (`MaskSet.forAnotherPicture`).
     static let masks = AdjustmentParts(rawValue: 1 << 2)
-    /// The frame's own Rated at and Lab balance.
     static let frameControls = AdjustmentParts(rawValue: 1 << 3)
 
     static let lens = AdjustmentParts(rawValue: 1 << 5)
 
-    /// The frame's own stock, grain and halation.
     static let film = AdjustmentParts(rawValue: 1 << 6)
 
     static let stock = AdjustmentParts(rawValue: 1 << 7)
@@ -29,26 +22,19 @@ struct AdjustmentParts: OptionSet, Hashable, Sendable {
     static let geometry = AdjustmentParts(rawValue: 1 << 10)
 
     static let all: AdjustmentParts = [.light, .balance, .presence, .curve, .masks, .lens, .geometry, .frameControls, .film]
-    /// One at a time, in the order Paste Only lists them, Presence after Light as the Light tab shows them.
     static let each: [AdjustmentParts] = [.light, .balance, .presence, .curve, .masks, .lens, .geometry, .frameControls, .film]
 
-    /// The parts that are parts of the values, each beside the `ManualAdjustments.Parts` it is. What a copy holds and what a paste
-    /// writes both read it, so no part can be offered by one and dropped by the other. The masks and the frame's own controls are
-    /// carried otherwise.
     private static let valueParts: [(part: AdjustmentParts, values: ManualAdjustments.Parts)] =
         [(.light, .light), (.balance, .balance), (.presence, .presence), (.curve, .curves), (.lens, .lens), (.geometry, .geometry)]
 
-    /// The parts of `ManualAdjustments` these carry, each taken whole (`ManualAdjustments.setting(_:from:)`).
     var values: ManualAdjustments.Parts {
         Self.valueParts.filter { contains($0.part) }.reduce([]) { $0.union($1.values) }
     }
 
-    /// The parts that carry what `held` holds.
     init(holding held: ManualAdjustments.Parts) {
         self = Self.valueParts.filter { held.contains($0.values) }.reduce([]) { $0.union($1.part) }
     }
 
-    /// A single part's name in Paste Only.
     var title: String {
         switch self {
         case .light: "Light"
@@ -64,7 +50,6 @@ struct AdjustmentParts: OptionSet, Hashable, Sendable {
         }
     }
 
-    /// A single part's id in a menu table.
     var name: String {
         switch self {
         case .light: "light"
@@ -81,23 +66,14 @@ struct AdjustmentParts: OptionSet, Hashable, Sendable {
     }
 }
 
-/// What Copy Adjustments took from a frame: its values, never its pin, a smart mask's seed or a pixel. Each
-/// frame it is pasted on pins its own automatic result (docs/manual-development.md, "Copy and Paste
-/// Adjustments"). The app's own, not the system pasteboard's, so Command-C in a field is untouched.
 struct AdjustmentsClipboard: Equatable {
-    /// The frame it was copied from, and its name for the notice.
     var source: URL
     var sourceName: String
-    /// Where the source's Light values start from; it goes with the Light part.
     var origin: AutomaticBaseline.Origin
-    /// The source's values as it held them. A paste takes them as another picture does.
     var adjustments: ManualAdjustments
-    /// The masks' names.
     var maskNotes: MaskNotes
-    /// The source's own stock, Rated at, Lab balance, grain and halation; empty when it followed its roll.
     var frameControls: FrameControls
 
-    /// The parts it holds something in, which a paste can carry.
     var parts: AdjustmentParts {
         var parts = AdjustmentParts(holding: adjustments.heldParts)
         if origin == .original { parts.insert(.light) }
@@ -108,15 +84,11 @@ struct AdjustmentsClipboard: Equatable {
         return parts
     }
 
-    /// What a paste of `parts` writes on each frame. Paste Adjustments writes all six, those the source left untouched included,
-    /// so it resets them on the frame and the two frames end with the same settings (rule 1); Paste Only writes the part it names,
-    /// if there is something of it here.
     func carried(_ parts: AdjustmentParts) -> AdjustmentParts {
         parts == .all ? .all : self.parts.intersection(parts)
     }
 }
 
-/// The line a copy or a paste leaves at the workspace's top for a moment (`NoticeStack`).
 struct ClipboardNotice: Equatable {
     struct Detail: Equatable {
         var title: String
@@ -127,20 +99,15 @@ struct ClipboardNotice: Equatable {
 
     enum Kind: Equatable {
         case copied
-        /// A paste waiting for its frames to be ready: how many are, of how many.
         case pasting(done: Int, of: Int)
-        /// A paste made: the frames that took it, and those that could not.
         case pasted(frames: Int, skipped: Int)
         case failed
-        /// Work of another kind under way, such as frames being moved out of the roll (RollModel+Frames): the spinner.
         case working
-        /// That work done, with its own symbol.
         case done(symbol: String)
     }
 
     var kind: Kind
     var text: String
-    /// Why each frame left out could not take it, for the notice's Details.
     var details: [String] = []
     var detailEntries: [Detail] = []
     var plainDetails: [String] { details + detailEntries.map(\.plainText) }
@@ -148,14 +115,12 @@ struct ClipboardNotice: Equatable {
     var detailsTitle: String {
         detailsHeading ?? (plainDetails.count == 1 ? "1 frame left as it was" : "\(plainDetails.count) frames left as they were")
     }
-    /// The Details button's help, when it is not the frames' or the files' left behind.
     var detailsHint: String?
     var detailsHelp: String {
         if let detailsHint { return detailsHint }
         guard detailsHeading != nil || !detailEntries.isEmpty else { return "The frames left out, and why" }
         return details.isEmpty ? "The files left behind, and why" : "The frames and files left behind, and why"
     }
-    /// Whether the notice offers Undo: a paste made, while its step is the next to undo.
     var offersUndo = false
 
     var dismissalDelay: Duration {
@@ -163,32 +128,23 @@ struct ClipboardNotice: Equatable {
     }
 }
 
-/// The clipboard's keys, in one place for the menu bar, the context menus' hints and the tests.
 enum ClipboardKeys {
-    /// Pages' Copy Style and Paste Style: Shift-Command-C, Lightroom's, is Split Compare's here.
     static let copy = KeyChord("c", [.option, .command])
     static let paste = KeyChord("v", [.option, .command])
     static let pasteToShown = KeyChord("v", [.option, .shift, .command])
 }
 
-// MARK: - Copy and paste
-//
-// The surfaces (the context menus, the menu bar, the notice) call only what is in this extension, by these
-// signatures. The paste itself is under "The engine" below (docs/context-menus-plan.md, section 2).
 extension RollModel {
-    /// Whether the frame has anything to copy: an edit of its own, or its own Rated at or Lab balance.
     func canCopyAdjustments(from frame: Frame) -> Bool {
         !isScanning && !isQuitting && (hasManualAdjustments(frame) || frameControls(frame).hasCopyableControls)
     }
 
-    /// Copy Adjustments: the frame's values as they are now, in place of what was copied before.
     func copyAdjustments(from frame: Frame) {
         guard canCopyAdjustments(from: frame) else { return }
         adjustmentsClipboard = clipboard(of: frame)
         showClipboardNotice(ClipboardNotice(kind: .copied, text: "Copied adjustments from \(frame.name)"))
     }
 
-    /// The frame's values as Copy Adjustments takes them, without putting them on the clipboard: the drive hook pastes them so.
     func clipboard(of frame: Frame) -> AdjustmentsClipboard {
         let edit = manualEdits[frame.url]
         var values = edit?.adjustments ?? .identity
@@ -196,27 +152,20 @@ extension RollModel {
            let masks = try? MaskSet(masks: values.masks.masks.map { inPicture($0, lens: lens) }, version: values.masks.version) {
             values = values.settingMasks(masks)
         }
-        // A removal is this frame's pixels: a copy holds none and names none (docs/remove-plan.md, section 4.1).
         return AdjustmentsClipboard(source: frame.url, sourceName: frame.name, origin: edit?.baseline.origin ?? .auto,
                                     adjustments: values.withoutRemovals, maskNotes: edit?.maskNotes ?? .none,
                                     frameControls: frameControls(frame))
     }
 
-    /// The parts of the clipboard a paste of `parts` would carry.
     func pasteableParts(_ parts: AdjustmentParts = .all) -> AdjustmentParts {
         adjustmentsClipboard?.parts.intersection(parts) ?? []
     }
 
-    /// Whether a paste of `parts` can be asked for on `frame`: something is copied that holds them, and the
-    /// roll is open to edits, not opening, quitting or being restored (rule 8). A frame not ready yet is waited for
-    /// by the paste, not refused here.
     func canPasteAdjustments(to frame: Frame, parts: AdjustmentParts = .all) -> Bool {
         guard !isScanning, !isQuitting, !isRestoringManual, frameMove == nil, !pasteableParts(parts).isEmpty else { return false }
         return true
     }
 
-    /// The frames Paste to Frames Shown would paste on: the frames the sheet shows, in capture order,
-    /// without the frame the clipboard came from.
     var pasteTargets: [Frame] {
         guard let clipboard = adjustmentsClipboard else { return [] }
         return shownFrames.filter { $0.url != clipboard.source }
@@ -226,8 +175,6 @@ extension RollModel {
         !isScanning && !isQuitting && !isRestoringManual && frameMove == nil && !pasteableParts().isEmpty && !pasteTargets.isEmpty
     }
 
-    /// The batch paste's title, which follows the filter as Develop's count does: "Paste to All Frames",
-    /// "Paste to Flagged Frames", "Paste to Unflagged Frames".
     var pasteToShownTitle: String {
         switch flagFilter {
         case .all: "Paste to All Frames"
@@ -236,9 +183,6 @@ extension RollModel {
         }
     }
 
-    /// Shows `notice`, and takes it away after a moment unless it is a paste still waiting; one with Undo or Details stays
-    /// longer, to be reached. VoiceOver hears each line but a paste's count as it climbs (plan section 5). A new line ends the
-    /// last one's offer of Undo.
     func showClipboardNotice(_ notice: ClipboardNotice, for duration: Duration? = nil) {
         clipboardNoticeTask?.cancel()
         stopWatchingPasteUndo()
@@ -246,7 +190,6 @@ extension RollModel {
         if case .pasting = notice.kind { return }
         if case .working = notice.kind { return }
         announce(notice.text)
-        // A line that takes a held notice's place stays until the notice is let go.
         guard !isClipboardNoticeHeld else { return }
         let duration = duration ?? notice.dismissalDelay
         clipboardNoticeTask = Task { [weak self] in
@@ -263,8 +206,6 @@ extension RollModel {
         clipboardNotice = nil
     }
 
-    /// Keeps the notice while it is being reached for, the pointer on it or its Details open, and lets it go a moment after.
-    /// A paste still waiting keeps its line by itself.
     func holdClipboardNotice(_ holds: Bool, lettingGoAfter moment: Duration = .seconds(2)) {
         isClipboardNoticeHeld = holds
         guard let notice = clipboardNotice else { return }
@@ -279,15 +220,12 @@ extension RollModel {
         }
     }
 
-    /// The waiting notice's close: the paste stops before it has written anything, and its line goes. A paste that has written
-    /// is not stopped by this; its Undo takes it back.
     func stopPaste() {
         guard case .pasting = clipboardNotice?.kind else { return }
         pasteTask?.cancel()
         dismissClipboardNotice()
     }
 
-    /// The notice's Undo, offered while the paste it speaks of is the next step to undo (`ClipboardNotice.offersUndo`).
     func undoPasteFromNotice() {
         guard clipboardNotice?.offersUndo == true else { return }
         dismissClipboardNotice()
@@ -295,9 +233,6 @@ extension RollModel {
     }
 }
 
-// MARK: - The engine (work package A)
-
-/// What a paste came to: the frames that took it, in the order asked, and each one left as it was, with why.
 struct PasteReport: Equatable {
     struct Skip: Equatable {
         var frame: URL
@@ -308,18 +243,13 @@ struct PasteReport: Equatable {
     var asked: Int
     var pasted: [URL] = []
     var skipped: [Skip] = []
-    /// Whether it changed anything, and so left an undo step.
     var isUndoable = false
 }
 
-/// The clipboard's masks as a paste gives them (rule 4), checked once a paste: a Follow edges stroke whose measured shape the library
-/// holds keeps it, and one whose shape the library cannot give goes as it was painted, so no frame is given an edit that names a raster
-/// its store does not hold. Each frame then takes them as another picture does, under new ids and with their names.
 struct PastedMasks: Equatable {
     let masks: MaskSet
     let notes: MaskNotes
 
-    /// The masks for one frame: new ids, the names kept by the order the two lists share, smart selections cleared to be asked again.
     func forAnotherFrame(geometry: LensGeometry?) throws -> (masks: MaskSet, notes: MaskNotes) {
         let fresh = try masks.forAnotherPicture(freshIDs: true, geometry: geometry)
         var names: [String: String] = [:]
@@ -329,8 +259,6 @@ struct PastedMasks: Equatable {
         return (fresh, MaskNotes(names: names, rasters: notes.rasters).keeping(fresh))
     }
 
-    /// `masks` with every Follow edges stroke whose measured shape is not in `held` painted as it was drawn: without the shape it
-    /// measured such a stroke cannot be baked, and the shape cannot be measured again without the hand that drew it (R6).
     static func painting(_ masks: MaskSet, keeping held: Set<RasterID>) throws -> MaskSet {
         let all = masks.masks.map { mask -> Mask in
             var mask = mask
@@ -353,7 +281,6 @@ struct PastedMasks: Equatable {
     }
 }
 
-/// Why a frame was left out of a paste, in the words its Details give.
 struct PasteRefusal: Error {
     enum Cause { case maskCompilerNeedsBaselineUpdate }
 
@@ -373,30 +300,20 @@ struct FrameEditWrite {
 }
 
 extension RollModel {
-    /// Paste Adjustments on one frame: the copied `parts` in place of the frame's own, as one undo step, "Paste Adjustments", whose
-    /// Undo selects and opens the frame as any edit's does.
     func pasteAdjustments(to frame: Frame, parts: AdjustmentParts = .all) {
         guard canPasteAdjustments(to: frame, parts: parts), let clipboard = adjustmentsClipboard else { return }
         paste(clipboard, parts: parts, to: [frame], batch: false)
     }
 
-    /// Paste to Frames Shown: the copied `parts` on every frame of `pasteTargets`, as one undo step, "Paste Adjustments to 12
-    /// Frames", whose Undo restores every frame and moves neither the selection nor the page.
     func pasteAdjustmentsToShownFrames(parts: AdjustmentParts = .all) {
         guard canPasteToShownFrames, !pasteableParts(parts).isEmpty, let clipboard = adjustmentsClipboard else { return }
         paste(clipboard, parts: parts, to: pasteTargets, batch: true)
     }
 
-    /// A paste waits behind the one asked before it, and stopping it stops that one too, so the notice's close stops
-    /// every paste still waiting.
     static func wait<Value: Sendable>(behind previous: Task<Value, Never>?) async {
         _ = await withTaskCancellationHandler { await previous?.value } onCancel: { previous?.cancel() }
     }
 
-    /// Pastes `clipboard`'s `parts` on `frames`: a press or a gesture open on them ends first, then each frame is made ready as Update
-    /// Automatic Baseline makes one, and once every frame is, all are written in one turn and one undo step. A frame that cannot take
-    /// it is left as it was and counted. A paste asked for while another waits goes after it. The task gives what it came to, `nil`
-    /// when the roll went or the app quit first.
     @discardableResult
     func paste(_ clipboard: AdjustmentsClipboard, parts: AdjustmentParts, to frames: [Frame], batch: Bool,
                includingEmptyParts: Bool = false) -> Task<PasteReport?, Never>? {
@@ -414,7 +331,6 @@ extension RollModel {
         return task
     }
 
-    /// "Pasting adjustments… 3 of 12", or for one frame "Pasting adjustments…".
     private static func pastingNotice(done: Int, of count: Int) -> ClipboardNotice {
         ClipboardNotice(kind: .pasting(done: done, of: count),
                         text: count == 1 ? "Pasting adjustments…" : "Pasting adjustments… \(done) of \(count)")
@@ -452,7 +368,6 @@ extension RollModel {
             done += 1
             if isCurrentPaste(generation) { showClipboardNotice(Self.pastingNotice(done: done, of: frames.count)) }
         }
-        // An Auto pin is the roll's settled aim, never one it is about to leave (rule 2); an Original reads no decision.
         var precomputedAims: (key: AutoAimsKey, aims: [URL: PrintAim])?
         if frames.contains(where: { pinning(clipboard, carried: carried, on: $0) == (.auto, true) }) {
             let changesFilm = !carried.intersection([.film, .frameControls, .stock]).isEmpty
@@ -506,9 +421,6 @@ extension RollModel {
 
     private func isCurrentPaste(_ generation: UUID) -> Bool { !Task.isCancelled && generation == manualGeneration }
 
-    /// The clipboard's masks, their Follow edges strokes checked against the library (`PastedMasks`). The library is the app's, so
-    /// another roll's shapes are in reach there; where it has lost one, the pack beside the source's raw gives it back when that raw
-    /// is in the roll open now, as its save would. Read off the main actor, since each shape is loaded and its pixels checked.
     func pastedMasks(of clipboard: AdjustmentsClipboard) async throws -> PastedMasks {
         let set = clipboard.adjustments.masks
         let refs = set.masks.flatMap(\.components).flatMap { component -> [RasterRef] in
@@ -526,9 +438,6 @@ extension RollModel {
         return PastedMasks(masks: try PastedMasks.painting(set, keeping: held), notes: clipboard.maskNotes)
     }
 
-    /// Where the frame's values start after the paste, and whether it pins anew there: Paste Adjustments is a new edit and pins anew
-    /// (rule 2), as does a part on a frame with no edit; Paste Only keeps a pin it finds where it starts from (rule 5), so only Light
-    /// from the other starting point moves it.
     private func pinning(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, isWholePaste: Bool? = nil,
                          on frame: Frame) -> (AutomaticBaseline.Origin, Bool) {
         let edit = manualEdits[frame.url]
@@ -537,15 +446,12 @@ extension RollModel {
         return (origin, replacesWholeEdit || edit == nil || edit?.baseline.origin != origin)
     }
 
-    /// What a paste makes of `frame`'s values before any pin is taken: the parts carried in place of its own, and where they start.
     private struct PastePlan {
         var values: ManualAdjustments
         var origin: AutomaticBaseline.Origin
         var notes: MaskNotes
         var own: FrameControls
-        /// Whether anything is left to pin: nothing from Auto is no edit, as Reset to Current Auto leaves a frame.
         var isEdit: Bool
-        /// Whether the frame is pinned anew (`pinning`).
         var pins: Bool
     }
 
@@ -555,7 +461,6 @@ extension RollModel {
         let (origin, pins) = pinning(clipboard, carried: carried, isWholePaste: isWholePaste, on: frame)
         var values = edit?.adjustments ?? .identity, notes = edit?.maskNotes ?? .none
         do {
-            // Light goes with its starting point (`pinning`).
             values = values.setting(carried.values, from: clipboard.adjustments)
             if carried.contains(.masks), let masks {
                 let given = try masks.forAnotherFrame(geometry: maskLens(for: frame, settings: values.lens)?.picture)
@@ -569,8 +474,6 @@ extension RollModel {
     }
 
     private func pastedControls(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, on frame: Frame) -> FrameControls {
-        // Each part of the frame's own controls carries its own alone: Rated At and Lab Balance leaves the frame's stock,
-        // grain and halation as they are, and Film Stock, Grain and Halation its Rated at and Lab balance.
         var own = frameControls(frame)
         if carried.contains(.frameControls) {
             if own.ratedAt != clipboard.frameControls.ratedAt || own.labBalance != clipboard.frameControls.labBalance {
@@ -600,9 +503,6 @@ extension RollModel {
         return own
     }
 
-    /// `frame` as the paste leaves it, its edit and its own Rated at and Lab balance, or why it cannot take the paste (rule 7): an
-    /// issue, a held edit, a raw that changed or was not verified, a recipe unread, a measurement not made, a roll not settled for an
-    /// Auto pin, or masks its compiler cannot take (rule 5).
     func pasted(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, masks: PastedMasks?, autoAims: [URL: PrintAim],
                 isWholePaste: Bool? = nil, on frame: Frame) -> Result<(edit: ManualEdit?, own: FrameControls), PasteRefusal> {
         let url = frame.url
@@ -624,8 +524,6 @@ extension RollModel {
         guard plan.isEdit else { return .success((nil, plan.own)) }
         do {
             if !plan.pins, var edit = manualEdits[url] {
-                // Paste Only keeps the frame's pin and its compilers, as a change made by hand would: a curve takes the frame's curve
-                // compiler, Presence the frame's constants, and masks the Light compiler's leave (`MaskCompilerGate`).
                 let values = try plan.values.keepingVersions(carried.values, of: edit.adjustments)
                 if carried.contains(.masks), !values.masks.isEmpty {
                     switch maskCompilerGate(for: frame) {
@@ -641,9 +539,6 @@ extension RollModel {
                 if carried.contains(.masks) { edit.maskNotes = plan.notes.keeping(values.masks) }
                 return .success((edit.isEmpty ? nil : edit, plan.own))
             }
-            // A new pin, as Update Automatic Baseline takes one: an Auto frame's settled aim, an Original's neutral one, resolved at
-            // the frame's controls as the paste leaves them, and the current compilers, Light, curves, masks and Presence alike (rule 3).
-            // Through the stock and grain the paste leaves the frame with.
             let index = stockIndex(own: plan.own), grain = plan.own.grain ?? output.grain
             guard let stock = films?.stocks[safe: index] else { return refuse("No stock is loaded.") }
             if plan.origin == .auto, !isBalanced { return refuse("The roll has not settled on its Auto yet.") }
@@ -669,9 +564,6 @@ extension RollModel {
                                  baseRender: Recipe.Render(settings: base, grain: grain), origin: origin)
     }
 
-    /// Preflights a paste batch to collect the proposed film controls for every accepted write
-    /// (including frames keeping an existing pin, excluding refused frames) separately from the
-    /// frames that need fresh Auto pins.
     func preflightPaste(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, masks: PastedMasks?,
                         isWholePaste: Bool? = nil, on frames: [Frame],
                         accepting: ((Frame, ManualEdit?, FrameControls) -> Bool)? = nil) -> (proposedControls: [URL: FrameControls], pinningTargets: Set<URL>) {
@@ -691,20 +583,15 @@ extension RollModel {
         return (proposedControls, pinningTargets)
     }
 
-    /// Writes the paste on every frame that can take it, in one turn: their edits, their own Rated at and Lab balance at once, one
-    /// undo step, their saves, and their smart selections asked for again. Then the notice, and VoiceOver, say what it came to.
     private func writePaste(_ clipboard: AdjustmentsClipboard, carried: AdjustmentParts, masks: PastedMasks?, to frames: [Frame],
                             batch: Bool, precomputedAims: (key: AutoAimsKey, aims: [URL: PrintAim])? = nil) -> PasteReport {
-        // A Halation drag begun while these frames were made ready takes its own step before the paste opens its group.
         if case .frame(let url) = halationAdjusting, frames.contains(where: { $0.url == url }) {
             suspendHalationAdjusting(writing: true)
         }
-        // A press or another gesture ends inside the paste's group, as a press ends inside a mask's step (`maskStep`).
         let (light, report) = withClosedManualUndoGroup {
             let light = endGestures(on: frames, resumingLight: false)
             var report = PasteReport(asked: frames.count)
             var writes: [FrameEditWrite] = []
-            // The roll's frames are indexed by raw once because looking up each pasted frame would otherwise compare every pair in a large batch.
             let current = Dictionary((roll?.frames ?? []).map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
             let draft = preflightPaste(clipboard, carried: carried, masks: masks, on: frames)
             let aims: [URL: PrintAim]
@@ -740,7 +627,6 @@ extension RollModel {
             }
             return (light, report)
         }
-        // The drag still under way gets a gesture of its own once the paste's step is closed.
         resumeLightAdjusting(on: light)
         showClipboardNotice(notice(for: report, batch: batch))
         if report.isUndoable { watchPasteUndo() }
@@ -774,8 +660,6 @@ extension RollModel {
         return states
     }
 
-    /// The line a paste leaves: "Pasted adjustments to DSC00412", "Pasted adjustments to 12 frames", "Pasted to 10 of 12 frames"
-    /// with each frame left out and why, or that it could not paste at all.
     private func notice(for report: PasteReport, batch: Bool) -> ClipboardNotice {
         let details = report.skipped.map { "\($0.name): \($0.why)" }
         let pasted = report.pasted.count
@@ -796,10 +680,6 @@ extension RollModel {
                                offersUndo: report.isUndoable)
     }
 
-    // MARK: The notice's Undo
-
-    /// Takes the notice's offer of Undo away once the paste is no longer the next step: another step opens, or anything is undone
-    /// or redone. The undo manager is the window's, used on the main thread only, so its notes arrive there.
     private func watchPasteUndo() {
         stopWatchingPasteUndo()
         guard let manager = manualUndoManager else { return }
@@ -821,8 +701,6 @@ extension RollModel {
         pasteUndoWatch = nil
     }
 
-    /// The roll's session ends (another roll, or this one again): a paste waiting for its frames stops, its line goes, and a line
-    /// offering Undo stops offering it, since the undo history goes with the session. The clipboard stays.
     func endPasteSession() {
         pasteTask?.cancel()
         pasteTask = nil

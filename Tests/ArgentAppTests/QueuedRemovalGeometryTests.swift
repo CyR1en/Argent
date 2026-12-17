@@ -69,7 +69,6 @@ import Testing
     }
 }
 
-/// Plans against a synthetic lens warp, and uses the fake engine and patch store for the rest of the job.
 private struct GeometryRemovalSteps: RemovalSteps {
     let fake: FakeRemovalSteps
     let gate = RunGate()

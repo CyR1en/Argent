@@ -1,4 +1,3 @@
-"""python -I -m pytest -q scripts/lightroom-probe/test_fit_colour.py: the colour fit's candidates and helpers."""
 import os
 import sys
 from pathlib import Path
@@ -35,7 +34,6 @@ def test_the_blend_is_the_same_colour_in_either_space():
     rec = RNG.uniform(0.01, 1.0, (500, 3))
     in_rec = F.luma_blend(rec, 1.7, F.LR_LUMA["rec2020"])
     in_pro = F.luma_blend(rec @ F.REC2020_TO_PROPHOTO.T, 1.7, F.LR_LUMA["prophoto"]) @ F.PROPHOTO_TO_REC2020.T
-    # The two matrices take white to white only to 2e-4 (the published primaries' rounding), so the blends agree to that.
     np.testing.assert_allclose(in_rec, in_pro, atol=3e-4)
 
 
@@ -131,7 +129,6 @@ def test_lightroom_saturation_law_on_the_grid():
 
 
 def _scaled(P, m):
-    """F3's mapping written on the constants themselves: the positive amplitude times m, -100's c over m."""
     Q = {"pos": dict(P["pos"]), "neg": dict(P["neg"]), "sref": P["sref"], "sknee": P["sknee"]}
     Q["pos"]["a1"] *= m
     Q["pos"]["a2"] *= m
@@ -299,8 +296,6 @@ def test_a_build_that_is_the_prototype_reproduces_it_exactly(tmp_path, monkeypat
     fake.write_text(FAKE_BUILD.format(python=sys.executable, kit=str(Path(F.__file__).parent), spike=str(F.SPIKE)))
     fake.chmod(0o755)
     job, stock = F.HELD_OUT[0], "kodak-portra-400"
-    # The original run used November Auto. Score the Python prototype on the
-    # current unedited print, keeping both the archive and its scratch data intact.
     monkeypatch.setattr(F, "RUNS", tmp_path / "runs")
     monkeypatch.setattr(F, "SCRATCH", tmp_path / "scratch")
     strengths = F.fitted_strengths()

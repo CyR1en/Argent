@@ -1,12 +1,6 @@
-"""Renders the DMG window's background into App/DMG: background.png (640 x 400) and background@2x.png.
-
-A silver print: a pale, warm paper ground (Finder draws the icons' labels in black on any background
-image, even in Dark Mode, so the ground must be light), a faint halation glow behind the app, the wordmark
-in Didot in a graphite-to-silver gradient, and an amber row of sprocket holes, the banner's accent
-(design/social/banner.html), that leads the eye from Argent to Applications. Finder places the two icons over the marks this draws, at the points in
-scripts/dmg/settings.py; keep the two in step.
-
-    .venv/bin/python design/dmg/background.py
+"""
+Finder draws the icons' labels in black on any background
+image, even in Dark Mode, so the ground must be light
 """
 
 from pathlib import Path
@@ -20,7 +14,7 @@ DIDOT = "/System/Library/Fonts/Supplemental/Didot.ttc"
 MONO = "/System/Library/Fonts/SFNSMono.ttf"
 
 W, H = 640, 400
-APP = (160, 196)  # icon centres, in points; scripts/dmg/settings.py uses the same
+APP = (160, 196)
 APPLICATIONS = (480, 196)
 AMBER = (184, 98, 44)
 INK = (28, 29, 33)
@@ -34,7 +28,6 @@ def mono(size):
 
 
 def radial(w, h, cx, cy, rx, ry):
-    """1 at (cx, cy), falling smoothly to 0 at the ellipse's edge."""
     y, x = np.mgrid[0:h, 0:w].astype(np.float32)
     d = np.sqrt(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2)
     return np.clip(1 - d, 0, 1) ** 1.6
@@ -46,11 +39,9 @@ def render(s):
     top, bottom = np.array([238, 236, 232], np.float32), np.array([214, 212, 208], np.float32)
     img = np.broadcast_to(top + (bottom - top) * y, (h, w, 3)).copy()
 
-    # Halation behind the app, a cooler sheen behind Applications.
     img += radial(w, h, APP[0] * s, APP[1] * s, 260 * s, 200 * s)[..., None] * np.array([235, 150, 90]) * 0.10
     img += radial(w, h, APPLICATIONS[0] * s, APPLICATIONS[1] * s, 240 * s, 190 * s)[..., None] * np.array([255, 255, 255]) * 0.10
 
-    # Vignette, then grain.
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     d = np.sqrt(((xx - w / 2) / (w * 0.62)) ** 2 + ((yy - h / 2) / (h * 0.70)) ** 2)
     img *= (1 - 0.10 * np.clip((d - 0.55) / 0.45, 0, 1) ** 2)[..., None]
@@ -63,7 +54,6 @@ def render(s):
     layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
 
-    # Wordmark: Didot in a silver gradient, as on the banner.
     word = ImageFont.truetype(DIDOT, 46 * s, index=0)
     text = "Argent"
     box = draw.textbbox((0, 0), text, font=word, anchor="ls")
@@ -93,7 +83,6 @@ def render(s):
         draw.text((cx, 92 * s), c, font=cf, fill=INK + (130,), anchor="lt")
         cx += cw + spacing
 
-    # The sprocket row: rounded holes that brighten toward Applications, then a chevron.
     holes, hw, hh, gap = 9, 7 * s, 8 * s, 6.5 * s
     span = holes * hw + (holes - 1) * gap
     start = (W / 2) * s - span / 2 - 8 * s

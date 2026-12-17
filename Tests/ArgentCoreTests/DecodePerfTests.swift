@@ -11,7 +11,6 @@ import Testing
     static let samples = root.appendingPathComponent("samples")
     static let lossless = samples.appendingPathComponent("ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW")
     static let uncompressed = samples.appendingPathComponent("ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW")
-    /// The Apple-decoder run reads the lossless sample only; the full run reads both.
     static var hasSamples: Bool {
         let files = FileManager.default
         guard files.fileExists(atPath: lossless.path) else { return false }
@@ -45,7 +44,6 @@ import Testing
             return
         }
 
-        // 1. Metadata / TIFF parsing
         let layoutMS = try Self.measureMS(warmup: 3, runs: 21) {
             for _ in 0..<10 { _ = try ARWLayout.read(from: Self.lossless) }
         } / 10.0
@@ -63,7 +61,6 @@ import Testing
         print(String(format: "BENCH TIFF InHouse.check lossless: %7.3f ms", checkLosslessMS))
         print(String(format: "BENCH TIFF InHouse.check uncomp:   %7.3f ms", checkUncompMS))
 
-        // 2. Lossless tiles alone + FNV-1a hash
         let losslessRaw = try SonyLosslessRaw.read(from: Self.lossless)
         let mapped = try InHouseDecoder.contents(of: Self.lossless)
         let mosaicBuf = gpu.device.makeBuffer(length: losslessRaw.width * losslessRaw.height * 2, options: .storageModeShared)!
@@ -81,7 +78,6 @@ import Testing
         }
         print(String(format: "BENCH SonyLosslessRaw.decodeTiles: %7.3f ms (FNV-1a %016llx)", tilesMS, hash))
 
-        // 3. Uncompressed readSamples alone
         let uncompRaw = try SonyUncompressedRaw.read(from: Self.uncompressed)
         let uncompBuf = gpu.device.makeBuffer(length: uncompRaw.width * uncompRaw.height * 2, options: .storageModeShared)!
         let uncompReadMS = try Self.measureMS(warmup: 2, runs: 9) {
@@ -91,14 +87,12 @@ import Testing
         }
         print(String(format: "BENCH SonyUncomp.readSamples:      %7.3f ms", uncompReadMS))
 
-        // 4. SensorNoise.estimate alone
         var noiseOut = SensorNoise(shot: 0, read: 0)
         let noiseMS = try Self.measureMS(warmup: 2, runs: 9) {
             noiseOut = SensorNoise.estimate(mosaicPtr, layout: losslessRaw.mosaicLayout)
         }
         print(String(format: "BENCH SensorNoise.estimate:        %7.3f ms (shot=%.5f read=%.4f)", noiseMS, noiseOut.shot, noiseOut.read))
 
-        // 5. InHouseDecoder end-to-end (Lossless-L, Uncompressed, Lossless-L + Lens)
         func benchInHouse(_ label: String, url: URL, lens: Bool) throws {
             var opt = DecodeOptions()
             opt.lensCorrection = lens
@@ -120,10 +114,8 @@ import Testing
         try benchInHouse("Uncomp 33MP", url: Self.uncompressed, lens: false)
         try benchInHouse("Lossless-L+Lens", url: Self.lossless, lens: true)
 
-        // 6. BayerDemosaic GPU kernel breakdown (plain, NR ISO250, NR ISO3200 gain, NR ISO12800 impulse, +Lens)
         try benchmarkDemosaicKernels(gpu: gpu, mosaic: mosaicBuf, raw: losslessRaw)
 
-        // 7. ExposureAnalyzer + SequenceDescriptor (960px frame)
         var opt960 = DecodeOptions()
         opt960.maxLongSide = 960
         let frame960 = try inHouse.decode(Self.lossless, options: opt960)
@@ -151,10 +143,8 @@ import Testing
                      measureMS, pixelsMS, gridMS, analyzeMS, descMS,
                      measOut!.0.meanStops, measOut!.0.grayEstimate.map { String(format: "%.4f", $0) }.joined(separator: ",")))
 
-        // 8. BracketMerge (3 members at 2048x1365, identity and homography)
         try benchmarkBracketMerge(gpu: gpu, baseURL: Self.lossless, inHouse: inHouse)
 
-        // 9. AppleRawDecoder (RAW 8 & RAW 9 scaled + tiled area-resized)
         try benchmarkAppleRaw(gpu: gpu)
     }
 
@@ -179,14 +169,12 @@ import Testing
             return Self.median(times)
         }
 
-        // Plain demosaic
         let pPlain = InHouseDecoder.parameters(for: layout, orientation: 1, gainStops: ExposureAnchor.gainStops(iso: 250))
         let plainMS = try timeGPU { cb in
             try demosaic.encode(mosaic: mosaic, parameters: pPlain, output: out.texture, into: cb)
             return []
         }
 
-        // NR ISO 250 (no colour gain, no impulse)
         var p250 = pPlain
         let t250 = InHouseNoiseReduction.tuning(luminance: NoiseReduction.luminanceAmount(iso: 250), colour: 0.5, iso: 250)
         InHouseNoiseReduction.apply(t250, noise: noise, to: &p250)
@@ -195,7 +183,6 @@ import Testing
             try demosaic.encode(mosaic: mosaic, parameters: p250, levels: l250, colourGain: nil, output: out.texture, pool: pool, into: cb)
         }
 
-        // NR ISO 3200 (with colour gain)
         var p3200 = pPlain
         let t3200 = InHouseNoiseReduction.tuning(luminance: NoiseReduction.luminanceAmount(iso: 3200), colour: 0.5, iso: 3200)
         InHouseNoiseReduction.apply(t3200, noise: noise, to: &p3200)
@@ -205,7 +192,6 @@ import Testing
             try demosaic.encode(mosaic: mosaic, parameters: p3200, levels: l3200, colourGain: g3200, output: out.texture, pool: pool, into: cb)
         }
 
-        // NR ISO 12800 (with impulse + colour gain)
         var p12800 = pPlain
         let t12800 = InHouseNoiseReduction.tuning(luminance: NoiseReduction.luminanceAmount(iso: 12800), colour: 0.5, iso: 12800)
         InHouseNoiseReduction.apply(t12800, noise: noise, to: &p12800)
@@ -215,7 +201,6 @@ import Testing
             try demosaic.encode(mosaic: mosaic, parameters: p12800, levels: l12800, colourGain: g12800, output: out.texture, pool: pool, into: cb)
         }
 
-        // NR ISO 250 + Lens warp
         var lensMS: Double?
         if let lens = raw.lens, let corr = InHouseDecoder.lensWarp(lens, layout: layout) {
             var region = layout
@@ -230,14 +215,12 @@ import Testing
             }
         }
 
-        // Individual stages of ISO 250 NR
         let sizes = BayerDemosaic.pyramidSizes(width: Int(p250.width), height: Int(p250.height), levels: l250.count)
         let reduced = try sizes.map { try pool.acquire(width: $0.width, height: $0.height) }
         let rebuilt = try sizes.dropLast().map { try pool.acquire(width: $0.width, height: $0.height) }
         let drPipe = try gpu.device.makeComputePipelineState(function: demosaic.library.makeFunction(name: "nr_demosaic_reduce")!)
         let rPipe = try gpu.device.makeComputePipelineState(function: demosaic.library.makeFunction(name: "nr_reduce")!)
         let rbPipe = try gpu.device.makeComputePipelineState(function: demosaic.library.makeFunction(name: "nr_rebuild")!)
-        // The last pass's pipeline as the decoder compiled it, for the tile it dispatches below.
         let drbPipe = demosaic.demosaicRebuild
         let tile = BayerDemosaic.tile
         let threads = MTLSize(width: tile, height: tile, depth: 1)
@@ -250,7 +233,6 @@ import Testing
             enc.setBuffer(mosaic, offset: 0, index: 0)
             enc.setBytes(&p, length: MemoryLayout<BayerDemosaic.Parameters>.size, index: 1)
             enc.setTexture(reduced[0].texture, index: 0)
-            // A square tile a group, a thread a pixel, as BayerDemosaic dispatches it.
             enc.dispatchThreadgroups(groups(sizes[0].width, sizes[0].height), threadsPerThreadgroup: threads)
             enc.endEncoding()
             return reduced
@@ -371,10 +353,7 @@ import Testing
     }
 }
 
-/// The faster `ExposureAnalyzer` and `SequenceDescriptor` against `ReferenceAnalyzer`, the code they replaced, bit for bit:
-/// frames with clipped light, light that is not finite, light past the frame, noise taken out, and every option of the analysis.
 @Suite struct ExposureAnalysisParityTests {
-    /// A deterministic generator, so a failure repeats.
     struct Mix {
         var state: UInt64
         mutating func next() -> UInt64 {
@@ -387,8 +366,6 @@ import Testing
         mutating func unit() -> Float { Float(next() >> 40) / Float(1 << 24) }
     }
 
-    /// A frame of `kind`: 0 smooth light in log space, 1 a palette of a few tones (equal levels in the sort), 2 the same with
-    /// clipped highlights and light that is not finite, 3 dark noise about black with negatives, 4 one flat clipped field.
     static func frame(_ width: Int, _ height: Int, kind: Int, seed: UInt64, extra: Int = 0) -> [Float16] {
         var mix = Mix(state: seed)
         var pixels = [Float16](repeating: 0, count: (width * height + extra) * 4)
@@ -502,7 +479,6 @@ import Testing
         }
     }
 
-    /// Hand-made grids: levels that tie, that are not a number, minus zero and infinite light, cells without weight.
     @Test func handMadeGridsKeepTheirBits() {
         var mix = Mix(state: 5)
         for count in [0, 1, 255, 256, 257, 5000, 38_400] {
@@ -534,7 +510,6 @@ import Testing
         }
     }
 
-    /// `measure`, which reads its texture in bands at once, gives what the reference gives of the texture's pixels.
     @Test func measureReadsWhatTheReferenceReads() throws {
         let gpu = try GPU()
         for (kind, (width, height)) in [(0, (960, 640)), (2, (640, 960)), (2, (961, 643)), (1, (7, 5)), (4, (2048, 1365))] {
@@ -575,24 +550,18 @@ import Testing
         }
     }
 }
-/// `ExposureAnalyzer` and `SequenceDescriptor` as they were before they were made faster (c4850806), verbatim:
-/// the oracle the faster ones must match bit for bit.
 enum ReferenceAnalyzer {
     static func grid(pixels: [Float16], width: Int, height: Int, sampling: ExposureAnalyzer.Sampling = .cells,
                             noise: DecodedNoise? = nil,
                             clipFloorStops: Float = ExposureAnalyzer.clipFloorStops) -> ExposureAnalyzer.Grid {
         let step = max(1, max(width, height) / ExposureAnalyzer.samplesOnLongSide)
-        // Only pixels with finite RGB contribute to a cell's light and exposure weight.
         func finite(_ v: SIMD3<Float>) -> Bool { v.x.isFinite && v.y.isFinite && v.z.isFinite }
         var brightest: Float = 0
         for index in stride(from: 0, to: pixels.count, by: 4) {
             let v = SIMD3(Float(pixels[index]), Float(pixels[index + 1]), Float(pixels[index + 2]))
             if finite(v) { brightest = max(brightest, v.max()) }
         }
-        // A frame whose brightest light could not have clipped keeps all of it.
         let clip = brightest >= 0.18 * exp2(clipFloorStops) ? brightest * 0.97 : .infinity
-        // The samples sit at step / 2 and every step after, as many as fit, and one at least on a
-        // side narrower than half a step.
         let columns = width < 1 ? 0 : max(1, width > step / 2 ? (width - step / 2 + step - 1) / step : 0)
         let rows = height < 1 ? 0 : max(1, height > step / 2 ? (height - step / 2 + step - 1) / step : 0)
         var grid = ExposureAnalyzer.Grid(width: columns, height: rows, step: step, frameWidth: width, frameHeight: height,
@@ -670,7 +639,6 @@ enum ReferenceAnalyzer {
             let luminance = (rgb * Rec2020.luma).sum()
             samples.append(Sample(value: log2(max(luminance, floor)), weight: weight * share))
         }
-        // A frame clipped everywhere is measured from all its finite light.
         var used = samples
         if used.isEmpty {
             used = zip(grid.all, grid.weight).compactMap { rgb, weight in
@@ -687,7 +655,6 @@ enum ReferenceAnalyzer {
         let midLowLog2 = log2(midLow)
         var litWeight: Float = 0
         for sample in used {
-            // The part of this sample's weight that lies between the two trims.
             let start = max(cumulative, lower), end = min(cumulative + sample.weight, upper)
             if end > start {
                 sum += sample.value * (end - start)
@@ -782,7 +749,6 @@ enum ReferenceAnalyzer {
         } else if max(gridWidth, gridHeight) <= SequenceDescriptor.longSide {
             (width, height) = (gridWidth, gridHeight)
         } else {
-            // The short side, rounded half up in integers.
             let long = max(gridWidth, gridHeight), short = min(gridWidth, gridHeight)
             let side = max(1, (2 * SequenceDescriptor.longSide * short + long) / (2 * long))
             (width, height) = gridWidth >= gridHeight ? (SequenceDescriptor.longSide, side) : (side, SequenceDescriptor.longSide)
@@ -798,7 +764,6 @@ enum ReferenceAnalyzer {
                 let columns = SequenceDescriptor.gridSpan(u, of: width, over: gridWidth)
                 let n = Float(rows.count * columns.count)
                 var light = SIMD3<Float>(repeating: 0), share: Float = 0, offset: Float = 0
-                // The spread is taken about the block's first cell, so a flat block's is exactly zero.
                 let first = stops[rows.lowerBound * gridWidth + columns.lowerBound]
                 for row in rows {
                     for column in columns {
@@ -826,7 +791,6 @@ enum ReferenceAnalyzer {
     }
 }
 
-/// `ARWFrameInfo.captureDate`'s integer path against the calendar it stands in for.
 @Suite struct CaptureDateParityTests {
     static func calendarDate(_ text: String, subseconds: String?) -> Date? {
         let parts = text.split(whereSeparator: { $0 == ":" || $0 == " " }).compactMap { Int($0) }
@@ -869,9 +833,6 @@ enum ReferenceAnalyzer {
     }
 }
 
-
-/// Writes every decode, analysis and merge this pass touches, hashed and as raw bytes, to `ARGENT_OUTPUT_DUMP`, so two
-/// builds' outputs can be compared bit for bit. Uses only what both builds have.
 @Suite(.serialized) struct OutputDump {
     static var directory: String? { ProcessInfo.processInfo.environment["ARGENT_OUTPUT_DUMP"] }
     static let samples = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -936,7 +897,6 @@ enum ReferenceAnalyzer {
         let unoise = samples.withUnsafeBufferPointer { SensorNoise.estimate($0.baseAddress!, layout: uraw.mosaicLayout) }
         record("uncompressed noise", "\(unoise.shot.bitPattern) \(unoise.read.bitPattern)")
 
-        // The in-house decode under every option that picks another path.
         var configs: [(String, DecodeOptions)] = []
         var o = DecodeOptions(); configs.append(("default", o))
         o = DecodeOptions(); o.lensCorrection = false; configs.append(("nolens", o))
@@ -951,7 +911,6 @@ enum ReferenceAnalyzer {
                 try save("inhouse \(kind) \(label)", Self.bytes(frame.texture), keep: true)
             }
         }
-        // The analysis, as the sheet measures.
         var sheet = DecodeOptions(); sheet.maxLongSide = 960
         let info = try ARWFrameInfo.read(from: lossless)
         for (kind, decoder) in [("inhouse", inHouse as RawDecoder), ("raw8", AppleRawDecoder(gpu: gpu) as RawDecoder)] {
@@ -963,7 +922,6 @@ enum ReferenceAnalyzer {
             let faces = ExposureAnalyzer.measure(frame, workingSpace: gpu.workingColorSpace, info: info).analysis
             record("faces \(kind)", "\(faces.faces)")
         }
-        // Apple's decodes.
         let apple = AppleRawDecoder(gpu: gpu, contextPerDecode: true)
         let resize = try AreaResize(gpu: gpu)
         for version in [AppleDecoderVersion.classic, .learned] {
@@ -973,7 +931,6 @@ enum ReferenceAnalyzer {
             let frame = try apple.decode(lossless, options: tiled, areaResizedTo: (2048, 1365), using: resize, stopped: { false })
             try save("apple \(version.rawValue) tiled", Self.bytes(frame.texture), keep: false)
         }
-        // Merges.
         var mergeOptions = DecodeOptions(); mergeOptions.maxLongSide = 2048; mergeOptions.lensCorrection = false
         let base = try inHouse.decode(lossless, options: mergeOptions)
         let other = try inHouse.decode(uncompressed, options: mergeOptions)

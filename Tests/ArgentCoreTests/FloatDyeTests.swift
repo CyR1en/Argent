@@ -4,13 +4,7 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// A 16-bit develop's dye amounts in 32-bit floats (`DyeStorage`; colour audit 2026-12-08, finding A3): its kernels are today's own
-/// text with the half-float stores of the dye amounts taken out, a shallow ramp keeps its levels through them, and they print the
-/// picture the half-float kernels print, to the half floats' rounding. The half-float kernels' bytes are held by
-/// `LightCompilerBaselineTests`, which renders through them as every preview and 8-bit develop does.
 @Suite struct FloatDyeTests {
-    /// The audit's shallow ramp (its script 10b): mid-gray from a quarter stop under to a quarter over, left to right across `width`
-    /// columns, in half floats as a decode holds it, `rows` rows of it.
     static func ramp(_ gpu: GPU, width: Int = 1752, rows: Int = 2) throws -> LinearFrame {
         let texture = try gpu.makeTexture(width: width, height: rows)
         var values = [Float16](repeating: 1, count: width * rows * 4)
@@ -24,7 +18,6 @@ import Testing
         return LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "float-dye-ramp", scale: 1)
     }
 
-    /// The 16-bit picture's red, green and blue along its first row, as the encoder makes it for a TIFF in sRGB.
     static func pictureRow(_ texture: MTLTexture, gpu: GPU) throws -> [SIMD3<Int>] {
         let picture = try ImageEncoder(gpu: gpu).picture(texture, colorSpace: gpu.workingColorSpace, format: .tiff16, space: .sRGB)
         let data = try #require(picture.dataProvider?.data) as Data
@@ -38,7 +31,6 @@ import Testing
         }
     }
 
-    /// Per channel: the distinct values along the row and the largest step between neighbouring ones, as the audit counts them.
     static func levels(_ row: [SIMD3<Int>]) -> [(count: Int, largestStep: Int)] {
         (0..<3).map { c in
             let values = Set(row.map { $0[c] }).sorted()
@@ -57,7 +49,6 @@ import Testing
         for name in kernels {
             #expect(text.contains("kernel void \(ShaderSource.floatDyeName(name))("), "\(name)")
         }
-        // Today's library is compiled from its own source, which none of this touches.
         let today = [ShaderSource.toneBase, ShaderSource.lut3D, ShaderSource.printTone].joined(separator: "\n")
         #expect(!today.contains("_float_dyes"))
         let negative = try ShaderSource.floatDyeKernel("apply_lut3d", in: ShaderSource.lut3D)
@@ -72,11 +63,9 @@ import Testing
         for name in ShaderSource.floatDyeNegativeKernels {
             #expect(masked.contains("kernel void \(ShaderSource.floatDyeName(ShaderSource.localMaskName(name)))("), "\(name)")
         }
-        // A kernel that no longer reads as the edits expect fails, rather than store half floats or half its edits.
         let changed = ShaderSource.lut3D.replacingOccurrences(of: "outTexture.write(half4(half3(rgb), pixel.a), gid);",
                                                               with: "outTexture.write(half4(half3(rgb), 1.0h), gid);")
         #expect(throws: FloatDyeShaderError.self) { try ShaderSource.floatDyeKernel("apply_lut3d", in: changed) }
-        // Both libraries compile, once a GPU, and only when a 16-bit render asks.
         let gpu = try GPU()
         #expect(!gpu.hasFloatDyePipelines)
         _ = try gpu.floatDyePipelines()
@@ -84,10 +73,6 @@ import Testing
         #expect(gpu.hasFloatDyePipelines)
     }
 
-    /// The audit's measure: a half-stop ramp of mid-gray, grain off, to a 16-bit picture, counted along a row. Half-float dye amounts
-    /// kept 375, 366 and 375 values of Portra 400's 6,700 codes and 97 of Neutral's 5,900, steps of up to 46 and 105 codes; 32-bit ones
-    /// keep every level of the ramp's own half-float light, 515, in steps of at most 30 codes (measured). The toy stock's gentler
-    /// print spreads the ramp over fewer codes: 128, 106 and 105 values become 241, 203 and 201, in steps of at most 13.
     @Test func aSixteenBitRenderKeepsTheShallowRampsLevels() throws {
         let gpu = try GPU()
         let least = ["light-toy": 190, "kodak-portra-400": 505, "argent-neutral": 505]
@@ -109,9 +94,6 @@ import Testing
         }
     }
 
-    /// Every path the dye amounts take prints the same picture in 32-bit floats as in half floats, to the half floats' rounding: the
-    /// Negative LUT with and without halation and the tone step, a frame's masks, capture sharpening, grain and structural grain, and a
-    /// layer-log stock's emulsion optics and its returned halation, through the toy stock and each baked one.
     @Test func thirtyTwoBitDyesPrintTheSamePicture() throws {
         let gpu = try GPU()
         let mask = try MaskSet(masks: [MaskRender.mask(MaskRender.linear(0, 0, 1, 1), ManualAdjustments(exposureEV: 0.6, highlights: -40),
@@ -139,7 +121,6 @@ import Testing
                 let half = MaskRender.read(try renderer.render(try LightCompilerBaselineTests.frame(gpu), settings: settings).image.texture)
                 let float = MaskRender.read(try renderer.render(try LightCompilerBaselineTests.frame(gpu), settings: settings,
                                                                 dyes: .float32).image.texture)
-                // How far apart in stops where both have light, and in linear light where either is near black.
                 let difference = zip(half, float).map { a, b -> Float in
                     let floor = SIMD3<Float>(repeating: 1e-3)
                     let ratio = pointwiseMax(a, floor) / pointwiseMax(b, floor)
@@ -153,8 +134,6 @@ import Testing
               + worst.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value.difference) (\($0.value.stock))" }.joined(separator: ", "))
     }
 
-    /// The masked kernels in 32-bit dye amounts are today's masked kernels with the same edits: a mask over the whole frame prints
-    /// what the panel prints, to the bit at whole stops, through the film and without, as `LocalMaskWholeFrameTests` holds for half floats.
     @Test func aWholeFrameMaskEqualsThePanelInThirtyTwoBitDyes() throws {
         let gpu = try GPU()
         for stock in try MaskRender.stocks() {

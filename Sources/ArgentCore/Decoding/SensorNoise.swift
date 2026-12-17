@@ -1,22 +1,8 @@
 import Foundation
 import simd
 
-/// A frame's sensor noise, read from its own mosaic: a sample `s` digital numbers above black
-/// varies by `shot * s + read` squared digital numbers.
-///
-/// Shot noise grows with the signal and read noise does not. The three colours of one sensor share
-/// the conversion gain at a given ISO, so one pair covers them all. The pair is estimated blind,
-/// so no camera or ISO table is needed: the two greens of a Bayer quad are diagonal neighbours,
-/// and their difference is noise plus whatever detail changes over a pixel. Over 16 by 16 blocks
-/// (64 quads) the variance of that difference, halved for one sample, is binned by the block's
-/// green level in quarter stops. The lowest tenth of each bin are the flat blocks; their value,
-/// corrected for taking the lowest tenth of a chi-square spread, is the noise at that level, and a
-/// line is fitted through the bins, dropping bins that sit well above it, which are texture
-/// (docs/decoder.md, section 10).
 public struct SensorNoise: Sendable, Equatable, Codable {
-    /// Variance per digital number of signal: the conversion gain.
     public var shot: Double
-    /// Variance at black.
     public var read: Double
 
     public init(shot: Double, read: Double) {
@@ -24,38 +10,23 @@ public struct SensorNoise: Sendable, Equatable, Codable {
         self.read = read
     }
 
-    /// The variance of a sample `level` digital numbers above black.
     public func variance(at level: Double) -> Double { shot * max(level, 0) + read }
 
-    /// Samples a block side.
     static let block = 16
-    /// Quarter-stop bins of the block's level in digital numbers above black, from 1.
     static let binsPerStop = 4.0
     static let bins = 64
-    /// The share of a bin's blocks taken as flat, and the chi-square quantile it reads: the
-    /// variance of 64 differences, their mean removed, is a chi-square of 63 degrees of freedom
-    /// over 63, whose 10th percentile is 0.7796 (Wilson-Hilferty).
     static let flatShare = 0.1
     static let flatQuantile = 0.7796
-    /// A bin needs this many blocks to count.
     static let minimumBlocks = 24
 
-    /// The read noise is at least this: a frame need not reach black, and then the line's
-    /// intercept is a poor estimate (0 on the CC0 samples, whose flattest blocks sit above 100
-    /// digital numbers, measured). At the a7 IV's base ISO the conversion gain is 0.243 digital
-    /// numbers an electron and the read noise 4.6 electrons (PhotonsToPhotos, reported), about 1.25
-    /// digital numbers squared. Until 2026-10-07 this said 0.355, read from the CC0 sample at ISO 250
-    /// (`BodyNoise`); 3 electrons came to about 1 then too.
     static let minimumRead = 1.0
 
-    /// The noise of `samples`, laid out as `layout`, from the blocks inside the crop.
     public static func estimate(_ samples: UnsafePointer<UInt16>, layout: BayerMosaicLayout) -> SensorNoise {
         var noise = fit(levels(samples, layout: layout))
         noise.read = max(noise.read, minimumRead)
         return noise
     }
 
-    /// Each bin's level and flat-block variance, in digital numbers, and its block count.
     struct Bin: Equatable {
         var level: Double
         var variance: Double
@@ -69,9 +40,6 @@ public struct SensorNoise: Sendable, Equatable, Codable {
         let bits = x.bitPattern
         let exp = Int(bits >> 23) &- 127
         let frac = bits & 0x007F_FFFF
-        // The smallest mantissas at or above 2^0.25, 2^0.5 and 2^0.75, so a bin starts where
-        // floor(4 log2(mean)) steps: 0x1837F0 and 0x3504F3 lie just below their roots and put a block
-        // of mean 4870.9921875 or 9741.984375 a bin up (every 1/128 step from -1024 to 16384 checked).
         let sub = (frac >= 0x0018_37F1 ? 1 : 0) &+ (frac >= 0x0035_04F4 ? 1 : 0) &+ (frac >= 0x0057_44FD ? 1 : 0)
         let bin = (exp &<< 2) &+ sub
         return bin >= Self.bins ? Self.bins - 1 : (bin < 0 ? 0 : bin)
@@ -83,7 +51,6 @@ public struct SensorNoise: Sendable, Equatable, Codable {
         let (g1x, g1y) = (greens[0] & 1, greens[0] >> 1), (g2x, g2y) = (greens[1] & 1, greens[1] >> 1)
         let blackMean = (Double(layout.blackLevels[greens[0]]) + Double(layout.blackLevels[greens[1]])) * 0.5
         let clip = UInt16(clamping: layout.whiteLevel - (layout.whiteLevel - layout.blackLevels[greens[0]]) / 20)
-        // Blocks start on an even sample so every quad has the CFA's phase.
         let x0 = (layout.cropOrigin.x + 1) & ~1, y0 = (layout.cropOrigin.y + 1) & ~1
         let across = (layout.cropOrigin.x + layout.cropSize.width - x0) / block
         let down = (layout.cropOrigin.y + layout.cropSize.height - y0) / block
@@ -103,9 +70,6 @@ public struct SensorNoise: Sendable, Equatable, Codable {
         let g2RowOff = g2y * pitch
         let rowStride = 2 * pitch
 
-        // Scratch the workers fill: every block's bin, -1 for a clipped block, and the variance of
-        // every block that is not clipped, the only ones read. Allocated rather than arrays, which
-        // would have to be filled first to count as initialized.
         let binScratch = UnsafeMutableBufferPointer<Int8>.allocate(capacity: totalBlocks)
         let varianceScratch = UnsafeMutableBufferPointer<Float>.allocate(capacity: totalBlocks)
         defer {
@@ -128,9 +92,6 @@ public struct SensorNoise: Sendable, Equatable, Codable {
                     let mySums = out.workerLevelSums + w * numBins
                     let mask16 = SIMD8<UInt32>(repeating: 0xFFFF)
 
-                    // 16-block tile (4 cache lines per row, 2 KB L1 accumulator tile):
-                    // streams contiguous cache lines across qy = 0..<8 with zero horizontal
-                    // reductions inside the inner loop and zero register spills.
                     let tile = 16
                     let tSum = UnsafeMutablePointer<SIMD8<Int32>>.allocate(capacity: tile)
                     let tSq = UnsafeMutablePointer<SIMD8<Int32>>.allocate(capacity: tile)
@@ -302,8 +263,6 @@ public struct SensorNoise: Sendable, Equatable, Codable {
             }
         }
 
-        // Every non-clipped block's variance grouped by bin: the scatter writes each of its
-        // `totalValid` places once, and the selection reads only those.
         let grouped = UnsafeMutableBufferPointer<Float>.allocate(capacity: totalValid)
         defer { grouped.deallocate() }
         workerStarts.withUnsafeMutableBufferPointer { wsOut in
@@ -349,8 +308,6 @@ public struct SensorNoise: Sendable, Equatable, Codable {
         return out
     }
 
-    /// The `k`th smallest of `values`, which it reorders: Hoare's selection, the median of three as
-    /// the pivot.
     static func select(_ values: UnsafeMutableBufferPointer<Float>, _ k: Int) -> Float {
         guard let p = values.baseAddress else { return 0 }
         var lo = 0, hi = values.count &- 1
@@ -375,8 +332,6 @@ public struct SensorNoise: Sendable, Equatable, Codable {
         return p[k]
     }
 
-    /// The line through the bins, weighted by their block counts and relative error; bins more
-    /// than a quarter above the line are texture and are dropped, up to four times.
     static func fit(_ bins: [Bin]) -> SensorNoise {
         var kept = bins.filter { $0.variance > 0 }
         var noise = SensorNoise(shot: 0, read: 0)
@@ -408,7 +363,6 @@ public struct SensorNoise: Sendable, Equatable, Codable {
     }
 }
 
-/// Where each block's statistics go; each block is written by one worker only.
 private struct BlockOutput: @unchecked Sendable {
     let bins: UnsafeMutablePointer<Int8>
     let variances: UnsafeMutablePointer<Float>
@@ -428,7 +382,6 @@ private struct SelectContext: @unchecked Sendable {
     let quantiles: UnsafeMutablePointer<Double>
 }
 
-/// The mosaic, read by the workers.
 private struct UncheckedSamples: @unchecked Sendable {
     let pointer: UnsafePointer<UInt16>
 }

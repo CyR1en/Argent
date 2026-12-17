@@ -1,20 +1,4 @@
 #!/usr/bin/env python3
-"""Tabulates the develop-memory runs and checks them against the declared pass rules
-(docs/manual-development-validation.md, "Develops started with the frame view open"):
-
-- memory: every develop in P, S and R peaks at most at the develop target;
-- the frame view: in every P run, 1 s into the develop and 5 s after its end, the picture on top is the
-  shown frame's film, never the camera's preview, the placeholder or another frame's, and 5 s after the
-  end that film is at the layout's pixels; in S3 and S5, 5 s after the end, it shows the last frame
-  opened and its film.
-
-The tests and the look at the pictures are not here. Also reported: the window, the start and peak,
-frames a second, the frames with the edit, the gate's floor and largest excess, frames let in alone,
-refinements during the develop. Each set asked for, all three by default as set-runs.zsh runs them,
-must have its runs.tsv with every develop its runs make, or the check fails.
-
-    summarize.py LOGS [p] [s] [r]
-"""
 import re
 import sys
 from pathlib import Path
@@ -28,8 +12,6 @@ GATE = re.compile(r"gate floor (?P<floor>\d+|none)(?: MB)? read after (?P<read>[
 REFINED = re.compile(r"refinements during it: started (\d+)")
 SHOWN = re.compile(r"frame (?P<frame>\S+) at (?P<px>\d+) px \| (?:nothing drawn|on top: (?P<top>\S+) (?P<kind>\w+)(?: (?P<w>\d+)x(?P<h>\d+))?)")
 FRAME = re.compile(r"\] drive frame: (\S+)")
-# The develops each set writes into its runs.tsv, one a line: P 18 (fv-runs.zsh), S 15 in its 12 runs,
-# S1's three each developing twice (fv-stress.zsh), R 6 (r-runs.zsh).
 DEVELOPS = {"p": 18, "s": 15, "r": 6}
 
 
@@ -43,13 +25,11 @@ def shown_lines(run):
 
 
 def frames_opened(run):
-    """The frames the run opened, in order, from the hook's replies."""
     log = run / "drive.log"
     return FRAME.findall(log.read_text()) if log.exists() else []
 
 
 def window(run):
-    """The layout's pixels for the shown frame, as `shown` read it, or the start's picture line."""
     for line in shown_lines(run):
         m = SHOWN.search(line)
         if m:
@@ -58,7 +38,6 @@ def window(run):
 
 
 def check_shown(line, expected):
-    """Whether a `shown` line has `expected`'s film on top; returns (ok, film's long side, layout px)."""
     m = SHOWN.search(line)
     if not m or not m["top"]:
         return False, None, None
@@ -102,7 +81,6 @@ def main():
             roll_b = "mixed-b" in label or set_name == "s"
             if int(d["edited"]) != (int(d["total"]) if roll_b else 0):
                 failures.append(f"{run.name} {label}: {d['edited']} frames with Light/Curve")
-        # The frame view's rules.
         for run in sorted(p for p in (logs / set_name).iterdir() if p.is_dir()):
             lines, opened = shown_lines(run), frames_opened(run)
             if set_name == "p" and opened:

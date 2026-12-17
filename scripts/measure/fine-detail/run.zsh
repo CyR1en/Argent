@@ -1,22 +1,4 @@
 #!/bin/zsh
-# The fine-detail gap against Lightroom's Raw Details (docs/fine-detail-plan.md, section 4), set by
-# set, in a release build with testing on:
-#
-#   1. FineDetailMeasureTests/arms: R9, R8 and Lightroom's Enhanced DNG beside each raw (LRD), at
-#      full size with lens correction off, as half floats
-#   2. metrics.py prepare, measure, blocks: LRD registered and fitted to R9, the R9+R8c arm, the
-#      engineering metrics, and the blind test's three blocks a frame
-#   3. FineDetailMeasureTests/crops: every arm through the film at those blocks
-#   4. metrics.py summary, and blind.py page for the set
-#
-#   scripts/measure/fine-detail/run.zsh EVIDENCE SET...
-#
-# SET names a folder under RAWS (default the plan's Lightroom inputs,
-# ~/Documents/ArgentResearch/fine-detail-20261021.noindex/lightroom/raws): test, dev, high-iso, cc0,
-# stilllife. EVIDENCE gets build.txt, logs/, arms/SET/<frame>/ (meta, metrics, blocks, crops) and
-# summary-SET.txt. PAIR is the blind test's main pair (r9,lrdfit; a dry run without Lightroom uses
-# r9,r9r8c). FILES limits a set to the raws it lists, comma separated. KEEP_ARMS=1 keeps the half-float
-# arms (about 1 GB a frame); otherwise they go once the crops are made. SKIP_BUILD=1 builds nothing.
 emulate -L zsh
 set -euo pipefail
 setopt null_glob
@@ -46,7 +28,7 @@ if [[ -z ${SKIP_BUILD:-} ]]; then
   (cd $root && caffeinate -ims swift build $flags --build-tests > $evidence/logs/build.log 2>&1)
 fi
 
-measure() {  # test set
+measure() {
   (cd $root && env ARGENT_MEASURE=1 FINE_DETAIL_RAWS=$raws/$2 FINE_DETAIL_OUT=$evidence/arms/$2 ${FILES:+FINE_DETAIL_FILES=$FILES} \
      caffeinate -ims swift test $flags --skip-build --filter "FineDetailMeasureTests/$1" > $evidence/logs/$2-$1.log 2>&1) \
     || { print -u2 "FineDetailMeasureTests/$1 failed on $2: $evidence/logs/$2-$1.log"; exit 1 }

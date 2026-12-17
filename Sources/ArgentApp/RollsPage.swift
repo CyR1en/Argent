@@ -5,7 +5,6 @@ struct RollsPage: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
-    /// The title's frame (the first-roll choices in an empty library) and the drop card's, for the backdrop.
     @State private var headerFrame: CGRect?
     @State private var dropFrame: CGRect?
     @Bindable var browser: RollsBrowser
@@ -15,7 +14,6 @@ struct RollsPage: View {
     enum Focus { case library, search }
     @FocusState private var focus: Focus?
 
-    /// The page's own coordinate space, the backdrop's.
     nonisolated private static let space = "RollsPage"
 
     private var showsFirstRoll: Bool { model.library.isEmpty && !model.importSession.isCopying }
@@ -85,11 +83,9 @@ struct RollsPage: View {
                 if AppearanceSettings.shared.showsOpenRollBackdrop, contrast != .increased {
                     OpenRollBackdrop(column: headerFrame, heroZone: model.openRollHero == .dropTargeted ? dropFrame : nil,
                                      hero: model.openRollHero, reduceMotion: reduceMotion)
-                        // The header has a clear zone, but roll names and folder paths scroll over the pattern.
                         .opacity(showsFirstRoll ? 1 : 0.12)
                         .accessibilityHidden(true)
                 }
-                // The page's empty room moves the window, as the rail's does: the window has no title bar.
                 Color.clear
                     .contentShape(Rectangle())
                     .gesture(WindowDragGesture())
@@ -348,10 +344,6 @@ private struct PendingRollRow: View {
     }
 }
 
-// MARK: - Around the rows
-
-/// The card just inserted, offered for import: Not now until it is inserted again, or Import, which reads it and
-/// shows its frames to review.
 private struct CardBanner: View {
     let card: Card
     @Environment(RollModel.self) private var model
@@ -397,7 +389,6 @@ private struct CardBanner: View {
     }
 }
 
-/// Why the last open gave no roll, as the model says it, with the way on under it and a close.
 private struct RollsMessage: View {
     let message: String
     let hint: String?
@@ -435,7 +426,6 @@ private struct RollsMessage: View {
     }
 }
 
-/// No rolls yet: Import roll, or a folder added where it is.
 private struct EmptyLibrary: View {
     @Environment(RollModel.self) private var model
 
@@ -482,7 +472,6 @@ private struct EmptyLibrary: View {
     }
 }
 
-/// A folder or a card held over the window.
 private struct DropCard: View {
     var body: some View {
         VStack(spacing: 10) {
@@ -503,7 +492,6 @@ private struct DropCard: View {
     }
 }
 
-/// The notice at the page's foot: a roll being read, an import's copy, or what the last import came to.
 private struct RollsFootNotice: View {
     @Environment(RollModel.self) private var model
 
@@ -569,8 +557,6 @@ private struct RollsFootNotice: View {
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
-    /// A pack's download as the page's foot says it while its screen is closed: how far it is, that it is installed, or that it
-    /// failed. The mask models' comes first; Remove's model's shows when theirs has nothing to say.
     @ViewBuilder private func modelPackNotice<Pack: ModelPack>(_ download: ModelPackDownload<Pack>, words: ModelPackNoticeWords,
                                                               section: SettingsSection) -> some View {
         switch download.phase {
@@ -636,9 +622,7 @@ private struct RollsFootNotice: View {
     }
 }
 
-/// What the Rolls page's foot says of a pack's download while its screen is closed.
 struct ModelPackNoticeWords {
-    /// The pack by name, as "Downloading … (1.46 GB)" takes it.
     var name: String
     var installed: String
     var failed: String

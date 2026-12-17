@@ -4,16 +4,9 @@ import Testing
 @testable import ArgentApp
 @testable import ArgentRoll
 
-/// The roll's side of merged frames (docs/bracket-merge-plan.md, 4.1 to 4.4 and 5.6): the brackets the roll's headers show,
-/// whether frames can be merged and why not, frames arriving without the roll being read again (`replaceFrames`), Separate
-/// Frames, the notices and what the title strip and Adjust say of a merged frame.
 @MainActor @Suite(.serialized) struct MergeRollTests {
     typealias Auto = AutoDecisionStateTests
 
-    // MARK: Fixtures
-
-    /// Frames 0 to 2 written again as a bracket shot a second apart at ISO 100, 400 and 1600, two stops each, and frames 5
-    /// to 7 as another at 400, 100 and 1600, the darker frame second, as a camera may shoot one.
     static func writeBrackets(_ fixture: Auto.Fixture) throws {
         for (index, iso) in [(0, 100), (1, 400), (2, 1600)] {
             try writeSequenceHeader(fixture.raw(index), captured: "2026:10:21 10:00:0\(index)", iso: iso, tail: Data(UUID().uuidString.utf8))
@@ -23,8 +16,6 @@ import Testing
         }
     }
 
-    /// The roll's first three raws merged, the second the base, and the roll opened in `model` through `gate`, the merged
-    /// frame measured as its base would be.
     static func openMerged(_ fixture: Auto.Fixture, in model: RollModel, through gate: MeasurementGate) async throws -> (Frame, URL) {
         let document = try writeMergeDocument((0..<3).map(fixture.raw), base: 1)
         gate.analyses[document.lastPathComponent] = Auto.analysis(1)
@@ -34,7 +25,6 @@ import Testing
         return (merged, document)
     }
 
-    /// A Trash of the test's own, beside the roll, for Separate Frames' document.
     static func trashing(into trash: URL) -> @Sendable (URL) -> FrameFiles.Outcome {
         { url in
             FrameFiles.separate(url) { file in
@@ -48,8 +38,6 @@ import Testing
 
     static func names(_ frames: [Frame]?) -> [String] { (frames ?? []).map(\.name) }
 
-    // MARK: The roll's brackets
-
     @Test func theRollsBracketsAreFoundFromHeadersAndMarkedWhileAllTheirFramesShow() async throws {
         try await Auto.withRoll { fixture in
             try Self.writeBrackets(fixture)
@@ -60,29 +48,24 @@ import Testing
             let frames = try #require(model.roll?.frames)
             let brackets = model.rollBrackets
             #expect(brackets.map(\.names) == [["DSC01.ARW", "DSC02.ARW", "DSC03.ARW"], ["DSC06.ARW", "DSC07.ARW", "DSC08.ARW"]])
-            // The base is the middle exposure; the stops are each frame's over it, in capture order.
             #expect(brackets.map { $0.base.lastPathComponent } == ["DSC02.ARW", "DSC06.ARW"])
             #expect(brackets.map { $0.stops.map { ($0 * 100).rounded() / 100 } } == [[-2, 0, 2], [0, -2, 2]])
 
-            // A square bracket at the first well's leading edge and the last's trailing edge; the frames between are in it.
             let marks = model.bracketMarks { _ in true }
             #expect(marks[frames[0].url] == SheetBracketMark(leading: true, trailing: false, count: 3))
             #expect(marks[frames[1].url] == SheetBracketMark(count: 3))
             #expect(marks[frames[2].url] == SheetBracketMark(leading: false, trailing: true, count: 3))
             #expect(marks[frames[3].url] == nil && marks[frames[4].url] == nil)
             #expect(marks[frames[5].url]?.leading == true && marks[frames[7].url]?.trailing == true)
-            // A filter that shows part of a bracket leaves it unmarked.
             let shown = Set([0, 1, 5, 6, 7].map { frames[$0].url })
             let filtered = model.bracketMarks { shown.contains($0) }
             #expect(filtered[frames[0].url] == nil && filtered[frames[1].url] == nil && filtered[frames[5].url]?.leading == true)
 
-            // The notice counts them and the frames they hold, on the sheet and not in the frame view.
             let notice = try #require(model.bracketNotice)
             #expect(notice.line == "2 brackets in this roll" && notice.frames == "6 frames")
             model.openFrame()
             #expect(model.bracketNotice == nil)
             model.closeFrame()
-            // Merge… asks for the merge dialog on every bracket, and the notice gives way to it.
             model.beginMergeBrackets()
             #expect(model.mergeSession == .brackets(brackets) && model.bracketNotice == nil)
             #expect(model.mergeBracketsRefusal == "A merge is open")
@@ -91,7 +74,6 @@ import Testing
         }
     }
 
-    /// A merged frame ends a run: frames either side of it are found apart. Measured for a roll of 10,000 frames.
     @Test func aMergedFrameEndsARunAndTenThousandFramesAreFoundAtOnce() throws {
         func frame(_ name: String, _ second: Double, iso: Int) -> Frame {
             Frame(id: 0, url: URL(fileURLWithPath: "/Rolls/Kyoto/\(name).ARW"),
@@ -110,7 +92,6 @@ import Testing
                            merge: Frame.Merge(document: document, members: earlier.map { Frame.Merge.Member(url: $0.url, info: $0.info) }))
         #expect(RollModel.brackets(in: [a, merged, b, c]).map(\.names) == [["B.ARW", "C.ARW"]])
 
-        // 10,000 frames, a bracket of three every five frames.
         let many = (0..<10_000).map { index in
             frame(String(format: "DSC%05d", index), Double(index / 5) * 60 + Double(index % 5), iso: [100, 400, 1600, 400, 400][index % 5])
         }
@@ -119,8 +100,6 @@ import Testing
         let elapsed = clock.measure { found = RollModel.brackets(in: many) }
         print("MergeRollTests: brackets of 10,000 frames found in \(elapsed)")
         #expect(found.count == 2_000)
-        // A bound that catches a search grown quadratic, not a benchmark: the debug build takes about 15 ms, and the whole
-        // suite's load a few times that.
         #expect(elapsed < .milliseconds(500))
     }
 
@@ -128,7 +107,6 @@ import Testing
         try await Auto.withRoll { fixture in
             try Self.writeBrackets(fixture)
             let model = fixture.model(), gate = MeasurementGate()
-            // As File > Open Card leaves it: a roll whose frames never change (`rollAllowsChangingFrames`).
             model.changeableRoll = (fixture.roll, false, fixture.roll.canonicalPath)
             try await Auto.open(fixture, in: model, through: gate)
             defer { Auto.close(model, gate) }
@@ -140,7 +118,6 @@ import Testing
         }
     }
 
-    /// Not now is kept for the roll, at this launch and the next; a bracket of other frames is offered again.
     @Test func notNowIsKeptForTheRollBetweenLaunches() async throws {
         try await Auto.withRoll { fixture in
             try Self.writeBrackets(fixture)
@@ -158,9 +135,7 @@ import Testing
             defer { Auto.close(again, gate) }
             await again.merging.declinedRead?.value
             #expect(again.rollBrackets.count == 2 && again.bracketNotice == nil)
-            // Roll > Merge Brackets… still offers them.
             #expect(again.mergeBracketsRefusal == nil)
-            // Kept by the frames' names: another bracket is another answer.
             let store = BracketOfferStore(library: fixture.library)
             #expect(store.declined(for: fixture.roll) == Set(again.rollBrackets.map(\.names)))
             try store.save([["DSC01.ARW", "DSC02.ARW", "DSC03.ARW"]], for: fixture.roll)
@@ -171,8 +146,6 @@ import Testing
             #expect(third.bracketNotice?.line == "2 brackets in this roll")
         }
     }
-
-    // MARK: Whether frames can be merged
 
     @Test func framesCanBeMergedByTheHeadersRulesAndARowSaysWhyNot() async throws {
         try await Auto.withRoll { fixture in
@@ -191,10 +164,8 @@ import Testing
             #expect(model.mergeRefusal([frames[1], frames[4]]) == "Select frames at least a stop apart to merge them")
             #expect(model.mergeRefusal([frames[2], frames[3]]) == "DSC04-merged is a merged frame already")
             #expect(model.mergeRefusal(Array(repeating: frames[0], count: 10)) == "A merged frame takes two to nine frames")
-            // Not a frame of this roll.
             let stranger = Frame(id: 1, url: fixture.folder.appendingPathComponent("DSC99.ARW"), info: frames[1].info)
             #expect(model.mergeRefusal([frames[0], stranger]) == general)
-            // Another body, or a header without its exposure.
             var other = frames[1].info
             other.model = "ILCE-7C"
             #expect(model.mergeRefusal([frames[0], Frame(id: 1, url: frames[1].url, info: other)])
@@ -203,7 +174,6 @@ import Testing
             unexposed.exposureTime = nil
             #expect(model.mergeRefusal([frames[0], Frame(id: 1, url: frames[1].url, info: unexposed)])
                     == "DSC02’s file does not say how it was exposed")
-            // Nothing running that frames leaving the roll would wait for.
             model.frameMove = "Moving"
             #expect(model.mergeRefusal(Array(frames[0..<3])) == "Frames are being moved")
             #expect(model.separateRefusal(frames[3]) == "Frames are being moved")
@@ -212,7 +182,6 @@ import Testing
             #expect(model.editMergeRefusal(frames[0]) == "Only a merged frame can be edited")
             #expect(model.canSeparate(frames[3]) && model.canEditMerge(frames[3]))
 
-            // Each asks for the merge dialog, which the roll's side leaves to it.
             model.beginMerge([frames[1], frames[4]])
             #expect(model.mergeSession == nil)
             model.beginMerge(Array(frames[0..<3]))
@@ -224,13 +193,8 @@ import Testing
         }
     }
 
-    // MARK: Frames arriving
-
-    /// `replaceFrames` leaves the roll as a fresh open would, and the frames that stayed keep what they had: selection, flags,
-    /// edits, own Rated at, measurements, Auto's aims and the decision's revision, which Auto admits the arrivals into.
     @Test func framesArriveAsAFreshOpenWouldHaveThemAndTheOthersKeepWhatTheyHad() async throws {
         try await FlagStateTests.withRoll { fixture in
-            // DSC01 was flagged before it was merged: its entry waits with the roll's flags.
             let flagStore = FlagStore(library: fixture.library)
             let first = FlagRecord.Entry(fileName: "DSC01.ARW", byteCount: RecipeStore.byteCount(of: fixture.raw(0)),
                                          captureDate: try ARWFrameInfo.read(from: fixture.raw(0)).captureDate)
@@ -244,7 +208,6 @@ import Testing
             let survivor = before[1], other = before[2]
             #expect(!model.isFlagged(merged) && model.otherFlags.contains(first))
 
-            // What the frames have before. The edit is pinned to its raw as it is, so it can be saved.
             model.setFlag(true, for: merged)
             model.setFlag(true, for: survivor)
             await model.flagSave?.value
@@ -255,48 +218,35 @@ import Testing
             model.overrides[other.url] = FrameControls(ratedAt: .oneStopOver)
             model.select(survivor)
             model.select(other, .toggle)
-            // Auto's decision with those, which the frames that stay keep.
             let decision = try #require(await model.settledDecision())
             let aims = model.printAims, analyses = before.dropFirst().map { model.analysis(for: $0) }
             let sizes: Set<Int> = [168]
             model.cellPixelSizes = sizes
 
-            // As Separate Frames leaves the folder: the document gone, the members where they were.
             try FileManager.default.removeItem(at: document)
             let members = try #require(merged.merge).members.map { Frame(id: 0, url: $0.url, info: $0.info) }
             let arrived = await model.replaceFrames([merged.url], with: members)
 
             let frames = try #require(model.roll?.frames)
-            // In capture order, numbered again from 0.
             #expect(Self.names(frames) == ["DSC01", "DSC02", "DSC03", "DSC04", "DSC05", "DSC06", "DSC07", "DSC08"])
             #expect(frames.map(\.id) == Array(0..<8) && Self.names(arrived) == ["DSC01", "DSC02", "DSC03"])
             #expect(frames.allSatisfy { !$0.isMerged })
-            // The selection: the same frames round the same lead.
             #expect(model.selectedFrame?.name == "DSC05" && Set(model.selectedFrames.map(\.name)) == ["DSC04", "DSC05"])
-            // Flags: the survivor's stays; DSC01's comes back from the roll's kept entries; the merged frame's is kept with
-            // them, as a fresh open keeps an entry no frame matches.
             #expect(model.isFlagged(frames[3]) && model.isFlagged(frames[0]) && !model.isFlagged(frames[1]))
             #expect(model.otherFlags.contains(mergedEntry) && !model.otherFlags.contains(first))
-            // Edits, own Rated at and measurements stay; the cells' sizes too, which a fresh open forgets with its caches.
             #expect(model.manualEdits[survivor.url] == edit && model.overrides[other.url] == FrameControls(ratedAt: .oneStopOver))
             #expect(frames[3...].map { model.analysis(for: $0) } == analyses && model.cellPixelSizes == sizes)
-            // Auto: the frames that stayed keep their decided aims and the decision its revision; the roll is balancing
-            // until the arrivals are measured, so a develop waits for them.
             #expect(!model.isBalanced && model.isBalancing && model.autoDecision?.revision == decision.revision)
             #expect(frames[3...].allSatisfy { model.printAims[$0.url] == aims[$0.url] })
             #expect(frames[..<3].allSatisfy { model.printAims[$0.url] == nil && model.analysis(for: $0) == nil })
-            // Each arrival's header and files are known, so the watcher sees nothing changed; the document is watched no more.
             #expect(arrived.allSatisfy { model.sourceStamp(for: $0) == SourceStamp.of($0.url) })
             #expect(!model.forgetChangedSources())
-            // The library counts the roll's frames again.
             if let entry = model.bookmarks.roll(atPath: fixture.roll.path) {
                 #expect(entry.frameCount == 8 && entry.shownFrameCount == nil)
             }
-            // Their recipes were read into the session: none yet, and nothing saved over them.
             await model.merging.arrivalRestore?.value
             #expect(arrived.allSatisfy { model.manualLoaded.contains($0.url) && model.manualEdits[$0.url] == nil })
 
-            // A fresh open finds the same frames, flags and own settings.
             await model.flagSave?.value
             try await model.flushManualSaves()
             let again = fixture.model(), againGate = MeasurementGate()
@@ -307,9 +257,6 @@ import Testing
             #expect(again.overrides.mapKeys(\.lastPathComponent) == model.overrides.mapKeys(\.lastPathComponent))
             Auto.close(again, againGate)
 
-            // Auto admits the arrivals into its decision once they are measured, each at its own aim, and the frames that
-            // stayed keep theirs and the decision its revision: a settled roll is not balanced again by frames arriving
-            // (docs/bracket-merge-plan.md, 3.4).
             gate.openAll(arrived)
             let next = try #require(await model.settledDecision())
             #expect(next.aims.count == 8 && next.revision == decision.revision)
@@ -317,8 +264,6 @@ import Testing
         }
     }
 
-    /// A frame chosen leads; an arrival already in the roll and staying is not a second frame; one that leaves and comes back,
-    /// as Edit Merge… brings a merged frame back, is read again.
     @Test func replaceFramesSelectsTheFrameAskedForAndKeepsOneFrameAFile() async throws {
         try await Auto.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
@@ -334,8 +279,6 @@ import Testing
             #expect(model.sourceStamp(for: back[0]) != nil)
         }
     }
-
-    // MARK: Separate Frames
 
     @Test func separateFramesTrashesTheDocumentAndTheMembersAreFramesAgain() async throws {
         try await Auto.withRoll { fixture in
@@ -358,13 +301,10 @@ import Testing
             #expect(model.clipboardNotice?.text == "DSC01-merged separated into 3 frames")
             #expect(model.clipboardNotice?.kind == .done(symbol: "rectangle.stack"))
             #expect(Self.names(model.roll?.frames) == ["DSC01", "DSC02", "DSC03", "DSC04", "DSC05", "DSC06", "DSC07", "DSC08"])
-            // On the base.
             #expect(model.selectedFrame?.name == "DSC02" && model.selected.count == 1)
-            // The document is in the Trash; no RAW file moved or changed.
             #expect(!FileManager.default.fileExists(atPath: document.path))
             #expect(FileManager.default.fileExists(atPath: trash.appendingPathComponent(document.lastPathComponent).path))
             #expect(raws.allSatisfy { SourceStamp.of($0.0) == $0.1 })
-            // Its frames are a bracket again, but separating them answered its offer: the other bracket is still offered.
             #expect(model.rollBrackets.count == 2 && model.merging.declined?.contains(["DSC01.ARW", "DSC02.ARW", "DSC03.ARW"]) == true)
             #expect(model.bracketNotice?.line == "2 brackets in this roll")
         }
@@ -375,7 +315,6 @@ import Testing
             let model = fixture.model(), gate = MeasurementGate()
             let (merged, document) = try await Self.openMerged(fixture, in: model, through: gate)
             defer { Auto.close(model, gate) }
-            // A failure names the frame, and nothing changes.
             model.merging.separateFile = { _ in .failed("The volume is read-only") }
             model.select(merged)
             model.separateFrames(merged)
@@ -384,7 +323,6 @@ import Testing
             #expect(model.clipboardNotice?.kind == .failed && model.roll?.frames.first?.isMerged == true)
             #expect(FileManager.default.fileExists(atPath: document.path))
 
-            // From the frame view: it gives way to the sheet, and comes back on the base.
             model.merging.separateFile = Self.trashing(into: fixture.folder.appendingPathComponent("Trash"))
             model.openFrame()
             #expect(model.isFrameOpen && model.canSeparate(merged))
@@ -396,9 +334,6 @@ import Testing
         }
     }
 
-    // MARK: Menus
-
-    /// Every row of the plan's table (4.2) on each surface, in order, with its key and its help when it cannot act.
     @Test func aMergedFramesMenusHaveEditMergeAndSeparateFrames() async throws {
         try await Auto.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
@@ -413,11 +348,9 @@ import Testing
                     == ["Flag", "—", "Copy Adjustments", "Paste Adjustments", "Paste Only", "Save Look as Preset…", "Bake Frame as Stock…",
                         "Look Presets…", "—", "Edit Merge…", "Separate Frames", "—", "Split Compare", "Zoom to Fit", "Actual Size", "—",
                         "New Mask", "—", "Reset", "—", "Develop This Frame…", "Show RAW Files in Finder", "Show Developed File in Finder"])
-            // An ordinary frame's are as they were.
             let ordinary = try #require(model.roll?.frames[1])
             #expect(FrameMenu.entries(for: ordinary, on: .sheet, model: model).titles == FrameMenuTests.sheetRows + FrameMenuTests.rollRows)
 
-            // Each does what its menu bar item does; one that cannot act says why.
             let menu = FrameMenu.entries(for: merged, on: .sheet, model: model)
             #expect(menu.entry("frame.editMerge")?.isEnabled == true && menu.entry("frame.editMerge")?.help == nil)
             menu.entry("frame.editMerge")?.choose()
@@ -432,7 +365,6 @@ import Testing
             menu.entry("frame.showRAW")?.choose()
             #expect(revealed == [["DSC01.ARW", "DSC02.ARW", "DSC03.ARW"]])
 
-            // The menu bar: Show RAW Files in Finder, Edit Merge… and Separate Frames for the merged frame selected.
             model.select(merged)
             model.noteMergeFacts()
             var facts = model.menuState.merge
@@ -494,7 +426,6 @@ import Testing
                 #expect(model.mergeSession == nil && model.mergeDialog == nil && dialog.stop.isStopped)
             }
 
-            // Switching pages closes the merge dialog.
             var dialog = try openBrackets()
             model.showWorkspacePage(.settings)
             expectClosed(dialog)
@@ -506,7 +437,6 @@ import Testing
             expectClosed(dialog)
             model.closeDevelopPage()
 
-            // Opening and closing the frame view close the merge dialog.
             dialog = try openBrackets()
             model.openFrame()
             expectClosed(dialog)
@@ -516,7 +446,6 @@ import Testing
             model.closeFrame()
             expectClosed(dialog)
 
-            // Modal sheets close the merge dialog.
             dialog = try openBrackets()
             model.showOnboarding()
             expectClosed(dialog)
@@ -532,12 +461,10 @@ import Testing
             expectClosed(dialog)
             model.removeModel.close()
 
-            // Dropping frames closes the merge dialog.
             dialog = try openBrackets()
             model.dropFrames([merged.url])
             expectClosed(dialog)
 
-            // Opening another roll closes the dialog and clears per-roll merge state.
             let secondRoll = fixture.folder.appendingPathComponent("RollB", isDirectory: true)
             try FileManager.default.createDirectory(at: secondRoll, withIntermediateDirectories: true)
             try FileManager.default.copyItem(at: fixture.raw(4), to: secondRoll.appendingPathComponent("DSC05.ARW"))
@@ -549,7 +476,6 @@ import Testing
             expectClosed(dialog)
             #expect(model.merging.arriving.isEmpty && model.merging.offer == nil)
 
-            // Re-open the first roll, then verify finishWritesForQuit tears down the dialog and flushes declined brackets.
             await model.open(fixture.roll)
             if let restoration = model.manualRestoreTask { await restoration.value }
             await model.merging.declinedRead?.value
@@ -573,7 +499,6 @@ import Testing
             model.measureFrame = gate.measure
             await model.open(fixture.roll)
             defer { Auto.close(model, gate) }
-            // Right after open installs the roll, the async disk read has not delivered `merging.declined` yet.
             #expect(model.merging.declined == nil)
             model.declineBrackets()
             #expect(model.bracketNotice == nil)
@@ -601,14 +526,12 @@ import Testing
                                     "Move to Roll", "Remove from Roll…"])
             let row = try #require(menu.entry("frames.merge"))
             #expect(row.chord?.symbols == "⇧⌘M" && row.isEnabled && row.help == nil)
-            // The menu bar's Frame > Merge Selected Frames… is the same.
             model.noteMergeFacts()
             #expect(model.menuState.merge.canMergeSelection && model.menuState.merge.canMergeBrackets)
             row.choose()
             #expect(model.mergeSession == .frames(frames[0..<3].map(\.url)))
             model.endMerge()
 
-            // Frames of one exposure: disabled, and its help says why.
             model.select(frames[3])
             model.select(frames[4], .toggle)
             let same = FrameMenu.entries(for: model.selectedFrames, on: .sheet, model: model).entry("frames.merge")
@@ -616,7 +539,6 @@ import Testing
             model.noteMergeFacts()
             #expect(!model.menuState.merge.canMergeSelection
                     && model.menuState.merge.mergeSelectionHelp == "Select frames at least a stop apart to merge them")
-            // The sheet's ground: Merge Brackets…, enabled with brackets found.
             let ground = SheetMenu.ground(model: model).entry("sheet.mergeBrackets")
             #expect(ground?.isEnabled == true && ground?.help == nil)
             ground?.choose()
@@ -624,8 +546,6 @@ import Testing
             model.endMerge()
         }
     }
-
-    // MARK: What the frame view says
 
     @Test func theTitleAndAdjustCountAMergedFramesFrames() async throws {
         try await Auto.withRoll { fixture in
@@ -636,7 +556,6 @@ import Testing
             model.openFrame()
             #expect(RollHeading.title(model) == "DSC01-merged")
             #expect(RollHeading.subtitle(model).hasPrefix("1 of 6 · 3 frames · "))
-            // The title strip's own line, which is what the window shows.
             #expect(WorkspaceTopBar.context(model).subtitle.hasPrefix("1 of 6 · DSC01-merged · 3 frames"))
             #expect(WorkspaceTopBar.context(model).shortSubtitle?.hasPrefix("DSC01-merged · 3 frames") == true)
             let ordinary = try #require(model.roll?.frames[1])
@@ -645,8 +564,6 @@ import Testing
             #expect(!WorkspaceTopBar.context(model).subtitle.contains("frames"))
             model.closeFrame()
 
-            // The chip's menu: each frame by name, its exposure and shutter time, the base marked, ticked as the merge takes
-            // it in; then Edit Merge… and Separate Frames.
             let rows = MergeMenu.members(of: merged, model: model)
             #expect(rows.titles == ["DSC01 · \u{2212}1 EV · 1/250 s", "DSC02 · 0 EV · 1/250 s · Base", "DSC03 · +1 EV · 1/250 s", "—",
                                     "Edit Merge…", "Separate Frames"])
@@ -659,9 +576,6 @@ import Testing
         }
     }
 
-    // MARK: Notices
-
-    /// Each merged frame the roll could not show is told, with Details, until closed for the session.
     @Test func brokenMergesAreToldEachWithDetails() async throws {
         try await Auto.withRoll { fixture in
             try writeMergeDocument((0..<3).map(fixture.raw), base: 1)
@@ -676,7 +590,6 @@ import Testing
             #expect(details.last == "Until then its frames show as frames of their own. No RAW file was changed.")
             model.dismissBrokenMerge(try #require(broken.first))
             #expect(model.brokenMergeNotices.isEmpty)
-            // The roll shows the members there as frames.
             #expect(Self.names(model.roll?.frames).prefix(2) == ["DSC01", "DSC02"])
         }
     }

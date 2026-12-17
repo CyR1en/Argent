@@ -3,7 +3,6 @@ import ArgentCore
 import Foundation
 import simd
 
-/// Texture matching works on log luminance so that a change in exposure adds a constant.
 struct SceneColorRaster: Sendable {
     let width: Int
     let height: Int
@@ -44,7 +43,6 @@ struct SceneColorRaster: Sendable {
     }
 }
 
-/// Multi-scale Harris corners described by oriented, Hellinger-normalized gradient histograms.
 struct SceneColorFeatures: Sendable {
     struct Point: Sendable {
         let position: SIMD2<Float>
@@ -65,8 +63,6 @@ struct SceneColorFeatures: Sendable {
                   minimumSide: 60, limits: [540, 540, 380, 380, 380], stopped: stopped)
     }
 
-    /// Sequence rescue shares the feature extractor with bracket registration. At 240 px the
-    /// four octave-spaced levels cover 1…4×; their budgets sum to 256 points.
     init(sequence raster: SequenceRaster) {
         self.init(levels: Level(width: raster.width, height: raster.height, light: raster.light),
                   minimumSide: 38, limits: [128, 64, 40, 24], shrink: 0.63, gridLimit: 4)
@@ -75,7 +71,6 @@ struct SceneColorFeatures: Sendable {
     var descriptorBytes: Int { (oriented.capacity + upright.capacity) * MemoryLayout<Float>.stride }
 
     private init(level base: Level, minimumSide: Int, limits: [Int], shrink: Float = 0.8, gridLimit: Int = 15, stopped: () -> Bool) {
-        // A progressive pyramid keeps features attached to comparable image structure at a new zoom.
         var level = base
         var rotated = [Float](repeating: 0, count: Self.bins), fixed = rotated
         for (index, limit) in limits.enumerated() {
@@ -86,7 +81,6 @@ struct SceneColorFeatures: Sendable {
             let gradients = level.gradients()
             let corners = level.corners(gradients, limit: limit, gridLimit: gridLimit)
             guard !corners.isEmpty else { continue }
-            // Every pixel's gradient direction and length, read by each corner's histograms around it.
             let polar = Polar(gradients)
             for corner in corners {
                 if stopped() { return }
@@ -101,9 +95,6 @@ struct SceneColorFeatures: Sendable {
         }
     }
 
-    /// What `init(level:...)` makes, unstopped, the same points and descriptors in the same order, worked side by side:
-    /// the pyramid first, then each level's corners and gradient directions at once, then every corner's orientation
-    /// and descriptors, each corner on its own. They are appended as that loop appends them.
     private init(levels base: Level, minimumSide: Int, limits: [Int], shrink: Float, gridLimit: Int) {
         var built: [(level: Level, limit: Int)] = []
         var level = base
@@ -187,9 +178,6 @@ struct SceneColorFeatures: Sendable {
         return matches
     }
 
-    /// The mutual matches of the oriented descriptors, then of the upright ones. Each set's scores are made once and read by
-    /// both its scans, as one loop read them; the two products, then the four scans, each set's nearest both ways, are
-    /// independent, so a large enough pair runs them at once; each scan takes its offers in the same order either way.
     private func mutualMatches(_ other: Self, ratio: Float) -> [(a: Int, b: Int, distance: Float)] {
         let m = points.count, n = other.points.count
         let sets = [(oriented, other.oriented), (upright, other.upright)]
@@ -224,15 +212,12 @@ struct SceneColorFeatures: Sendable {
         }
     }
 
-    /// Scan `job` of a set's `scores`: its descriptors' nearest targets when `job` is even, else its targets' nearest
-    /// descriptors.
     private static func nearest(_ job: Int, scores: [Float], m: Int, n: Int, points: [Point], targets: [Point])
         -> [Nearest] {
         job % 2 == 0 ? forwardNearest(scores, m: m, n: n, targets: targets)
             : backwardNearest(scores, m: m, n: n, points: points)
     }
 
-    /// Every descriptor's score against every target, row by row.
     private static func scores(_ descriptors: [Float], against targets: [Float], m: Int, n: Int) -> [Float] {
         let k = Self.bins
         var scores = [Float](repeating: 0, count: m * n)
@@ -242,24 +227,17 @@ struct SceneColorFeatures: Sendable {
         return scores
     }
 
-    /// The distance of a score, `max(0, 1 - score)`, eight at a time: `max(0, raw)` is `raw >= 0 ? raw : 0`.
     @inline(__always)
     private static func distances(_ scores: UnsafePointer<Float>) -> SIMD8<Float> {
         let raw = 1 - UnsafeRawPointer(scores).loadUnaligned(as: SIMD8<Float>.self)
         return SIMD8<Float>.zero.replacing(with: raw, where: raw .>= 0)
     }
 
-    /// The lanes of `mask` as the bits of an integer, the first lane lowest.
     @inline(__always)
     private static func bits(_ mask: SIMDMask<SIMD8<Int32>>) -> Int32 {
         SIMD8<Int32>.zero.replacing(with: SIMD8<Int32>(1, 2, 4, 8, 16, 32, 64, 128), where: mask).wrappedSum()
     }
 
-    // Each `Nearest` takes its offers in the order of the scan, and one at or past its `second` changes nothing, so
-    // eight distances are compared with the seconds first and only those that can count are offered, in order. A
-    // second only falls, so a distance at or past it when its eight are compared never counts later.
-
-    /// Each descriptor's nearest targets, offered along its row.
     private static func forwardNearest(_ scores: [Float], m: Int, n: Int, targets: [Point]) -> [Nearest] {
         [Nearest](unsafeUninitializedCapacity: m) { forward, initialized in
             scores.withUnsafeBufferPointer { scores in
@@ -290,7 +268,6 @@ struct SceneColorFeatures: Sendable {
         }
     }
 
-    /// Each target's nearest descriptors, offered down its column, the rows taken in order.
     private static func backwardNearest(_ scores: [Float], m: Int, n: Int, points: [Point]) -> [Nearest] {
         var backward = [Nearest](repeating: Nearest(), count: n)
         var seconds = [Float](repeating: .infinity, count: n)
@@ -333,11 +310,9 @@ struct SceneColorFeatures: Sendable {
 
         func distinct(_ ratio: Float) -> Bool { distance < ratio * ratio * second && second < .infinity }
 
-        /// A value at or past `second` changes neither, as `distance` never passes `second`.
         @inline(__always)
         mutating func offer(_ next: Int, _ value: Float, points: UnsafeBufferPointer<Point>) {
             guard value < second else { return }
-            // Other scales of the same physical corner are not independent alternatives.
             let separate = simd_distance_squared(points[index].position, points[next].position) > 25
             if value < distance {
                 if separate { second = distance }
@@ -349,7 +324,6 @@ struct SceneColorFeatures: Sendable {
         }
     }
 
-    /// Each pixel's gradient direction, `atan2(g.y, g.x)`, and length.
     private struct Polar {
         let angle: [Float]
         let length: [Float]
@@ -360,11 +334,8 @@ struct SceneColorFeatures: Sendable {
         }
     }
 
-    /// The orientation histogram's weight of each tap, rows from -8 to 8 and in each the columns.
     private static let orientationWeights: [Float] = (-8...8).flatMap { y in (-8...8).map { x in exp(-Float(x * x + y * y) / 32) } }
 
-    /// A descriptor tap, rows from -10 to 10 and in each the columns: its offset, its weight, and the cells it votes
-    /// in with each one's two shares, in the order the histogram adds them.
     private struct DescriptorTap {
         struct Cell { var base: Int; var x: Float; var y: Float }
         let x: Int, y: Int
@@ -443,8 +414,6 @@ struct SceneColorFeatures: Sendable {
         }
 
         func corners(_ gradients: [SIMD2<Float>], limit: Int, gridLimit: Int) -> [Int] {
-            // Corners start 18 pixels in. Their neighbors need responses from 17 in, and
-            // each response needs three tensor rows. Keep just the two preceding rows.
             var previous = [SIMD3<Float>](repeating: .zero, count: width)
             var current = previous
             var responses = [Float](repeating: 0, count: light.count)
@@ -523,8 +492,6 @@ struct SceneColorFeatures: Sendable {
             return (Float(peak) + 0.5 + fraction) * binSize
         }
 
-        /// The corner's histogram turned by `angle` into `result`, `false` where it is empty. Upright, each tap reads
-        /// the pixel it lies on, as turning by 0 lands it there.
         func descriptor(_ index: Int, polar: Polar, angle: Float, into result: inout [Float]) -> Bool {
             let centerX = index % width, centerY = index / width
             let a = cos(angle), b = sin(angle)
@@ -569,7 +536,6 @@ struct SceneColorFeatures: Sendable {
     }
 }
 
-/// Geometry only. All illumination and color evidence comes from fixed-neutral linear RAW cells.
 struct SequenceRaster {
     let width: Int
     let height: Int
@@ -626,8 +592,6 @@ struct SequenceRaster {
         return Self(validatedWidth: w, height: h, light: light)
     }
 
-    /// Sample the wide view at the tighter one's angular scale before extracting
-    /// descriptors. Pixel centers are integral in both feature and registration coordinates.
     func projected(width w: Int, height h: Int, map: (SIMD2<Double>) -> SIMD2<Double>) -> Self? {
         guard min(w, h) >= 38, max(w, h) <= 240 else { return nil }
         let maxX = Double(width - 1), maxY = Double(height - 1)

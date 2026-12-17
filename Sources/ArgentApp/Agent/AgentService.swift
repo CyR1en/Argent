@@ -64,7 +64,6 @@ final class AgentService {
         observedSwitch = nil
         stopListening(because: .appUnreachable, deadline: deadline)
         let writers = Array(terminalWriters.values)
-        // Apply the quit deadline to peers that were already ending.
         let limitExistingWriters = Task {
             guard !alreadyEnding.isEmpty else { return }
             do { try await ContinuousClock().sleep(until: deadline) }
@@ -139,7 +138,6 @@ final class AgentService {
                         catch { channel.close() }
                     }
                     group.addTask {
-                        // Shut down a blocked writer even if it has not reached the terminal frame yet.
                         do { try await ContinuousClock().sleep(until: deadline) }
                         catch { return }
                         channel.close()

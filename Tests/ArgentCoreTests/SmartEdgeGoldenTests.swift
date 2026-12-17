@@ -4,10 +4,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Every kind of record that could exist before `SmartEdge`, byte for byte: digests of its render, its first slice, its slots' identity,
-/// its record and its digest, taken at `12728eb`, before any change of this task, by this same test (which compiles there unchanged).
-/// The renders of "background", "gradients" and "subject inverted" were taken again on `main` at `c4850806` on 2026-12-10: the
-/// black-and-white film path (#48) rewrote the print kernels, and one of each render's 960,000 pixels came out one half-float step away.
 @Suite struct SmartEdgeGoldenTests {
     private static let picture = try! MaskSpace(width: 7008, height: 4672)
 
@@ -17,8 +13,6 @@ import Testing
 
     static func id(_ n: UInt8) -> UUID { UUID(uuid: (n, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, n)) }
 
-    /// One of each: no masks; gradients; a brush; a Follow edges stroke's measured shape (schema 3); Sky, Person, Subject and Background on
-    /// today's path, alone with Exposure (tier 2) and tone-only (tier 1); a Feather (schema 2); and composed.
     static func sets(soft: MaskRaster, hard: MaskRaster, person: MaskRaster, shape: MaskRaster) throws -> [(name: String, masks: [Mask])] {
         let frame = try MaskFrame(orientation: 1, width: 7008, height: 4672, decoder: .raw9, lensCorrection: true)
         let exposure = try ManualAdjustments(exposureEV: -1.5), tone = try ManualAdjustments(highlights: -40, shadows: 30)
@@ -49,7 +43,6 @@ import Testing
                                     Mask(id: id(13), components: [sky], adjustments: try ManualAdjustments(exposureEV: 0.7))])]
     }
 
-    /// Each record's digests, as `12728eb` printed them.
     @Test func everyRecordThatExistsRendersAsBefore() throws {
         let gpu = try GPU()
         let (pixels, matte) = Refine.scene(width: 1200, height: 800)

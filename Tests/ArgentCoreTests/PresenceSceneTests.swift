@@ -3,11 +3,7 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Presence's scene stages with nothing of another package's: fields and tone weights made by hand for `LightCompilerBaselineTests`'
-/// 64 by 48 frame, each varying across it, and a probe that runs `scene_at` and `scene_masked_at` on buffered pixels as every Negative
-/// kernel and the halation source call them (`ShaderSource.sceneArguments`).
 final class PresenceSceneRig {
-    /// A field of coefficients (a, b) in `ToneBaseField`'s layout, and the same numbers on the CPU.
     struct Field {
         let width: Int, height: Int
         let coefficients: [SIMD2<Float>]
@@ -22,7 +18,6 @@ final class PresenceSceneRig {
     let gpu: GPU
     let constants = PresenceConstants.named(Presence.currentVersion)!
     let clarityPositive: Field, clarityNegative: Field, texture: Field, dehaze: Field
-    /// The Light mapping's own base field, as `PresenceLightMappingTests` makes it.
     let base: Field
     let analysis: PresenceAnalysis
     let weights: PresenceToneWeights
@@ -33,12 +28,10 @@ final class PresenceSceneRig {
     init(_ gpu: GPU) throws {
         self.gpu = gpu
         let device = gpu.device
-        // Dehaze's (a, b) under log2 luminance: t's slope either way, its mean from deep haze to none, so t meets both clamps.
         dehaze = try Self.field(device, width: 10, height: 8) { u, v in
             let a = 0.06 * sin(6 * u + 3 * v), mean = 0.15 + 0.85 * (0.5 + 0.5 * cos(5 * u - 4 * v)), guide = -6 + 6 * u
             return SIMD2(a, mean - a * guide)
         }
-        // Self-guided filters: base = a g + (1 - a) mu, a from flat to edge, mu across the frame's levels.
         func guided(_ phase: Float) -> (Float, Float) -> SIMD2<Float> {
             { u, v in
                 let a = 0.15 + 0.8 * (0.5 + 0.5 * sin(4 * u + 7 * v + phase)), mean = -8 + 9 * (0.5 + 0.5 * cos(3 * u + 5 * v - phase))
@@ -53,7 +46,6 @@ final class PresenceSceneRig {
                                     clarity: .init(positive: clarityPositive.texture, negative: clarityNegative.texture),
                                     texture: .init(coefficients: texture.texture, field: constants.texture.field(decodeLongSide: 64, fullLongSide: 7008)),
                                     haze: .init(transmission: dehaze.texture, airlight: Self.airlight))
-        // Four tables unlike each other, past 3 and below 0 as the fitted weights are, over 25 stops.
         let count = PresenceToneWeights.samplesPerTable
         weights = PresenceToneWeights(start: -14, step: 0.05, tables: Dictionary(uniqueKeysWithValues: PresenceToneWeights.Table.allCases.map { table in
             let k = Float(table.rawValue)
@@ -67,14 +59,12 @@ final class PresenceSceneRig {
         dehazedBaseProbe = try device.makeComputePipelineState(function: try #require(library.makeFunction(name: "presence_dehazed_base_probe")))
     }
 
-    /// `value(u, v)` at each texel's centre, u and v from 0 to 1 across the frame.
     static func field(_ device: MTLDevice, width: Int, height: Int, _ value: (Float, Float) -> SIMD2<Float>) throws -> Field {
         try field(device, width: width, height: height, coefficients: (0..<(width * height)).map { i in
             value((Float(i % width) + 0.5) / Float(width), (Float(i / width) + 0.5) / Float(height))
         })
     }
 
-    /// `coefficients`, row by row, as a field.
     static func field(_ device: MTLDevice, width: Int, height: Int, coefficients: [SIMD2<Float>]) throws -> Field {
         let texture = try GPU.makeTexture(device: device, width: width, height: height, usage: .shaderRead, pixelFormat: .rg32Float)
         coefficients.withUnsafeBytes {
@@ -83,14 +73,10 @@ final class PresenceSceneRig {
         return Field(width: width, height: height, coefficients: coefficients, texture: texture)
     }
 
-    /// The baseline frame's pixels as its texture holds them, in half floats, each with the uv of its place.
     static let pixels = placed(LightCompilerBaselineTests.pixels(), width: width)
 
-    /// Light that frame does not hold, the floor cases' (`PresenceSceneFitTests.floorCases`), across the frame: luminance below 0, at 0
-    /// and near the floor of Dehaze's guide, where Light's guide reads another level.
     static let floorPixels = placed(PresenceSceneFitTests.floorCases.map(\.rgb), width: 8)
 
-    /// `values` row by row as a frame of `width` holds them, in half floats, each with the uv of its place.
     static func placed(_ values: [SIMD3<Float>], width: Int) -> [(rgb: SIMD3<Float>, uv: SIMD2<Float>)] {
         let height = values.count / width
         return values.enumerated().map { i, rgb in
@@ -98,7 +84,6 @@ final class PresenceSceneRig {
         }
     }
 
-    /// `manual` with `values` as its Presence, at the same compiler and reference.
     static func with(_ manual: ManualRenderSettings, _ values: [Presence.Control: Float]) throws -> ManualRenderSettings {
         try ManualRenderSettings(adjustments: manual.adjustments.settingPresence(try Presence(values)), referenceStops: manual.referenceStops,
                                  version: manual.version)
@@ -108,14 +93,11 @@ final class PresenceSceneRig {
         try PresenceScene.inputs(manual, constants: constants, analysis: analysis, weights: (weights, weightBuffer))
     }
 
-    /// What the GPU reads at `uv` for `inputs`: Clarity's field for the side bound.
     func sample(_ inputs: PresenceSceneInputs, at uv: SIMD2<Float>) -> PresenceScene.FieldSample {
         PresenceScene.FieldSample(clarity: inputs.clarity.map { $0 === clarityPositive.texture ? clarityPositive.at(uv) : clarityNegative.at(uv) },
                                   texture: inputs.texture.map { _ in texture.at(uv) }, dehaze: inputs.dehaze.map { _ in dehaze.at(uv) })
     }
 
-    /// `applying` for each pixel, the Light mapping `manual`'s on the CPU with its base read at the untouched pixel from `base`, and the
-    /// scale its float error has (`scale`).
     func reference(_ manual: ManualRenderSettings, tables: ManualToneTables?, inputs: PresenceSceneInputs,
                    pixels: [(rgb: SIMD3<Float>, uv: SIMD2<Float>)] = PresenceSceneRig.pixels) throws -> (values: [SIMD3<Float>], scales: [Float]) {
         try reference(inputs: inputs, pixels: pixels) { light, untouched, uv in
@@ -124,7 +106,6 @@ final class PresenceSceneRig {
         }
     }
 
-    /// `applying` for each pixel with `light`, the Light mapping of the light Dehaze leaves given the untouched pixel and its uv.
     func reference(inputs: PresenceSceneInputs, pixels: [(rgb: SIMD3<Float>, uv: SIMD2<Float>)],
                    light: (SIMD3<Float>, SIMD3<Float>, SIMD2<Float>) throws -> SIMD3<Float>) throws -> (values: [SIMD3<Float>], scales: [Float]) {
         let rows = try pixels.map { pixel -> (SIMD3<Float>, Float) in
@@ -136,8 +117,6 @@ final class PresenceSceneRig {
         return (rows.map(\.0), rows.map(\.1))
     }
 
-    /// What a pixel's float error is measured against: its largest channel, and with Dehaze set the size of Dehaze's two terms, A and
-    /// (I - A) G, which can cancel to near 0, carried through the gain the Light mapping and the detail give all three channels.
     static func scale(_ value: SIMD3<Float>, dehazed: SIMD3<Float>, _ q: PresenceSceneParameters) -> Float {
         let largest = (0..<3).map { abs(value[$0]) }.max()!
         guard q.dehaze != 0, let light = (0..<3).map({ abs(dehazed[$0]) }).max(), light > 0 else { return max(largest, 1e-6) }
@@ -146,7 +125,6 @@ final class PresenceSceneRig {
         return max(largest / light * terms, 1e-6)
     }
 
-    /// `scene_at` on the GPU for each pixel, with `manual`'s block and tables, `base` as the Light mapping's field, and `inputs`.
     func sceneAt(_ manual: ManualRenderSettings, tables: ManualToneTables?, inputs: PresenceSceneInputs,
                  pixels: [(rgb: SIMD3<Float>, uv: SIMD2<Float>)] = PresenceSceneRig.pixels) throws -> [SIMD3<Float>] {
         var p = try manual.parameters(tables: tables)
@@ -159,7 +137,6 @@ final class PresenceSceneRig {
         }
     }
 
-    /// `scene_at` for each pixel bound as a render's Negative pass binds `scene` and `inputs`.
     func sceneAt(_ scene: ManualSceneInputs, inputs: PresenceSceneInputs, pixels: [(rgb: SIMD3<Float>, uv: SIMD2<Float>)]) throws -> [SIMD3<Float>] {
         var p = scene.parameters
         return try run(self.scene, pixels: pixels, outputs: 1) { encoder in
@@ -170,8 +147,6 @@ final class PresenceSceneRig {
         }
     }
 
-    /// For each pixel: `scene_masked_at`, the light Dehaze leaves (`presence_dehaze`), and `manual_scene_masked_at` of that light, whose
-    /// coverage and base read the dehazed light rather than the untouched pixel. `scene` binds as a render's Negative pass does.
     func maskedAt(_ scene: ManualSceneInputs, inputs: PresenceSceneInputs,
                   pixels: [(rgb: SIMD3<Float>, uv: SIMD2<Float>)]) throws -> (scene: [SIMD3<Float>], dehazed: [SIMD3<Float>], atDehazed: [SIMD3<Float>]) {
         var p = scene.parameters
@@ -187,7 +162,6 @@ final class PresenceSceneRig {
                 stride(from: 2, to: out.count, by: 3).map { out[$0] })
     }
 
-    /// `presence_dehazed_base` on the GPU for each base at its uv, with `inputs` bound as a render's Negative pass binds them.
     func dehazedBase(_ inputs: PresenceSceneInputs, bases: [(base: Float, uv: SIMD2<Float>)]) throws -> [Float] {
         try run(dehazedBaseProbe, pixels: bases.map { (SIMD3($0.base, 0, 0), $0.uv) }, outputs: 1) { encoder in
             inputs.bind(to: encoder, placeholders: self.placeholders)
@@ -218,7 +192,6 @@ final class PresenceSceneRig {
                                    count: pixels.count * outputs).map { SIMD3($0.x, $0.y, $0.z) }
     }
 
-    /// The probes, after the masked library, which holds `lut3D`'s functions and the masked mapping's.
     static let probes = """
 
     kernel void presence_scene_probe(texture2d<float, access::sample> toneBase [[texture(0)]],
@@ -263,7 +236,6 @@ final class PresenceSceneRig {
 
     """
 
-    /// The worst difference of `a` from `b` over the pixels, each against its scale.
     static func worst(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>], scales: [Float]) -> (difference: Float, pixel: Int) {
         zip(a, b).enumerated().reduce((0, -1)) { worst, item in
             let (i, (x, y)) = item
@@ -273,9 +245,7 @@ final class PresenceSceneRig {
     }
 }
 
-/// The risk the plan names first: the stages composed with every recorded Light compiler and with masks, the GPU against `applying`.
 @Suite struct PresenceSceneCompositionTests {
-    /// Every recorded compiler's edits, as `PresenceLightMappingTests` has them.
     static func compilers() throws -> [ManualRenderSettings] {
         let current = try [ManualAdjustments(exposureEV: 0.65, contrast: 40, highlights: -70, shadows: 55, whites: -30, blacks: 20),
                            ManualAdjustments(exposureEV: -1.5, highlights: 100, shadows: -100), ManualAdjustments(exposureEV: 2), .identity]
@@ -283,7 +253,6 @@ final class PresenceSceneRig {
         return try LightCompilerBaselineTests.edits() + LightCompilerBaselineTests.exposedBaseEdits() + current
     }
 
-    /// Each control at both signs, at a knot and between knots, and the three together.
     static let cases: [[Presence.Control: Float]] = [
         [.dehaze: 100], [.dehaze: 40], [.dehaze: -100], [.dehaze: -63],
         [.clarity: 100], [.clarity: -60], [.texture: 70], [.texture: -100],
@@ -313,8 +282,6 @@ final class PresenceSceneRig {
         #expect(compared == (try Self.compilers()).count * Self.cases.count * pixels.count)
     }
 
-    /// The masked Light mapping with the stages round it: two masks over the whole frame, so each pixel's coverage is 1 and `LocalScene`
-    /// is the reference, on the current compiler, the only one masks render with.
     @Test func theMaskedKernelIsTheReferenceForEachControlAndSign() throws {
         let gpu = try GPU()
         let rig = try PresenceSceneRig(gpu)
@@ -358,7 +325,6 @@ final class PresenceSceneRig {
     }
 }
 
-/// What `PresenceScene.inputs` binds and how far it lets the stages raise light.
 @Suite struct PresenceSceneInputsTests {
     @Test func nothingOnTheSceneSideIsTheBypass() throws {
         let rig = try PresenceSceneRig(try GPU())
@@ -369,8 +335,6 @@ final class PresenceSceneRig {
         }
     }
 
-    /// A slider step, a sign crossing zero and a second control bind what the analysis and the weights already hold: the sign picks
-    /// Clarity's field and each side's table, and a stage left at 0 binds nothing of its own.
     @Test func eachStepBindsWhatTheAnalysisAndTheWeightsHold() throws {
         let rig = try PresenceSceneRig(try GPU())
         let light = try ManualRenderSettings(adjustments: ManualAdjustments(exposureEV: 0.5), referenceStops: 0.3)
@@ -393,8 +357,6 @@ final class PresenceSceneRig {
         #expect(dehaze.weights == nil && dehaze.clarity == nil && dehaze.texture == nil && dehaze.dehaze === rig.dehaze.texture)
     }
 
-    /// The tone weights are read at the base's stops from the reference after Exposure, as the Light tables' are, so moving Exposure or
-    /// the reference moves where they are read and builds nothing.
     @Test func theWeightsAreReadAfterExposureFromTheReference() throws {
         let rig = try PresenceSceneRig(try GPU())
         for (exposure, reference) in [(Float(0), Float(0)), (1.5, 0), (-2, 0.7), (0.25, -1.1)] {
@@ -408,9 +370,6 @@ final class PresenceSceneRig {
         }
     }
 
-    /// The halation source's storage scale adds `maximumGainStops`, so every pixel the stages map stays within the brighter of its own
-    /// light and the airlight times that scale: Dehaze's largest gain, `t^-kappa` at the least transmission, and the detail's limit. On
-    /// every compiler, each control and sign.
     @Test func theHalationStoreHoldsWhatTheStagesMake() throws {
         let rig = try PresenceSceneRig(try GPU())
         let stock = LightCompilerBaselineTests.toyStock()
@@ -440,8 +399,6 @@ final class PresenceSceneRig {
     }
 }
 
-/// With Dehaze set, Highlights and Shadows read their base from the untouched frame on the gain-table compilers and weigh the dehazed
-/// pixel's own level on `2026-10-09-1`, which has no base (plan section 2, Dehaze): through `scene_at` and in `applying`.
 @Suite struct PresenceSceneHighlightsAndShadowsTests {
     @Test func theGainTableCompilersReadTheUntouchedBaseAndTheOldestWeighsTheDehazedPixel() throws {
         let rig = try PresenceSceneRig(try GPU())
@@ -457,7 +414,6 @@ final class PresenceSceneRig {
                 let gpu = try rig.sceneAt(manual, tables: tables, inputs: inputs)
                 let (untouched, scales) = try rig.reference(manual, tables: tables, inputs: inputs)
                 #expect(PresenceSceneRig.worst(gpu, untouched, scales: scales).difference < 1e-4, "\(manual.version) \(light.adjustments) \(value)")
-                // The reading the compiler does not take: the base at the dehazed light, or the untouched pixel's level for the oldest.
                 let other = try rig.reference(inputs: inputs, pixels: PresenceSceneRig.pixels) { light, untouched, uv in
                     if manual.version == ManualRenderSettings.regionsVersion {
                         let level = ManualRenderSettings.luminance(untouched)
@@ -475,8 +431,6 @@ final class PresenceSceneRig {
         #expect(readers == [ManualRenderSettings.regionsVersion, ManualRenderSettings.exposedBaseVersion, ManualRenderSettings.currentVersion])
     }
 
-    /// Auto's tone step reads the untouched base through Dehaze's map, and Highlights and Shadows do not: on the gain-table compilers
-    /// `scene_at` is the reference given the untouched base, and given the tone step's base (`PresenceScene.dehazedBase`) it would move.
     @Test func theToneStepsDehazedBaseDoesNotReachHighlightsAndShadows() throws {
         let rig = try PresenceSceneRig(try GPU())
         let stock = LightCompilerBaselineTests.toyStock()

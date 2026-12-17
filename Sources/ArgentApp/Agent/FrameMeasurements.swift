@@ -29,7 +29,6 @@ struct FrameMeasurements: Encodable, Equatable, Sendable {
     let region: CGRect?
 
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
-    // One bin is finer than one sRGB code, even at its darkest end.
     private static let luminanceMax = 4096
     private static let linearCodes = (0...255).map { code in
         let encoded = Double(code) / 255
@@ -37,8 +36,6 @@ struct FrameMeasurements: Encodable, Equatable, Sendable {
         return linear * Double(luminanceMax)
     }
 
-    /// `region` is in upright fractions from the top left. Sampling without interpolation keeps
-    /// the print's grain and clipping in the distribution. Channel statistics use 8-bit sRGB codes.
     static func measure(_ image: CGImage, region: CGRect? = nil, printLimits: PrintLimits? = nil,
                         includeChannelPercentiles: Bool = false) -> Self? {
         let sampled: CGImage

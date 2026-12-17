@@ -5,13 +5,10 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// What a test saw of a row while its run was under way.
 @MainActor final class SeenCaptions {
     var values: [RemovalRowState.Caption?] = []
 }
 
-/// Remove in the model (docs/remove-plan.md, sections 4.1 and 4.8) on fake steps: a run is not in the edit, its removal enters the
-/// edit when its patch is stored as one undo step, Undo and Redo never run the model, and every row action is one step.
 @MainActor @Suite(.serialized) struct RemoveModelTests {
     @Test func returnStoresAPatchThenTheRemovalEntersTheEditAsOneUndoStep() async throws {
         let gate = RunGate()
@@ -22,7 +19,6 @@ import Testing
         steps.heard = { await MainActor.run { seen.values.append(fixture.rows.last?.caption) } }
 
         model.removeObject(on: frame)
-        // Return clears the selection for the next object, and the run is a row, not an edit.
         #expect(model.remove.selection.coverage == nil && !model.remove.selection.canRemove)
         var rows = fixture.rows
         #expect(rows.count == 1 && rows[0].isPending && rows[0].number == 1 && rows[0].caption == .removing(step: 0, of: RemovalJob.defaultSteps))
@@ -45,7 +41,6 @@ import Testing
         #expect(steps.stored == [removal.patch.id], "the patch was in the store before the edit named it")
         #expect(fixture.undo.undoActionName == "Remove Object")
 
-        // One step, and neither way runs the model.
         fixture.undo.undo()
         #expect(fixture.removals.isEmpty && fixture.rows.isEmpty && !fixture.undo.canUndo)
         #expect(model.manualAdjustments(for: frame).exposureEV == 0.5)
@@ -57,8 +52,6 @@ import Testing
         #expect(model.patchesInUse.contains(removal.patch.id))
     }
 
-    /// A new removal in smooth surroundings is made with no model, and its row says so; Try Again and Better on it ask
-    /// the model, and the row then says nothing.
     @Test func aRemovalInSmoothSurroundingsRunsNoModelUntilItIsMadeAgain() async throws {
         let fixture = try await RemoveFixture()
         defer { fixture.close() }
@@ -84,7 +77,6 @@ import Testing
         #expect(steps.runs.count == 2 && steps.runs[1].steps == RemovalJob.betterSteps)
     }
 
-    /// A removal cancelled while it is being filled with no model leaves no patch in the store.
     @Test func aRemovalCancelledWhileItIsFilledLeavesNoPatch() async throws {
         let fixture = try await RemoveFixture()
         defer { fixture.close() }
@@ -129,7 +121,6 @@ import Testing
         #expect(fixture.undo.undoActionName == "Remove Object Better")
         fixture.undo.undo()
         #expect(fixture.removals == [again])
-        // Every patch a step can return to is kept.
         #expect(model.patchesInUse.isSuperset(of: [made.patch.id, again.patch.id, better.patch.id]))
     }
 
@@ -139,7 +130,6 @@ import Testing
         defer { fixture.close() }
         let model = fixture.model, frame = fixture.frame, steps = fixture.steps
 
-        // A run with no patch yet: its row goes, and nothing reaches the edit.
         model.removeObject(on: frame)
         await gate.arrived(1)
         let pending = try #require(fixture.rows.first)
@@ -154,7 +144,6 @@ import Testing
         await model.removalsSettled()
         let made = try #require(fixture.removals.first)
 
-        // A removal being made again: it keeps its row, its controls and its pixels while it runs, and after the cancel.
         model.remakeRemoval(made.id, better: false, on: frame)
         await gate.arrived(3)
         var row = try #require(fixture.rows.first)
@@ -168,7 +157,6 @@ import Testing
         await model.removalsSettled()
         #expect(fixture.removals == [made] && steps.stored == [made.patch.id] && fixture.undo.undoActionName == "Remove Object")
 
-        // Escape takes the newest run first, and says when there is none.
         #expect(!model.cancelNewestRemoval(on: frame))
         model.removeObject(at: 0.2, on: frame)
         model.removeObject(at: 0.6, on: frame)
@@ -188,7 +176,6 @@ import Testing
         defer { fixture.close() }
         let model = fixture.model, frame = fixture.frame, steps = fixture.steps
 
-        // A new removal: its row goes, the selection comes back for another Return, and the notice says why.
         steps.failNext(RemovalRunFailure.failed("out of memory"))
         model.removeObject(on: frame)
         await model.removalsSettled()
@@ -202,7 +189,6 @@ import Testing
         let made = try #require(fixture.removals.first)
         #expect(steps.runs.count == 2 && model.clipboardNotice == nil)
 
-        // A removal made again: its old pixels stay, and its row says why and offers Try Again.
         steps.failNext(RemovalRunFailure.unresponsive)
         model.remakeRemoval(made.id, better: false, on: frame)
         await model.removalsSettled()
@@ -215,7 +201,6 @@ import Testing
         row = try #require(fixture.rows.first)
         #expect(row.caption == nil && fixture.removals.first?.patch.id != made.patch.id)
 
-        // No engine: nothing is tried, the selection stays, and the tab knows why.
         steps.engine = .absent("No model in this build")
         let before = steps.runs.count
         model.paintRemoval([CGPoint(x: 0.5, y: 0.5), CGPoint(x: 0.55, y: 0.5)], on: frame)
@@ -251,7 +236,6 @@ import Testing
         #expect(fixture.undo.undoActionName == "Exclude Shadow and Reflections")
         model.setRemoval(made[1].id, includesEffects: true, on: frame)
         #expect(fixture.removals == made && fixture.undo.undoActionName == "Include Shadow and Reflections")
-        // What is already so is no step.
         model.setRemoval(made[1].id, includesEffects: true, on: frame)
         model.setRemoval(made[0].id, isOn: true, on: frame)
         fixture.undo.undo()
@@ -314,7 +298,6 @@ import Testing
         let second = try #require(fixture.removals.last)
         #expect(fixture.removals.map(\.id) == [first.id, second.id] && second.id == asked[1].id)
 
-        // Made again, the first sees neither itself nor the second; the second sees the first as it is now.
         model.remakeRemoval(first.id, better: false, on: frame)
         await gate.arrived(3)
         #expect(steps.crops.count == 3 && steps.crops[2].removals.isEmpty && steps.crops[2].box == steps.crops[0].box)
@@ -336,7 +319,6 @@ import Testing
         let model = fixture.model, frame = fixture.frame
         model.removeObject(on: frame)
         await gate.arrived(1)
-        // A Light row's drag is open when the patch arrives.
         model.beginLightAdjusting(for: frame)
         model.moveLight(.light(.exposure), to: 1.25, for: frame)
         await withCheckedContinuation { (waiting: CheckedContinuation<Void, Never>) in
@@ -363,7 +345,6 @@ import Testing
         let fixture = try await RemoveFixture()
         defer { fixture.close() }
         let model = fixture.model, frame = fixture.frame, steps = fixture.steps
-        // A face redrawn, a large box and another decoder: one caption, the first that applies.
         steps.face = [0.6, 0.2, 0.1, 0.2]
         steps.soft = true
         model.removeObject(on: frame)
@@ -387,7 +368,6 @@ import Testing
         await model.removalsSettled()
         #expect(fixture.rows.count == 1 && fixture.rows[0].caption == nil)
 
-        // An edit that names a patch the library does not hold, as a recipe read on another Mac would.
         let held = try #require(steps.patch(fixture.removals[0].patch.id))
         steps.lose(held.identity)
         model.clearRemoveSession()
@@ -398,7 +378,6 @@ import Testing
         let runs = steps.runs.count
         model.remakeRemoval(row.id, better: false, on: frame)
         #expect(steps.runs.count == runs && fixture.rows[0].caption == .missing, "a patch that is not there cannot be made again from itself")
-        // Its pack put back beside the raw: the tab reads it again when it next shows the frame.
         _ = try steps.store(held)
         model.removeTabShown(for: frame)
         await model.removalsSettled()
@@ -421,7 +400,6 @@ import Testing
         #expect(abs(outline.frame.width - expected.width) < 1e-9 && abs(outline.frame.height - expected.height) < 1e-9)
         #expect(model.removalOutline(UUID(), on: frame) == nil)
 
-        // The face link: Actual Size, the face's middle in the area's.
         model.openFrame()
         let room = FrameZoom.Room(area: CGSize(width: 900, height: 600), fitted: CGSize(width: 900, height: 600), fitPixels: 1800, fullPixels: 6000,
                                   displayScale: 2)
@@ -430,7 +408,6 @@ import Testing
         let zoom = model.frameZoom
         #expect(!zoom.isFitted && abs(zoom.scale - room.actualScale) < 1e-6)
         #expect(abs(zoom.offset.width + 0.25 * 900 * zoom.scale) < 1 && abs(zoom.offset.height - 0.3 * 600 * zoom.scale) < 1)
-        // A removal that redrew no face has no face to go to.
         model.frameZoom = FrameZoom()
         steps.face = nil
         model.remakeRemoval(made.id, better: false, on: frame)

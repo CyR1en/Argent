@@ -42,7 +42,6 @@ public enum PaperGrade: Int, CaseIterable, Codable, Sendable {
     }
 }
 
-/// One silver image, represented as equal channels at the boundary of the shared print graph.
 public enum MonochromeFilm: String, Sendable, CaseIterable, Codable {
     case triX, hp5
 
@@ -97,7 +96,6 @@ public enum MonochromeFilm: String, Sendable, CaseIterable, Codable {
         - paperLogit(reflectance: pow(10, -0.9 * paperDensitySpan))) / 0.90
 
     private static func paperLight(_ amount: Float) -> Float {
-        // Negative density removes the same amount of log exposure from the paper.
         let densityFromMid = (amount - 0.5) * range
         return paperBlack + (1 - paperBlack) / (1 + exp(-(paperMid + densityFromMid * paperSlope)))
     }
@@ -124,7 +122,6 @@ public enum MonochromeFilm: String, Sendable, CaseIterable, Codable {
 
     public static let stocks = allCases.map { $0.makeStock(acetateHalation:false,legacyDefault:true) }
 
-    /// Optional 135 acetate return. Default constructors keep the original film and paper.
     public func stock(acetateHalation: Bool = false) -> Stock {
         makeStock(acetateHalation:acetateHalation,legacyDefault:false)
     }
@@ -167,7 +164,6 @@ public enum MonochromeFilm: String, Sendable, CaseIterable, Codable {
 }
 
 extension Stock {
-    /// Samples the negative for CPU print predictions, after scene exposure and gamut compression.
     public func negativeAmounts(exposed: SIMD3<Float>, filter: MonochromeFilter,
                                 illuminantID: String? = nil) -> SIMD3<Float> {
         if negativeCoordinateSpace == .layerLog {
@@ -182,7 +178,6 @@ extension Stock {
         return negative.sample(encoded: SIMD3(encoding.encode(exposed.x), encoding.encode(exposed.y), encoding.encode(exposed.z)))
     }
 
-    /// Scene-linear input before gamut compression or rating. Used by render predictors.
     public func sampleNegative(scene: SIMD3<Float>, settings: DevelopSettings) -> SIMD3<Float> {
         let stock = (try? resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? self
         let gain = exp2(settings.exposureStops(boxSpeed: stock.boxSpeed))
@@ -190,15 +185,12 @@ extension Stock {
                                      filter: settings.monochromeFilter, illuminantID: settings.captureIlluminantID)
     }
 
-    /// Applies the paper's density-domain contrast around its mid-gray, before paper clipping.
     public func paperAmounts(_ amounts: SIMD3<Float>, grade: PaperGrade) -> SIMD3<Float> {
         guard monochrome != nil else { return amounts }
         return SIMD3(repeating: 0.5 + (amounts.x - 0.5) * grade.contrast)
     }
 }
 
-/// Silver-gelatin paper density at 1024 common log-exposure coordinates per filter.
-/// Manufacturer H&D shapes, calibrated to each sheet's ISO range and speed point.
 public enum BWPaper: String, CaseIterable, Sendable {
     case fbClassic = "ilford-fb-classic"
     case rcDeluxe = "ilford-rc-deluxe"

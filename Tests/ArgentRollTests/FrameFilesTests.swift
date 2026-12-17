@@ -2,8 +2,6 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// A frame's files moved together (`FrameFiles`): the raw with its recipe and its masks' seeds, into another folder or
-/// to the Trash; nothing written over, and a frame that cannot move left whole where it was.
 @Suite struct FrameFilesTests {
     private struct Scene {
         let root: URL
@@ -19,7 +17,6 @@ import Testing
             for folder in [roll, other, trash] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         }
 
-        /// A raw in `folder`, with a recipe and a masks pack beside it when asked.
         func raw(_ name: String, in folder: URL? = nil, recipe: Bool = false, masks: Bool = false) throws -> URL {
             let url = (folder ?? roll).appendingPathComponent(name)
             try Data("raw \(name) \(UUID().uuidString)".utf8).write(to: url)
@@ -28,12 +25,10 @@ import Testing
             return url
         }
 
-        /// The files in `folder`, but for a moved frame's hidden arrival record, which `MovedFrameRollChoicesTests` checks.
         func names(in folder: URL) -> [String] {
             ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".argent-arrival-") }.sorted()
         }
 
-        /// A Trash of the test's own: the file under its name in `trash`.
         func trashing(_ file: URL) throws -> URL {
             let target = trash.appendingPathComponent(file.lastPathComponent)
             try FileManager.default.moveItem(at: file, to: target)
@@ -53,7 +48,6 @@ import Testing
         let outcomes = FrameFiles.move([edited, plain], into: scene.other)
         #expect(outcomes == [.moved(scene.other.appendingPathComponent("DSC1.ARW")), .moved(scene.other.appendingPathComponent("DSC2.ARW"))])
         #expect(scene.names(in: scene.other) == ["DSC1.ARW", "DSC1.argent", "DSC1.argentmasks", "DSC2.ARW"])
-        // The frame left behind keeps its own recipe.
         #expect(scene.names(in: scene.roll) == ["DSC3.ARW", "DSC3.argent"])
         #expect(try Data(contentsOf: scene.other.appendingPathComponent("DSC1.ARW")) == bytes)
         #expect(try String(contentsOf: scene.other.appendingPathComponent("DSC1.argent"), encoding: .utf8) == "recipe of DSC1.ARW")
@@ -68,7 +62,6 @@ import Testing
         #expect(scene.names(in: scene.roll) == ["DSC1.ARW", "DSC1.argent"])
         #expect(try Data(contentsOf: taken) == theirs)
 
-        // A recipe there under the frame's name, with no raw, would be read as the frame's: it stays too.
         let lone = try scene.raw("DSC2.ARW", recipe: true)
         try Data("another frame's".utf8).write(to: scene.other.appendingPathComponent("DSC2.argent"))
         #expect(FrameFiles.move([lone], into: scene.other) == [.nameTaken])
@@ -83,7 +76,6 @@ import Testing
         let outcomes = FrameFiles.move([gone, there], into: scene.other)
         #expect(!outcomes[0].isMoved && outcomes[1].isMoved)
         #expect(scene.names(in: scene.other) == ["DSC1.ARW"])
-        // A folder that is not there takes nothing, and the frame stays.
         let stays = try scene.raw("DSC2.ARW", recipe: true)
         #expect(!FrameFiles.move([stays], into: scene.root.appendingPathComponent("Nowhere"))[0].isMoved)
         #expect(scene.names(in: scene.roll) == ["DSC2.ARW", "DSC2.argent"])
@@ -194,7 +186,6 @@ import Testing
         #expect(scene.names(in: scene.roll) == ["DSC2.ARW", "DSC2.argent"])
         #expect(FileManager.default.fileExists(atPath: kept.path))
 
-        // A Trash that refuses the raw leaves the frame whole.
         struct Refused: Error {}
         let refused = FrameFiles.trash([kept]) { _ in throw Refused() }
         #expect(!refused[0].isMoved)

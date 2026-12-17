@@ -1,10 +1,4 @@
 extension ShaderSource {
-    /// `BracketMerge`'s kernels, compiled into a library of their own so the render's library, and the bytes it
-    /// renders, stay as they are.
-    ///
-    /// Every texture is in the base's geometry unless named for the member. A member is read where `toMember`
-    /// sends a base pixel's centre, in normalised coordinates, origin at the texture's origin; one whose fit is
-    /// exact identity is read at the base pixel itself, never resampled.
     static let bracketMerge = #"""
     #include <metal_stdlib>
     using namespace metal;

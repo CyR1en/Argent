@@ -118,7 +118,6 @@ import Testing
     @Test func tabSeparatedCubeMatchesSpaceSeparatedCube() throws {
         let spaced = LUT3D.identity(size: 2).cubeText(title: "identity")
         let expected = try LUT3D.parseCube(spaced).values
-        // Tabs alone, and tabs mixed with spaces, separate fields as a single space does.
         for separator in ["\t", " \t ", "\t\t"] {
             let lut = try LUT3D.parseCube(spaced.replacingOccurrences(of: " ", with: separator))
             #expect(lut.size == 2)
@@ -217,8 +216,6 @@ import Testing
     }
 
     @Test func binaryLayoutIsTheContract() throws {
-        // Eight ASCII bytes, uint32 version 1, uint32 size, then float32 R G B per node with
-        // red fastest, all little-endian and nothing after the last float.
         let data = LUT3D.identity(size: 2).binaryData()
         #expect(Array(data.prefix(8)) == Array("ARGLUT3D".utf8))
         #expect(Array(data[8..<16]) == [1, 0, 0, 0, 2, 0, 0, 0])
@@ -226,8 +223,8 @@ import Testing
             data[offset..<offset + 4].withUnsafeBytes { Float(bitPattern: UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self))) }
         }
         #expect(floats.count == 24)
-        #expect(Array(floats[0..<6]) == [0, 0, 0, 1, 0, 0])  // node (0,0,0) then node (1,0,0)
-        #expect(Array(floats[6..<9]) == [0, 1, 0])           // node (0,1,0)
+        #expect(Array(floats[0..<6]) == [0, 0, 0, 1, 0, 0])
+        #expect(Array(floats[6..<9]) == [0, 1, 0])
         #expect(Array(floats[21..<24]) == [1, 1, 1])
     }
 

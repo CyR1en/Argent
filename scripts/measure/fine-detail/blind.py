@@ -1,14 +1,3 @@
-"""The fine-detail gap's blind test (docs/fine-detail-plan.md, section 4).
-
-`page` builds a self-contained page from the crops `FineDetailMeasureTests/crops` rendered: every
-frame's three blocks as the main pair (default R9 against LRD), 24 calibration trials of R8 against
-R9, and 14 main trials repeated with their sides swapped. Sides and order are random, from a fixed
-seed. The images are copied under anonymous names, and which arm is which is kept in `key.json`, which
-the page never loads. `verdict` reads the page's saved answers against the key.
-
-    python blind.py page <set-dir> [--pair r9,lrdfit] [--seed 20261021]   -> <set-dir>/blind/index.html
-    python blind.py verdict <set-dir>/blind/key.json <results.json>
-"""
 import argparse
 import hashlib
 import json
@@ -69,7 +58,6 @@ def page(set_dir, pair, seed):
 
 
 def threshold(n):
-    """The fewest wins of n with a one-sided binomial p under 0.05."""
     for k in range(n // 2, n + 1):
         if sum(comb(n, i) for i in range(k, n + 1)) / 2 ** n < 0.05:
             return k

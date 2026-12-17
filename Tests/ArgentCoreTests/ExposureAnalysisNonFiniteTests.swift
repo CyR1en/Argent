@@ -85,7 +85,6 @@ import ArgentCore
             ExposureAnalyzer.analyze(pixels: clipped, width: 24, height: 16),
             ExposureAnalyzer.analyze(pixels: frame(24, 16) { _, _ in .zero }, width: 24, height: 16),
         ]
-        // Captured on origin/main before the fix. Omitted histogram bins have the bits of +0.
         let reference: [(frame: String, mean: UInt32, valid: UInt32, histogram: [Int: UInt32], gray: [UInt32])] = [
             ("neutral", 0x3a0a8000, 0x3f800000, [10: 0x3f800000], [0x39e1aaff, 0x39e1aaff, 0x39e1aaff]),
             ("mixed cells", 0xbe8b1b60, 0x3f76da07,

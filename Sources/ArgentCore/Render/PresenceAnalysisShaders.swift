@@ -1,6 +1,4 @@
 extension ShaderSource {
-    /// Presence's analysis kernels (`PresenceAnalysisBuilder`), compiled after `toneBase` in a library of their own, since they call its
-    /// helpers and share its structs.
     static let presenceAnalysis = """
     #include <metal_stdlib>
     using namespace metal;

@@ -1217,7 +1217,6 @@ final class BatchEditFixture {
     }
 
     func reference(_ frame: Frame) throws -> AgentFrameReference {
-        // The fixture's just-written RAWs are too recent for the shared digest cache to keep.
         model.manualReadySources[frame.url] = try SourceDigests.shared.digest(of: frame.url)
         let reference = try #require(state.references.reference(for: frame, in: model))
         try #require(reference.revision != nil)

@@ -1,26 +1,3 @@
-// Argent spike, decoder-probes. Measurement probe, not shipped code.
-//
-// wbprobe measures what changing the neutral does inside Apple's RAW decoder. It
-// decodes each file at Argent's pinned CIRAWFilter settings, scale 0.25, into linear
-// Rec. 2020 float32 under eight neutral variants (as-shot; 5500 K with tint 0 and with
-// tint 9.9; CIE D50, D55 and D65 by chromaticity; the set order swapped; highlight
-// recovery off) and reports per variant the channel means, the geometric-mean
-// luminance, R/G and B/G, the per-channel maxima and the filter's read-back of
-// neutralChromaticity, neutralTemperature and neutralTint. It also writes a stride-3
-// pixel subsample per variant to OUTDIR/dump/ for the least-squares fits that showed
-// the change is a per-channel gain in camera space followed by a fixed matrix.
-//
-// Build: swiftc -O -framework CoreImage -framework CoreGraphics -framework Metal -framework ImageIO wbprobe.swift -o wbprobe
-// Run:   mkdir -p OUTDIR/dump && ./wbprobe OUTDIR FILE...
-// The report is written to OUTDIR/wbprobe2.json; the name is kept from the spike.
-
-// wbprobe: decode Sony ARW files with Argent's pinned CIRAWFilter settings at scale 0.25 into a
-// linear Rec. 2020 float32 buffer and report per white-balance variant: channel means, geometric-mean
-// luminance, R/G and B/G of the frame mean, max per channel, and the filter's read-back of
-// neutralChromaticity / neutralTemperature / neutralTint. Also writes a stride-3 pixel subsample
-// per variant for later least-squares analysis in Python.
-// Build: swiftc -O -framework CoreImage -framework CoreGraphics -framework Metal -framework ImageIO wbprobe.swift -o wbprobe
-// Run:   ./wbprobe OUTDIR FILE...
 import Foundation
 import CoreImage
 import CoreGraphics
@@ -57,9 +34,9 @@ func makeFilter(_ url: URL) -> CIRAWFilter? {
     f.extendedDynamicRangeAmount = 1
     f.exposure = gainStops(iso: isoSpeed(of: f))
     f.scaleFactor = 0.25
-    f.isDraftModeEnabled = true            // Argent: scale <= 0.5
+    f.isDraftModeEnabled = true
     f.isLensCorrectionEnabled = true
-    f.luminanceNoiseReductionAmount = 0.0  // Argent DecodeOptions default
+    f.luminanceNoiseReductionAmount = 0.0
     f.colorNoiseReductionAmount = 0.5
     return f
 }
@@ -88,7 +65,6 @@ let ctx = CIContext(mtlDevice: device, options: [
     .name: "wbprobe",
 ])
 
-// Variant: name, description, setup closure (receives the as-shot readback of this file).
 typealias Setup = (CIRAWFilter, Readback) -> Void
 let variants: [(String, String, Setup)] = [
     ("a", "as-shot, nothing touched", { _, _ in }),
@@ -130,7 +106,6 @@ for path in files {
             ctx.render(image, toBitmap: p.baseAddress!, rowBytes: w * 16, bounds: extent, format: .RGBAf, colorSpace: cs)
         }
         let dt = Date().timeIntervalSince(t0)
-        // stats
         var sR = 0.0, sG = 0.0, sB = 0.0, sLogY = 0.0
         var mR = -Double.infinity, mG = -Double.infinity, mB = -Double.infinity
         var nClip = 0, nNeg = 0
@@ -152,7 +127,6 @@ for path in files {
         print(String(format: "     readback after set: chroma (%.6f, %.6f) temp %.2f tint %.3f | after outputImage: chroma (%.6f, %.6f) temp %.2f tint %.3f",
                      afterSet.chromaX, afterSet.chromaY, afterSet.temperature, afterSet.tint,
                      afterOutput.chromaX, afterOutput.chromaY, afterOutput.temperature, afterOutput.tint))
-        // stride-3 subsample dump (RGB float32, row-major over the subsampled grid)
         var sub = [Float](); sub.reserveCapacity((w/3+1)*(h/3+1)*3)
         var y = 0
         while y < h { var x = 0; while x < w { let i = (y*w + x)*4; sub.append(buf[i]); sub.append(buf[i+1]); sub.append(buf[i+2]); x += 3 }; y += 3 }

@@ -3,15 +3,10 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Saturation and Vibrance on the print (`PresencePrint`, docs/presence-plan.md section 7.D): the block and its CPU reference against
-/// `fit_colour.py` (`PresencePrintFixture.swift`), the kernel against the reference, and the stage inside the real print passes.
 @Suite struct PresencePrintTests {
     static let portra = "kodak-portra-400"
-    /// V3's Portra 400 strengths (validate/colour/report.md section 3.1), set by hand: the base's data holds 1 until package A's refresh.
     static let portraStrength = PresenceConstants.Vibrance.Strength(positive: 1.45, negative: 1.72)
 
-    /// The current constants with Portra 400's strengths above and 1 for every other stock, so a refresh of the measured strengths
-    /// leaves these tests where they are.
     static func constants() throws -> PresenceConstants {
         let c = try #require(PresenceConstants.named(Presence.currentVersion)), v = c.vibrance
         let vibrance = PresenceConstants.Vibrance(toProPhoto: v.toProPhoto, fromProPhoto: v.fromProPhoto, proPhotoToLMS: v.proPhotoToLMS,
@@ -38,7 +33,6 @@ import Testing
         [a.x, a.y, a.z].contains { $0.isNaN } ? .nan : max(abs(a.x), abs(a.y), abs(a.z))
     }
 
-    /// HSV saturation in linear ProPhoto, what Vibrance moves.
     static func proPhotoSaturation(_ rgb: SIMD3<Float>, _ v: PresenceConstants.Vibrance) -> Float {
         let p = v.toProPhoto.applied(to: rgb)
         return (p.max() - p.min()) / p.max()
@@ -83,8 +77,6 @@ import Testing
         MaskRender.read(try renderer.render(try LightCompilerBaselineTests.frame(gpu), settings: settings, presence: presence).image.texture)
     }
 
-    /// The block from `parameters` and `applying` reproduce `sat_lightroom`, then `vib_hsv` at the stock's strength, on colours across
-    /// the skin window, the knee and lightness, both signs, to 1e-5.
     @Test func applyingMatchesTheFitScript() throws {
         let constants = try Self.constants(), colours = Self.colours(Self.fixtureColours)
         for item in Self.fixtureCases {
@@ -97,7 +89,6 @@ import Testing
         }
     }
 
-    /// `presence_print`, compiled as the render compiles it, gives `applying`'s numbers on every fixture colour and case.
     @Test func theKernelMatchesApplying() throws {
         let constants = try Self.constants(), colours = Self.colours(Self.fixtureColours)
         for item in Self.fixtureCases {
@@ -109,8 +100,6 @@ import Testing
         }
     }
 
-    /// Both print kernels, plain and sharpened, run the stage on the Print LUT's output: their print is `applying` of the print without
-    /// it, to the half floats both are stored in.
     @Test func thePrintKernelsApplyTheStage() throws {
         let gpu = try GPU(), constants = try Self.constants()
         let renderer = try FilmRenderer(gpu: gpu, stock: LightCompilerBaselineTests.toyStock())
@@ -132,8 +121,6 @@ import Testing
         }
     }
 
-    /// Saturation -100 prints grey through the whole render, Presence in the edit as the app gives it: C* at most 0.1 on every pixel of
-    /// the toy stock's print, with every recorded Light compiler, Auto's tone step, and both print kernels.
     @Test func saturationMinus100PrintsGrey() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: LightCompilerBaselineTests.toyStock())
@@ -158,9 +145,6 @@ import Testing
         }
     }
 
-    /// The slip V3 named first: Saturation's grey must be Lightroom's, the colour's luminance in ProPhoto (the row Vibrance's lightness
-    /// reads, through its matrix), not Rec. 2020's own luminance row. Red and blue tell the two apart by more than 0.01. F3's row is
-    /// scaled to sum to 1, which puts it 4e-6 from the one through the matrix.
     @Test func saturationsGreyIsProPhotosLuminanceNotRec2020s() throws {
         let constants = try Self.constants(), v = constants.vibrance
         let q = try Self.block(saturation: -100, constants: constants)
@@ -175,9 +159,6 @@ import Testing
         }
     }
 
-    /// The slip V3 named second: the stock's strength. Under the knee the positive side's boost of HSV saturation is the strength times
-    /// strength 1's, and the negative side keeps over its floor `1 - t (1 + kappa (1 - t))` strength 1's share divided by the strength.
-    /// A stock not listed takes the default.
     @Test func vibranceTakesTheStocksStrengthForEachSign() throws {
         let constants = try Self.constants(), v = constants.vibrance
         let muted = v.fromProPhoto.applied(to: SIMD3(0.184, 0.19, 0.2)), s0 = Self.proPhotoSaturation(muted, v)
@@ -197,7 +178,6 @@ import Testing
         #expect(unlisted.gainAmplitude == (try Self.block(vibrance: 50, stock: "light-toy", constants: constants)).gainAmplitude)
     }
 
-    /// A Presence with neither print control set gets the bypass block, and a block with both off returns the pixel as it came.
     @Test func neitherControlIsTheBypass() throws {
         let constants = try Self.constants()
         for presence in [Presence.identity, try Presence([.clarity: 40, .dehaze: -20, .texture: 10])] {
@@ -210,7 +190,6 @@ import Testing
         }
     }
 
-    /// Saturation and Vibrance read no analysis part and no tone weights, so a render with them, at any step, builds neither.
     @Test func aPrintStepBuildsNothing() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: LightCompilerBaselineTests.toyStock())

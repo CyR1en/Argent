@@ -1,35 +1,21 @@
 import ArgentCore
 import Foundation
 
-/// ObjectClear's pipeline around its four graphs (docs/remove-plan.md, section 4.5): what `scripts/models/objectclear_reference.py`
-/// computes between the networks, ported function by function, with the reference's name beside each. Tensors are planar and row
-/// major, `N x C x H x W` with N = 1, in 32-bit floats. Where the pipeline held a half float, `half` rounds there, so a step given
-/// its recorded inputs gives the recorded output exactly (`ObjectClearReferenceTests`).
-///
-/// `H` and `W` are the working size in pixels, `h = H / 8` and `w = W / 8` the latents'.
 enum ObjectClear {
     /// `vae/config.json`'s scaling factor.
     static let scaling: Float = 0.13025
-    /// The row of the text states the object's embedding replaces: the prompt's token "object".
     static let fuseIndex = 5
     static let tokens = 77
     static let stateWidth = 2048
     static let pooledWidth = 1280
-    /// The object encoder's square.
     static let objectSide = 224
-    /// Pixels a latent.
     static let latentScale = 8
-    /// The working sizes the graphs take, each side a multiple of 16 (H1's conversion): the app plans its crops to them.
     static let sides = RemovalPatch.leastWorkingSide...RemovalPatch.longSideLimit
 
-    /// Rounds to half precision and widens again: where the pipeline held a float16.
     @inline(__always) static func half(_ x: Float) -> Float { Float(Float16(x)) }
 
     static func half(_ values: [Float]) -> [Float] { values.map { Float(Float16($0)) } }
 
-    // MARK: Pixels to tensors
-
-    /// `picture_tensor`: `H x W x 3` bytes to `1 x 3 x H x W` in [-1, 1].
     static func pictureTensor(_ rgb: [UInt8], width: Int, height: Int) -> [Float] {
         let plane = width * height
         var out = [Float](repeating: 0, count: 3 * plane)
@@ -43,12 +29,10 @@ enum ObjectClear {
         return out
     }
 
-    /// `mask_tensor`: 1 where the value over 255 is a half or more (128 and up).
     static func maskTensor(_ gray: [UInt8]) -> [Float] {
         gray.map { Float($0) / 255 >= 0.5 ? 1 : 0 }
     }
 
-    /// `object_alone`: the picture where the mask is set, zero (mid grey) elsewhere.
     static func objectAlone(_ picture: [Float], mask: [Float]) -> [Float] {
         let plane = mask.count
         var out = picture
@@ -68,9 +52,6 @@ enum ObjectClear {
         return out
     }
 
-    // MARK: The object encoder's resize
-
-    /// `_antialias_weights`: for each output sample, its first input and its normalised triangle weights.
     private static func antialiasWeights(from sizeIn: Int, to sizeOut: Int) -> [(first: Int, weights: [Double])] {
         let scale = Double(sizeIn) / Double(sizeOut), support = max(scale, 1)
         return (0..<sizeOut).map { i in
@@ -83,8 +64,6 @@ enum ObjectClear {
         }
     }
 
-    /// `resize_antialias`: `1 x C x H x W` to `1 x C x side x side` with a triangle filter as wide as the scale, columns then rows,
-    /// in doubles as the reference sums them.
     static func resizeAntialias(_ x: [Float], channels: Int, width: Int, height: Int, side: Int = objectSide) -> [Float] {
         let columns = antialiasWeights(from: width, to: side), rows = antialiasWeights(from: height, to: side)
         var across = [Double](repeating: 0, count: channels * height * side)
@@ -128,16 +107,12 @@ enum ObjectClear {
         return sum
     }
 
-    /// `fuse_prompt`: the fused row in place of row `fuseIndex` of the fixed states.
     static func fusePrompt(_ states: [Float], row: [Float]) -> [Float] {
         var out = states
         out.replaceSubrange((fuseIndex * stateWidth)..<((fuseIndex + 1) * stateWidth), with: row)
         return out
     }
 
-    // MARK: Latents
-
-    /// `sample_latents`: the encoder's moments (`1 x 8 x h x w`, mean then log variance) sampled with `noise` and scaled.
     static func sampleLatents(moments: [Float], noise: [Float]) -> [Float] {
         let count = noise.count
         var out = [Float](repeating: 0, count: count)
@@ -148,12 +123,10 @@ enum ObjectClear {
         return out
     }
 
-    /// The first latents: the starting noise times the schedule's first factor.
     static func initialLatents(noise: [Float], factor: Float) -> [Float] {
         noise.map { half($0 * factor) }
     }
 
-    /// `unet_sample`: the latents scaled for this sigma, the mask, the masked picture's latents: `1 x 9 x h x w`.
     static func unetSample(latents: [Float], sigma: Float, maskLatents: [Float], maskedPictureLatents: [Float]) -> [Float] {
         let divisor = Foundation.pow(sigma * sigma + 1, 0.5)
         var out = latents.map { half($0 / divisor) }
@@ -163,7 +136,6 @@ enum ObjectClear {
         return out
     }
 
-    /// `guide`: the unconditional prediction moved `guidance` times the way the conditional one points.
     static func guide(unconditional: [Float], conditional: [Float], guidance: Float) -> [Float] {
         zip(unconditional, conditional).map { u, c in half(u + half(guidance * half(c - u))) }
     }
@@ -177,7 +149,6 @@ enum ObjectClear {
         }
     }
 
-    /// `after_first_step`: at step 0 only, outside the mask the latents are the picture's again, at the noise the next step expects.
     static func afterFirstStep(_ stepped: [Float], pictureLatents: [Float], noise: [Float], nextSigma: Float, maskLatents: [Float]) -> [Float] {
         let plane = maskLatents.count, sigma = half(nextSigma)
         return (0..<stepped.count).map { i in
@@ -187,11 +158,6 @@ enum ObjectClear {
         }
     }
 
-    // MARK: Outputs
-
-    /// The attention map the pipeline returns, at the latents' size, from the UNet's reduced output (`1 x 1 x h/2 x w/2`, the mean of
-    /// its heads at the object's token): twice the size, stretched to its range, times 255 in half precision and truncated. `nil`
-    /// when the map is flat, which has no range to stretch.
     static func attentionBytes(_ reduced: [Float], latentWidth w: Int, latentHeight h: Int) -> [UInt8]? {
         let up = upsampleBilinear2x(half(reduced), width: w / 2, height: h / 2).map(half)
         guard let lo = up.min(), let hi = up.max(), hi > lo, lo.isFinite, hi.isFinite else { return nil }
@@ -225,8 +191,6 @@ enum ObjectClear {
         return out
     }
 
-    /// `picture_bytes`: the decoder's `1 x 3 x H x W`, about [-1, 1], to `H x W x 3` bytes: `x / 2 + 0.5` clamped in half
-    /// precision, times 255, rounded half to even.
     static func pictureBytes(_ decoded: [Float], width: Int, height: Int) -> [UInt8] {
         let plane = width * height
         var out = [UInt8](repeating: 0, count: 3 * plane)
@@ -246,9 +210,7 @@ enum ObjectClear {
 /// "leading" spacing with an offset of 1.
 struct EulerSchedule: Equatable {
     let timesteps: [Float]
-    /// One more than the steps: the last is 0.
     let sigmas: [Float]
-    /// What the first noise is multiplied by.
     let initialFactor: Float
 
     init(timesteps: [Float], sigmas: [Float], initialFactor: Float) {
@@ -276,9 +238,6 @@ struct EulerSchedule: Equatable {
     }
 }
 
-/// The three normal draws of a job, from its seed: the picture's latent sample, the starting noise, the masked picture's latent
-/// sample, in that order, as the pipeline draws them from one generator. Not torch's generator: a removal is stored as pixels, so
-/// only this engine's own runs need agree, and a seed gives the same draws on every Mac.
 struct NoiseDraws {
     private var state: (UInt64, UInt64, UInt64, UInt64)
 
@@ -294,7 +253,6 @@ struct NoiseDraws {
         state = (next(), next(), next(), next())
     }
 
-    /// xoshiro256**.
     private mutating func next() -> UInt64 {
         let result = ((state.1 &* 5) << 7 | (state.1 &* 5) >> 57) &* 9
         let t = state.1 << 17
@@ -307,12 +265,10 @@ struct NoiseDraws {
         return result
     }
 
-    /// `count` standard normal values, Box and Muller's, rounded to half floats as the pipeline draws them.
     mutating func normal(_ count: Int) -> [Float] {
         var out = [Float]()
         out.reserveCapacity(count + 1)
         while out.count < count {
-            // (0, 1]: the logarithm never sees zero.
             let u1 = (Double(next() >> 11) + 1) / 9_007_199_254_740_992
             let u2 = Double(next() >> 11) / 9_007_199_254_740_992
             let radius = (-2 * Foundation.log(u1)).squareRoot(), angle = 2 * Double.pi * u2

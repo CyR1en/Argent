@@ -4,13 +4,7 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// A frame can start from its Original instead of Auto (docs/manual-development.md, "Starting from
-/// Original"): the neutral aim, chosen in the inspector's Start from, recorded with the pin and kept
-/// with identity values through Undo, saves, reopening and Develop; Auto never moves it.
 @MainActor @Suite(.serialized) struct OriginalStartStateTests {
-    /// Opens the fixture's roll in a model with an undo manager, its frames measured through a gate
-    /// failing `failing`, and settled unless `settles` is false; then `body` with the first frame, its
-    /// source verified.
     private func withFrame(failing: Set<String> = [], settles: Bool = true,
                            _ body: (AutoDecisionStateTests.Fixture, RollModel, MeasurementGate, [Frame], Frame) async throws -> Void) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
@@ -41,12 +35,10 @@ import Testing
         model.manualUndoManager?.endUndoGrouping()
     }
 
-    /// What the frame prints at its Original through the model's stock and its controls.
     private func originalSettings(_ model: RollModel, _ frame: Frame) throws -> DevelopSettings {
         var settings = try DevelopmentResolver.resolve(stock: try #require(model.currentStock), stockDigest: model.stockDigests[model.stockIndex],
             controls: model.controls(for: frame), aim: PrintAim(), manual: nil, grain: model.output.grain.amount,
             grainSeed: frame.grainSeed, sharpen: true)
-        // The frame's own output gamut mapping, which the Original keeps as every picture of the frame does.
         settings.outputGamut = model.outputGamut(for: frame)
         return settings
     }
@@ -96,7 +88,6 @@ import Testing
             #expect(model.manualUndoManager?.undoActionName == "Start from Original")
             #expect(model.settings(for: frame, stock: stock) == (try originalSettings(model, frame)))
             #expect(model.settings(for: frame, stock: stock) != automatic)
-            // Compare to Original shows the Original without the edits; with none, the frame itself.
             #expect(model.automaticSettings(for: frame, stock: stock) == model.settings(for: frame, stock: stock))
             #expect(!model.hasUpdatedAuto(frame) && model.hasManualAdjustments(frame))
 
@@ -115,9 +106,6 @@ import Testing
         }
     }
 
-    /// Before the roll settles an Original can be chosen, as it reads no decision; Reset on it, Reset
-    /// Light and a curve reset keep it, an identity Original stays pinned at the end of a gesture, and
-    /// neither the settled decision nor Rebalance Roll moves it.
     @Test func anOriginalNeedsNoSettledDecisionKeepsItsPinThroughResetsAndAutoNeverMovesIt() async throws {
         try await withFrame(failing: [AutoDecisionStateTests.names[3]], settles: false) { _, model, gate, frames, frame in
             let stock = model.stockIndex
@@ -128,7 +116,6 @@ import Testing
             #expect(pin.origin == .original && model.canAdjust(frame))
             #expect(!model.menuState.canResetToOriginal && model.menuState.canResetManual)
 
-            // An identity Original survives a gesture's end.
             model.beginManualGesture(for: frame)
             model.setManualAdjustments(try ManualAdjustments(exposureEV: 0.3), for: frame)
             model.setManualAdjustments(.identity, for: frame)
@@ -165,7 +152,6 @@ import Testing
         }
     }
 
-    /// An identity Original is saved, read back on reopening and resolved as it was; its recipe is v4.
     @Test func anIdentityOriginalPersistsThroughSavesAndReopening() async throws {
         try await withFrame { fixture, model, _, _, frame in
             step(model) { model.startFrom(.original, for: frame) }
@@ -173,7 +159,6 @@ import Testing
             let settings = model.settings(for: frame, stock: model.stockIndex)
             try await model.flushManualSaves()
             let saved = try #require(try await RecipeWriter.shared.load(for: frame, library: model.recipeLibrary))
-            // A frame new to the app records the output gamut mapping (v27); its Original alone requires v4.
             #expect(saved.manual == edit && saved.version == 27 && saved.versionWithoutTheMapping == 4)
 
             await model.open(fixture.roll)
@@ -183,9 +168,6 @@ import Testing
         }
     }
 
-    /// An edit recorded on an older Light compiler stays on it through saves, reopening and further
-    /// slider moves, and renders with it, as Start from Original or Update Automatic Baseline move it
-    /// to the current one.
     @Test(arguments: [ManualRenderSettings.exposedBaseVersion, ManualRenderSettings.regionsVersion])
     func anEditKeepsItsRecordedCompilerUntilAnOriginalIsTakenAgain(recorded: String) async throws {
         try await withFrame { fixture, model, _, _, frame in
@@ -204,7 +186,6 @@ import Testing
             if let restoration = model.manualRestoreTask { await restoration.value }
             #expect(model.manualEdits[frame.url] == edit)
             #expect(model.settings(for: frame, stock: model.stockIndex).manual.version == recorded)
-            // Ready to edit again, as the frame's first refinement is after opening.
             let reopened = ContinuousClock.now + .seconds(20)
             while !model.isMeasured(frame), ContinuousClock.now < reopened { try await Task.sleep(for: .milliseconds(10)) }
             model.manualReadySources[frame.url] = try SourceDigests.shared.digest(of: frame.url)
@@ -221,7 +202,6 @@ import Testing
             step(model) { model.setManualAdjustments(try! ManualAdjustments(exposureEV: 0.5, highlights: -40), for: frame) }
             #expect(RenderGraph.version(for: model.settings(for: frame, stock: model.stockIndex)).contains("+manual-\(current)"))
 
-            // Update Automatic Baseline keeps the values, at the current compiler.
             model.manualEdits[frame.url]?.curveVersion = recorded
             model.manualUndoManager?.beginUndoGrouping()
             model.updateAutomaticBaseline(for: frame)
@@ -237,15 +217,12 @@ import Testing
         }
     }
 
-    /// Update Automatic Baseline takes an Original again at the current versions, never Auto, values
-    /// identity included.
     @Test func updateAutomaticBaselineRepinsAnOriginal() async throws {
         try await withFrame { _, model, _, _, frame in
             step(model) { model.startFrom(.original, for: frame) }
             var stale = try #require(model.manualEdits[frame.url])
             stale.baseline.stockDigest = "an earlier bake"
             model.manualEdits[frame.url] = stale
-            // With the issue, Original cannot be taken again by Reset, but Auto can still be chosen.
             #expect(model.manualIssue(for: frame) != nil && !model.canStartFromOriginal(frame))
             #expect(model.canChangeStartingPoint(frame))
             // The update registers its undo once it has run, within the group an event of the app opens.
@@ -263,13 +240,11 @@ import Testing
         }
     }
 
-    /// Develop's job for an Original carries it, and prints the Original, apart from Auto's print.
     @Test func developsJobForAnOriginalCarriesIt() async throws {
         try await withFrame { fixture, model, _, _, frame in
             var captured: [RollDeveloper.Job] = []
             model.observeDevelopJobs = { jobs in
                 captured = jobs
-                // Stopped before any frame: a develop run to its end needs the app's bundle.
                 model.stopDevelop()
             }
             let automatic = Recipe.Render(settings: model.settings(for: frame, stock: model.stockIndex), grain: model.output.grain)

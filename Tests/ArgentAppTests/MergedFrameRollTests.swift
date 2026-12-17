@@ -4,7 +4,6 @@ import Testing
 @testable import ArgentApp
 @testable import ArgentRoll
 
-/// Writes the merge document of `raws`, beside them and named for the first, its base `base`, each member as it is now.
 @discardableResult
 func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
     let members = try raws.enumerated().map { index, raw in
@@ -17,12 +16,7 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
     return url
 }
 
-/// A merged frame in the open roll (docs/bracket-merge-plan.md, section 3.5): the watcher sees its members, Show RAW in
-/// Finder shows them, Remove from Roll and Move to Roll take them, and the import record knows each by its name.
 @MainActor @Suite(.serialized) struct MergedFrameRollTests {
-    // MARK: The open roll
-
-    /// The roll's first three raws merged, the second the base: one frame where the second was, stamped by its document.
     private static func openMerged(_ fixture: AutoDecisionStateTests.Fixture, in model: RollModel,
                                    through gate: MeasurementGate) async throws -> (merged: Frame, document: URL) {
         let document = try writeMergeDocument((0..<3).map(fixture.raw), base: 1)
@@ -122,8 +116,6 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
             loader.queue.isSuspended = false
             #expect(await pending.value == nil)
 
-            // The fixture has a valid header but no embedded JPEG. Its current request
-            // must still complete so the cell can show its missing-preview state.
             let next = model.pictureSource(for: frame)
             let result = try #require(await next.thumbnail(for: frame, pixels: 144, using: loader, arriving: nil))
             #expect(result.image == nil && !result.immediate)
@@ -157,21 +149,17 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
             #expect(model.sourceStamp(for: merged) == SourceStamp.of(document))
             #expect(!model.forgetChangedSources())
 
-            // A member written again at its size and capture time is noticed, and the frame's measurements go; it is taken
-            // as the raw that was merged, on those, until a merge reads it whole (`MergeDocument.Member.isSame`).
             try fixture.replace(2)
             #expect(model.forgetChangedSources())
             #expect(model.sourceStamp(for: merged) == SourceStamp.of(document))
             #expect(!model.forgetChangedSources())
 
-            // Written again at another size: the merged frame no longer has a header to trust, as a raw replaced unreadably.
             try writeSequenceHeader(fixture.raw(2), captured: AutoDecisionStateTests.captured(2), tail: Data("another size".utf8))
             #expect(model.forgetChangedSources())
             #expect(model.sourceStamp(for: merged) == nil)
             #expect(model.roll?.frames.first?.name == "DSC01-merged")
             #expect(!model.forgetChangedSources())
 
-            // And a member gone.
             try writeMergeDocument((0..<3).map(fixture.raw), base: 1)
             #expect(model.forgetChangedSources())
             #expect(model.sourceStamp(for: merged) == SourceStamp.of(document))
@@ -179,7 +167,6 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
             #expect(model.forgetChangedSources())
             #expect(model.sourceStamp(for: merged) == nil)
 
-            // Opened again, the document is told as broken, and the members there are frames.
             await model.open(fixture.roll)
             if let restoration = model.manualRestoreTask { await restoration.value }
             let roll = try #require(model.roll)
@@ -188,7 +175,6 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         }
     }
 
-    /// A merged frame's flag is kept by its document, as a raw's by the raw, and is there when the roll opens again.
     @Test func aMergedFramesFlagIsKeptByItsDocument() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
@@ -228,7 +214,6 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         }
     }
 
-    /// The question counts the frames and the RAW files that leave with them; with no merged frame it is as it was.
     @Test func removeFromRollCountsTheRAWFilesThatLeave() {
         let folder = URL(fileURLWithPath: "/Rolls/Kyoto", isDirectory: true)
         let raw = { (name: String) in folder.appendingPathComponent(name) }
@@ -255,9 +240,6 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         #expect(FrameRemoval([ordinary, ordinary], roll: "Kyoto").detail.hasPrefix("Their RAW files leave"))
     }
 
-    // MARK: The import record
-
-    /// A card of three raws imported, the first two then merged in the roll: the card's raws are all still in it.
     @Test func membersAreStillInTheRollAndTheRollCountsItsRawsAndShowsItsFrames() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model
@@ -274,8 +256,6 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         }
     }
 
-    /// Remove from Roll asks about the merged frame and its RAW files, trashes the document and every member, and marks
-    /// each member removed by its name.
     @Test func removingAMergedFrameMarksEveryMemberRemoved() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model
@@ -299,7 +279,6 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         }
     }
 
-    /// Move to Roll takes the document and every member, and their records follow them to the roll they went to.
     @Test func movingAMergedFrameTakesEveryMembersRecord() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model
@@ -326,7 +305,6 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         }
     }
 
-    /// A missing member raw stops Move to Roll before anything moves, leaving the destination's import record and count untouched.
     @Test func movingAMergedFrameWithAMissingMemberLeavesTheDestinationClean() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model
@@ -357,7 +335,6 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         }
     }
 
-    /// A partial move of a merged frame records only the moved member in the destination and keeps the stayed member out of its record and count.
     @Test func aPartialMoveOfAMergedFrameKeepsTheStayedMemberOutOfTheDestinationRecord() async throws {
         try await Self.withCard { fixture in
             let model = fixture.model
@@ -393,7 +370,6 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
         }
     }
 
-    /// As `ImportRecordTests` sets a card and a library up: three raws on a card, a roll folder and a Trash of the test's own.
     private static func withCard(_ body: (Fixture) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("argent-merged-record-\(UUID().uuidString)")
         let volume = root.appendingPathComponent("Untitled")
@@ -469,7 +445,6 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
             return try #require(model.roll?.frames)
         }
 
-        /// The roll's first two raws merged, the second the base, and the roll opened again: its merged frame.
         func merge(in roll: BookmarkStore.LibraryRoll) async throws -> Frame {
             let folder = URL(fileURLWithPath: roll.path, isDirectory: true)
             try writeMergeDocument(["DSC00001.ARW", "DSC00002.ARW"].map(folder.appendingPathComponent), base: 1)
@@ -488,7 +463,6 @@ func writeMergeDocument(_ raws: [URL], base: Int) throws -> URL {
 }
 
 private extension ImportReview {
-    /// The record's match for the card's frame `name`.
     func match(_ name: String) -> AlreadyImportedMatch? {
         frames.first { $0.name == name }.flatMap { alreadyImported[$0.id] }
     }

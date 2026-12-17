@@ -5,9 +5,7 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// Previews are in the colour space a develop is to write, so they show the colours the file will hold.
 @Suite struct PreviewSpaceTests {
-    /// Linear Rec. 2020: grays, colours every space holds, then colours past sRGB and past Display P3.
     private static let gray = 0..<4
     private static let saturated = 6..<12
     private static let patches: [SIMD3<Float>] = [
@@ -28,7 +26,6 @@ import Testing
         return texture
     }
 
-    /// `image`'s 8-bit codes in its own colour space, so nothing converts them.
     private func codes(_ image: CGImage) throws -> [SIMD3<Int>] {
         let space = try #require(image.colorSpace)
         let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -49,9 +46,6 @@ import Testing
         return (try FilmPreviews(stocks: StockLibrary.load(from: directory).stocks), directory)
     }
 
-    /// The claim the feature rests on: a preview holds the codes of the file a develop writes, colours
-    /// the space cannot hold included, under the clip and under the output gamut mapping alike. The two
-    /// reach those codes by different Core Image paths, and by the same mapping (`OutputGamut`).
     @Test(arguments: OutputSpace.allCases, OutputGamut.allCases)
     func aPreviewHoldsTheCodesOfTheFileADevelopWrites(space: OutputSpace, gamut: OutputGamut) throws {
         let (films, directory) = try previews()
@@ -87,7 +81,6 @@ import Testing
     @Test func printLimitsAreOfTheSpaceAskedAndKeptApart() async throws {
         let (films, directory) = try previews()
         defer { try? FileManager.default.removeItem(at: directory) }
-        // Blacks lifts the print's black off zero, where a transfer curve can tell one space from another.
         let settings = try DevelopSettings(manual: ManualRenderSettings(adjustments: ManualAdjustments(blacks: 100),
                                                                        referenceStops: 0, version: "2026-10-09-1"))
         let p3 = try #require(await films.printLimits(stock: 0, settings: settings, space: .displayP3))
@@ -97,8 +90,6 @@ import Testing
         #expect(await films.printLimits(stock: 0, settings: settings, space: .adobeRGB) == adobe)
     }
 
-    /// One slot, as settings share one: a new space cancels the last one's render and takes its place, so
-    /// the budget holds one picture however often the choice changes, and never serves the wrong space.
     @Test func aNewSpaceTakesThePlaceOfTheLast() throws {
         let cache = RenderedImageCache(byteLimit: 1 << 20)
         let picture = try #require(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,

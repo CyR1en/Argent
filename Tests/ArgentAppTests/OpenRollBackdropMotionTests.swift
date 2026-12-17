@@ -3,9 +3,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// The Open roll backdrop's moving state: values that ease the same at any frame rate, the pointer's
-/// arrival, its trail and its dwell, the step's clamp, the intro, the still field of Reduce Motion,
-/// when the field needs the display's full rate, and the rate it is drawn at.
 @Suite struct OpenRollBackdropMotionTests {
     private typealias Motion = OpenRollBackdropMotion
 
@@ -14,7 +11,6 @@ import Testing
         Motion.Input(pointer: pointer, hero: hero, reduceMotion: reduceMotion)
     }
 
-    /// Steps `motion` through `seconds` at `rate` frames a second, in equal steps that add up to it.
     private static func run(_ motion: inout Motion, for seconds: Double, rate: Double = 120, _ input: Motion.Input) {
         let count = max(1, Int((seconds * rate).rounded()))
         for _ in 0..<count { motion.step(dt: seconds / Double(count), input: input) }
@@ -26,8 +22,6 @@ import Testing
         return motion
     }
 
-    /// One time constant takes each value about 63% of the way, and stepping at 30 frames a second
-    /// comes to the same place as stepping at 120.
     @Test func valuesEaseByTheirTimeConstantAtAnyRate() {
         let oneTau = 1 - exp(-1.0)
         let here = Self.input(CGPoint(x: 200, y: 150))
@@ -47,8 +41,6 @@ import Testing
         #expect(abs(readFast.read - readSlow.read) < 0.01 * readFast.read)
     }
 
-    /// A pointer that comes back far from where it left has not moved: it rests at once, takes one
-    /// sample, and its pool fades from where it was seen last while it is away.
     @Test func aPointerThatArrivesJumpsWithoutMoving() {
         var motion = Motion()
         motion.step(dt: 1.0 / 120, input: Self.input(CGPoint(x: 600, y: 400)))
@@ -66,8 +58,6 @@ import Testing
         #expect(motion.pointer == CGPoint(x: 700, y: 500))
     }
 
-    /// The trail takes a sample only after more than 9 points of travel, keeps the newest 20 newest
-    /// first, ages them by each step and lets them go after 6 seconds.
     @Test func theTrailIsSpacedCappedAgedAndExpires() {
         var motion = Motion()
         let dt = 1.0 / 120
@@ -95,8 +85,6 @@ import Testing
         #expect(motion.trail.isEmpty)
     }
 
-    /// Dwell comes up only while the pointer creeps under 14 points a second, and lets go within a
-    /// quarter of a second once it moves.
     @Test func dwellRisesWhileSlowAndFallsWhenMoving() {
         var motion = Motion()
         var x = 100.0
@@ -115,7 +103,6 @@ import Testing
         #expect(abs(motion.dwell - rested * exp(-1.0)) < 0.01)
     }
 
-    /// A step below 0 is no step, and one above a tenth of a second is a tenth.
     @Test func theStepIsClampedAtBothEnds() {
         var motion = Motion()
         let here = Self.input(CGPoint(x: 50, y: 50))
@@ -130,7 +117,6 @@ import Testing
         #expect(motion.time == Motion.maximumStep)
     }
 
-    /// The intro is 0 before the first step and 1 after a second and a half, eased between.
     @Test func theIntroRunsOverASecondAndAHalfEased() {
         var motion = Motion()
         #expect(motion.intro == 0)
@@ -144,8 +130,6 @@ import Testing
         #expect(motion.intro == 1)
     }
 
-    /// Reduce Motion holds a still field with nothing following the pointer, and turned off again
-    /// the field moves on from there without a second intro.
     @Test func reduceMotionHoldsAStillFieldAndResumes() {
         var motion = Motion()
         Self.run(&motion, for: 0.5, Self.input(CGPoint(x: 80, y: 80), .dropTargeted))
@@ -166,9 +150,6 @@ import Testing
         #expect(!motion.isLively)
     }
 
-    /// The field is lively while the pointer moves, settles within about 7 seconds with the pointer
-    /// resting over it and once the trail has run out with it away, and stays lively for as long
-    /// as a drop or a read holds.
     @Test func livelinessFollowsWhatMoves() {
         var motion = Motion()
         Self.run(&motion, for: 2, Self.input(nil))
@@ -178,7 +159,6 @@ import Testing
             #expect(motion.isLively)
         }
         Self.run(&motion, for: 7, Self.input(CGPoint(x: 340, y: 100)))
-        // The trail has run out under the resting pointer, and does not start again there.
         #expect(motion.trail.isEmpty)
         #expect(!motion.isLively)
 

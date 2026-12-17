@@ -2,32 +2,13 @@ import Foundation
 import Testing
 @testable import ArgentCore
 
-/// Synthetic a7 IV raws for the measurements behind docs/provenance.md: copies of the CC0
-/// uncompressed sample (raw.pixls.us, `samples/ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW`)
-/// with their raw samples changed and their Exif ISO rewritten, so Apple's decoder and the in-house
-/// one both read them as the a7 IV frames they stand for. Two kinds:
-///
-/// - `simulated(iso:)`: the sample's own scene at a higher ISO. Raw counts are proportional to ISO
-///   times exposure, so a metered scene keeps its counts at any ISO and only its noise grows; the
-///   copy gets the noise the higher ISO adds on top of the sample's own.
-/// - `patches(_:iso:)`: flat patches of chosen colours with the noise of that ISO.
-///
-/// The noise model, in digital numbers above black: a sample of `s` varies by `shot * s + read`.
 /// `read` is PhotonsToPhotos' published input-referred read noise of the ILCE-7M4 in electrons
 /// (https://www.photonstophotos.net/Charts/RN_e.htm, read 2026-10-07; reported) times the
 /// conversion gain that chart uses, unity at ISO 411 (its `unityEv` of 7.04): the read noise in
-/// digital numbers as its dark frames showed it. `shot` is that conversion gain, 100 / 411.3 = 0.243
-/// at ISO 100 and proportional to the ISO, which with Poisson photon noise gives DXOMARK's measured
-/// SNR at 18 percent within 0.2 dB from ISO 800 to 51200 (computed; `BodyNoise`). Until 2026-10-07
-/// it was 0.355, what `SensorNoise` reads from the CC0 sample at ISO 250, where the scene's texture
-/// raises the estimate (docs/research/noise-and-hardware.md). The CC0 samples reach no lower than
-/// about 100 DN, where read noise is a few percent of the variance, so they cannot give it themselves.
+/// digital numbers as its dark frames showed it.
 enum SyntheticRaw {
     static let base = InHouseDecoderMeasureTests.root.appendingPathComponent("samples/ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW")
     static let baseISO = 250.0
-    /// The a7 IV's noise model, from its body profile (`BodyNoise`), where the analysis also reads
-    /// it to take the decoder's lift of dark noise out (`DecodedNoise`). ARGENT_SIM_SHOT replaces its
-    /// shot term at ISO 100, for making frames with another model's noise than the analysis assumes.
     static var noise: BodyNoise {
         var model = BodyProfile.a7IV.noise!
         if let shot = ProcessInfo.processInfo.environment["ARGENT_SIM_SHOT"].flatMap(Double.init) { model.shotAtISO100 = shot }
@@ -37,8 +18,6 @@ enum SyntheticRaw {
     static func shot(iso: Double, model: BodyNoise = noise) -> Double { model.shotAtISO100 * iso / 100 }
 
     static func read(iso: Double, model: BodyNoise = noise) -> Double { model.read(iso: iso) }
-
-    // MARK: Writing copies
 
     struct Layout {
         var width: Int
@@ -85,7 +64,6 @@ enum SyntheticRaw {
                       cfa: values(raw[0x828E]!), isoOffsets: isoOffsets)
     }
 
-    /// A seeded Gaussian source (xoshiro256** and Box-Muller), so a copy is the same every run.
     struct Gaussian {
         var s: (UInt64, UInt64, UInt64, UInt64)
         var spare: Double?
@@ -119,8 +97,6 @@ enum SyntheticRaw {
     }
 
     static let root = FileManager.default.temporaryDirectory.appendingPathComponent("argent-synthetic-raws")
-    /// The folder of the suite run writing raws (`SyntheticRawFolder`), so one suite's cleanup
-    /// cannot take another's files.
     @TaskLocal static var scope = "unscoped"
 
     static var folder: URL {
@@ -129,8 +105,6 @@ enum SyntheticRaw {
         return url
     }
 
-    /// Writes a copy of `source`, the CC0 sample unless given (any uncompressed ARW), with its ISO set
-    /// unless `iso` is nil and its samples changed by `change(samples, layout)`.
     static func write(_ name: String, from source: URL = base, iso: Int?,
                       change: (UnsafeMutableBufferPointer<UInt16>, Layout) -> Void) throws -> URL {
         var data = try Data(contentsOf: source)
@@ -153,14 +127,6 @@ enum SyntheticRaw {
         return url
     }
 
-    /// The CC0 sample's scene at `iso`: the noise that ISO adds to the sample's own. With `stops`
-    /// below 0, the scene that much darker, as if the light were dimmer and the camera exposed the
-    /// same: the signal is scaled down and given the whole noise of `iso` at its new level (the
-    /// sample's own noise scales down with it and is left in, a small addition).
-    /// With `rectified`, every sample under black is raised to black, as a decoder that clips its
-    /// input at black would see it (for telling whether Apple's decoder does). `model` replaces the
-    /// noise model and `tag` the ISO written into the Exif, for measuring how the decoders respond to
-    /// a frame whose noise is not its ISO's; `name` tells such copies apart.
     static func simulated(iso: Int, seed: UInt64 = 1, stops: Double = 0, rectified: Bool = false, model: BodyNoise = noise,
                           tag: Int? = nil, name label: String = "") throws -> URL {
         let gain = exp2(min(stops, 0))
@@ -181,8 +147,6 @@ enum SyntheticRaw {
         }
     }
 
-    /// A flat patch of the raw frame: its corner and side in samples, and its camera RGB as fractions
-    /// of the white level above black, red, green, blue.
     struct Patch {
         var x: Int
         var y: Int
@@ -195,10 +159,6 @@ enum SyntheticRaw {
     /// file's tags), so it owes nothing to the fit it serves.
     static let neutral = SIMD3<Double>(1 / 2.398, 1, 1 / 1.651)
 
-    /// A grid of flat patches covering the crop: `colours`, a first row of neutral steps from 0.02 to
-    /// 0.64 of green's clip and then chromaticities spread to `spread` stops either way in red and
-    /// blue against green at luminances from 0.02 to 0.55, from a fixed seed; or `flat`, rows of
-    /// neutral and three tints at eight levels a stop apart from 0.005 of green's clip.
     static func patchGrid(_ kind: String, layout l: Layout, spread: Double = 1.2, seed: UInt64 = 3) -> [Patch] {
         var patches: [Patch] = []
         var g = Gaussian(seed: seed)
@@ -233,7 +193,6 @@ enum SyntheticRaw {
         return patches
     }
 
-    /// Flat patches (`patchGrid`) on a mid-gray ground, with the noise of `iso` when `noise` is set.
     static func patches(_ kind: String, iso: Int, noise: Bool, seed: UInt64 = 1, patternSeed: UInt64 = 3, model: BodyNoise = SyntheticRaw.noise,
                         name label: String = "") throws -> (url: URL, patches: [Patch], layout: Layout) {
         let l = try layout(try Data(contentsOf: base))
@@ -258,8 +217,6 @@ enum SyntheticRaw {
     }
 }
 
-/// Gives a suite's synthetic raws a folder of their own and removes it when the suite has run:
-/// they come to about 2 GB.
 struct SyntheticRawFolder: SuiteTrait, TestTrait, TestScoping {
     func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
         let id = UUID().uuidString

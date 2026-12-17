@@ -1,25 +1,3 @@
-// Argent spike, decoder-probes. Measurement probe, not shipped code.
-//
-// isoseries measures Apple's RAW decoder along an a7 IV ISO series. The meta mode
-// prints per-file EXIF, the decoder's per-file defaults (baselineExposure, both noise
-// reduction amounts, shadow bias, neutral) and the mean and geometric-mean linear green
-// at the pinned settings, which is how ISO 50 was shown to carry ISO 100's raw gain.
-// The nr and nrsweep modes decode at full scale with luminance noise reduction at
-// several amounts and report how much of the 3 by 3 and 5 by 5 high-pass luma noise
-// each amount removes on flat 64 by 64 blocks. The preview mode writes a small JPEG
-// for locating patches by eye.
-//
-// Build: swiftc -O -framework CoreImage -framework CoreGraphics -framework Metal -framework ImageIO isoseries.swift -o isoseries
-// Run:   ./isoseries meta|nr|nrsweep|preview FILE...
-
-// Spike low-iso-nr: measure Apple's CIRAWFilter on a real a7 IV ISO series.
-// Usage:
-//   isoseries meta FILE...            per-file EXIF, CIRAWFilter defaults, mean/geomean linear G at pinned settings (scale 0.25)
-//   isoseries nr FILE...              full-scale decode at lumNR 0 and 1; lowest-variance 64x64 luma block; high-pass std at both
-//   isoseries nrsweep FILE            as nr, but lumNR 0, 0.25, 0.5, default, 0.75, 1.0 on the same block
-// Pinned settings (Argent, AppleRawDecoder.swift): decoderVersion 8, boost 0, boostShadow 0, gamutMapping off,
-// baselineExposure 0, shadowBias 0, sharpness 0, highlight recovery on, EDR 1, exposure 0. Lens correction and
-// draft mode are left at Apple's defaults (lens correction on, draft off). colorNoiseReductionAmount 0.5 unless stated.
 import Foundation
 import CoreImage
 import ImageIO
@@ -69,7 +47,6 @@ func pinnedFilter(_ url: URL, scale: Float, lum: Float?, col: Float?) -> CIRAWFi
     return f
 }
 
-/// Render the whole output image to an RGBA half-float buffer; returns (pixels as Float, width, height).
 func render(_ f: CIRAWFilter) -> ([Float], Int, Int) {
     let img = f.outputImage!
     let e = img.extent.integral
@@ -103,7 +80,6 @@ func luma(_ px: [Float], w: Int, h: Int) -> [Float] {
     return y
 }
 
-/// Std of (pixel - box mean of radius r) over the block [bx, bx+64) x [by, by+64), neighbours taken from the full image.
 func hpStd(_ a: [Float], w: Int, h: Int, bx: Int, by: Int, size: Int, r: Int) -> Double {
     var s = 0.0, s2 = 0.0, n = 0
     let k = Float((2 * r + 1) * (2 * r + 1))
@@ -119,7 +95,6 @@ func hpStd(_ a: [Float], w: Int, h: Int, bx: Int, by: Int, size: Int, r: Int) ->
 
 struct Block { var bx: Int; var by: Int; var mean: Double; var variance: Double; var maxv: Float }
 
-/// Non-overlapping 64x64 blocks with their luma mean, variance and max channel.
 func blocks(_ y: [Float], px: [Float], w: Int, h: Int, size: Int) -> [Block] {
     var out: [Block] = []
     var by = 0
@@ -161,12 +136,11 @@ case "meta":
         let defVer = d.decoderVersion.rawValue
         let defBE = d.baselineExposure, defLum = d.luminanceNoiseReductionAmount, defCol = d.colorNoiseReductionAmount
         let defSB = d.shadowBias, defT = d.neutralTemperature, defTint = d.neutralTint
-        let f = pinnedFilter(url, scale: 0.25, lum: nil, col: nil)   // NR amounts at Apple's per-file defaults
+        let f = pinnedFilter(url, scale: 0.25, lum: nil, col: nil)
         let (px, w, h) = render(f)
         let full = gStats(px, w: w, h: h, rect: (0, 0, w, h))
         let cx0 = Int(Double(w) * 0.4), cx1 = Int(Double(w) * 0.6), cy0 = Int(Double(h) * 0.4), cy1 = Int(Double(h) * 0.6)
         let centre = gStats(px, w: w, h: h, rect: (cx0, cy0, cx1, cy1))
-        // same decode with Apple's default baselineExposure, to see what the default does per ISO
         let g = pinnedFilter(url, scale: 0.25, lum: nil, col: nil); g.baselineExposure = defBE
         let (px2, _, _) = render(g)
         let full2 = gStats(px2, w: w, h: h, rect: (0, 0, w, h))
@@ -192,12 +166,9 @@ case "nr", "nrsweep":
         let y0 = luma(px0, w: w, h: h)
         let secs0 = Date().timeIntervalSince(t0)
         let bl = blocks(y0, px: px0, w: w, h: h, size: size)
-        // candidates: not clipped, not black, away from the frame edge (lens-corrected borders)
         let valid = bl.filter { $0.maxv < 0.98 && $0.mean > 0.005 && $0.bx >= size && $0.by >= size && $0.bx + 2 * size <= w && $0.by + 2 * size <= h }
         let lowest = valid.min { $0.variance < $1.variance }!
         var picks: [(String, Block)] = [("lowest", lowest)]
-        // 'flat': among mid-tone blocks whose total std is close to their 5x5 high-pass std (no gradient or texture
-        // at low frequencies), the one with the lowest high-pass variance. Texture-free patches score here.
         var flatBest: (Block, Double)? = nil
         for b in valid where b.mean >= 0.02 && b.mean < 0.6 {
             let hp = hpStd(y0, w: w, h: h, bx: b.bx, by: b.by, size: size, r: 2)
@@ -235,7 +206,6 @@ case "nr", "nrsweep":
             for (a, y1, secs) in renders {
                 let hp3 = hpStd(y1, w: w, h: h, bx: b.bx, by: b.by, size: size, r: 1)
                 let hp5 = hpStd(y1, w: w, h: h, bx: b.bx, by: b.by, size: size, r: 2)
-                // whole-block std at this amount
                 var s = 0.0, s2 = 0.0
                 for yy in b.by..<(b.by + size) { for xx in b.bx..<(b.bx + size) { let v = Double(y1[yy * w + xx]); s += v; s2 += v * v } }
                 let n = Double(size * size); let m = s / n
@@ -247,7 +217,6 @@ case "nr", "nrsweep":
         fflush(stdout)
     }
 case "preview":
-    // Gamma-encoded JPEG at scale 0.125 (876 px wide for a 7008 px frame), for locating patches by eye.
     for url in files {
         let f = pinnedFilter(url, scale: 0.125, lum: nil, col: nil)
         let img = f.outputImage!

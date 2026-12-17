@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 
-/// The steps of the first-launch onboarding flow, in order.
 enum OnboardingStep: Int, CaseIterable, Identifiable, Sendable {
     case welcome
     case appearance
@@ -32,10 +31,6 @@ enum OnboardingStep: Int, CaseIterable, Identifiable, Sendable {
     var previous: OnboardingStep? { OnboardingStep(rawValue: rawValue - 1) }
 }
 
-/// First-launch onboarding state and persistence.
-///
-/// Never auto-presents during `RollModel.init()`, so unit tests and measurement lanes open directly on the
-/// workspace. `AppDelegate.attach(_:)` calls `presentOnLaunchIfNeeded(...)` once the main window appears.
 @MainActor @Observable
 final class OnboardingController {
     nonisolated static let completedKey = "hasCompletedOnboarding"
@@ -43,9 +38,7 @@ final class OnboardingController {
     private(set) var hasCompleted: Bool
     private(set) var isPresented = false
     var step: OnboardingStep = .welcome
-    /// Direction of the last step change (+1 forward, -1 backward), for subtle horizontal slide motion.
     private(set) var navigationDirection: Int = 1
-    /// Whether the Mask models step is showing the full bundled licence texts instead of the summary.
     var showsMaskModelLicences = false
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -61,7 +54,6 @@ final class OnboardingController {
         return number.boolValue
     }
 
-    /// Pure eligibility check for automatic first-launch presentation, separated for unit tests.
     nonisolated static func shouldPresentOnLaunch(
         hasCompleted: Bool,
         hasPendingURLs: Bool,
@@ -72,7 +64,6 @@ final class OnboardingController {
         if isRunningTests || environment["XCTestConfigurationFilePath"] != nil { return false }
         if environment["ARGENT_SKIP_ONBOARDING"] == "1" { return false }
         if environment["ARGENT_SHOW_ONBOARDING"] == "1" { return true }
-        // Measurement and lane builds run under distinct bundle identifiers (e.g. camera.argent.Argent.m5).
         if let bundleIdentifier, bundleIdentifier != UpdateController.expectedBundleIdentifier { return false }
         if hasPendingURLs { return false }
         return !hasCompleted
@@ -126,7 +117,6 @@ final class OnboardingController {
         step = target
     }
 
-    /// Marks onboarding completed and dismisses it; safe to call repeatedly.
     func complete() {
         showsMaskModelLicences = false
         isPresented = false
@@ -136,7 +126,6 @@ final class OnboardingController {
         }
     }
 
-    /// Clears the persisted completion flag (for Help / debug testing).
     func resetCompletion() {
         hasCompleted = false
         defaults.removeObject(forKey: Self.completedKey)

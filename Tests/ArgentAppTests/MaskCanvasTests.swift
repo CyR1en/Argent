@@ -4,8 +4,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// The canvas as AppKit sees it: what its hit test answers, and that a press reaches the editor. No test that
-/// sets `pointerOverArmedCanvas`, a static every slider reads, awaits while it is true, and each leaves it false.
 @MainActor @Suite(.serialized) struct MaskCanvasTests {
     private static let area = CGSize(width: 1188, height: 756)
 
@@ -16,8 +14,6 @@ import Testing
         var geometry = FrameGeometry(area: MaskCanvasTests.area, picture: CGRect(x: 27, y: 0, width: 1134, height: 756), displayScale: 2)
         var presses = 0
 
-        /// The canvas filling a window's content, as it fills the frame view's area, offset from the
-        /// window's corner so that its points are not the window's.
         init() {
             _ = NSApplication.shared
             window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 900), styleMask: [.titled], backing: .buffered, defer: true)
@@ -37,7 +33,6 @@ import Testing
             window.close()
         }
 
-        /// A point in the frame view's area, in the superview's coordinates, as a hit test takes it.
         func inSuperview(_ point: CGPoint) -> NSPoint { canvas.convert(point, to: canvas.superview) }
 
         func event(_ type: NSEvent.EventType, at point: CGPoint, flags: NSEvent.ModifierFlags = [], clicks: Int = 1) throws -> NSEvent {
@@ -62,11 +57,8 @@ import Testing
         defer { stage.finish() }
         stage.editor.arm(.linear)
         #expect(stage.canvas.hitTest(stage.inSuperview(Self.onPicture), modifiers: []) === stage.canvas)
-        // The surround beside a fitted picture stays the frame view's, and a double-click there closes.
         #expect(stage.canvas.hitTest(stage.inSuperview(CGPoint(x: 10, y: 378)), modifiers: []) == nil)
-        // Outside the area altogether.
         #expect(stage.canvas.hitTest(stage.inSuperview(CGPoint(x: 594, y: 900)), modifiers: []) == nil)
-        // Option and Shift change what the press does, not whose it is.
         #expect(stage.canvas.hitTest(stage.inSuperview(Self.onPicture), modifiers: [.option, .shift]) === stage.canvas)
     }
 
@@ -129,7 +121,6 @@ import Testing
         #expect(stage.editor.canvasCounts.release == 1)
     }
 
-    /// A pinch or a scroll under a press moves the picture: the pointer is read against where it is now.
     @Test func aPictureThatMovesUnderAPressIsReadWhereItIsNow() throws {
         let stage = Stage()
         defer { stage.finish() }
@@ -157,8 +148,6 @@ import Testing
         #expect(stage.editor.canvasCounts.press == 1 && stage.editor.canvasCounts.drag == 0 && stage.editor.canvasCounts.release == 0)
     }
 
-    /// A right-click is never a press, with a tool in hand or none: it asks for a menu, and the canvas's own buttons are the left's.
-    /// With no frame to make a menu for there is none, and the click goes on up the responder chain.
     @Test func aRightClickNeverDrawsOrPaints() throws {
         let stage = Stage()
         defer { stage.finish() }
@@ -184,20 +173,15 @@ import Testing
             stage.canvas.mouseUp(with: try stage.event(.leftMouseUp, at: CGPoint(x: 700, y: 400), flags: .control))
             #expect(stage.editor.canvasCounts.press == 0 && stage.editor.canvasCounts.drag == 0 && stage.editor.canvasCounts.release == 0)
             #expect(stage.presses == 0 && stage.editor.press == nil)
-            // Control with Option or Shift too.
             stage.canvas.mouseDown(with: try stage.event(.leftMouseDown, at: Self.onPicture, flags: [.control, .option, .shift]))
             #expect(stage.editor.canvasCounts.press == 0)
         }
-        // The click goes to the canvas over an armed picture, menu or none: nothing under it takes it as a press either.
         #expect(stage.canvas.hitTest(stage.inSuperview(Self.onPicture), modifiers: .control, menuClick: true) === stage.canvas)
         stage.editor.reset()
-        // With no frame to make a menu for, and no tool, it is nobody's here.
         #expect(stage.canvas.hitTest(stage.inSuperview(Self.onPicture), modifiers: .control, menuClick: true) == nil)
         #expect(stage.canvas.menu(for: try stage.event(.rightMouseDown, at: Self.onPicture)) == nil)
     }
 
-    /// What pinch, smart zoom and scroll go through is the window's monitor, before any view; the canvas
-    /// leaves the responder's own methods alone in case one ever reaches it.
     @Test func itDoesNotTakeScrollOrMagnify() {
         for selector in [#selector(NSResponder.scrollWheel(with:)), #selector(NSResponder.magnify(with:)),
                          #selector(NSResponder.smartMagnify(with:))] {
@@ -215,18 +199,15 @@ import Testing
     @Test func thePointerOverAnArmedPictureIsWhatTheSliderAsksAbout() throws {
         let stage = Stage()
         defer { stage.finish() }
-        // Unarmed there is nothing to know.
         stage.canvas.mouseMoved(with: try stage.event(.mouseMoved, at: Self.onPicture))
         #expect(!MaskCanvasView.pointerOverArmedCanvas)
         stage.editor.arm(.brush)
         stage.canvas.mouseMoved(with: try stage.event(.mouseMoved, at: Self.onPicture))
         #expect(MaskCanvasView.pointerOverArmedCanvas)
-        // The surround is not the picture.
         stage.canvas.mouseMoved(with: try stage.event(.mouseMoved, at: CGPoint(x: 10, y: 378)))
         #expect(!MaskCanvasView.pointerOverArmedCanvas)
         stage.canvas.mouseEntered(with: try stage.event(.mouseMoved, at: Self.onPicture))
         #expect(MaskCanvasView.pointerOverArmedCanvas)
-        // Off the view, and with the tool put down.
         stage.canvas.mouseExited(with: try stage.event(.mouseMoved, at: CGPoint(x: 2000, y: 2000)))
         #expect(!MaskCanvasView.pointerOverArmedCanvas)
         stage.canvas.mouseMoved(with: try stage.event(.mouseMoved, at: Self.onPicture))
@@ -235,8 +216,6 @@ import Testing
         #expect(!MaskCanvasView.pointerOverArmedCanvas)
     }
 
-    /// A press on a handle with no tool in hand does not make Option the tool's: there is no tool to want it, and
-    /// a focused slider may still show its clipping view.
     @Test func aHandleWithNoToolLeavesOptionToTheSlider() async throws {
         let stage = Stage()
         defer { stage.finish() }
@@ -244,12 +223,9 @@ import Testing
         #expect(!MaskCanvasView.pointerOverArmedCanvas)
     }
 
-    /// A canvas says what it knows and leaves the static alone otherwise, so a canvas that never had a tool under
-    /// the pointer cannot take the answer from one that does.
     @Test func aCanvasWritesTheStaticOnlyWhenItsOwnAnswerChanges() throws {
         let stage = Stage()
         defer { stage.finish(); MaskCanvasView.pointerOverArmedCanvas = false }
-        // Not arming here: arming reads where the real pointer is, which may be anywhere.
         MaskCanvasView.pointerOverArmedCanvas = true
         stage.editor.reset()
         stage.canvas.pictureChanged()
@@ -280,10 +256,6 @@ import Testing
                                       characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: 24))
     }
 
-    /// Option with the pointer over an armed canvas is the tool's: the clipping view waits for the
-    /// pointer to leave, and works as ever over the inspector. The slider is given its own wait and its own
-    /// answer for where the pointer is, in place of the statics every slider and canvas share: other suites'
-    /// canvases and sliders, running beside this one, wrote those during its waits and failed it (T8, T9).
     @Test func optionOverAnArmedCanvasDoesNotStartTheClippingView() async throws {
         let (window, exposure) = window()
         defer { window.close() }
@@ -299,7 +271,6 @@ import Testing
         #expect(shown.isEmpty && !exposure.isClipping)
         exposure.flagsChanged(with: try modifiers([]))
 
-        // The pointer arriving during the wait ends it too.
         pointer.over = false
         exposure.optionWait = .milliseconds(50)
         exposure.flagsChanged(with: try modifiers(.option))
@@ -308,25 +279,20 @@ import Testing
         #expect(shown.isEmpty && !exposure.isClipping)
         exposure.flagsChanged(with: try modifiers([]))
 
-        // Off the canvas it shows as ever.
         pointer.over = false
         exposure.optionWait = .milliseconds(1)
         exposure.flagsChanged(with: try modifiers(.option))
-        // Waited for rather than looked for a tenth of a second on: another suite holding the main actor past that moment failed
-        // this though the view came as it should. The bound is for a view that never comes.
         let limit = ContinuousClock.now + .seconds(10)
         while !exposure.isClipping, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(5)) }
         #expect(shown == [true] && exposure.isClipping)
         exposure.flagsChanged(with: try modifiers([]))
         #expect(shown == [true, false] && !exposure.isClipping)
 
-        // A key step with Option is the slider's own, wherever the pointer is.
         pointer.over = true
         exposure.keyDown(with: try typed("=", flags: .option))
         #expect(shown == [true, false, true] && Float(exposure.doubleValue) == 0.1)
     }
 
-    /// A slider reads the canvases' shared answer unless given its own: what the app does.
     @Test func aSliderReadsTheCanvasesAnswerByDefault() {
         let (window, exposure) = window()
         defer { window.close(); MaskCanvasView.pointerOverArmedCanvas = false }

@@ -1,4 +1,3 @@
-"""python -I -m pytest -q scripts/lightroom-probe/test_fit_texture_clarity.py: the candidates' identities and laws."""
 import sys
 from pathlib import Path
 

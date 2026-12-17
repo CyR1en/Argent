@@ -1,5 +1,3 @@
-"""The exposure matrix fit's options (tools/fit_exposure_matrix.py), on synthetic data: package G's row-length cap and
-ridge keep rows summing to one, and do what they say (docs/research/film-sim/matrix.md section 2)."""
 import importlib.util
 from pathlib import Path
 
@@ -34,7 +32,6 @@ def test_a_row_cap_bounds_each_row_and_keeps_rows_summing_to_one():
     assert m.sum(axis=1) == pytest.approx(np.ones(3), abs=1e-9)
     lengths = np.linalg.norm(m, axis=1)
     assert lengths[0] == pytest.approx(1.5, abs=1e-6)
-    # rows already under the cap are the plain fit's
     assert m[1:] == pytest.approx(TRUE[1:], abs=1e-6)
 
 

@@ -41,8 +41,6 @@ import Testing
         }
     }
 
-    /// The fixture has RAW headers for Auto. Keep a small decode on disk so the film can be made
-    /// after the trim without a full RAW fixture.
     private func keepSheetDecode(for frame: Frame, in folder: URL, using films: FilmPreviews) throws {
         let gpu = try GPU()
         let texture = try gpu.texturePool.acquire(width: 12, height: 8)

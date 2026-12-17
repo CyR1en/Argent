@@ -45,7 +45,6 @@ actor AgentSheetComposer {
     }
 
     func prepare(_ rendered: AgentFrameLook.Rendered) throws -> Tile {
-        // Keep P05's lease until we have copied the pixels into our own bitmap.
         defer { withExtendedLifetime(rendered.retained) {} }
         try Task.checkCancellation()
         let image = rendered.image

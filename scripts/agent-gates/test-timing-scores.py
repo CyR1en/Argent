@@ -1,5 +1,3 @@
-"""Replay recorded G4 slider and G5 develop timing samples and verify gate scripts. Run with python3 -B."""
-
 import ast
 from collections import Counter
 from contextlib import contextmanager, redirect_stdout
@@ -135,7 +133,6 @@ def test_g5_scores():
         assert all(c.passed for c in clauses), (name, clauses)
     assert all(c.passed for c in timing.develop_rate_clauses(*G5_SMOKE_RATES))
 
-    # Planted failures: +200 MiB leak, >2000 MiB hard cap, -15% rate drop
     base, head = G5_PEAKS["S4 hand/agent"]
     cap, rel = timing.develop_peak_clauses(base, [v + 200 for v in head])
     assert cap.passed and not rel.passed
@@ -220,7 +217,6 @@ def test_case_scripts():
             else:
                 assert err and err.startswith(expect_err), (case, gate, err, expect_err)
 
-    # Syntax-check develop.zsh too
     subprocess.run(["zsh", "-n", str(GATES / "g5-cases" / "develop.zsh")], check=True)
     ast.parse((GATES / "g5-cases" / "develop.zsh").read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0])
     print("Case scripts verified: view-frame.zsh, view-roll.zsh, develop.zsh syntax, alternation & guards OK.")

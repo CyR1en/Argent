@@ -35,8 +35,8 @@ import masks_plan  # noqa: E402
 import probe  # noqa: E402
 
 BLOCK = 4
-TOL_EQUAL = 0.30      # L*: below this two renders count as the same (the replicates give the floor)
-VISIBLE = 1.0         # L*: a control's effect must exceed this at a column to be used there
+TOL_EQUAL = 0.30
+VISIBLE = 1.0
 
 
 def stat(diff):
@@ -56,8 +56,6 @@ def fmt(x, digits=2):
 
 
 class Result:
-    """What a question found: markdown lines for the report, a verdict dict a program can read, a status."""
-
     def __init__(self, key, title):
         self.key, self.title = key, title
         self.lines, self.verdict, self.status = [], {}, "ok"
@@ -80,12 +78,7 @@ class Result:
     def markdown(self):
         return "\n".join([f"## {self.title}", "", f"_status: {self.status}_", ""] + self.lines)
 
-
-# MARK: Data
-
 class Data:
-    """The session's exports by item id, as block-averaged L*."""
-
     def __init__(self, plan, root, extra=(), block=BLOCK, cache=None):
         self.plan, self.root, self.block = plan, Path(root), block
         self.extra = [Path(e) for e in extra]
@@ -125,7 +118,6 @@ class Data:
         return self._L[id]
 
     def done_lines(self, kind):
-        """The WARN/NOTE/ERROR lines the plug-in logged (jobs/<job>.done beside the plan, or the .processed folder)."""
         out = []
         for folder in [self.root / "jobs", self.root.parent / "jobs", *self.extra]:
             for path in sorted(Path(folder).glob("*.done")) if Path(folder).exists() else []:
@@ -136,16 +128,12 @@ class Data:
 
 
 def global_items(plan, chart, ctrl):
-    """value -> id of the single-control global renders of `ctrl` on `chart`."""
     return {i.meta["values"][0]: i.id for i in plan.items.values()
             if i.chart == chart and i.meta.get("role") == "global" and i.meta.get("ctrl") == ctrl and len(i.meta.get("values", [])) == 1
             and i.meta.get("q") != "REP"}
 
 
 class Chart:
-    """A chart's base render, its global Exposure series and (on the ramp) each control's global renders: the tools to turn an
-    observed L* into the coverage that made it, and to predict what a rule would give."""
-
     def __init__(self, data, name):
         self.d, self.name = data, name
         base = data.L(f"{name}-base")
@@ -165,7 +153,6 @@ class Chart:
         self.tables = None
         self.transfer = None
         if self.ramp:
-            # T beyond the ramp's own range: a column at level x under Exposure e shows T(x + e)
             xs, Ls = [self.x], [self.base_cols]
             for e, cols in self.E_cols.items():
                 xs.append(self.x + e)
@@ -185,18 +172,12 @@ class Chart:
             self.tables = mm.RampTables(self.x, self.base_cols, glob, self.transfer) if glob else None
 
     def usable(self, margin=3.0, border=0.03):
-        """Columns whose base render is neither black nor white, away from the picture's side edges."""
         ok = (self.base_cols > margin) & (self.base_cols < 100 - margin)
         if self.ramp:
             ok &= (self.u > border) & (self.u < 1 - border)
         return ok
 
     def alpha(self, obs, e, kind="gain", full=None, scale=1.0):
-        """The coverage a render shows, given that its mask holds local Exposure `e` (panel EV): kind 'gain' (stops: the exposure
-        that reproduces the L*, over the exposure the same mask gives over everything), 'L' (the share of the way, in L*, from
-        the base to the full render) or 'Y' (the same in luminance). `full` is the L* of the same mask covering everything
-        (job m01's R-q7-full-E…); without it the nominal exposure and the global render at it stand in. NaN where the control
-        does nothing visible."""
         usable = self.usable()
         if kind == "gain":
             if full is not None:
@@ -219,14 +200,10 @@ class Chart:
 
 
 def row_profile(a, usable=None):
-    """Median over the usable columns of each row of a coverage field."""
     if usable is not None:
         a = np.where(usable[None, :], a, np.nan)
     with np.errstate(all="ignore"):
         return np.nanmedian(a, axis=1)
-
-
-# MARK: Q1 partial coverage
 
 HYPOTHESES = ["gain", "slider", "blendL", "blendY"]
 
@@ -240,7 +217,6 @@ def q1(d):
     if ch.tables is None or ch.expo is None:
         return r.missing("the ramp's global renders (job m01)")
     usable = ch.usable()
-    # 1. the coverage, three ways, from local Exposure at four strengths
     profiles = {}
     spread = {}
     fulls = {e: (d.L(f"R-q7-full-E{masks_plan.fmt(e)}") if d.has(f"R-q7-full-E{masks_plan.fmt(e)}") else None) for e in ids}
@@ -278,7 +254,6 @@ def q1(d):
                 "L": np.nanmean([profiles["L"][e] for e in ids], axis=0),
                 "Y": np.nanmean([profiles["Y"][e] for e in ids], axis=0)}
     c_gain = np.nan_to_num(coverage["gain"], nan=0.0)
-    # 2. the tone controls against four hypotheses
     items = [i for i in d.plan.select(q="Q1", geom="G1") if i.meta["ctrl"] in "CHSWB" and d.has(i.id)]
     if not items:
         return r.missing("the tone controls on the gradient (job m01)")
@@ -339,8 +314,6 @@ def q1(d):
 
 
 def predict_partial(ch, ctrl, value, coverage, amount):
-    """What each reading predicts for `ctrl` at `value` through a mask whose coverage by row (per reading) is `coverage`,
-    scaled by `amount` (scaling the coverage; Amount is tested on its own). Shapes (rows, cols)."""
     t = ch.tables
     c = np.nan_to_num(coverage["gain"], nan=0.0) * amount
     out = {}
@@ -357,16 +330,11 @@ def predict_partial(ch, ctrl, value, coverage, amount):
     out["blendY"] = probe.lstar((1 - cy[:, None]) * probe.luminance(ch.base_cols[None, :]) + cy[:, None] * probe.luminance(full[None, :]))
     return out
 
-
-# MARK: shared helpers for the ramp questions
-
 def col_median(d, id):
-    """A ramp render reduced to one value per column (every row of a whole-frame render is the same)."""
     return np.median(d.L(id), axis=0)
 
 
 def exposure_full(d, ch, e):
-    """The exposure, in stops, that local Exposure `e` gives over everything (job m01's R-q7-full-E…), or None."""
     id = f"R-q7-full-E{masks_plan.fmt(e)}"
     if not d.has(id) or ch.expo is None:
         return None
@@ -374,12 +342,8 @@ def exposure_full(d, ch, e):
 
 
 def sumsq(parts):
-    """Pools a list of difference arrays into one stat."""
     flat = [np.asarray(p).ravel() for p in parts if np.asarray(p).size]
     return stat(np.concatenate(flat) if flat else [])
-
-
-# MARK: Q3 Amount
 
 def q3(d, q1res=None):
     r = Result("q3", "Q3. Amount: its range, and what it scales")
@@ -389,7 +353,6 @@ def q3(d, q1res=None):
     ch = Chart(d, "R")
     usable = ch.usable()
     e1 = exposure_full(d, ch, 1)
-    # 1. Exposure: what Amount does to a mask that covers everything
     rows = []
     ratios = {}
     for a in (0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3):
@@ -422,7 +385,6 @@ def q3(d, q1res=None):
     if readback:
         r.add(f"What the plug-in logged on reading the tables back: {readback[0]} (and {len(readback) - 1} more)." if len(readback) > 1 else f"What the plug-in logged: {readback[0]}.")
     r.add()
-    # 2. tone controls at full coverage
     items = [i for i in d.plan.select(q="Q3") if i.meta.get("ctrl") in ("W", "B", "H", "S", "C") and "geom" not in i.meta and d.has(i.id)]
     rows, pool = [], {h: [] for h in HYPOTHESES}
     decisive = {h: [] for h in HYPOTHESES}
@@ -470,7 +432,6 @@ def q3(d, q1res=None):
     if rows:
         r.add("Pooled over the masks that can tell the readings apart: " + ", ".join(f"{h} {fmt(pooled[h]['rms'])} rms / {fmt(pooled[h]['max'])} max" for h in HYPOTHESES) + ".")
         r.add()
-    # 3. Amount through a gradient: it multiplies the coverage
     q1res = q1res or q1(d)
     mult = None
     cov = getattr(q1res, "coverage", None)
@@ -495,9 +456,6 @@ def q3(d, q1res=None):
     r.verdict = {"law": law if settled else "unclear", "best": law, "settled": bool(settled), "linear_to": linear_to, "clamp": clamp,
                  "pooled": pooled if rows else None, "current_rule_error": cur, "multiplies_coverage": mult, "ratios": {str(k): v for k, v in ratios.items()}}
     return r
-
-
-# MARK: Q7 a mask over everything, and local with global
 
 def q7(d):
     r = Result("q7", "Q7. A mask over everything, and a mask with the global panel")
@@ -539,7 +497,6 @@ def q7(d):
     if floor is not None:
         r.add(f"Noise floor from the replicates (the same settings in another file): {fmt(floor, 3)} L* at worst.")
         r.add()
-    # a real picture
     prow = []
     pdiff = []
     for item in d.plan.select(q="Q7", cover="grad", chart="P"):
@@ -560,7 +517,6 @@ def q7(d):
         r.table(["control", "mean effect L*", "rms |mask - global|", "p95", "max"], prow)
     ok_grad = next((m for k, m, _ in diffs if k == "grad"), None)
     equal = ok_grad is not None and ok_grad <= TOL_EQUAL
-    # local and global together
     lg = [i for i in d.plan.select(q="Q7", role="local-global") if d.has(i.id)]
     order = None
     if lg and ch.tables is not None:
@@ -600,9 +556,6 @@ def q7(d):
                  "order": order, "pooled": pooled if lg and ch.tables is not None else None, "r5_pooled": (pooled or {}).get("panel-first") if lg and ch.tables is not None else None}
     return r
 
-
-# MARK: Q8 ranges
-
 def q8(d):
     r = Result("q8", "Q8. Ranges: local Exposure and the other sliders")
     items = [i for i in d.plan.select(q="Q8", ctrl="E") if d.has(i.id)]
@@ -628,7 +581,6 @@ def q8(d):
     r.add()
     r.table(["panel EV assumed", "stored", "L* shown", "stops shown", "stops / assumed", "note"], rows)
     scale = float(np.median(ratios)) if ratios else None
-    # where the effect stops growing: a value whose render equals the next smaller one's
     shown = sorted(((float(i.meta["value"]), float(np.median(d.L(i.id)))) for i in items), key=lambda t: t[0])
     clip = {}
     for sign in (1, -1):
@@ -646,7 +598,6 @@ def q8(d):
     notes = [l for l in d.done_lines("NOTE") if "LocalExposure2012" in l]
     if notes:
         r.add(f"The plug-in logged on reading back: {'; '.join(notes[:3])}")
-    # the other sliders
     for c, v, ref, name in (("W", 150, "R-q7-full-W+100", "Whites"), ("B", -150, "R-q7-full-B-100", "Blacks")):
         id = f"R-q8-full-{c}{v:+g}"
         if d.has(id, ref, "R-base"):
@@ -657,14 +608,10 @@ def q8(d):
     r.verdict = {"exposure_scale": scale, "clip_pos": clip_pos, "clip_neg": clip_neg, "stored_to_ev": (4 * scale if scale else None)}
     return r
 
-
-# MARK: Q2 how two masks combine
-
 MODELS2 = ["sum", "r5", "seq", "gainsum"]
 
 
 def _model_set(ch, x, steps, one=None, kscale=1.0):
-    """Predictions (columns) of the four readings for two layers `steps` = [(ctrl, value), (ctrl, value)] in list order, both at full coverage."""
     t = ch.tables
     ev = lambda c, v: v * kscale if c == "E" else v
     layers = [{c: ev(c, v)} for c, v in steps]
@@ -726,7 +673,6 @@ def q2(d, q1res=None):
           "mask holding both), `r5` = R5's arithmetic in list order, `seq` = each gain at the level so far, in list order, `gainsum` = the gains added.")
     r.add()
     r.table(["pair", "order max L*", "one-glob max", *MODELS2, "closest"], rows)
-    # the same control twice
     rows2 = []
     for item in sorted(d.plan.select(q="Q2", role="pair-twice"), key=lambda i: i.id):
         c, v = item.meta["a"], item.meta["va"]
@@ -770,7 +716,6 @@ def q2(d, q1res=None):
         r.add("**Rule to adopt:** apply the masks one after another in list order, every gain at the level so far (locals included); R5 sums the locals first.")
     else:
         r.add("**Rule to adopt:** add the gains in stops, independently of the level, in any order.")
-    # partial overlap
     pp = _partial_overlap(d, ch, k, r)
     r.verdict = {"best": best, "settled": bool(settled), "pooled": pooled, "order_matters": bool(matter), "order_pairs": [m[0] for m in matter],
                  "order_median_max": med, "current_rule_error": cur, "pairs": len(order_diffs), "partial_overlap": pp}
@@ -828,11 +773,7 @@ def _partial_overlap(d, ch, k, r):
     r.add("Pooled over the overlap band: " + ", ".join(f"{m} {fmt(pooled[m]['rms'])} rms / {fmt(pooled[m]['max'])} max" for m in pooled) + f". **Closest: {best}.**")
     return {"best": best, "pooled": pooled}
 
-
-# MARK: Q4 the profile of an edge
-
 def flat_alpha(d, ch, id, e):
-    """The coverage field of a local-Exposure mask `id` (panel EV `e`) on the flat chart."""
     full_id = f"F-q8-full-E{masks_plan.fmt(e)}"
     return ch.alpha(d.L(id), e, "gain", d.L(full_id) if d.has(full_id) else None)
 
@@ -855,7 +796,6 @@ def binned(position, alpha, lo, hi, width):
 
 
 def response_error(ch, e, alpha_a, alpha_b):
-    """|dL*| between a flat render at coverage alpha_a and at alpha_b of local Exposure e (the chart's own response)."""
     la = np.interp(np.asarray(alpha_a) * e, ch.expo.e, ch.expo.L[:, 0])
     lb = np.interp(np.asarray(alpha_b) * e, ch.expo.e, ch.expo.L[:, 0])
     return la - lb
@@ -927,7 +867,6 @@ def q4(d):
         r.add(f"As functions of the Feather share f: a = {a_fit[1]:.3f} {a_fit[0]:+.3f} f, b = {b_fit[1]:.3f} {b_fit[0]:+.3f} f.")
         verdict_radial["a_fit"], verdict_radial["b_fit"] = a_fit.tolist(), b_fit.tolist()
     r.add()
-    # variants: inverted, midpoint, roundness, ellipse, half size
     extra = []
     base_item = next((i for i in radials if i.meta["feather"] == 50), None)
     if base_item:
@@ -968,7 +907,6 @@ def q4(d):
         r.add("Variants (largest difference in coverage from the plain Feather 50 radial; the inverted one is compared with 1 - coverage):")
         r.add()
         r.table(["item", "difference"], extra)
-    # linear gradients
     lin, lverdict = [], {}
     fits_lin = {}
     for geom in ("GV", "GS", "GH", "GD"):
@@ -1015,9 +953,6 @@ def flat_alpha_half(d, item):
         ch = Chart(d, "F")
         k = float(np.nanmedian(ch.expo.exposure_of(d.L("F-q8-full-E+2")))) / 2.0
     return ch2.alpha(d.L(item.id), item.meta["value"], "gain", None, k)
-
-
-# MARK: Q5 the algebra of components
 
 def q5(d):
     r = Result("q5", "Q5. Add, Subtract, Intersect and Invert of crossing gradients")
@@ -1074,9 +1009,6 @@ def q5(d):
           ("**Keep R8's.**" if best == "prob" else f"**Rule to adopt:** the `{best}` algebra: " + {"minmax": "Add = max, Subtract = min(c, 1 - v), Intersect = min (a crease in the gradient where the two meet; R8 measured a slope jump of 1.1).", "luk": "Add = min(1, c + v), Subtract = max(0, c - v), Intersect = max(0, c + v - 1)."}[best]))
     r.verdict = {"algebra": best, "settled": bool(settled), "pooled": pooled, "commutative": comm is not None and comm < 0.02, "r8_error": prob, "r8_dL_max": worst_dl}
     return r
-
-
-# MARK: Q6 the base
 
 def q6(d):
     r = Result("q6", "Q6. Does a mask's Highlights and Shadows read the same base as the global ones?")
@@ -1184,15 +1116,10 @@ def q6(d):
               ("the data agree." if r.verdict["base_shared"] else f"the data disagree by up to {fmt(r.verdict['edge_max_diff'])} L* near a mask's edge."))
     return r
 
-
-# MARK: Checking the session, summarising, running everything
-
 QUESTIONS = ["q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8"]
 
 
 def check(d, allow_scaled=False):
-    """Completeness of the exports, what the plug-in logged, the noise floor and the throughput. Returns (lines, ok).
-    The charts' sizes must be the charts' own unless allow_scaled (synthetic tests render them small)."""
     lines, ok = [], True
     lines.append("## Session check")
     lines.append("")
@@ -1218,7 +1145,6 @@ def check(d, allow_scaled=False):
         lines.append(f"**NOTE lines (fields Lightroom changed or dropped on reading a table back), {len(notes)}:**")
         lines += [f"- {l}" for l in notes[:12]] + ([f"- ... {len(notes) - 12} more"] if len(notes) > 12 else [])
         lines.append("")
-    # sizes
     bad = []
     shapes = {}
     for item in d.plan.items.values():
@@ -1236,7 +1162,6 @@ def check(d, allow_scaled=False):
         ok = False
         lines.append("**Exports with the wrong size:** " + "; ".join(bad[:5]))
         lines.append("")
-    # timing
     planned = d.plan.estimate()
     seconds, items = 0.0, 0
     for job in d.plan.jobs:
@@ -1250,7 +1175,6 @@ def check(d, allow_scaled=False):
     if items:
         lines.append(f"**Throughput:** {items} items in {seconds / 60:.1f} min of Lightroom time ({seconds / items:.2f} s an item); the plan expected {planned['run_min']:.1f} min for all {sum(len(j.items) for j in d.plan.jobs)}.")
         lines.append("")
-    # smoke: the three ways to cover the frame
     if d.has("R-gE+1"):
         ref = d.L("R-gE+1")
         for kind in ("grad", "far", "lum", "rad"):
@@ -1267,7 +1191,6 @@ def _line(key, lightroom, candidate, decision, error):
 
 
 def summarize(res):
-    """One row per question: what Lightroom does, Argent's candidate, the decision, the cost of keeping the current rule."""
     rows = []
 
     def ok(q):

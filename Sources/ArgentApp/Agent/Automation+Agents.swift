@@ -105,7 +105,6 @@ enum AgentAutomation {
         return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
 
-    // Each command's file supplies a concrete overload for its command type.
     private static func handle<Command>(_ command: Command, _ argument: String, model: RollModel,
                                         service: AgentService, reply: @escaping Reply) {
         reply("agent", AgentCode.notBuilt.rawValue)

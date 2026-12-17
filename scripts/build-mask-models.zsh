@@ -1,16 +1,7 @@
 #!/bin/zsh
-# The mask models as one download (MaskModelPack): S3OD-sod, EoMT, ViTMatte-S and, since version 2, Depth Anything 3 Mono-Large from build/models,
-# their manifests, and their user-facing licence texts (scripts/models/licences), in one reproducible Apple Archive, LZFSE-compressed. Prints its size
-# and SHA-256; with PIN=1 it also writes them into Sources/ArgentRoll/MaskModelPackPins.swift, so the build that installs the pack names this very file.
-#
-#   scripts/build-mask-models.zsh            build/argent-mask-models-<version>.aar
-#   PIN=1 scripts/build-mask-models.zsh      the same, and pin it
-#
-# Then upload the file, unchanged, as a release asset under the tag mask-models-<version> (MaskModelPack.current's URL). An earlier version's
-# release stays: the builds that pin it still download it (version 1 is subject-models-1, the pack's first name). Before the file goes to anyone
+# Before the file goes to anyone
 # else, read scripts/models/licences/README.md: the pack is offered free and non-commercially only, with its licences shown before download.
 set -euo pipefail
-# A relative MODELS_DIR is the caller's, so it is made absolute before the script moves to the repository.
 models_dir=${MODELS_DIR:+${MODELS_DIR:A}}
 cd "${0:A:h}/.."
 models_dir=${models_dir:-build/models}
@@ -34,7 +25,6 @@ done
 rm -rf "$stage"
 mkdir -p "$stage/Licences"
 for model in $models; do
-  # A clone fails across volumes; what it left is cleared before the plain copy.
   cp -c -R "$models_dir/$model.aimodel" "$stage/" 2>/dev/null || { rm -rf "$stage/$model.aimodel"; cp -R "$models_dir/$model.aimodel" "$stage/" }
   cp "$models_dir/$model.manifest.json" "$stage/"
 done
@@ -42,10 +32,8 @@ for licence in $licences; do
   cp "scripts/models/licences/$licence" "$stage/Licences/$licence"
 done
 find "$stage" -name .DS_Store -delete
-# The modes are in the archive too: the same under any umask.
 chmod -R u=rwX,go=rX "$stage"
 
-# Strip host- and time-varying metadata fields so rebuilding from the same models produces a byte-identical archive.
 rm -f "$out"
 aa archive -d "$stage" -o "$out" -a lzfse -exclude-field uid,gid,flg,mtm,btm,ctm,xat,acl -exclude-name .DS_Store
 installed=$(du -sk "$stage" | cut -f1)

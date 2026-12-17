@@ -1,17 +1,4 @@
 #!/bin/zsh
-# Installs the Argent Probe plug-in for Lightroom Classic, its jobs folder set to this checkout's
-# references/lightroom-probe/jobs. Lightroom loads it at its next launch (or File > Plug-in
-# Manager > Add). Quit Lightroom first; never run while a job is being processed.
-#
-#   install-plugin.sh              install (the plug-in already there is first copied to plugin-backups/)
-#   install-plugin.sh --restore    put the plug-in that was there before back (or remove this one if there was none)
-#   install-plugin.sh --status     what is installed and where its jobs go
-#   install-plugin.sh --sdk 13     install with LrSdkVersion 13.0 in Info.lua: the fallback if Lightroom ignores
-#                                  mask tables written by a plug-in declaring 10.0 (SESSION.md)
-#   --force                        go on although Lightroom is running
-#
-# Environment (for trying it somewhere harmless): ARGENT_PROBE_ROOT (default references/lightroom-probe),
-# ARGENT_PROBE_MODULES (default ~/Library/Application Support/Adobe/Lightroom/Modules).
 set -euo pipefail
 here=${0:A:h}
 repo=${here:h:h}
@@ -34,7 +21,6 @@ while (( $# )); do
     shift
 done
 
-# major.minor.revision from a plug-in folder's Info.lua, or "none"
 version_of() {
     local info=$1/Info.lua
     [[ -f $info ]] || { echo none; return }
@@ -60,7 +46,7 @@ fi
 if [[ $mode == restore ]]; then
     now=$(version_of "$target")
     pick=
-    while IFS= read -r b; do   # newest first (the names carry a timestamp)
+    while IFS= read -r b; do
         [[ -n $b ]] || continue
         if [[ $(version_of "$backups/$b") != $now ]]; then pick=$b; break; fi
     done < <(ls -1 "$backups" 2>/dev/null | sort -r)
@@ -82,8 +68,6 @@ fi
 mkdir -p "$jobs" "$module_folder"
 if [[ -d $target ]]; then
     have=$(version_of "$target")
-    # nothing to protect when the installed plug-in is this one, and one backup per version is enough: installing
-    # twice must not bury the original under a copy
     if [[ $have != $(version_of "$source") ]] && ! find "$backups" -maxdepth 1 -name "*-v$have-*" 2> /dev/null | grep -q .; then
         mkdir -p "$backups"
         cp -R "$target" "$backups/ArgentProbe.lrplugin-v$have-$(date +%Y%m%d-%H%M%S)"

@@ -1,9 +1,3 @@
-"""The fixed prompt's states as one file the app bundles, so that no text encoder ships (docs/remove-plan.md section 4.5).
-usage: objectclear_text_states.py --weights WEIGHTS/ObjectClear --out DIR
-Runs objectclear_port.py's TextStates (SDXL's two CLIP text encoders, on the prompt's pinned token ids) once, in float32 on one CPU thread, and writes
-  DIR/objectclear-text-states.f16     little-endian half floats, no header: the states, 77 x 2048 values, row by row; then the pooled state, 1280 values
-  DIR/objectclear-text-states.json    the layout, the prompt, its tokens, the row the object's embedding replaces, and the file's SHA-256
-Prints  STATES <sha256 of the .f16 file>.  Needs only the 29 locked packages."""
 import argparse, hashlib, json, os, sys, warnings
 warnings.filterwarnings("ignore")
 ap = argparse.ArgumentParser(); ap.add_argument("--weights", required=True); ap.add_argument("--out", required=True); args = ap.parse_args()

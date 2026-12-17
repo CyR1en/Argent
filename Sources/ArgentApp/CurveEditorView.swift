@@ -2,10 +2,6 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The Curve tab's controls: on one line the channel, four dots, and Point or Regions; the graph, square, with a step wedge
-/// along each axis in place of the words Input and Output; then the selected point's numbers and its Delete, or the
-/// four region sliders; and the four starting shapes, drawn, in one track whose thumb stands under the chosen one
-/// (`CurveShapePicker`). The inspector's foot has the actions shared with Light.
 struct CurveEditorView: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -22,10 +18,8 @@ struct CurveEditorView: View {
     private var curves: ToneCurves { model.manualAdjustments(for: frame).curves }
     private var curve: ChannelCurve { curves.curve(for: channel) }
     private var selected: CurvePoint? { curve.points.indices.contains(selectedPoint) ? curve.points[selectedPoint] : nil }
-    /// An interior point, whose Input can move between its neighbours; the endpoints' stay at 0 and 255.
     private var isInteriorSelected: Bool { selectedPoint > 0 && selectedPoint < curve.points.count - 1 }
 
-    /// The region whose slider the pointer is over, which the graph lights.
     @State private var litRegion: CurveRegion?
 
     init(frame: Frame, requestedChannel: ToneCurves.Channel? = nil) {
@@ -36,8 +30,6 @@ struct CurveEditorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Four dots of 24 points and their gaps, 102, then Point and Regions in 138: the column's 244 with 4 between, which
-            // a dot's own box makes 10 to the eye.
             HStack(spacing: 0) {
                 channels
                 Spacer(minLength: Graphite.Metric.xs)
@@ -91,12 +83,8 @@ struct CurveEditorView: View {
         .frame(width: Self.modesWidth)
     }
 
-    /// Point and Regions, each as wide as the longer, "Regions" with 8 points beside it: what the column has beside the four
-    /// channels. At 132 "Regions" was cut.
     private static let modesWidth: CGFloat = 138
 
-    /// The four curves as dots in their own colours, Tone's half dark and half light: the graph names the one chosen, and its
-    /// line is drawn in that colour. A channel whose curve is shaped has a dot at its corner, as a tab that holds something has.
     private var channels: some View {
         HStack(spacing: 2) {
             ForEach(ToneCurves.Channel.allCases, id: \.self) { candidate in
@@ -109,8 +97,6 @@ struct CurveEditorView: View {
         .accessibilityLabel("Curve channel")
     }
 
-    /// The graph, square, in the column's width less its upright wedge. A wedge runs along each axis, black at the graph's
-    /// origin, over the stretch the curve's own tones cover (the graph draws 5 points in from its edges).
     private var graphPanel: some View {
         VStack(alignment: .leading, spacing: Self.wedgeGap) {
             HStack(alignment: .top, spacing: Self.wedgeGap) {
@@ -189,8 +175,6 @@ struct CurveEditorView: View {
         }
     }
 
-    /// A point's number with its axis before it, "In" or "Out": short, since the graph's wedges say which axis is which and
-    /// the tag on the point says the pair. VoiceOver is told the whole word (`name`).
     private func pointField(_ title: String, name: String, axis: Axis, number: Binding<String>) -> some View {
         HStack(spacing: 6) {
             Text(title)
@@ -223,12 +207,10 @@ struct CurveEditorView: View {
         ToneCurves.Preset.allCases.first { $0.curve == curve }?.title ?? "Custom"
     }
 
-    /// The four starting shapes, one table for the Curve shape menu and the graph's context menu, made as either opens.
     private func presetEntries() -> [MenuEntry] {
         InspectorMenus.curvePresets(isEnabled: model.canAdjust(frame), choose: choose)
     }
 
-    /// A preset in place of this channel's points and regions, one undo step; its middle point selected, none for Linear.
     private func choose(_ preset: ToneCurves.Preset) {
         commitNumber(); numberFocus = nil
         setCurve(preset.curve)
@@ -246,8 +228,6 @@ struct CurveEditorView: View {
         validationMessage = nil
     }
 
-    /// A stepper's click: the selected point one unit along `axis`, as one edit and one undo step,
-    /// kept inside 0...255 and, for Input, between its neighbours.
     private func step(_ axis: Axis, by delta: Int) {
         if numberFocus != nil { commitNumber(); numberFocus = nil }
         guard let point = selected else { return }
@@ -282,11 +262,7 @@ struct CurveEditorView: View {
     }
 }
 
-/// A point's number in a small box, as the mock draws it: the figures on a light fill with a fine edge, and a stepper inside
-/// its trailing edge while the pointer is over it or it is being typed in. No ring while it has the keyboard: the fill
-/// deepens. The field itself takes VoiceOver's increment and decrement, as the stepper does.
 private struct PointNumberField<Field: View>: View {
-    /// The axis, for the stepper's VoiceOver labels.
     let name: String
     var isFocused: Bool
     let step: (Int) -> Void
@@ -296,7 +272,6 @@ private struct PointNumberField<Field: View>: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Room for "255" and the stepper, narrow enough that Input and Output share the inspector's line with their names.
     static var size: CGSize { CGSize(width: 52, height: 24) }
 
     var body: some View {
@@ -351,7 +326,6 @@ private struct CurveRegionRow: View {
     private var curve: ChannelCurve { model.manualAdjustments(for: frame).curves.curve(for: channel) }
     private var value: Float { model.manualAdjustments(for: frame).curves.curve(for: channel).regions.value(for: region) }
     var body: some View {
-        // A Light row's shape (`ManualAdjustmentRow`): the name and the value on a line, the track under them.
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 Text(region.title)
@@ -408,9 +382,6 @@ private struct CurveRegionRow: View {
     }
 }
 
-/// One of the four curves over the graph: a dot in the colour its line is drawn in, Tone's half dark and half light, on a
-/// small face that is lifted for the one chosen. A curve that is shaped has a dot at the face's corner. The keys 1 to 4
-/// choose them too, with the graph focused.
 struct CurveChannelDot: View {
     let channel: ToneCurves.Channel
     let isChosen: Bool
@@ -461,13 +432,6 @@ struct CurveChannelDot: View {
     }
 }
 
-/// The four starting shapes in one track, each drawn as the curve it puts in place of this channel's over its name's first
-/// word, with the whole name in its help tag: Linear, Soft contrast, Lifted blacks, Strong contrast. The one the channel's
-/// curve is now stands on a raised thumb, which glides to the next one chosen and stretches on the way as a segmented
-/// control's and the spine's lens do (`Drop`), and its curve is drawn heavier in the text's colour over a wash of the tones
-/// it gives; the others are drawn lightly in the secondary. Once the curve is its own the thumb fades and none is chosen.
-/// No ring marks the choice, so nothing here reads as a focus ring (the owner, 2026-12-07). The graph's menu has the same
-/// four (`InspectorMenus.curvePresets`).
 private struct CurveShapePicker: View, Equatable {
     let chosen: ToneCurves.Preset?
     let channel: ToneCurves.Channel
@@ -475,20 +439,16 @@ private struct CurveShapePicker: View, Equatable {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The track's width, for where each shape's cell is.
     @State private var width: CGFloat = 0
     @State private var hovered: ToneCurves.Preset?
 
-    /// What it shows is these two: the tab's body runs at each step of a point's drag, and the four curves are not built again for it.
     nonisolated static func == (a: Self, b: Self) -> Bool { a.chosen == b.chosen && a.channel == b.channel }
 
-    /// Each shape as its curve's heights across the tones, made once.
     private static let samples: [ToneCurves.Preset: [Float]] = Dictionary(uniqueKeysWithValues: ToneCurves.Preset.allCases.map { preset in
         let all = preset.curve.compiled().samples
         return (preset, stride(from: 0, to: all.count, by: max(1, all.count / 48)).map { all[$0] } + [all.last ?? 1])
     })
 
-    /// Between the track's edge and its cells, as a segmented control has; a cell's height, its curve's and its word's.
     static let inset: CGFloat = 2
     static let cellHeight: CGFloat = 54
 
@@ -516,7 +476,6 @@ private struct CurveShapePicker: View, Equatable {
         .accessibilityLabel("Starting shape")
     }
 
-    /// The raised thumb under the chosen shape: the segmented control's, a little thinner on its way to the next.
     private func thumb(index: Int, cell: CGFloat) -> some View {
         Drop(id: index, span: Span(start: Self.inset + CGFloat(index) * cell, end: Self.inset + CGFloat(index + 1) * cell)) { span in
             RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius, style: .continuous)
@@ -576,7 +535,6 @@ private struct CurveShapePicker: View, Equatable {
     }
 }
 
-/// A curve as a line across a tile, black at the lower left as on the graph.
 private struct CurveShapeGlyph: Shape {
     let samples: [Float]
 
@@ -592,7 +550,6 @@ private struct CurveShapeGlyph: Shape {
     }
 }
 
-/// The tones under a shape's curve, down to the tile's foot: the wash the chosen shape is drawn over.
 private struct CurveShapeArea: Shape {
     let samples: [Float]
 

@@ -2,29 +2,17 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The Stock Builder in the workspace: one frame as large as the workspace allows, as the frame view shows it, with the frame
-/// as it develops now left of a divider and the stock being made right of it. Nothing of the builder's covers the photograph;
-/// its controls are in the inspector's column (`StockBuilderPanel`), and a dock under the frame moves to another frame, turns
-/// the split off and zooms.
-///
-/// The photograph is the frame view's own: fitted by `FrameLayout`, zoomed by `FrameZoom` (a pinch, a smart zoom or a double
-/// click to the raw's own pixels, a scroll or a drag to move it), and rendered at the pixels it covers, so the stock is judged
-/// on the picture a develop gives. Space shows the whole frame as it develops now; the arrows try the stock on the frames
-/// either side.
 struct StockBuilderStage: View {
     let session: StockBuilderSession
     @Environment(RollModel.self) private var model
     @Environment(\.displayScale) private var displayScale
     @Environment(\.controlActiveState) private var activeState
     @FocusState private var focused: Bool
-    /// The raw's own longer side in pixels, for the source version it was read for.
     @State private var fullPixels: FrameNativeSize?
-    /// A drag's movement so far, while one moves the zoomed frame.
     @State private var dragged: CGSize?
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            // The photographs' surround, neutral in every theme, or the proofing gray where the roll asks for it.
             (model.graySurround ? Palette.gray18 : Graphite.photoSurround)
                 .contentShape(Rectangle())
                 .onTapGesture { focused = true }
@@ -44,7 +32,6 @@ struct StockBuilderStage: View {
         .accessibilityLabel("Stock Builder")
     }
 
-    /// With no roll open there is nothing to try the stock on; it can still be mixed and saved.
     private var empty: some View {
         VStack(spacing: Graphite.Metric.s) {
             Image(systemName: "photo")
@@ -107,7 +94,6 @@ struct StockBuilderStage: View {
             session.stepFrame(by: press.key == .rightArrow ? 1 : -1)
             return .handled
         }
-        // The frame as it develops now while Space is down, the stock again when it comes up; the key's release always ends it.
         .onKeyPress(keys: [.space], phases: [.down, .repeat, .up]) { press in
             session.isHoldingBefore = press.phase != .up
             return .handled
@@ -123,7 +109,6 @@ struct StockBuilderStage: View {
     }
 }
 
-/// The stage's two pictures in the frame view's geometry, their divider and their names, and what renders them.
 private struct StockBuilderPicture: View {
     let session: StockBuilderSession
     let frame: Frame
@@ -132,7 +117,6 @@ private struct StockBuilderPicture: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// What the frame's own film is rendered for: the frame view's request, less what only the frame view asks.
     private struct BeforeRequest: Equatable {
         var frame: FrameSourceRequest
         var settings: DevelopSettings
@@ -140,16 +124,12 @@ private struct StockBuilderPicture: View {
         var pixels: Int
     }
 
-    /// What the stock's picture is rendered for. A baked look is printed at the frame's own aim, so it follows that too.
     private struct AfterRequest: Equatable {
         var frame: FrameSourceRequest
         var recipe: CustomStockSpec
         var isBaseMissing: Bool
         var space: OutputSpace
         var pixels: Int
-        /// A develop holds the decode's refinement back (`StockBuilderSession.renderAfter`). Fitted, the pixels are the same
-        /// during one and after it, so this is what renders the picture again, refined, once the develop ends, as the frame
-        /// view's own refinement waits on it (`RefineRequest`).
         var isDeveloping: Bool
         var aim: PrintAim?
         var controls: RollControls?
@@ -185,7 +165,6 @@ private struct StockBuilderPicture: View {
         .frame(width: layout.area.width, height: layout.area.height)
         .coordinateSpace(.named(FramePictureSpace.name))
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: splits)
-        // A workspace on its way to another width, as the panel comes, moves none of this with it (`FramePicture`).
         .transaction(value: layout.area) { $0.animation = nil }
         .task(id: BeforeRequest(frame: source, settings: model.settings(for: frame, stock: stock), space: space, pixels: pixels)) {
             await session.loadBefore(pixels: pixels, space: space)
@@ -197,8 +176,6 @@ private struct StockBuilderPicture: View {
         }
     }
 
-    /// The stock's picture, and over it the frame as it develops now: the whole of it while Space is down or the stock's is
-    /// not made yet, and left of the divider while split.
     @ViewBuilder private func pictures(beforeWidth: CGFloat?) -> some View {
         ZStack {
             if session.before == nil, session.after == nil {
@@ -227,7 +204,6 @@ private struct StockBuilderPicture: View {
             .clipShape(RoundedRectangle(cornerRadius: Metrics.cornerRadius))
     }
 
-    /// A soft shadow that lifts the photograph off its surround.
     private var shadow: some View {
         RoundedRectangle(cornerRadius: Metrics.cornerRadius)
             .fill(Color.black.opacity(0.9))
@@ -238,9 +214,6 @@ private struct StockBuilderPicture: View {
     }
 }
 
-/// The names over the stage's photograph, as the frame view's comparison has its own (`CompareTagsOverlay`): each side of the
-/// split by the stock it shows, one name while Space shows the whole frame as it develops now, and what the picture waits
-/// for while there is none.
 private struct StockBuilderTags: View {
     let session: StockBuilderSession
     let geometry: SplitGeometry
@@ -275,7 +248,6 @@ private struct StockBuilderTags: View {
                 Group {
                     if let left = centers.neutral { OverlayTag(text: before).fixedSize().position(x: left, y: top) }
                     if let right = centers.film { OverlayTag(text: after).fixedSize().position(x: right, y: top) }
-                    // As the frame view's split says how to see the whole of its other side.
                     OverlayTag(text: "Hold Space for the whole frame as it develops now")
                         .fixedSize()
                         .position(x: geometry.area.width / 2, y: geometry.hintY(height: Self.height))
@@ -299,7 +271,6 @@ private struct StockBuilderTags: View {
 
     @ViewBuilder private func tag(_ text: String, busy: Bool) -> some View {
         if busy {
-            // An OverlayTag with a spinner in place of its symbol.
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini).accessibilityHidden(true)
                 Text(verbatim: text)
@@ -318,7 +289,6 @@ private struct StockBuilderTags: View {
         }
     }
 
-    /// Why there is no picture, in the middle of where it would be.
     private func notice(_ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Graphite.Metric.s) {
             Image(systemName: "exclamationmark.triangle")
@@ -338,8 +308,6 @@ private struct StockBuilderTags: View {
     }
 }
 
-/// The stage's dock: which frame the stock is tried on, the split, and the zoom. Glass over the foot of the workspace, as the
-/// frame view's own dock is.
 private struct StockBuilderDock: View {
     let session: StockBuilderSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -381,7 +349,6 @@ private struct StockBuilderDock: View {
         .accessibilityLabel("Stock Builder dock")
     }
 
-    /// The frame the stock is tried on, among those the roll shows: one back, where it stands, one on.
     private var frames: some View {
         HStack(spacing: 2) {
             step(-1, symbol: "chevron.left", help: "Try the stock on the frame before (Left Arrow).", label: "Previous frame")

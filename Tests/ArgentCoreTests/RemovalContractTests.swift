@@ -2,8 +2,6 @@ import Foundation
 import Testing
 @testable import ArgentCore
 
-/// The base of docs/remove-plan.md: the record and its guards (section 4.1), the patch and its file (4.2), the engine's contract
-/// and the fake every suite runs on (4.5), and what the packages have still to build.
 @Suite struct RemovalContractTests {
     private static func ref(_ byte: String = "ab", width: Int = 512, height: Int = 512) throws -> PatchRef {
         try PatchRef(id: PatchID(hex: String(repeating: byte, count: 32))!, width: width, height: height)
@@ -18,8 +16,6 @@ import Testing
         encoder.outputFormatting = [.sortedKeys]
         return String(decoding: try encoder.encode(value), as: UTF8.self)
     }
-
-    // MARK: the record
 
     @Test func aRemovalWritesItsSwitchesOnlyWhenTheyAreNotTheDefault() throws {
         let plain = try Self.removal()
@@ -64,12 +60,9 @@ import Testing
         #expect([b, a].renderDigest != both, "order")
         #expect([a, b.setting(includesEffects: false)].renderDigest != both, "which alpha")
         #expect([a, b.setting(isOn: false)].renderDigest == [a].renderDigest, "one off is as if it were not there")
-        // The id is the removal's place in the list, not its pixels: another id over the same patch renders the same.
         #expect([Removal(patch: a.patch)].renderDigest == [a].renderDigest)
         #expect([a, b, a.replacingPatch(b.patch)].patches.count == 2, "each patch once")
     }
-
-    // MARK: in the lens settings
 
     @Test func lensSettingsWithNothingRemovedAreWrittenAsBefore() throws {
         #expect(try Self.json(LensSettings.default) == "{}")
@@ -111,8 +104,6 @@ import Testing
         #expect(!moved.isDefault && !moved.hasDefaultValues)
     }
 
-    // MARK: the guards in the adjustments
-
     @Test func settingTheLensKeepsTheFramesOwnRemovals() throws {
         let mine = [try Self.removal("aa")], theirs = [try Self.removal("bb")]
         let frame = try ManualAdjustments(exposureEV: 0.5).settingRemovals(mine)
@@ -122,14 +113,12 @@ import Testing
         #expect(set.removals == mine && set.lens.vignetting.amount == 30)
         #expect(frame.settingLens(.default).removals == mine)
 
-        // A paste of the Lens part, Reset Lens and the print-only lane's sliders all come through `setting(_:from:)`.
         let source = try ManualAdjustments().settingLens(other).settingRemovals(theirs)
         let pasted = frame.setting(.lens, from: source)
         #expect(pasted.removals == mine && pasted.lens.vignetting.amount == 30)
         #expect(frame.setting(.sliders, from: source).removals == mine)
         #expect(frame.settingLens(other).clearing(.lens).removals == mine)
         #expect(frame.settingLens(other).clearing(.lens).lens.hasDefaultValues)
-        // And a frame with none takes none.
         #expect(try ManualAdjustments().setting(.lens, from: source).removals.isEmpty)
     }
 
@@ -148,8 +137,6 @@ import Testing
         #expect(text.contains("\"lens\":{\"removals\":["))
         #expect(try JSONDecoder().decode(ManualAdjustments.self, from: Data(text.utf8)) == removed)
     }
-
-    // MARK: the patch
 
     private static func patch(width: Int = 32, height: Int = 16, seed: UInt64 = 1, notes: RemovalPatch.Notes = .none,
                               box: RemovalPatch.Box? = nil) throws -> RemovalPatch {
@@ -175,7 +162,6 @@ import Testing
         let read = try RemovalPatch(decoding: file)
         #expect(read == patch && read.identity == patch.identity && read.notes == notes)
         #expect(read.ref == patch.ref && read.ref.width == 32 && read.ref.height == 16)
-        // A file read from the middle of a pack has indices that do not start at zero.
         let inside = (Data([1, 2, 3]) + file).dropFirst(3)
         #expect(try RemovalPatch(decoding: inside) == patch)
     }
@@ -198,7 +184,7 @@ import Testing
         #expect(throws: RemovalError.self) { try RemovalPatch(decoding: file + Data([0])) }
         #expect(throws: RemovalError.self) { try RemovalPatch(decoding: file.prefix(RemovalPatch.magic.count + 2)) }
         var header = file
-        header[RemovalPatch.magic.count + 3] = 0x7f   // a header length past the file
+        header[RemovalPatch.magic.count + 3] = 0x7f
         #expect(throws: RemovalError.self) { try RemovalPatch(decoding: header) }
         var plane = file
         plane[plane.count - 3] ^= 0xff
@@ -206,7 +192,6 @@ import Testing
         #expect(read == nil || read?.identity != original, "a changed plane is refused or is another patch")
     }
 
-    /// The file `patch` encodes to, with its header's JSON changed by `edit`.
     private static func file(of patch: RemovalPatch, editing edit: (inout [String: Any]) -> Void) throws -> Data {
         let file = try patch.encoded()
         let start = RemovalPatch.magic.count + 4
@@ -239,7 +224,6 @@ import Testing
         #expect(throws: RemovalError.self) { try RemovalPatch.Box(x: 0, y: Int.max, width: 64, height: Int.max) }
         #expect(throws: RemovalError.self) { try RemovalPatch.Box(x: 0, y: 0, width: Int.max, height: 64) }
         #expect(try RemovalPatch.Box(x: RemovalPatch.Box.limit - 64, y: 0, width: 64, height: 64).x == RemovalPatch.Box.limit - 64)
-        // The file rebuilt without a change still reads, so the refusals above are the large values'.
         #expect(try RemovalPatch(decoding: Self.file(of: patch) { _ in }) == patch)
     }
 
@@ -267,8 +251,6 @@ import Testing
         #expect(source.patch(try PatchRef(id: patch.identity, width: 64, height: 16)) == nil, "another size is another patch")
     }
 
-    // MARK: the working size
-
     @Test func theWorkingSizeIsTheCropsOwnWhereItFitsAndTheLargestThatFitsWhereItDoesNot() {
         func size(_ width: Int, _ height: Int) -> [Int] {
             let made = RemovalPipeline.workingSize(width: width, height: height)
@@ -291,8 +273,6 @@ import Testing
                     "\(w) x \(h)")
         }
     }
-
-    // MARK: the engine
 
     private static func job(steps: Int = 4) throws -> RemovalJob {
         let side = 32
@@ -325,7 +305,6 @@ import Testing
         let inside = (15 * 32 + 15) * 3, outside = (2 * 32 + 2) * 3
         #expect(Array(output.image[inside..<inside + 3]) == [100, 150, 200], "the object is painted with what lies outside it")
         #expect(Array(output.image[outside..<outside + 3]) == [100, 150, 200])
-        // The attention is the mask grown by two, which stands for a shadow.
         #expect(output.attention[10 * 32 + 10] == 255 && output.attention[21 * 32 + 21] == 255)
         #expect(output.attention[9 * 32 + 10] == 0 && output.attention[22 * 32 + 21] == 0)
         await engine.unload()
@@ -333,7 +312,6 @@ import Testing
     }
 
     @Test func theFakeEngineStopsBetweenStepsFailsOnRequestAndSaysWhenItIsAbsent() async throws {
-        // The run cancels itself from its second step, so nothing here waits on a clock.
         let stopped = FakeRemovalEngine()
         let seen = StepLog()
         let run = Task {
@@ -358,10 +336,7 @@ import Testing
         await #expect(throws: RemovalRunFailure.failed("no model here")) { try await absent.run(try Self.job()) { _, _ in } }
     }
 
-    // MARK: the folder
-
     @Test func theFoldersFilesHaveTheNamesAndFieldsBothServersWrite() throws {
-        // The helper writes these and the app's client reads them, each by hand, so the words are pinned here.
         let engine = RemovalFolder.Engine(state: .preparing, preparing: 0.4, engine: "objectclear-pytorch-mps", weights: "w", pid: 7, beat: 12.5)
         #expect(try Self.json(engine) == #"{"beat":12.5,"engine":"objectclear-pytorch-mps","pid":7,"preparing":0.4,"state":"preparing","weights":"w"}"#)
         #expect(engine.engineState == .preparing(0.4))
@@ -379,12 +354,9 @@ import Testing
         #expect(try Self.json(RemovalFolder.Prepare(width: 512, height: 1328)) == #"{"height":1328,"width":512}"#)
     }
 
-    // MARK: the selection
-
     @Test func aSelectionHoldsSomethingWhereverInThePictureItIs() throws {
         #expect(throws: RemovalError.self) { try RemovalPipeline.Selection(width: 4, height: 4, coverage: [UInt8](repeating: 0, count: 16)) }
         #expect(throws: RemovalError.self) { try RemovalPipeline.Selection(width: 5, height: 5, coverage: [UInt8](repeating: 127, count: 25)) }
-        // Found in a whole word, and in the bytes left over after the last one.
         for place in [0, 9, 23, 24] {
             var coverage = [UInt8](repeating: 0, count: 25)
             coverage[place] = 128
@@ -393,7 +365,6 @@ import Testing
     }
 }
 
-/// The steps an engine reported, from whatever thread it reported them on.
 private final class StepLog: @unchecked Sendable {
     private let lock = NSLock()
     private var steps: [[Int]] = []
@@ -402,9 +373,6 @@ private final class StepLog: @unchecked Sendable {
 }
 
 extension RemovalPipeline {
-    /// The prototype's working size for a crop: 512 on the short side, each side a multiple of sixteen by its own arithmetic (P:
-    /// the scaled side in single precision, cut to a whole number, then rounded up), the long side `RemovalPatch.longSideLimit`
-    /// at most. Both measured runs were made at it; the app's rule is `workingSize`.
     static func prototypeWorkingSize(width: Int, height: Int) -> (width: Int, height: Int) {
         let multiple = RemovalPatch.sideMultiple
         let short = Float(RemovalPatch.shortSide) / Float(min(width, height))

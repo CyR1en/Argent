@@ -4,21 +4,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// What a mask's balance costs one frame's render, on a real raw and a real Sky seed (DSC04100, the hardest of `MaskBalanceEdgeTests`' frames),
-/// grain off and halation and sharpening on as the app renders. Each render waits for its command buffer (`FilmRenderer.render`). It runs only
-/// when asked, in release:
-///
-///     ARGENT_MEASURE=1 ARGENT_BALANCE_OUT=<folder> swift test -c release -Xswiftc -enable-testing --filter MaskBalanceCostTests
-///
-/// `cost.csv` goes into the folder. Three states of the caches, each timed apart:
-/// - steady: fields and coefficients warm, the state every step of a drag sees. The values move a little from render to render, as a drag's do,
-///   and the counters before and after prove nothing was baked or built.
-/// - rebake: the refinement kept and the coverage array gone, what a change of a mask's shape costs when its selection is the same (it also
-///   pays the new array's allocation, which the app's cache mostly avoids by writing over its last).
-/// - cold: both gone, the first render of a selection on a decode.
-///
-/// The drag's size is `ARGENT_BALANCE_DRAG_PIXELS`, 2190 by default: a drag has no size of its own, it renders at the frame view's own pixels
-/// (`FrameLayout.pixels`, window-dependent, at most 4912), and 2190 is the frame view the validation record times.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] != nil))
 struct MaskBalanceCostTests {
     enum Kind: Int, CaseIterable {
@@ -38,14 +23,10 @@ struct MaskBalanceCostTests {
 
     static let stem = "DSC04100"
     static let dragPixels = ProcessInfo.processInfo.environment["ARGENT_BALANCE_DRAG_PIXELS"].flatMap(Int.init) ?? 2190
-    /// Renders thrown away after each change of case, then those kept, in sweeps, so drift spreads over every case.
     static let warmup = 3, kept = 10, sweeps = 6
-    /// Renders timed in each of the rebake and cold states.
     static let firstRenders = 20
-    /// One mask id throughout, as a drag has.
     static let maskID = UUID()
 
-    /// `base` with the one mask, its value `step` of a drag.
     static func settings(_ kind: Kind, step: Int, base: DevelopSettings, selection: MaskComponent) throws -> DevelopSettings {
         let nudge = Float(step % 9)
         let frame = try MaskFrame(orientation: 1, width: 7008, height: 4672, decoder: .raw9, lensCorrection: true)
@@ -71,7 +52,6 @@ struct MaskBalanceCostTests {
         mutating func add(_ t: (wall: Double, gpu: Double)) { wall.append(t.wall); gpu.append(t.gpu) }
     }
 
-    /// One render, to its command buffer's completion: the whole call, setup included, and the GPU's time for the Negative and Print passes.
     static func timed(_ renderer: FilmRenderer, _ frame: LinearFrame, _ settings: DevelopSettings) throws -> (wall: Double, gpu: Double) {
         try autoreleasepool {
             let start = ContinuousClock.now
@@ -90,15 +70,12 @@ struct MaskBalanceCostTests {
 
     static func median(_ values: [Double]) -> Double { quantile(values, 0.5) }
 
-    /// The three states of one frame, returned by case.
     static func measure(_ c: MaskRefinerSurfaceTests.Context, frame: LinearFrame, base: DevelopSettings, selection: MaskComponent,
                         label: String) throws -> (steady: [Kind: Times], rebake: [Kind: Times], cold: [Kind: Times]) {
         func settings(_ kind: Kind, _ step: Int) throws -> DevelopSettings { try Self.settings(kind, step: step, base: base, selection: selection) }
-        // Pipelines compiled, every array and refinement in the caches.
         for kind in Kind.allCases { for step in 0..<4 { _ = try timed(c.renderer, frame, try settings(kind, step)) } }
 
         var steady: [Kind: Times] = [:], rebake: [Kind: Times] = [:], cold: [Kind: Times] = [:]
-        // A kept render must make nothing. A case's first renders may (case 5's field is written over the others'), and those are the warmup, not counted here.
         var fieldHits = 0, bakes = 0, moves = 0, allocations = 0, refinerHits = 0, builds = 0, guideFrames = 0
         var step = 0
         for _ in 0..<sweeps {

@@ -2,16 +2,11 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The Adjust inspector's Lens page: the lens the file names, what it was taken at and where Distortion comes from, on one
-/// plate; then Distortion, its switch on its heading and its Amount under it; Defringe, each colour's Amount over the range
-/// of hues it takes, one track with two handles; and Vignetting. Each under its heading and none folded: the page is the
-/// lens's alone. Its Reset is the foot's (`InspectorMenus.resetMenu`).
 struct LensAdjustmentsView: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
     var file: LensFile? = nil
 
-    /// The lens's name and what the frame was taken at, each a line of its own: the two together wrap in the column.
     static func lensLines(_ file: LensFile) -> (name: String, takenAt: String?) {
         (file.metadata?.lensModel ?? "No lens named in the file", file.metadata?.takenAt)
     }
@@ -26,8 +21,6 @@ struct LensAdjustmentsView: View {
     }
 
     var body: some View {
-        // Until the file's record is read the plate's lines stay blank: they state nothing they do not know, and the plate
-        // keeps the height it will have when they do.
         let settings = model.lensSettings(for: frame)
         let availability = file.map(LensResolver.availability)
         let hasCurve = if case .file = availability?.distortion { true } else { false }
@@ -40,7 +33,6 @@ struct LensAdjustmentsView: View {
                 }
                 .disabled(!hasCurve)
             }
-            // Edits' Distortion line is the switch's: the Amount under it waits for it.
             .revealsEdit(.distortion)
             .padding(.top, AdjustRowMetric.sectionSpacing)
             .padding(.bottom, AdjustRowMetric.rowSpacing)
@@ -62,7 +54,6 @@ struct LensAdjustmentsView: View {
                 .padding(.top, AdjustRowMetric.sectionSpacing)
                 .padding(.bottom, AdjustRowMetric.rowSpacing)
             LensAmountRow(frame: frame, control: .vignette, offersDistortionSwitch: false)
-            // Midpoint places a vignette, and waits for one.
             LensAmountRow(frame: frame, control: .vignetteMidpoint, offersDistortionSwitch: false)
                 .disabled(settings.vignetting.amount == 0)
                 .padding(.top, AdjustRowMetric.rowSpacing)
@@ -72,7 +63,6 @@ struct LensAdjustmentsView: View {
     }
 }
 
-/// Which fringes a measurement found. Never neither: a suggestion with both amounts at 0 found nothing.
 enum FoundFringes: Equatable, Sendable {
     case purple, green, both
 
@@ -86,15 +76,10 @@ enum FoundFringes: Equatable, Sendable {
     }
 }
 
-/// What an Auto Defringe run came to, as the heading says it.
 enum AutoDefringeOutcome: Equatable, Sendable {
-    /// Measured and set, one undo step; or the settings were already exactly this.
     case found(FoundFringes)
-    /// The settings are kept.
     case nothingFound
-    /// The lens changed or a drag was under way meanwhile; nothing was set.
     case superseded
-    /// Another file stands where the raw, or a raw its merge was made from, stood at the press; nothing was set.
     case photoChanged
     case failed
 
@@ -114,20 +99,14 @@ enum AutoDefringeOutcome: Equatable, Sendable {
     }
 }
 
-/// Where Auto Defringe stands in the heading's slot.
 enum AutoDefringePhase: Equatable {
     case idle
-    /// The lens settings the measurement was asked with and the frame's files as they were at the press, both of which the
-    /// frame must still have when it is done.
     case measuring(LensSettings, FrameSourceRequest)
     case finished(AutoDefringeOutcome)
 
-    /// Long enough to read the longest line, short enough that the button is soon back for another try.
     static let resultDuration: Duration = .seconds(3.5)
 }
 
-/// Auto Defringe, on the Defringe heading: one slot that is the button, then the wait, then what the run came to, each in
-/// the place of the last, so nothing under the heading moves. What it came to goes by itself, so VoiceOver is told it too.
 private struct AutoDefringeSlot: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -154,14 +133,12 @@ private struct AutoDefringeSlot: View {
                 .disabled(model.films == nil)
                 .transition(.opacity)
             } else {
-                // One label for the wait and what it came to, so its spinner gives way to the symbol in place.
                 let outcome: AutoDefringeOutcome? = if case .finished(let said) = phase { said } else { nil }
                 StatusLabel(symbol: outcome?.symbol ?? "checkmark", text: outcome?.text ?? "Analyzing…",
                             isBusy: outcome == nil, isCompact: true)
                     .transition(.opacity)
             }
         }
-        // The button is taller than the heading it stands on, as the custom ratio's Apply is on Crop's.
         .frame(height: InspectorSectionHeader<EmptyView>.height, alignment: .trailing)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: phase == .idle)
         .task(id: phase) {
@@ -183,12 +160,8 @@ private struct AutoDefringeSlot: View {
     }
 }
 
-/// What the file says of its lens, once: the lens it names, what the frame was taken at, and under them where Distortion's
-/// curve comes from or why there is none. On a ground of its own, since it is what the tab's controls act on and not one
-/// of them.
 private struct LensPlate: View {
     let name: String
-    /// Nil when the file gives neither a focal length nor an aperture, and the line is left out.
     let takenAt: String?
     let distortion: String
 
@@ -219,7 +192,6 @@ private struct LensPlate: View {
         .padding(.leading, 10)
         .padding(.trailing, 10)
         .padding(.vertical, 10)
-        // The mock's plate: a fill a shade deeper at its top, a fine edge, and the panel's light along its top.
         .background(shape.fill(LinearGradient(colors: [Graphite.ink(0.055), Graphite.ink(0.03)], startPoint: .top, endPoint: .bottom)))
         .overlay { shape.strokeBorder(Graphite.ink(0.08), lineWidth: 1) }
         .accessibilityElement(children: .combine)
@@ -247,11 +219,6 @@ private struct LensAmountRow: View {
     }
 }
 
-/// The hues a Defringe colour takes, as one range: a strip of the hues with two handles on it, where the tab had two sliders,
-/// Low and High, a row each. The handles are those two sliders still, each a row of its own with its value, its keys, its
-/// reset and its menu (`ManualAdjustmentRow`), laid one over the other on the strip (`ManualAdjustmentRowLayout`), so a
-/// keyboard, VoiceOver and a typed value reach each end as they did. A press on the strip takes the nearer handle
-/// (`AdjustmentSliderControl.mouseDown`), and each stops ten short of the other, as the values are kept.
 private struct LensHueRow: View {
     let frame: Frame
     let title: String
@@ -261,14 +228,11 @@ private struct LensHueRow: View {
     @State private var isHovered = false
     @FocusState private var resetFocused: Bool
 
-    /// What both ends' help tags and VoiceOver's hints begin with: the track is one, and the end on top answers for it
-    /// wherever the pointer rests, so neither says it is the low end or the high.
     private var help: String {
         "Set the range of \(low == .purpleHueLow ? "purple" : "green") fringe hues Defringe takes. Each end stops 10 short of the other."
     }
 
     var body: some View {
-        // What the print has, so the strip's bracket follows a handle as it is dragged.
         let settings = model.lensSettings(for: frame)
         let range = Self.range(low, in: settings)
         let isChanged = range.lowerBound != low.defaultValue || range.upperBound != high.defaultValue
@@ -329,12 +293,6 @@ private struct LensHueRow: View {
 }
 
 extension RollModel {
-    /// A delayed measurement must never be set on another photograph, replace a newer lens edit or join an active drag: it
-    /// sets nothing then. `source` is the frame's files as they were at the press, the raw and each raw a merge was made
-    /// from: a file put in the place of one since is a photograph nobody asked about (`autoStraighten`), so nothing is said
-    /// of what was measured either. `onDisk` is whether each was still the file on disk when the measurement came back
-    /// (`isOnDisk`); what the roll has heard of since is asked here. `suggestion` is nil when the measurement failed. One
-    /// the settings already equal still says what it found, since pressing Auto again is no failure.
     func finishAutoDefringe(_ suggestion: LensSettings.Defringe?, measuredWith lens: LensSettings, source: FrameSourceRequest,
                             onDisk: Bool, for frame: Frame) -> AutoDefringeOutcome {
         guard onDisk, pictureSource(for: frame) == source else { return .photoChanged }
@@ -344,15 +302,12 @@ extension RollModel {
         guard suggestion != lens.defringe else { return .found(found) }
         beginManualGesture(for: frame)
         defer { endManualGesture(for: frame, actionName: "Auto Defringe") }
-        // The frame could be adjusted a moment ago, and only its raw changing on disk since can refuse the edit now.
         guard setManualAdjustments(manualAdjustments(for: frame).settingLens(lens.settingDefringe(suggestion)), for: frame) else {
             return .photoChanged
         }
         return .found(found)
     }
 
-    /// Measures at full size, then finishes. Nil when the wait was cancelled, the roll was reset, or another frame is shown:
-    /// there is nothing to say, and nowhere to say it.
     func autoDefringe(for frame: Frame, measuredWith lens: LensSettings, source: FrameSourceRequest) async -> AutoDefringeOutcome? {
         guard let films else { return nil }
         let generation = manualGeneration
@@ -369,16 +324,10 @@ extension RollModel {
         return finishAutoDefringe(suggestion, measuredWith: lens, source: source, onDisk: onDisk, for: frame)
     }
 
-    /// Whether each of `source`'s files is still the one on disk. A merge has a file for each raw it was made from and a
-    /// share can be slow to answer for each, so none is asked on the main actor.
     @concurrent nonisolated static func isOnDisk(_ source: FrameSourceRequest) async -> Bool { source.isCurrent }
 
-    /// The least a Defringe hue range's two ends stand apart (`LensSettings.setting(_:to:)`).
     static let lensHueGap: Float = 10
 
-    /// Both ends of a Defringe hue range back at their defaults, one gesture and one undo step, unless they are there: the
-    /// range's name double-clicked, or the arrow beside it. Each end is kept ten from the other as it is set, so the one
-    /// that has room goes first: Low, unless High stands so low that Low's default would be stopped short of it.
     func resetLensHue(low: LensSettings.Control, high: LensSettings.Control, for frame: Frame) {
         let lens = manualAdjustments(for: frame).lens
         guard lens.value(for: low) != low.defaultValue || lens.value(for: high) != high.defaultValue else { return }
@@ -391,15 +340,10 @@ extension RollModel {
     }
 }
 
-/// A Defringe range's track: the hues it can take, the part between the two handles at full strength and the rest stepped
-/// back, so the range reads as a window on the strip, as the mock draws it. While its colour's Amount is 0 the range does
-/// nothing, so its window rests at half strength and lights when the Amount is set. Its ends are where the handles' centres
-/// travel (`AdjustmentSliderCell.barRect`).
 private struct HueStrip: View {
     let colors: [Color]
     let low: CGFloat
     let high: CGFloat
-    /// Its colour's Amount is above 0.
     let isActive: Bool
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -412,7 +356,6 @@ private struct HueStrip: View {
                                  Color(.sRGB, red: 0.18, green: 0.62, blue: 0.75)]
 
     private static let height: CGFloat = 5
-    /// Half a knob: how far in from either end a handle's centre stands at the range's end.
     private static let inset: CGFloat = 6
 
     var body: some View {

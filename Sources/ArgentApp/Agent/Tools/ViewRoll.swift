@@ -125,7 +125,6 @@ enum AgentRollView {
         }
 
         fileprivate func store(_ tile: AgentSheetComposer.Tile, for key: RenderKey) {
-            // A comparison must not evict any part of the page the agent is surveying.
             let sameSize = recentlyUsed.filter { $0.pixels == key.pixels }
             let capacity = key.pixels == Kind.sheet.side ? AgentCatalogue.rollViewMaximumPageSize : 4
             if sameSize.count >= capacity, let oldest = sameSize.first {
@@ -233,7 +232,6 @@ enum AgentRollView {
         guard let films = model.films else { return refusal(.notReady) }
         let stockVersion = model.stockVersion
         cache?.use(films, opening: context.openingID, stockVersion: stockVersion)
-        // Leave time to label unfinished cells, encode the sheet and release the reply.
         let renderDeadline = context.deadline.advanced(by: .seconds(-1))
         let references = context.state.references
         var inputs: [(target: Target, reference: AgentFrameReference, stamp: SourceStamp?)] = []
@@ -279,7 +277,6 @@ enum AgentRollView {
             }
         }
 
-        // All settings are taken together after any missing digests have settled.
         try checkRenderInputs(films, stockVersion: stockVersion, context: context)
         var ids: Set<String> = []
         var tiles: [Tile] = []
@@ -461,7 +458,6 @@ enum AgentRollView {
             try await ContinuousClock().sleep(until: deadline)
             response.finish(throwing: AgentCode.timedOut)
         }
-        // The off-window operation can stop at its next checkpoint without holding up this reply.
         defer {
             timer.cancel()
             work.cancel()

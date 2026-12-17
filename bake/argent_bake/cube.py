@@ -1,13 +1,3 @@
-"""Write Resolve/Adobe-style .cube files and the binary .lut3d beside them, red fastest,
-matching LUT3D.swift.
-
-The binary format, little-endian: 8 ASCII bytes "ARGLUT3D", uint32 version, uint32 size
-(2 to 128), then size cubed times three float32 values in .cube order (node index
-((b * size) + g) * size + r, three floats per node, R G B). Version 2 appends six float32 domain endpoints, minima then maxima. Version 1 ends at the RGB payload. The
-Swift loader prefers it when the manifest names it, because parsing the text file takes
-hundreds of milliseconds.
-"""
-
 import struct
 import sys
 from array import array
@@ -45,7 +35,6 @@ def write_cube(path: str, size: int, title: str, rows: Iterable[RGB] | np.ndarra
 
 
 def grid(size: int, fn: Callable[[float, float, float], RGB]) -> Iterable[RGB]:
-    """Evaluate fn over the unit cube in .cube order: red fastest, then green, then blue."""
     d = size - 1
     for b in range(size):
         for g in range(size):
@@ -54,7 +43,6 @@ def grid(size: int, fn: Callable[[float, float, float], RGB]) -> Iterable[RGB]:
 
 
 def read_cube(path: str) -> Tuple[int, list]:
-    """Read a .cube written by write_cube. Returns the size and the rows in file order."""
     size = 0
     rows = []
     with open(path, encoding="utf-8") as f:
@@ -79,7 +67,6 @@ def _bounds(domain):
 
 
 def write_binary(path: str, size: int, rows: Iterable[RGB] | np.ndarray, domain=None) -> None:
-    """Write the .lut3d file: header, then the rows as little-endian float32 in .cube order."""
     if not MIN_SIZE <= size <= MAX_SIZE:
         raise ValueError(f"binary LUT size must be {MIN_SIZE} to {MAX_SIZE}, not {size}")
     if isinstance(rows, np.ndarray):
@@ -101,7 +88,6 @@ def write_binary(path: str, size: int, rows: Iterable[RGB] | np.ndarray, domain=
 
 
 def read_binary(path: str) -> Tuple[int, list]:
-    """Read a .lut3d file. Returns the size and the rows in file order, as float32 values."""
     with open(path, "rb") as f:
         data = f.read()
     header = len(BINARY_MAGIC) + 8

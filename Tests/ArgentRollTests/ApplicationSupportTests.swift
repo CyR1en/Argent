@@ -2,9 +2,6 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// Application Support's Argent folder is the app's alone (docs/ci-regression.md, "Test libraries"): a
-/// test process knows it is one, and stops at once when anything asks for the folder, by name or
-/// through a store's default library, before reading or writing in it.
 @Suite struct ApplicationSupportTests {
     @Test func aTestProcessKnowsItIsOne() {
         #expect(ProcessInfo.isRunningTests)

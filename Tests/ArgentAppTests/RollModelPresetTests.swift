@@ -443,10 +443,8 @@ import Testing
             gate.openAll(frames)
             let settled = try #require(await model.settledDecision())
             #expect(settled.record.method == .hybrid)
-            // Frames 0 and 1 share cast across the histogram split via Hybrid links.
             #expect(settled.aims[frames[0].url]?.cast == settled.aims[frames[1].url]?.cast)
 
-            // Paste a rating change + Light adjustment onto frame 1: the Auto pin must keep Hybrid matching.
             let target = frames[1]
             let preset = UserPreset(name: "Rated Light", includedParts: [.filmControls, .light],
                                     ratedAt: .oneStopOver, labBalance: .auto,
@@ -523,16 +521,13 @@ import Testing
             gate.openAll(frames)
             _ = try #require(await model.settledDecision())
 
-            // Give frame 0 an existing Auto edit so it keeps its pin while taking the batch's rating change.
             let initialPreset = UserPreset(name: "Initial Light", includedParts: [.light],
                                            adjustments: try ManualAdjustments(exposureEV: 0.1))
             _ = try #require(await model.applyPreset(initialPreset, to: frames[0])?.value)
             let frame0OriginalPin = try #require(model.manualEdits[frames[0].url]?.baseline)
 
-            // Mark frame 2 as having a held edit so the batch refuses it.
             model.heldManualEdits[frames[2].url] = model.manualEdits[frames[0].url]
 
-            // Clear cached links to also exercise the off-main-actor link resolution path on cache miss.
             model.decidedLinks = nil
 
             let clipboard = AdjustmentsClipboard(source: frames[0].url, sourceName: frames[0].name, origin: .auto,
@@ -544,11 +539,9 @@ import Testing
             #expect(report.pasted == [frames[0].url, frames[1].url])
             #expect(report.skipped.map(\.frame) == [frames[2].url])
 
-            // Frame 0 kept its existing Auto pin and received the new rating.
             #expect(model.manualEdits[frames[0].url]?.baseline == frame0OriginalPin)
             #expect(model.frameControls(frames[0]).ratedAt == .oneStopOver)
 
-            // Frame 1's new Auto pin matches the roll's settled Hybrid aim computed with BOTH frames' new ratings.
             let settledAfter = try #require(await model.settledDecision())
             let frame1Edit = try #require(model.manualEdits[frames[1].url])
             #expect(frame1Edit.baseline.aim == settledAfter.aims[frames[1].url])
@@ -592,7 +585,6 @@ import Testing
             gate.openAll(frames)
             let settled = try #require(await model.settledDecision())
 
-            // Match Scene Color across frames 0 and 1 via the real user action (leaving both without manual edits).
             await model.matchSceneColor([frames[0], frames[1]])?.value
             let matchedAim0 = model.printAim(for: frames[0])
             let matchedAim1 = model.printAim(for: frames[1])
@@ -601,14 +593,12 @@ import Testing
             #expect(matchedAim0.cast != settled.aims[frames[0].url]?.cast)
             #expect(matchedAim0.cast == matchedAim1.cast)
 
-            // Path 1: Light-only paste onto a scene-matched frame without an edit preserves its matched cast.
             let lightOnly = UserPreset(name: "Light Only", includedParts: [.light],
                                        adjustments: try ManualAdjustments(exposureEV: 0.25))
             let report0 = try #require(await model.applyPreset(lightOnly, to: frames[0])?.value)
             #expect(report0.pasted == [frames[0].url])
             #expect(model.manualEdits[frames[0].url]?.baseline.aim.cast == matchedAim0.cast)
 
-            // Path 2: Changing linked neighbor frame 2's rating recomputes frame 1's Hybrid level while keeping its valid scene match cast.
             let proposedControls: [URL: FrameControls] = [
                 frames[2].url: FrameControls(ratedAt: .oneStopOver),
                 frames[1].url: model.frameControls(frames[1]),
@@ -697,12 +687,10 @@ import Testing
             let survivor = frames[1]
             let preservedAim = try #require(settled.aims[survivor.url])
 
-            // Cull frame 0 while preserving the survivor's settled Auto decision.
             try FileManager.default.removeItem(at: frames[0].url)
             #expect(model.forgetChangedSources())
             #expect(model.isBalanced && model.printAim(for: survivor) == preservedAim)
 
-            // Pasting Light + grain only (no stock, rating, or balance change) must keep the preserved aim.
             let clipboard = AdjustmentsClipboard(source: survivor.url, sourceName: survivor.name, origin: .auto,
                                                  adjustments: try ManualAdjustments(exposureEV: 0.25),
                                                  maskNotes: MaskNotes(),

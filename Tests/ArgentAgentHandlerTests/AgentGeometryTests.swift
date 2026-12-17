@@ -201,9 +201,6 @@ struct AgentGeometryTests {
         #expect(fixture.model.manualEdits[frame.url] == before)
     }
 
-    /// The crop get_frame reports under a turn is the turn's own fit. Sent back as it was read it changes nothing, as any
-    /// geometry read and sent back does, so Straighten taken back still gives the whole frame. Sent with the angle it is
-    /// to hold at, it is the crop asked for.
     @Test func theTurnsOwnFitSentBackIsUnchangedAndACropSentWithItsAngleIsKept() async throws {
         let fixture = try await openRollWithRawLayout()
         defer { fixture.remove() }
@@ -274,7 +271,6 @@ struct AgentGeometryTests {
         let committedRecipe = try Data(contentsOf: sidecarURL)
         let before = try #require(fixture.model.manualEdits[frame.url])
 
-        // Repeating quarter_turns: 0 on an unrotated frame must not run the crop solver or alter the saved crop.
         let repeated = try await run(.adjustFrames, [
             "reference": reference.value,
             "geometry": .object(["quarter_turns": .integer(0)]),
@@ -284,7 +280,6 @@ struct AgentGeometryTests {
         #expect(try fixture.reference(frame) == reference)
         #expect(try Data(contentsOf: sidecarURL) == committedRecipe)
 
-        // Flipping horizontally when the mirrored crop still fits inside the image preserves its exact dimensions.
         let flipped = try await run(.adjustFrames, [
             "reference": reference.value,
             "geometry": .object(["flip_horizontal": .bool(true)]),
@@ -313,8 +308,6 @@ struct AgentGeometryTests {
         ], in: fixture)
         try #require(seeded.code == nil)
 
-        // Flipping horizontally moves the left edge flush onto x = 0.3125 (the geometric boundary); the handler must
-        // re-constrain so edge pixels keep full sampling coverage.
         let flipped = try await run(.adjustFrames, [
             "reference": fixture.reference(frame).value,
             "geometry": .object(["flip_horizontal": .bool(true)]),
@@ -333,7 +326,6 @@ struct AgentGeometryTests {
         let frame = fixture.frames[0]
         try await fixture.openInspector(on: frame)
 
-        // Kody R4: a pure horizontal shift at 100% scale keeps full vertical coverage across y = 0...1.
         let shifted = try await run(.adjustFrames, [
             "reference": fixture.reference(frame).value,
             "geometry": .object([
@@ -345,7 +337,6 @@ struct AgentGeometryTests {
         try #require(shifted.code == nil)
         #expect(fixture.model.manualAdjustments(for: frame).geometry.crop == (try GeometrySettings.CropRect(x: 0.2, y: 0, width: 0.6, height: 1)))
 
-        // Devin R4: dragging a constrained crop to the warped edge in CropCanvas and reapplying get_frame's crop unchanged succeeds.
         let scaled = try GeometrySettings(
             crop: .init(x: 0.4, y: 0.4, width: 0.2, height: 0.2),
             perspective: .init(scale: 50), constrainToImage: true
@@ -368,7 +359,6 @@ struct AgentGeometryTests {
         #expect(reapplied.fields["outcome"] == .string("unchanged"))
         #expect(fixture.model.manualAdjustments(for: frame).geometry.crop == draggedCrop)
 
-        // Also test applying the same edge-dragged crop from a different crop position.
         fixture.model.setGeometry(scaled, for: frame, actionName: "Center Crop")
         try await fixture.model.flushManualSaves()
         let applied = try await run(.adjustFrames, [
@@ -379,7 +369,6 @@ struct AgentGeometryTests {
         #expect(applied.fields["outcome"] == .string("applied"))
         #expect(fixture.model.manualAdjustments(for: frame).geometry.crop == draggedCrop)
 
-        // Devin R5: a quad whose corners pass individual center checks but switches to 2x2 supersampling along an edge is refused.
         let switchingQuad = quad(
             topLeft: point(-0.00003, 0.3125), topRight: point(0.845, 0.375),
             bottomRight: point(0.947, 0.5525), bottomLeft: point(0.00016, 0.638)
@@ -395,7 +384,6 @@ struct AgentGeometryTests {
         #expect(refusedSwitch.code == .outOfRange)
         #expect(refusedSwitch.fields["field"] == .string("arguments.geometry.crop"))
 
-        // Devin R6: a tapered quad that stays below the local supersampling threshold everywhere is accepted at full crop.
         let taperedQuad = quad(
             topLeft: point(0.2, 0), topRight: point(0.8, 0.2),
             bottomRight: point(0.8, 0.8), bottomLeft: point(0.2, 1)
@@ -411,7 +399,6 @@ struct AgentGeometryTests {
         try #require(acceptedTapered.code == nil)
         #expect(fixture.model.manualAdjustments(for: frame).geometry.crop == .full)
 
-        // Devin R7: an exact edge-aligned crop whose Float origin + extent sums slightly above 1.0 in Double is accepted.
         fixture.model.setGeometry(.identity, for: frame, actionName: "Reset Geometry")
         try await fixture.model.flushManualSaves()
         let edgeAligned = try await run(.adjustFrames, [
@@ -697,7 +684,6 @@ struct AgentGeometryTests {
             func entry(_ tag: UInt16, _ type: UInt16, _ value: UInt32) -> Data {
                 u16(tag) + u16(type) + u32(1) + u32(value)
             }
-            // Append the full-resolution SubIFD and retain the fixture's EXIF capture time in the new IFD0.
             var raw = try Data(contentsOf: url)
             let exifPointer = raw.subdata(in: 18..<22)
             let rawIFD = UInt32(raw.count)

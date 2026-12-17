@@ -3,14 +3,9 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// A hue round Oklab's a and b, in degrees, as a colour to draw with. The Stock Builder's split tone and colour mixer count their
-/// hues there (`CustomStockCompiler`), so a track or a dot drawn from here shows the hue the stock takes.
 enum OklabHue {
-    /// As vivid as every hue can be drawn at `srgb`'s lightness: past 0.12 the cyans leave sRGB, and a hue cut to fit is
-    /// another hue.
     static let vivid: Float = 0.12
 
-    /// The hue at a lightness that reads on either theme's panel, as gamma-encoded sRGB, each 0 to 1.
     static func srgb(_ degrees: Float, lightness: Float = 0.74, chroma: Float = vivid) -> SIMD3<Float> {
         let angle = degrees * .pi / 180
         let a = chroma * cos(angle), b = chroma * sin(angle)
@@ -55,13 +50,7 @@ extension CustomStockSpec.SplitTone {
     }
 }
 
-/// One of the Stock Builder's sliders: what it is called and does, and its value as the panel reads it. A recipe keeps
-/// multipliers and fractions (`CustomStockSpec`: Contrast from a quarter to four times, Saturation from none to double), which
-/// say little on a slider; the panel shows them as the Adjust inspector shows its own, from zero either way or as an amount out
-/// of 100, and this is the one place the two are told apart. A value that was never moved is never written, so a recipe opened
-/// and saved again keeps every figure it had.
 enum StockBuilderControl: Hashable, Sendable {
-    /// The three ranges of tone a split tone colours.
     enum Zone: String, CaseIterable, Sendable {
         case shadows, midtones, highlights
 
@@ -74,10 +63,8 @@ enum StockBuilderControl: Hashable, Sendable {
     case mixerHue(CustomStockSpec.Hue), mixerSaturation(CustomStockSpec.Hue)
     case grainStrength, grainShadowBias
     case halationStrength, halationGreenShare, halationRadius
-    /// The red, green and blue shares of a monochrome stock's light, and of its paper's tone: 0, 1 and 2.
     case monochromeMix(Int), paperTone(Int)
 
-    /// As far as a mixer's hue turns either way, in degrees (`CustomStockCompiler`).
     static let mixerReach: Float = 60
 
     var title: String {
@@ -98,7 +85,6 @@ enum StockBuilderControl: Hashable, Sendable {
         }
     }
 
-    /// What the control does, which its help tags and VoiceOver's hint begin with.
     var help: String {
         switch self {
         case .contrast: "Separate or soften the print's tones about mid-grey."
@@ -122,8 +108,6 @@ enum StockBuilderControl: Hashable, Sendable {
         }
     }
 
-    /// The control's value in `recipe`, as the panel reads it. `base` is the stock the recipe derives from, whose own channel
-    /// mix a monochrome recipe has until it is given another.
     func value(in recipe: CustomStockSpec, base: Stock?) -> Float {
         switch self {
         case .contrast: 100 * log(max(recipe.contrast, 0.01)) / log(4)
@@ -149,7 +133,6 @@ enum StockBuilderControl: Hashable, Sendable {
         }
     }
 
-    /// Writes `value`, as the panel reads it, into `recipe`.
     func set(_ value: Float, in recipe: inout CustomStockSpec, base: Stock?) {
         switch self {
         case .contrast: recipe.contrast = min(max(pow(4, value / 100), 0.25), 4)
@@ -164,7 +147,6 @@ enum StockBuilderControl: Hashable, Sendable {
         case .mixerHue(let hue):
             var shift = recipe.colorShift[hue] ?? .init()
             shift.hue = min(max(value, -Self.mixerReach), Self.mixerReach)
-            // A hue put back where it was leaves the recipe as it was, with no entry for it.
             recipe.colorShift[hue] = shift == .init() ? nil : shift
         case .mixerSaturation(let hue):
             var shift = recipe.colorShift[hue] ?? .init()
@@ -179,7 +161,6 @@ enum StockBuilderControl: Hashable, Sendable {
             guard let inherited = recipe.defaultMonochromeMixer(inheriting: base) else { return }
             var mix = recipe.monochromeMixer ?? inherited
             mix[channel] = Self.unit(value)
-            // A film that records no light at all prints nothing: the last channel keeps a little.
             if mix.sum() <= 0 { mix[channel] = 0.01 }
             recipe.monochromeMixer = mix == inherited ? nil : mix
         case .paperTone(let channel):
@@ -192,8 +173,6 @@ enum StockBuilderControl: Hashable, Sendable {
     private static func unit(_ value: Float) -> Float { min(max(value / 100, 0), 1) }
     private static func signed(_ value: Float) -> Float { min(max(value / 100, -1), 1) }
 
-    /// The slider: its range and steps, and where it rests, which is the control's value in `foundation`, the recipe its base
-    /// gives before anything is moved. Hues and casts draw their track in the colours they give.
     func slider(foundation: CustomStockSpec, base: Stock?) -> AdjustmentSliderSpec {
         let rest = value(in: foundation, base: base)
         func amount(_ range: ClosedRange<Float>, large: Float = 20, tint: AdjustmentSliderSpec.Tint? = nil) -> AdjustmentSliderSpec {

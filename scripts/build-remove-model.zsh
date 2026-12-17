@@ -1,18 +1,7 @@
 #!/bin/zsh
-# Remove's model as one download (RemoveModelPack): ObjectClear's four graphs, their manifests and the prompt's fixed states from build/models, with their
-# user-facing licence texts (scripts/models/licences, those scripts/models/remove-licences.txt names), in one reproducible Apple Archive, LZFSE-compressed,
-# cut into parts of 1.9 GB: a GitHub release takes no file of 2 GiB or more, and the UNet alone is 5.1 GB. Joined end to end the parts are the archive
-# again, which is how the app reads them. Prints each part's size and SHA-256; with PIN=1 it also writes them into
-# Sources/ArgentRoll/RemoveModelPackPins.swift, so the build that installs the pack names these very files.
-#
-#   scripts/build-remove-model.zsh            build/argent-remove-model-<version>.aar.part1, .part2, ...
-#   PIN=1 scripts/build-remove-model.zsh      the same, and pin them
-#
-# Then upload the parts, unchanged, as the assets of one release under the tag remove-model-<version> (RemoveModelPack.current's URLs). An earlier
-# version's release stays: the builds that pin it still download it. Before the parts go to anyone else, read scripts/models/licences/README.md: the
+# Before the parts go to anyone else, read scripts/models/licences/README.md: the
 # pack is offered free and non-commercially only, with its licences and the SDXL licence's use restrictions shown before download.
 set -euo pipefail
-# A relative MODELS_DIR is the caller's, so it is made absolute before the script moves to the repository.
 models_dir=${MODELS_DIR:+${MODELS_DIR:A}}
 cd "${0:A:h}/.."
 models_dir=${models_dir:-build/models}
@@ -42,7 +31,6 @@ done
 rm -rf "$stage"
 mkdir -p "$stage/Remove Licences"
 for graph in $graphs; do
-  # A clone fails across volumes; what it left is cleared before the plain copy.
   cp -c -R "$models_dir/$graph.aimodel" "$stage/" 2>/dev/null || { rm -rf "$stage/$graph.aimodel"; cp -R "$models_dir/$graph.aimodel" "$stage/" }
   cp "$models_dir/$graph.manifest.json" "$stage/"
 done
@@ -53,10 +41,8 @@ for licence in $licences; do
   cp "scripts/models/licences/$licence" "$stage/Remove Licences/$licence"
 done
 find "$stage" -name .DS_Store -delete
-# The modes are in the archive too: the same under any umask.
 chmod -R u=rwX,go=rX "$stage"
 
-# Strip host- and time-varying metadata fields so rebuilding from the same model produces a byte-identical archive, and so the same parts.
 rm -f "$out" "$out".part*(N) "$out".cut.*(N)
 aa archive -d "$stage" -o "$out" -a lzfse -exclude-field uid,gid,flg,mtm,btm,ctm,xat,acl -exclude-name .DS_Store
 installed=$(du -sk "$stage" | cut -f1)

@@ -15,7 +15,6 @@ ENDURA = "kodak-endura-premier"
 
 @pytest.fixture(scope="session")
 def stocks() -> dict:
-    """Stock profiles, loaded once: the unmixing runs 24 fits per profile."""
     return {name: load_profile(STOCKS / f"{name}.json") for name in (*STOCK_NAMES, *NEW_STOCK_NAMES)}
 
 

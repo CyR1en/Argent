@@ -23,7 +23,6 @@ struct MaskModelLicencesTests {
         #expect(!names.contains { $0.localizedCaseInsensitiveContains("objectclear") })
     }
 
-    /// Remove's model's texts: its notice first, then the licences its notice names, each the text its source published.
     @Test func removesListPinsTheReadingOrderAndTheTextsAreTheirSources() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let list = try String(contentsOf: root.appendingPathComponent("scripts/models/remove-licences.txt"), encoding: .utf8)
@@ -69,7 +68,6 @@ struct MaskModelLicencesTests {
         for restriction in restrictions {
             #expect(said.contains(restriction), "the notice lacks: \(restriction)")
         }
-        // Each licence's own copyright line is kept, however the notice's lines are broken.
         let whole = plain(notice)
         #expect(whole.contains("non-commercial use only") && whole.contains("Copyright 2025 S-Lab") && whole.contains("Copyright (c) 2023 Stability AI")
                 && whole.contains("Copyright (c) 2021 OpenAI"))

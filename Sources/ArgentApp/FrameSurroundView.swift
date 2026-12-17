@@ -4,9 +4,6 @@ import Metal
 import QuartzCore
 import SwiftUI
 
-/// The single-frame view's context-aware ambient surround, rendered on a `CAMetalLayer` behind
-/// `FrameView`. Takes no clicks (`hitTest` returns `nil`) and drives crossfades via an on-demand
-/// `CADisplayLink` that pauses immediately once settled (0% idle CPU/GPU).
 struct FrameSurroundView: NSViewRepresentable {
     var controller: FrameSurroundController
     var workspaceSize: CGSize
@@ -14,8 +11,6 @@ struct FrameSurroundView: NSViewRepresentable {
     var outputSpace: OutputSpace
     var intensity: Double
     var reduceMotion: Bool
-    /// Currently displayed frame image on `RollModel`, used to seed synchronously if the surround
-    /// mounts after a frame is already open (e.g. turning off Gray Surround or toggling Settings).
     var fallbackImage: (frame: URL, image: CGImage)?
 
     func makeNSView(context: Context) -> FrameSurroundHostView {
@@ -39,9 +34,7 @@ struct FrameSurroundView: NSViewRepresentable {
     }
 }
 
-/// AppKit + Metal host for the ambient surround.
 final class FrameSurroundHostView: NSView {
-    /// Compiled once per process; nil where no Metal device is available.
     private static let sharedRenderer: FrameSurroundRenderer? = {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
         return try? FrameSurroundRenderer(device: device)
@@ -97,7 +90,6 @@ final class FrameSurroundHostView: NSView {
 
     override var isFlipped: Bool { true }
 
-    /// Every click, drag and double-click belongs to `FrameView` over the surround.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func update(
@@ -186,8 +178,6 @@ final class FrameSurroundHostView: NSView {
         }
     }
 
-    // MARK: Window lifecycle
-
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         stopDisplayLinkAndObservers()
@@ -269,8 +259,6 @@ final class FrameSurroundHostView: NSView {
         controller.isSurroundOccluded(workspaceSize: effectiveWorkspaceSize)
     }
 
-    /// Runs the display link strictly while a crossfade is in progress and visible; pauses
-    /// immediately at rest for zero idle GPU/CPU cost.
     private func updateLinkState() {
         guard let link else { return }
         let shouldRun = motion.isAnimating && !reduceMotion && isShown && isReady && !isOccludedByPhoto
@@ -286,8 +274,6 @@ final class FrameSurroundHostView: NSView {
             lastTimestamp = nil
         }
     }
-
-    // MARK: Drawing
 
     override func layout() {
         super.layout()

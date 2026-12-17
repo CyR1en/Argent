@@ -4,9 +4,6 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// A merged frame's recipe (docs/bracket-merge-plan.md, section 3.5): bound to its merge document as any recipe is bound to
-/// its raw, beside it under its name, and written at recipe version 22 so a build from before merged frames leaves it alone.
-/// An ordinary frame's recipe keeps the version and the bytes it had before version 22 existed.
 @Suite struct MergedFrameRecipeTests {
     private struct Scene {
         let root: URL
@@ -20,17 +17,14 @@ import Testing
             try FileManager.default.createDirectory(at: roll, withIntermediateDirectories: true)
         }
 
-        /// A frame whose file is `name`, 4096 bytes of one value, taken at a fixed time.
         func frame(_ name: String) throws -> Frame {
             let url = roll.appendingPathComponent(name)
             try Data(repeating: 71, count: 4096).write(to: url)
             return Frame(id: 0, url: url, info: ARWFrameInfo(captureDate: Date(timeIntervalSince1970: 1000)))
         }
 
-        /// The exposure analysis `ordinaryDigest` was taken under, named so a newer analysis leaves the recipe's bytes alone.
         static let recordedAnalysis = "2026-12-05-1"
 
-        /// The recipe of an automatic frame with no edit, everything in it fixed so its bytes are the same on every run.
         func recipe(for frame: Frame) throws -> Recipe {
             var recipe = try Recipe.make(frame: frame, byteCount: 4096, stock: stock, stockDigest: stock.digest, roll: RollControls(),
                                          own: FrameControls(),
@@ -46,8 +40,6 @@ import Testing
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// `Recipe.encoded()` of `Scene.recipe` for `frame.ARW`, at version 2, taken on `main` before `Recipe` gained
-    /// version 22 (`Recipe.swift` as at 129ad4b9).
     private static let ordinaryDigest = "5ae5095934ddaafb02a84f81afb07d155237a26408591f65fc85c6dbc0b8f427"
 
     @Test func anOrdinaryFramesRecipeKeepsItsVersionAndItsBytes() throws {
@@ -69,9 +61,7 @@ import Testing
         #expect(recipe.version == 22 && recipe.requiredVersion == 22)
         let bytes = try recipe.encoded()
         #expect(try Recipe.decodeStrict(bytes) == recipe)
-        // The build before merged frames reads version 21 at most: it refuses the recipe, and keeps the file.
         #expect(throws: Recipe.ReadFailure.unsupportedVersion(22)) { try Recipe.decodeStrict(bytes, readerVersion: 21) }
-        // Only the source decides it: the same recipe of a raw is the version it needs.
         let ordinary = try scene.recipe(for: try scene.frame("DSC04101.ARW"))
         #expect(ordinary.requiredVersion == 2)
     }
@@ -85,7 +75,6 @@ import Testing
         #expect(throws: Recipe.ReadFailure.invalid("a merged frame requires recipe version 22")) { try recipe.validate() }
     }
 
-    /// The recipe is beside the document under its name, and found there again by the frame.
     @Test func aMergedFramesRecipeLivesBesideItsDocument() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }

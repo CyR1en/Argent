@@ -1,18 +1,3 @@
-"""Neutral digital stock: camera colour with a pleasing tone curve, no grain, no halation.
-
-Unlike the film stocks, Neutral does not pass through a negative emulsion or optical print
-paper. Its Negative LUT is the identity in log-encoded scene-linear Rec. 2020 space, and
-its Print LUT applies a luminance-preserving tone curve with moderate midtone contrast,
-open shadows, and a soft highlight roll-off, plus hue-preserving gamut roll-off when a
-bright saturated channel approaches display white.
-
-Because 1 stop of print exposure or lab balance shifts the Print LUT input by
-log10(2) / (exposurePerUnit * densityRange), setting exposurePerUnit = (1, 1, 1) and
-densityRange = encoding.range * log10(2) makes every stop of print exposure, lab balance,
-or PrintTone burn/dodge an exact exposure stop in scene-linear Rec. 2020 before the tone
-curve.
-"""
-
 import json
 import math
 from pathlib import Path
@@ -33,12 +18,6 @@ BOX_SPEED = 100.0
 
 REC2020_LUMA = np.array([0.2627, 0.6780, 0.0593], dtype=np.float64)
 
-# Tone curve parameters (scene-linear Y -> display-linear Y in [0, 1], anchored at T(0.18) = 0.18):
-# - CONTRAST > 1 gives moderate midtone punch (~18 L*/EV around mid-gray vs 15.3 linear, 22.9 Portra 400).
-# - SHADOW_TOE blends deep shadows back toward slope 1 so shadows stay open without lifting black.
-# - SHOULDER_POWER shapes the asymptotic highlight roll-off toward 1.0 with no hard clip.
-# - GAMUT_KNEE keeps in-gamut colours at exact camera chromaticity and smoothly desaturates only
-#   highlights whose peak channel nears or exceeds 1.0, along constant hue and luminance.
 CONTRAST = 1.35
 SHADOW_TOE = 0.035
 SHOULDER_POWER = 1.6
@@ -66,20 +45,16 @@ _MID_GRAY_GAIN = _solve_mid_gray_gain()
 
 
 def tone_curve(luminance) -> np.ndarray:
-    """Map scene-linear luminance (>= 0) to display-linear luminance in [0, 1] with T(0.18) = 0.18."""
     return _raw_tone_curve(_MID_GRAY_GAIN * np.asarray(luminance, dtype=np.float64))
 
 
 def develop(rgb) -> np.ndarray:
-    """Develop scene-linear Rec. 2020 RGB with exact camera colour and the Neutral tone curve."""
     scene = np.maximum(np.asarray(rgb, dtype=np.float64), 0.0)
     y_in = scene @ REC2020_LUMA
     y_out = tone_curve(y_in)
     scale = np.where(y_in > 1e-12, y_out / np.maximum(y_in, 1e-12), 0.0)
     scaled = scene * scale[..., None]
 
-    # Hue- and luminance-preserving highlight roll-off toward neutral (y_out, y_out, y_out)
-    # only when the brightest channel approaches or exceeds 1.0.
     peak = np.max(scaled, axis=-1)
     headroom = np.maximum(1.0 - y_out, 1e-12)
     ratio = np.maximum(peak - y_out, 0.0) / headroom
@@ -97,7 +72,6 @@ def _decode_grid(grid: np.ndarray, encoding: LogEncoding) -> np.ndarray:
 
 
 def bake_neutral(out_dir, size: int = 65, encoding: LogEncoding | None = None) -> BakeResult:
-    """Bake the Neutral digital stock into `out_dir` using the schema-3 scene-log stock contract."""
     out = Path(out_dir)
     target = _resolve_output(out)
     if target.exists() and Path.cwd().resolve().is_relative_to(target):

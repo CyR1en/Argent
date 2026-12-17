@@ -98,7 +98,6 @@ import Testing
     }
 
     private func writeHeader(to url: URL, iso: UInt16) throws {
-        // A little-endian TIFF with one Exif IFD and an ISO tag, enough for the roll scanner.
         let bytes: [UInt8] = [
             0x49, 0x49, 42, 0, 8, 0, 0, 0,
             1, 0, 0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0,

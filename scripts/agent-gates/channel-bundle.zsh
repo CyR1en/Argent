@@ -1,6 +1,4 @@
 #!/bin/zsh
-# Builds and runs the same-binary socket probe in its own sandbox container.
-# Usage: scripts/agent-gates/channel-bundle.zsh OUTPUT [--build-only|--measure]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 

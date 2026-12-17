@@ -4,37 +4,22 @@ import CryptoKit
 import Foundation
 import System
 
-/// The mask models as one optional download: S3OD-sod (Subject's region), EoMT (Subject's "no subject" gate, and Sky's water veto), ViTMatte-S (Subject's edge
-/// in the low-light rule) and, since version 2, Depth Anything 3 Mono-Large (Sky's seed), with their licence texts. Version 1 was the Subject models, a pack
-/// of Subject's three under the release tag `subject-models-1`, which left Sky unavailable. The public app carries none of them; Sky, Subject and Background
-/// offer this pack until their models are installed, after the user has read its licence screen (`MaskModelsSheet`). The pack is an Apple Archive that
-/// `scripts/build-mask-models.zsh` makes from `build/models` and the owner uploads to a GitHub release; it is pinned here by URL, size and SHA-256, and each
-/// model in it is checked against `BundledMaskModel`'s pins again before it is put in place. Installed in Application Support's `Models` folder, which
-/// `MaskModels` looks in after the app's own. Over an installed version 1 it puts all four in place: the three already there are replaced by the same models.
 public struct MaskModelPack: Sendable, Equatable {
     public var version: Int
     public var url: URL
-    /// The archive's size in bytes, and its SHA-256.
     public var bytes: Int64
     public var sha256: String
-    /// What it takes on disk once unpacked, for the free-space check and the screen.
     public var installedBytes: Int64
 
-    /// The models it holds: what Subject needs (`MaskModels.subjectModels`), and DA3, which with EoMT is what Sky needs (`MaskModels.skyModels`).
     public static let models = MaskModels.subjectModels + [.sky]
-    /// The licence texts' folder inside the pack and the installed folder.
     public static let licencesFolder = "Licences"
-    /// Prefix for staging folders created beside the installed models while an install runs.
     static let stagingPrefix = ".install-"
 
-    /// The pack this build of Argent installs. Made by `scripts/build-mask-models.zsh` from the models these pins name (version 1 on 2026-11-20, without
-    /// DA3 and under its first name; version 2 on 2026-11-24). Version 1 stays on its release, `subject-models-1`, for the builds that pin it.
     public static let current = MaskModelPack(
         version: 2,
         url: URL(string: "https://github.com/CyR1en/Argent/releases/download/mask-models-2/argent-mask-models-2.aar")!,
         bytes: MaskModelPackPins.bytes, sha256: MaskModelPackPins.sha256, installedBytes: MaskModelPackPins.installedBytes)
 
-    /// Where downloaded models go: `Models` in the app's Application Support.
     public static var installedFolder: URL { ApplicationSupport.folder.appendingPathComponent("Models", isDirectory: true) }
 
     public enum Failure: Error, Equatable, CustomStringConvertible {
@@ -59,9 +44,7 @@ public struct MaskModelPack: Sendable, Equatable {
         }
     }
 
-    /// Where an install is.
     public enum Step: Sendable, Equatable {
-        /// 0...1 of the archive.
         case downloading(Double)
         case checking
         case unpacking
@@ -76,9 +59,6 @@ public struct MaskModelPack: Sendable, Equatable {
         self.installedBytes = installedBytes
     }
 
-    /// Downloads the pack, checks its size and SHA-256, unpacks it beside `folder`, checks every model against the pins, then puts the licences and models
-    /// into `folder`, replacing what was there. Nothing in `folder` changes unless every check passes. Cancelling the calling task stops the download.
-    /// `coordinatePlacement` wraps the final move step so callers (such as `RollModel`) can serialize it with active mask inference.
     public func install(
         into folder: URL,
         step: @escaping @Sendable (Step) -> Void = { _ in },
@@ -138,9 +118,6 @@ public struct MaskModelPack: Sendable, Equatable {
         }
         try Task.checkCancellation()
 
-        // Every check passed: the licences go in first, then the models. Each old copy moves aside into the work folder (the same volume, so
-        // every move is a rename) before its new one goes in; if any move fails, the new ones come out and the old ones go back.
-        // Placement runs inside `coordinatePlacement` so active mask inference never overlaps the move-aside window.
         try await coordinatePlacement {
             let manager = FileManager.default
             let names = [Self.licencesFolder] + Self.models.flatMap { [$0.fileName, $0.manifestName] }
@@ -167,7 +144,6 @@ public struct MaskModelPack: Sendable, Equatable {
         step(.done)
     }
 
-    /// Removes orphaned `.install-*` staging folders left behind by a quit or crash during download or install.
     public static func sweepStaging(in folder: URL) {
         let manager = FileManager.default
         guard let entries = try? manager.contentsOfDirectory(atPath: folder.path) else { return }
@@ -176,7 +152,6 @@ public struct MaskModelPack: Sendable, Equatable {
         }
     }
 
-    /// Deletes the downloaded models, their licences, and any orphaned staging folders from `folder`.
     public static func remove(from folder: URL) throws {
         let manager = FileManager.default
         for name in models.flatMap({ [$0.fileName, $0.manifestName] }) + [licencesFolder] {
@@ -186,10 +161,6 @@ public struct MaskModelPack: Sendable, Equatable {
         sweepStaging(in: folder)
     }
 
-    // MARK: Parts
-
-    /// `url` to `destination`, telling `progress` 0...1. A file URL is copied (tests, and a pack the user already has).
-    ///
     /// A download cut part-way leaves what had arrived in a file of the system's, with what `URLSession` needs to take it up
     /// again (its resume data). With `resume`, that is kept there when this fails, and a call that finds it there goes on from
     /// where the last one stopped. Without, it is let go at once, so a failure leaves no file behind. Stopping the task keeps
@@ -238,13 +209,11 @@ public struct MaskModelPack: Sendable, Equatable {
         }
     }
 
-    /// The file's SHA-256, read 8 MB at a time.
     static func sha256(of file: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         var hash = SHA256()
         while true {
-            // 1.46 GB takes seconds: Stop and Quit are heard between chunks.
             try Task.checkCancellation()
             let done: Bool = try autoreleasepool {
                 guard let chunk = try handle.read(upToCount: 8 << 20), !chunk.isEmpty else { return true }
@@ -256,7 +225,6 @@ public struct MaskModelPack: Sendable, Equatable {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Allows only directories and regular files with clean relative paths (no `..`, no leading `/`, no symlinks or hard links).
     static func isAllowedEntry(header: ArchiveHeader, path: String) -> Bool {
         guard let type = header.entryType, type == .directory || type == .regularFile else { return false }
         if header.field(forKey: ArchiveHeader.FieldKey("LNK")) != nil || header.field(forKey: ArchiveHeader.FieldKey("HLC")) != nil { return false }
@@ -272,7 +240,6 @@ public struct MaskModelPack: Sendable, Equatable {
         return parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
     }
 
-    /// Unpacks an Apple Archive (any compression `aa` writes) into `folder`, allowing only directories and regular files with clean relative paths.
     static func extract(_ archive: URL, into folder: URL, isCancelled: @escaping @Sendable () -> Bool = { false }) throws {
         do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) } catch {
             throw Failure.unpack(error.localizedDescription)
@@ -285,7 +252,6 @@ public struct MaskModelPack: Sendable, Equatable {
         guard let decompressed = ArchiveByteStream.decompressionStream(readingFrom: file) else { throw Failure.unpack("not a compressed archive") }
         var decompressedClosed = false
         defer { if !decompressedClosed { try? decompressed.close() } }
-        // Cancelling is heard inside an entry too, not only between them: DA3's one file is 668 MB.
         guard let decoded = ArchiveStream.decodeStream(readingFrom: decompressed, selectUsing: { _, _, _ in isCancelled() ? .cancel : .ok }) else {
             throw Failure.unpack("not an archive")
         }
@@ -337,9 +303,6 @@ public struct MaskModelPack: Sendable, Equatable {
     }
 }
 
-/// What lets a download that failed part-way be taken up again where it stopped: `URLSession`'s resume data, held between two
-/// tries (`MaskModelPack.fetch`). It names the file of the system's that holds what had arrived, which stays on the disk until
-/// the data is used for another try or let go with `discard`.
 final class DownloadResume: @unchecked Sendable {
     private let lock = NSLock()
     private var data: Data?
@@ -350,7 +313,6 @@ final class DownloadResume: @unchecked Sendable {
 
     var isEmpty: Bool { lock.withLock { data == nil } }
 
-    /// The resume data, which is then no longer here: one try uses it.
     func take() -> Data? {
         lock.withLock {
             defer { data = nil }
@@ -370,7 +332,6 @@ final class DownloadResume: @unchecked Sendable {
     }
 }
 
-/// First reason an entry filter rejected an archive entry, shared across Apple Archive's worker threads.
 private final class RejectionBox: @unchecked Sendable {
     private let lock = NSLock()
     private var message: String?
@@ -382,13 +343,11 @@ private final class RejectionBox: @unchecked Sendable {
     var reason: String? { lock.withLock { message } }
 }
 
-/// The task a download runs on, held so cancelling the caller cancels it, and its progress observed.
 private final class DownloadBox: @unchecked Sendable {
     private let lock = NSLock()
     private var task: URLSessionDownloadTask?
     private var observation: NSKeyValueObservation?
     private var cancelled = false
-    /// The fraction last passed on: the progress fires for every chunk, thousands over the pack, and only a half-percent step is passed on.
     private var reported = 0.0
 
     func start(_ task: URLSessionDownloadTask, progress: @escaping @Sendable (Double) -> Void) {
@@ -404,7 +363,6 @@ private final class DownloadBox: @unchecked Sendable {
         if go { task.resume() } else { task.cancel() }
     }
 
-    /// `fraction`, clamped, when it is half a percent past the last one passed on or the end; `nil` otherwise.
     private func step(to fraction: Double) -> Double? {
         guard fraction.isFinite else { return nil }
         let clamped = min(max(fraction, 0), 1)

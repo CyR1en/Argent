@@ -1,14 +1,8 @@
 import Foundation
 
-/// A mounted camera card holding raw files, found without opening it as a roll.
 public struct Card: Sendable, Equatable, Identifiable {
-    /// The volume's root, which is the roll when the card is opened.
     public let volume: URL
-    /// The volume's name as Finder shows it, usually "Untitled" for a card the camera formatted.
     public let name: String
-    /// ARW files in the card's DCF folders, or `nil` when DCIM or one of its DCF folders cannot
-    /// be listed. macOS may let an app see a removable volume's folders even when the app cannot
-    /// list them (docs/research/camera.md, section 4).
     public let rawCount: Int?
 
     public var id: URL { volume }
@@ -29,10 +23,6 @@ public enum CardScanner {
         return (100...999).contains(number)
     }
 
-    /// The card on `volume`, if it is one: a DCIM folder whose DCF folders hold ARW files.
-    /// Reads two directory levels and never a file, so it costs a few milliseconds even on a
-    /// full card. If DCIM or a DCF folder is visible but cannot be listed, the card has an unknown
-    /// count; `nil` if no card is found.
     public static func card(on volume: URL, name: String? = nil) -> Card? {
         let fileManager = FileManager.default
         let dcim = volume.appendingPathComponent("DCIM", isDirectory: true)
@@ -58,8 +48,6 @@ public enum CardScanner {
         return Card(volume: volume, name: shown, rawCount: count)
     }
 
-    /// Whether `volume` is one a card reader or a camera would mount: removable or ejectable,
-    /// and not the startup disk. Network volumes are left out, since they are not cards.
     public static func isCardLike(_ volume: URL) -> Bool {
         let keys: Set<URLResourceKey> = [.volumeIsRemovableKey, .volumeIsEjectableKey, .volumeIsRootFileSystemKey,
                                          .volumeIsLocalKey]
@@ -68,7 +56,6 @@ public enum CardScanner {
         return values.volumeIsRemovable == true || values.volumeIsEjectable == true
     }
 
-    /// Cards among the mounted volumes, in mount order.
     public static func mountedCards() -> [Card] {
         let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil,
                                                             options: [.skipHiddenVolumes]) ?? []

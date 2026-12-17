@@ -6,13 +6,9 @@ import SwiftUI
 import Testing
 @testable import ArgentApp
 
-/// Remove's keys (`RemoveKeys`, docs/remove-plan.md section 4.8) in the masks' key table: Q opens the tab, Return removes what
-/// is selected, Escape stops the frame's newest run, Option at a stroke's press subtracts; and none of them does anything while
-/// the inspector has no Remove tab.
 @MainActor @Suite(.serialized) struct RemoveKeyTests {
     private static let frame = Frame(id: 0, url: URL(fileURLWithPath: "/tmp/keys/DSC1.ARW"), info: ARWFrameInfo())
 
-    /// Every state Remove's rules read, over the states a mask tool can be in.
     private static var states: [MenuState] {
         var states: [MenuState] = []
         for shows in [false, true] {
@@ -38,7 +34,6 @@ import Testing
         return states
     }
 
-    /// What the menu bar binds outside the masks' table (ArgentApp.swift), the strictest reading: all of them, always.
     private static let appChords: [KeyChord] = [KeyChord("f")] + (1...9).map { KeyChord(Character(String($0))) } + [
         KeyChord("k", [.command, .shift]), KeyChord("o", [.command]), KeyChord("o", [.command, .shift]), KeyChord("i", [.command]),
         KeyChord("i", [.command, .shift]), KeyChord(",", [.command]), KeyChord("d", [.command]), KeyChord(".", [.command]),
@@ -57,13 +52,11 @@ import Testing
         #expect(RemoveKeys.subtracts == .option)
         #expect(RemoveKeys.items.map(\.title) == ["Remove Tool", "Remove Object", "Cancel Removal"])
         #expect(RemoveKeys.tab.chord?.words == "Q" && RemoveKeys.tabView.chord?.symbols == "⌥⌘5" && RemoveKeys.tab.chord?.isPlain == true)
-        // They are in the masks' table, so its own tests hold them to one chord each.
         for key in RemoveKeys.items + [RemoveKeys.tabView] {
             #expect(MaskKeys.all.contains { $0.command == key.command && $0.chord == key.chord }, "\(key.title)")
         }
         let chords = MaskKeys.all.compactMap(\.chord)
         #expect(Set(chords).count == chords.count)
-        // Option alone is never a chord of the table: it is the stroke's.
         #expect(!chords.contains { $0.modifiers == [.option] && ($0.key == "q" || $0.key == KeyEquivalent.return.character) })
     }
 
@@ -75,7 +68,6 @@ import Testing
             }
             #expect(RemoveKeys.removeObject.isEnabled(state) == (open && state.isRemoveTabShown && state.canRemoveObject))
             #expect(RemoveKeys.cancel.isEnabled(state) == (open && state.isRemoveTabShown && state.canCancelRemoval))
-            // Whatever is bound, no two items share a chord, the menu bar's own included.
             let enabled = MaskKeys.all.filter { $0.isEnabled(state) }.compactMap(\.chord)
             #expect(Set(enabled).count == enabled.count)
             #expect(enabled.allSatisfy { chord in !Self.appChords.contains(chord) || MaskKeys.flowDigits.contains { $0.chord == chord } })
@@ -86,7 +78,6 @@ import Testing
         #expect(Self.states.filter { !$0.showsRemoveTab }.allSatisfy { state in
             (RemoveKeys.items + [RemoveKeys.tabView]).allSatisfy { !$0.isEnabled(state) }
         })
-        // This build's own switch, as the fixture leaves it when a suite does not turn it on.
         let fixture = try await RemoveFixture()
         defer { fixture.close() }
         let model = fixture.model, frame = fixture.frame, tab = model.adjustTab
@@ -95,7 +86,6 @@ import Testing
         model.perform(.showRemove)
         #expect(model.adjustTab == tab && model.remove.frame == nil && fixture.steps.events.isEmpty)
         #expect(!model.menuState.showsRemoveTab && !model.menuState.isRemoveTabShown && !model.isRemoveTabShown)
-        // Even with something selected and a run under way, as the interface could not make them: Return and Escape stay out.
         model.removeTabShown(for: frame)
         model.paintRemoval([CGPoint(x: 0.3, y: 0.4), CGPoint(x: 0.4, y: 0.4)], on: frame)
         model.adjustTab = .remove
@@ -116,7 +106,6 @@ import Testing
         model.adjustTab = .light
         model.isAdjustmentsShown = false
 
-        // Q is for an open frame.
         #expect(!RemoveKeys.tab.isEnabled(model.menuState))
         model.perform(.showRemove)
         #expect(model.adjustTab == .light && model.remove.frame == nil)
@@ -126,7 +115,6 @@ import Testing
         #expect(model.adjustTab == .remove && model.isAdjustmentsShown && model.isRemoveTabShown && model.menuState.isRemoveTabShown)
         #expect(model.remove.frame == frame.url && steps.events == [.noteUse], "the model is wanted as the tab opens")
 
-        // Return has nothing to remove until something is selected, and then removes it.
         #expect(!RemoveKeys.removeObject.isEnabled(model.menuState) && !RemoveKeys.cancel.isEnabled(model.menuState))
         model.perform(.removeObject)
         #expect(steps.runs.isEmpty && fixture.rows.isEmpty)
@@ -136,14 +124,12 @@ import Testing
         #expect(fixture.rows.count == 1 && fixture.rows[0].isPending && !model.menuState.canRemoveObject)
         await gate.arrived(1)
 
-        // Escape stops the frame's newest run, and is not bound when there is none.
         #expect(model.menuState.canCancelRemoval && RemoveKeys.cancel.isEnabled(model.menuState))
         model.perform(.cancelRemoval)
         #expect(fixture.rows.isEmpty && !model.menuState.canCancelRemoval && !RemoveKeys.cancel.isEnabled(model.menuState))
         await model.removalsSettled()
         #expect(fixture.removals.isEmpty)
 
-        // On another tab the two are the photograph's again, whatever is running.
         model.removeObject(on: frame)
         await gate.arrived(2)
         model.showInspector(tab: .light)
@@ -163,14 +149,12 @@ import Testing
         model.removeTabShown(for: frame)
         model.paintRemoval([CGPoint(x: 0.2, y: 0.5), CGPoint(x: 0.8, y: 0.5)], on: frame)
         let whole = try #require(model.remove.selection.coverage).values.filter { $0 == 255 }.count
-        // Held at the press, and let go before the release: the stroke still subtracts.
         let press = MaskCanvasEvent(phase: .press, fractions: CGPoint(x: 0.5, y: 0.5), point: CGPoint(x: 450, y: 300), modifiers: .option, clickCount: 1)
         model.removeBrush(press, on: frame)
         #expect(model.remove.selection.strokeSubtracts)
         model.removeBrush(MaskCanvasEvent(phase: .release, fractions: CGPoint(x: 0.8, y: 0.5), point: CGPoint(x: 720, y: 300), modifiers: [], clickCount: 1), on: frame)
         let left = try #require(model.remove.selection.coverage).values.filter { $0 == 255 }.count
         #expect(left < whole && left > whole / 3 && !model.remove.selection.strokeSubtracts)
-        // Pressed after, it changes nothing of the stroke: the stroke adds.
         model.removeBrush(MaskCanvasEvent(phase: .press, fractions: CGPoint(x: 0.5, y: 0.5), point: CGPoint(x: 450, y: 300), modifiers: [], clickCount: 1), on: frame)
         model.removeBrush(MaskCanvasEvent(phase: .release, fractions: CGPoint(x: 0.8, y: 0.5), point: CGPoint(x: 720, y: 300), modifiers: .option, clickCount: 1), on: frame)
         #expect(model.remove.selection.coverage?.values.filter { $0 == 255 }.count == whole)

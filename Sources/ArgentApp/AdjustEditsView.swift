@@ -2,13 +2,6 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// Edits, the page of the spine's last item: everything the frame holds of its own, a line each under the focus it belongs
-/// to, the focuses in the spine's order. A line is the edit's name and where it stands; a click on it opens its focus on
-/// that control, which answers once (`RevealedEdit`), and the arrow beside its name, there while the pointer is on the line,
-/// clears that one edit. A focus's name over its lines opens the focus.
-///
-/// It is for reading and for going, and nothing is changed in it but by clearing: until 2026-12-07 the panel's Edited
-/// filter drew the moved sliders themselves here, a second place to drag each from, with the photograph's tools a tab away.
 struct AdjustEditsView: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -46,13 +39,11 @@ struct AdjustEditsView: View {
         }
     }
 
-    /// What the page says of a frame with nothing of its own.
     static func empty(from origin: AutomaticBaseline.Origin) -> String {
         "No edits on this frame.\nIt shows \(origin == .original ? "the Original" : "Auto") as it is."
     }
 }
 
-/// A focus's name over its lines, with its symbol: a button that opens the focus.
 private struct EditsHeading: View {
     let tab: AdjustInspectorTab
     let action: () -> Void
@@ -74,7 +65,6 @@ private struct EditsHeading: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(InspectorQuietStyle(radius: Graphite.Metric.segmentRadius))
-        // Its symbol stands where the lines' names begin: the face's own padding is outside the column.
         .padding(.leading, -4)
         .help("Open \(tab.title)")
         .accessibilityLabel(tab.title)
@@ -83,11 +73,8 @@ private struct EditsHeading: View {
     }
 }
 
-/// One line of Edits: the edit's name, the arrow that clears it, and its value at the column's trailing edge. The whole
-/// line answers a click by opening the edit where it is made; its name is the button a keyboard and VoiceOver press.
 private struct EditsLine: View {
     let line: InspectorEdits.Line
-    /// The name of the focus it opens in.
     let focus: String
     let canClear: Bool
     let open: () -> Void
@@ -96,10 +83,8 @@ private struct EditsLine: View {
     @FocusState private var clearFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// How far the line's fill runs past the column each side, so its words stay on the column's edges.
     static let bleed: CGFloat = 7
     static let height: CGFloat = 27
-    /// The most a name takes of the line, which leaves its value the rest.
     static let nameWidth: CGFloat = Graphite.Metric.adjustColumn * 0.6
 
     var body: some View {

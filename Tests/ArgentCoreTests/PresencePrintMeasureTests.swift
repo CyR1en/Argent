@@ -3,15 +3,8 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// What Saturation and Vibrance add to a render on the GPU: the main command buffer's time (`RenderedFrame.gpuSeconds`, the Negative
-/// and Print passes) with each print block against the same render without it, interleaved, on Portra 400's baked stock, at the frame
-/// view's 2190 pixels and at a 33 MP develop's 7008. Runs only when asked:
-///
-///     ARGENT_MEASURE=1 swift test --filter PresencePrintMeasureTests
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1"))
 struct PresencePrintMeasureTests {
-    /// Every hue across the width, saturation from grey to full and light from 5 stops under 0.18 to 2 over down the height, so the
-    /// print meets the stage's branches (grey, the skin window, the knee) as a photograph's does.
     static func frame(_ gpu: GPU, width: Int, height: Int) throws -> LinearFrame {
         let texture = try gpu.makeTexture(width: width, height: height)
         var row = [Float16](repeating: 1, count: width * 4)

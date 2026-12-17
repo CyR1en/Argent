@@ -23,7 +23,6 @@ import Testing
             defer { releaseCopy.finish() }
             model.keeperCopy = { raws, folder, progress in
                 defer { landed.finish() }
-                // The first frame is copied and verified on disk. Hold the import there until it is cancelled.
                 return try await KeeperCopy.run(Array(raws.prefix(1)), to: folder, allowsRawsVolume: true) { raw, outcome in
                     await progress(raw, outcome)
                     landed.finish()
@@ -35,7 +34,6 @@ import Testing
             for await _ in firstLanded {}
 
             model.isQuitting = true
-            // Release the test copy if quit waits without cancelling it.
             let deadline = Task {
                 try await Task.sleep(for: .seconds(5))
                 releaseCopy.finish()
@@ -50,7 +48,6 @@ import Testing
                 Issue.record("Quit returned before the copy restored the import review")
             }
 
-            // Drain the copy before the test's folder goes away, even if quit returned too early.
             model.cancelCopy()
             await copying.value
             let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
@@ -72,8 +69,6 @@ import Testing
                 model.frameMoveTask = nil
             }
             model.frameMoveTask = moving
-            // An early open lets the frame arrive only after it has installed its snapshot.
-            // When open waits for the move, the deadline lets the frame arrive first.
             let deadline = Task {
                 try await Task.sleep(for: .seconds(2))
                 releaseMove.finish()
@@ -103,7 +98,6 @@ import Testing
             model.moveFrames([frame], toRoll: target.id)
             let moving = try #require(model.frameMoveTask)
 
-            // Keep the save pending until the destination open first suspends on the main actor.
             let release = Task { finishSave.finish() }
             await model.open(destination)
 

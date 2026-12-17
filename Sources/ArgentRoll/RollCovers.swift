@@ -4,17 +4,11 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// The Rolls page's pictures of a roll: up to `count` of its frames, spread from its first to its last, from their
-/// embedded previews, kept as small JPEGs in a folder of the roll's id so the page shows them without reaching the
-/// roll's folder, even with its drive away.
 public final class RollCoverStore: @unchecked Sendable {
-    /// What reading a roll's folder found: its raws, the frames they make, the first frame's capture time, and the covers.
     public struct Read: @unchecked Sendable {
         public var frameCount: Int
         public var firstCapture: Date?
         public var covers: [CGImage]
-        /// The frames the raws make, a merged frame one (`RollScanner.mergeFrames`), and each raw whose header cannot be
-        /// read one, as `frameCount` counts it.
         public var shownFrameCount: Int
 
         public init(frameCount: Int, firstCapture: Date?, covers: [CGImage], shownFrameCount: Int? = nil) {
@@ -25,9 +19,7 @@ public final class RollCoverStore: @unchecked Sendable {
         }
     }
 
-    /// Frames on a roll's strip: more than the widest window shows.
     public static let count = 10
-    /// A cover's longer side, in pixels: twice the strip's frame, for a Retina display.
     public static let pixelSize = 320
 
     public let folder: URL
@@ -38,12 +30,10 @@ public final class RollCoverStore: @unchecked Sendable {
     }
     private var states: [UUID: State] = [:]
 
-    /// `folder` holds a folder of covers for each roll; tests give a temporary one.
     public init(folder: URL) {
         self.folder = folder
     }
 
-    /// Starts a read, superseding any earlier read for this roll.
     public func beginRead(for id: UUID) -> UUID {
         lock.withLock {
             let generation = UUID()
@@ -57,7 +47,6 @@ public final class RollCoverStore: @unchecked Sendable {
         lock.withLock { states[id] == .reading(generation) }
     }
 
-    /// The covers kept for the roll `id`, in roll order; none when none are kept.
     public func covers(for id: UUID) -> [CGImage] {
         let directory = folder.appendingPathComponent(id.uuidString, isDirectory: true)
         let names = lock.withLock { () -> [String] in
@@ -71,7 +60,6 @@ public final class RollCoverStore: @unchecked Sendable {
         }
     }
 
-    /// Keeps `covers` as the roll `id`'s, in place of any kept before.
     public func keep(_ covers: [CGImage], for id: UUID, generation: UUID? = nil, replacing: Bool = true) {
         let directory = folder.appendingPathComponent(id.uuidString, isDirectory: true)
         lock.withLock {
@@ -93,7 +81,6 @@ public final class RollCoverStore: @unchecked Sendable {
         }
     }
 
-    /// Lets go of the roll `id`'s covers, as when it leaves the library.
     public func remove(_ id: UUID) {
         lock.withLock {
             states[id] = nil
@@ -150,13 +137,6 @@ public final class RollCoverStore: @unchecked Sendable {
         return removed
     }
 
-    /// Reads the roll in `rollFolder`, whose access the caller holds: how many raws it has, when its first frame was
-    /// taken, and `count` covers spread across it. Reads every raw's header, a few small reads each, so the covers
-    /// follow capture order, as the roll's frames do, and the first capture is the earliest of them all; it reads the
-    /// small embedded previews of the frames it shows only, never a raw whole. `nil` when the folder holds no raws.
-    ///
-    /// A roll with merge documents has its covers spread across its frames as it shows them, a merged frame's from its base,
-    /// and counts those frames too; its members are found as a roll opening finds them, without reading a raw whole.
     public static func read(_ rollFolder: URL, count: Int = RollCoverStore.count) -> Read? {
         let files = RollScanner.rawFiles(in: rollFolder)
         guard !files.isEmpty else { return nil }
@@ -193,8 +173,6 @@ public final class RollCoverStore: @unchecked Sendable {
                     shownFrameCount: frames.count + (headers.count - readable.count))
     }
 
-    /// `count` indices from 0 to `total - 1`, spread evenly and in order, the first and the last among them; all of
-    /// them when there are no more than `count`.
     public static func spread(_ total: Int, _ count: Int) -> [Int] {
         guard total > count else { return Array(0..<total) }
         guard count > 1 else { return count == 1 ? [0] : [] }

@@ -1,11 +1,5 @@
 import SwiftUI
 
-/// The contact sheet's second row, under the top bar: which frames show (All, Flagged, Unflagged,
-/// each with its live count), which is also which frames Develop develops. On the roll, Flag acts on
-/// the current selection. At the trailing end is the thumbnails' size, small to large, in the steps View > Larger and Smaller Thumbnails and a
-/// pinch take. Short of room, as on the Develop page beside its panel in a narrow window, it gives up
-/// the size control, which the View menu, its keys and a pinch still are, before it would hold the
-/// workspace wider than the window has room for.
 struct SheetFilterBar: View {
     @Environment(RollModel.self) private var model
 
@@ -43,11 +37,8 @@ struct SheetFilterBar: View {
         .frame(height: Self.height)
     }
 
-    /// The row's height, its control and the room above and under it; the notices on the sheet
-    /// start under it (`NoticeStack`).
     static let height: CGFloat = 14 + 32 + 8
 
-    /// How many of the roll's `total` frames `filter` shows, `flagged` of them being flagged.
     static func count(_ filter: FlagFilter, total: Int, flagged: Int) -> Int {
         switch filter {
         case .all: total
@@ -56,19 +47,15 @@ struct SheetFilterBar: View {
         }
     }
 
-    /// The segment's title with its count, in a short form: "All 24", "Flagged 3",
-    /// "Unflagged 21".
     static func title(_ filter: FlagFilter, total: Int, flagged: Int) -> String {
         "\(name(filter)) \(count(filter, total: total, flagged: flagged))"
     }
 
-    /// What VoiceOver says for the segment: "Flagged, 3 frames", "All, 1 frame".
     static func accessibilityLabel(_ filter: FlagFilter, total: Int, flagged: Int) -> String {
         let count = count(filter, total: total, flagged: flagged)
         return "\(name(filter)), \(count == 1 ? "1 frame" : "\(count) frames")"
     }
 
-    /// The segment's help tag: what it shows, that Develop follows it, and its View > Show key.
     static func help(_ filter: FlagFilter) -> String {
         switch filter {
         case .all: "Show every frame of the roll; Develop develops them all. Control-Command-0."
@@ -82,7 +69,6 @@ struct SheetFilterBar: View {
     }
 }
 
-/// The same action as Frame > Flag, including its mixed-selection and filtered-sheet behaviour.
 private struct SheetFlagButton: View {
     @Environment(RollModel.self) private var model
 
@@ -103,9 +89,6 @@ private struct SheetFlagButton: View {
     }
 }
 
-/// The thumbnails' size: a small square, a slider with a stop for each of
-/// `Metrics.thumbnailWidths`, and a large square. The squares step one size down or up; the slider
-/// is dragged or clicked to a stop. VoiceOver reads it as one adjustable "Thumbnail size".
 struct ThumbnailSizeControl: View {
     @Environment(RollModel.self) private var model
 
@@ -119,7 +102,6 @@ struct ThumbnailSizeControl: View {
             StepSlider(step: model.sizeStep, count: Metrics.thumbnailWidths.count) { target in
                 model.changeSize(by: target - model.sizeStep)
             }
-            // VoiceOver's slider, stepping as the drawn one does.
             .accessibilityRepresentation {
                 Slider(value: Binding(get: { Double(model.sizeStep) },
                                       set: { model.changeSize(by: Int($0.rounded()) - model.sizeStep) }),
@@ -137,14 +119,12 @@ struct ThumbnailSizeControl: View {
         }
     }
 
-    /// The size VoiceOver reads for a step: "Small", "Medium", "Large", "Largest".
     static func sizeName(_ step: Int) -> String {
         let names = ["Small", "Medium", "Large", "Largest"]
         return names.indices.contains(step) ? names[step] : "\(step + 1) of \(Metrics.thumbnailWidths.count)"
     }
 }
 
-/// A thin square outline, the size control's small and large ends.
 private struct SizeSquare: View {
     let side: CGFloat
 
@@ -157,7 +137,6 @@ private struct SizeSquare: View {
     }
 }
 
-/// The squares' buttons: the line in the text colour, brighter on hover, dimmed when disabled.
 private struct SizeSquareStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         SizeSquareButton(configuration: configuration)
@@ -180,12 +159,6 @@ private struct SizeSquareStyle: ButtonStyle {
     }
 }
 
-/// A slider with `count` stops and no fill: a matte track and a pale knob at `step`. A drag or a
-/// click takes the knob to the nearest stop, which `change` is asked for.
-///
-/// The knob is a drop of glass that answers the pointer: it swells a little under it; taken up it grows into a lens and
-/// goes where the pointer does along the track, leaning the way it is moved, while the size steps as it passes each
-/// stop; let go, it settles on the stop it chose and shrinks back. With Reduce Motion it goes from stop to stop.
 private struct StepSlider: View {
     let step: Int
     let count: Int
@@ -193,15 +166,12 @@ private struct StepSlider: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var isHovered = false
-    /// Where the pointer holds the knob along the track, 0 to 1, while it is dragged.
     @State private var held: CGFloat?
-    /// How far the knob leans, by how fast it is moved; upright when the pointer rests.
     @State private var lean: CGFloat = 0
     @State private var upright: Task<Void, Never>?
 
     private let trackWidth: CGFloat = 106
     private let knob: CGFloat = 13
-    /// The knob taken up: a lens, 23 points across.
     private static let lens: CGFloat = 23
     private static let mostLean: CGFloat = 0.26
     private static let leanSpeed: CGFloat = 900
@@ -215,7 +185,6 @@ private struct StepSlider: View {
             Capsule()
                 .fill(Graphite.ink(contrast == .increased ? 0.55 : 0.36))
                 .frame(height: 3)
-            // The knob is a drop of primary-tinted glass, as the system's sliders' knobs are glass.
             Circle()
                 .fill(Color.white.opacity(isHovered ? 0.12 : 0))
                 .frame(width: knob, height: knob)
@@ -225,7 +194,6 @@ private struct StepSlider: View {
                                                  : Graphite.Motion.spring(0.44, 0.7)), value: grown)
                 .animation(reduceMotion ? nil : Graphite.Motion.swell, value: lean)
                 .offset(x: span * fraction)
-                // Held, a short spring after the pointer; let go, onto its stop and a little past it.
                 .animation(reduceMotion ? nil
                            : held != nil ? Graphite.Motion.follow : Graphite.Motion.spring(0.36, 0.62), value: fraction)
         }
@@ -253,7 +221,6 @@ private struct StepSlider: View {
         .onDisappear { upright?.cancel() }
     }
 
-    /// Leans the knob by how fast it is moved, and stands it up once no move has come for a moment.
     private func lean(with speed: CGFloat) {
         let wanted = min(Self.mostLean, abs(speed) / Self.leanSpeed)
         if abs(wanted - lean) > 0.02 { lean = wanted }
@@ -265,8 +232,6 @@ private struct StepSlider: View {
     }
 }
 
-/// The 18 percent gray proofing surround, also View > Gray Surround: quiet, beside the size, as the
-/// sheet's one view option. Its half-filled circle turns over as the surround is turned on, and back.
 private struct GraySurroundToggle: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

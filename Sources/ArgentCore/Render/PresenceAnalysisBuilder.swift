@@ -1,20 +1,7 @@
 import Foundation
 import Metal
 
-/// Makes a decode's analysis parts on the GPU, for `PresenceAnalyses`. Each is made from the frame's untouched light before Exposure,
-/// at the size its constants give against the full-size picture (`LinearFrame.maskPicture`), so the frame view's and the develop's agree.
-///
-/// | Part | Made by | Size | Format |
-/// | --- | --- | --- | --- |
-/// | Clarity, both sides | one guide pass, then `ToneBaseField`'s boxes with `clarity.positiveField` and `.negativeField` | 1024 long, or the decode's | rg32Float, two |
-/// | Texture's band | `ToneBaseField`'s math with `texture.field(decodeLongSide:fullLongSide:)`, built in bands of rows | half the full-size frame, or the decode's | rg32Float |
-/// | Dehaze | the frame area-averaged in linear light, the minimum channel, the airlight, the eroded dark channel, `t_raw`, a guided filter under log2 luminance | 1024 long, or the decode's | rg32Float, and three floats |
-///
-/// Working sets are held to what `PresenceAnalyses.developBytes` counts: `textureWorkingSetBudget` for the band, four field-sized
-/// textures for Clarity, `hazeWorkingBytesPerTexel` for Dehaze. Each build runs in a command buffer of its own and waits for it; Dehaze's
-/// waits once more in the middle, for the airlight, which the CPU takes from the field's light before the transmission can be made.
 final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendable {
-    /// `fit_dehaze.py`'s floors, kept in its code: the luminance under the guide's log, and each channel of the airlight.
     static let hazeGuideFloor: Float = 1e-6
     static let airlightFloor: Double = 1e-4
 
@@ -29,17 +16,12 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         self.queue = queue
     }
 
-    /// How one part was built, for the measure suites and the tests.
     struct Build: Equatable {
         var bands = 1
         var bandRows = 0
-        /// The working textures' and buffers' bytes, as Metal allocated them (`allocatedSize`), all held until the build's last
-        /// command buffer has run.
         var workingBytes = 0
         var keptBytes = 0
         var gpuSeconds = 0.0
-        /// Dehaze's: the CPU's wait for the field's light and its eroded least channel, from encoding to completion, and the airlight's
-        /// quantile and median after it.
         var airlightWaitSeconds = 0.0
         var airlightSeconds = 0.0
     }
@@ -48,8 +30,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
 
     private func record(_ build: Build) { lock.withLock { last = build } }
 
-    /// A footprint up to three pixels wide and high can touch at most four texels per axis, including partial edges.
-    /// One thread can read each such row together. On larger footprints eight lanes share a field pixel's rows.
     private struct AreaAverage {
         let single: MTLComputePipelineState
         let rows: MTLComputePipelineState
@@ -62,8 +42,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         }
     }
 
-    /// The analysis's kernels, in a library of their own after the tone base's, whose structs and helpers they use: compiled the first
-    /// time a frame has Texture, Clarity or Dehaze set, so a roll without them compiles nothing.
     private struct Kernels {
         let clarityGuide: AreaAverage
         let bandGuide: MTLComputePipelineState
@@ -112,8 +90,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         }
     }
 
-    // MARK: Clarity
-
     func clarity(of frame: LinearFrame, constants: PresenceConstants) throws -> PresenceAnalysis.ClarityFields {
         let made = try kernels()
         let positive = constants.clarity.positiveField, negative = constants.clarity.negativeField
@@ -134,14 +110,10 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         return fields
     }
 
-    // MARK: Texture
-
     func texture(of frame: LinearFrame, constants: PresenceConstants) throws -> PresenceAnalysis.TextureBand {
         try texture(of: frame, constants: constants, bandRows: nil)
     }
 
-    /// Texture's band, `bandRows` field rows at a time (rounded up to whole segments), or as many as keep its two working textures
-    /// under `PresenceAnalyses.textureWorkingSetBudget`. A band of the field's height is the unbanded build.
     func texture(of frame: LinearFrame, constants: PresenceConstants, bandRows requested: Int?) throws -> PresenceAnalysis.TextureBand {
         let made = try kernels()
         let picture = try frame.maskPicture
@@ -185,7 +157,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         return PresenceAnalysis.TextureBand(coefficients: output, field: field)
     }
 
-    /// Mirrors `PresenceBand`.
     private struct Band {
         var fieldWidth: UInt32
         var fieldHeight: UInt32
@@ -195,7 +166,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         var stop: UInt32
     }
 
-    /// tone_base_box's pass along the rows of `span`, to the bit, a thread reading ahead eight steps of its segment.
     private func boxRows(_ encoder: MTLComputeCommandEncoder, _ made: Kernels, _ params: ToneBaseField.Params, stage: UInt32,
                          input: MTLTexture, output: MTLTexture, _ span: Band) {
         var params = params, pass = ToneBaseField.Pass(columns: 0, stage: stage), span = span
@@ -210,7 +180,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
                                 threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
     }
 
-    /// tone_base_box's pass down the columns of `span`, to the bit.
     private func boxColumns(_ encoder: MTLComputeCommandEncoder, _ made: Kernels, _ params: ToneBaseField.Params, stage: UInt32,
                             input: MTLTexture, output: MTLTexture, _ span: Band) {
         var params = params, pass = ToneBaseField.Pass(columns: 1, stage: stage), span = span
@@ -225,12 +194,10 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
                                 threadsPerThreadgroup: MTLSize(width: 32, height: 4, depth: 1))
     }
 
-    /// The whole of a `width` by `height` field as one band.
     private static func whole(_ width: Int, _ height: Int) -> Band {
         Band(fieldWidth: UInt32(width), fieldHeight: UInt32(height), inOrigin: 0, outOrigin: 0, first: 0, stop: UInt32(height))
     }
 
-    /// `ToneBaseField.Kernels.encodeBoxes` through the band kernels: the same four passes, every texel the same to the bit.
     private func encodeBoxes(_ encoder: MTLComputeCommandEncoder, _ made: Kernels, parameters: ToneBaseParameters, guide: MTLTexture,
                              scratch: MTLTexture, output: MTLTexture) {
         let params = ToneBaseField.Params(parameters, fieldLong: max(guide.width, guide.height))
@@ -241,25 +208,17 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         boxColumns(encoder, made, params, stage: 1, input: scratch, output: output, span)
     }
 
-    /// A field built a band of rows at a time. Each band's column passes start from a segment's start in field rows, as the whole
-    /// field's do, so the rows a band writes are the whole field's to the bit; its working textures hold every row those passes read.
     struct RowBands {
         let fieldHeight: Int
         let params: ToneBaseField.Params
-        /// The field rows a band writes, a whole number of segments.
         let rows: Int
 
         struct Band {
-            /// The field rows the band writes.
             let rows: Range<Int>
-            /// The rows the guide's column pass writes, from the segment holding the first row the coefficients' boxes read.
             let coefficients: Range<Int>
-            /// The rows the working textures hold, from their first: every row the guide's column pass reads.
             let held: Range<Int>
         }
 
-        /// The rows a band's working textures hold beyond the rows it writes: before them, the segment back to where the guide's column
-        /// pass starts and the guide's radius before that; after them, the coefficients' radius and the guide's.
         static func margin(_ params: ToneBaseField.Params) -> Int {
             Int(params.segment) + 2 * Int(params.radius) + Int(params.coefficientRadius)
         }
@@ -278,8 +237,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         }
     }
 
-    /// The most field rows a band may write, a whole number of segments and at least one, with its two working textures, as Metal
-    /// sizes them, under `budget`.
     private func bandRows(fieldWidth: Int, fieldHeight: Int, params: ToneBaseField.Params, budget: Int) -> Int {
         let segment = Int(params.segment), margin = RowBands.margin(params)
         func bytes(_ rows: Int) -> Int {
@@ -290,13 +247,10 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         return rows
     }
 
-    // MARK: Dehaze
-
     func haze(of frame: LinearFrame, constants: PresenceConstants) throws -> PresenceAnalysis.HazeEstimate {
         try hazeField(of: frame, constants: constants).estimate
     }
 
-    /// Mirrors `PresenceHaze`.
     private struct Haze {
         var airlight: SIMD4<Float>
         var luma: SIMD4<Float>
@@ -307,14 +261,12 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         var guideFloor: Float
     }
 
-    /// Mirrors `PresenceHazeBox`.
     private struct HazeBox {
         var radius: Int32
         var epsilon: Float
         var columns: UInt32
     }
 
-    /// Dehaze's estimate, and the eroded normalised dark channel it came from, row by row in a buffer the CPU reads (for the tests).
     func hazeField(of frame: LinearFrame, constants: PresenceConstants) throws
         -> (estimate: PresenceAnalysis.HazeEstimate, dark: MTLBuffer) {
         let made = try kernels()
@@ -355,8 +307,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         let quantiled = ContinuousClock.now
         let colours = light.contents().bindMemory(to: SIMD4<Float>.self, capacity: count)
         let minima = dark.contents().bindMemory(to: Float.self, capacity: count)
-        // The filter's pass writes the least channel again, so until then its buffer can hold the pixels the airlight chooses, which on
-        // a field of one colour are all of them, in memory the build already counts.
         let chosen = UnsafeMutableBufferPointer(start: least.contents().bindMemory(to: UInt32.self, capacity: count), count: count)
         let airlight = Self.airlightFast(count: count, minima: minima, colours: colours, chosen: chosen, constants: dehaze)
         let done = ContinuousClock.now
@@ -390,16 +340,12 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         return (PresenceAnalysis.HazeEstimate(transmission: transmission, airlight: SIMD3<Float>(airlight)), dark)
     }
 
-    /// The airlight quantile rounded up to the first Float at or above it. The field is Float, so testing against this
-    /// cutoff includes exactly the same ties as comparing every pixel to the interpolated Double.
     private static func airlightCutoff(count: Int, minima: UnsafePointer<Float>, quantile: Float) -> Float {
         let threshold = linear(count: count, Double(quantile)) { below in
             let capacity = count - below
             var largest = Largest<Float>(capacity: capacity)
             for i in 0..<capacity { largest.offer(minima[i]) }
 
-            // In scan order a rising gradient can replace the heap root at every pixel. Visit widely spaced blocks
-            // first, then fill the gaps. Each block number is an odd multiple of exactly one power of two.
             let blockSize = 1024
             let blocks = (count - capacity + blockSize - 1) / blockSize
             var step = 1
@@ -427,7 +373,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         return Double(rounded) < threshold ? rounded.nextUp : rounded
     }
 
-    /// Select directly from the shared GPU buffers, reusing the least channel's space for pixel indices.
     static func airlightFast(count: Int, minima: UnsafePointer<Float>, colours: UnsafePointer<SIMD4<Float>>,
                              chosen: UnsafeMutableBufferPointer<UInt32>, constants: PresenceConstants.Dehaze) -> SIMD3<Double> {
         precondition(count > 0 && chosen.count >= count)
@@ -447,7 +392,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
             chosen[taken] = UInt32(pixel)
             taken += 1
         }
-        // A clipped sky can select hundreds of thousands of identical colours. Their median is already known.
         let first = colours[Int(chosen[0])]
         if chosen[..<taken].allSatisfy({ colours[Int($0)] == first }) {
             return pointwiseMax(SIMD3(Double(first.x), Double(first.y), Double(first.z)), SIMD3(repeating: airlightFloor))
@@ -476,16 +420,8 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         return pointwiseMax(SIMD3(median(0), median(1), median(2)), SIMD3(repeating: airlightFloor))
     }
 
-    /// A radius given as a share of the field's long side, in field pixels: `fit_dehaze.py`'s `max(0, rounded(share n))`.
     static func radius(_ share: Float, _ fieldLong: Int) -> Int32 { Int32(max(0, (share * Float(fieldLong)).rounded())) }
 
-    /// The airlight, as `fit_dehaze.py`'s `Field` takes it from the field's light and its eroded least channel: the median colour of the
-    /// pixels whose channel is at least its `airlightQuantile` quantile, keeping the brightest `1 - airlightBrightShare` of those when
-    /// the share is above 0, each channel at least `airlightFloor`.
-    ///
-    /// The pixels chosen are kept as indices in `chosen`, which has room for every pixel of the field, and their medians and lightness
-    /// quantile are selected in place, so what the airlight allocates does not grow with how many it chooses: only the field's quantile,
-    /// its top `1 - airlightQuantile` of `count` values.
     static func airlight(count: Int, dark: (Int) -> Double, colour: (Int) -> SIMD3<Double>, chosen: UnsafeMutableBufferPointer<UInt32>,
                          constants: PresenceConstants.Dehaze) -> SIMD3<Double> {
         precondition(chosen.count >= count, "the airlight needs room for every pixel of the field")
@@ -516,8 +452,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         return pointwiseMax(SIMD3(median(0), median(1), median(2)), SIMD3(repeating: airlightFloor))
     }
 
-    /// NumPy's `quantile(values, q)` by its default linear method, from the largest `count - floor(h)` values alone, `h = q (count - 1)`,
-    /// kept in a heap as they pass: the airlight's reads the top 0.1 % of the field.
     static func quantile(count: Int, _ q: Double, _ value: (Int) -> Double) -> Double {
         linear(count: count, q) { below in
             var largest = Largest<Double>(capacity: count - below)
@@ -526,7 +460,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         }
     }
 
-    /// The same quantile of the keys of `pixels`, its two values selected in place.
     static func quantile(of pixels: UnsafeMutableBufferPointer<UInt32>, _ q: Double, by key: (UInt32) -> Double) -> Double {
         linear(count: pixels.count, q) { below in
             let low = select(below, of: pixels, by: key), above = pixels[(below + 1)...]
@@ -544,12 +477,8 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         return t >= 0.5 ? high - span * (1 - t) : low + span * t
     }
 
-    /// Moves the pixel whose key is the `k`th smallest (from 0) to `k`, those with no larger keys before it and those with no smaller
-    /// after, and returns its key. A quickselect whose three-way partition ends at once on a run of equal keys, as a clipped sky's are.
     static func select(_ k: Int, of pixels: UnsafeMutableBufferPointer<UInt32>, by key: (UInt32) -> Double) -> Double {
         var lower = 0, upper = pixels.count
-        // Pivots drawn from a fixed pseudo-random sequence, so keys already in order, as a gradient's rows are, do not make it quadratic,
-        // and a field takes the same steps every time.
         var sequence: UInt64 = 0x9E37_79B9_7F4A_7C15
         while true {
             sequence = sequence &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
@@ -572,7 +501,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         }
     }
 
-    /// The `capacity` largest values offered, in a heap with the least of them on top.
     struct Largest<Value: Comparable> {
         let capacity: Int
         private(set) var values: [Value] = []
@@ -582,7 +510,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
             values.reserveCapacity(capacity)
         }
 
-        /// Once full, the heap's two smallest values bracket the quantile. The second is the smaller child of the root.
         var neighbours: (low: Value, high: Value) {
             (values[0], capacity > 2 ? min(values[1], values[2]) : values[capacity - 1])
         }
@@ -609,19 +536,16 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         }
     }
 
-    /// Dehaze's estimate on the CPU, in double sums as `ToneBaseField.reference`: the tests' reference, and the airlight's.
     static func hazeReference(pixels: [SIMD3<Float>], width: Int, height: Int, constants: PresenceConstants) throws
         -> (width: Int, height: Int, coefficients: [SIMD2<Float>], airlight: SIMD3<Float>) {
         let steps = hazeSteps(pixels: pixels, width: width, height: height, constants: constants.dehaze)
         return (steps.width, steps.height, steps.coefficients.map { SIMD2<Float>($0) }, SIMD3<Float>(steps.airlight))
     }
 
-    /// `fit_dehaze.py`'s `Field`, step for step, with what each step made.
     struct HazeSteps {
         let width: Int
         let height: Int
         let airlight: SIMD3<Double>
-        /// The normalised dark channel, eroded.
         let dark: [Double]
         let coefficients: [SIMD2<Double>]
     }
@@ -656,8 +580,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
                          coefficients: (0..<count).map { SIMD2(boxedA[$0], boxedB[$0]) })
     }
 
-    /// `pixels` area-averaged into `ow` by `oh` cells as `presence_haze_area` does it, at whole-number positions in units of
-    /// 1 / (frame side * field side), so every weight is exact.
     static func areaAverage(_ pixels: [SIMD3<Float>], width: Int, height: Int, to ow: Int, _ oh: Int) -> [SIMD3<Double>] {
         var out = [SIMD3<Double>](repeating: .zero, count: ow * oh)
         for oy in 0..<oh {
@@ -679,7 +601,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         return out
     }
 
-    /// A window past the field repeats its edge pixel, as `fit_dehaze.py`'s `erode`.
     static func erode(_ values: [Double], width: Int, height: Int, radius: Int) -> [Double] {
         func least(_ at: (Int) -> Double) -> Double {
             var least = at(-radius)
@@ -696,8 +617,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         }
         return out
     }
-
-    // MARK: Running
 
     private func texture(_ width: Int, _ height: Int, format: MTLPixelFormat = .rg32Float, label: String? = nil) throws -> MTLTexture {
         let made = try GPU.makeTexture(device: device, width: width, height: height, usage: [.shaderRead, .shaderWrite],
@@ -736,8 +655,6 @@ final class PresenceAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         encoder.dispatchPixels(pipeline, width: width, height: height)
     }
 
-    /// Encodes `encode` in a command buffer of its own and waits for it, giving its GPU time: every pass in one serial encoder, so
-    /// Metal orders each read after the write before it.
     private func run(_ encode: (MTLComputeCommandEncoder) -> Void) throws -> Double {
         guard let commandBuffer = queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }

@@ -6,22 +6,15 @@ import Observation
 import Testing
 @testable import ArgentApp
 
-/// Flags and the filter in the app: F flags the selected or open frame and the roll keeps it in its
-/// library; the sheet shows all, the flagged or the unflagged frames, the arrows skip the rest and a
-/// selection left out moves on while an open frame stays; a roll opens on every frame with its flags
-/// back; Develop develops the frames shown, each printed as a develop of the whole roll prints it,
-/// after the whole roll's settled decision, and Resume goes on with the frames it had.
 @MainActor @Suite(.serialized) struct FlagStateTests {
     typealias Fixture = AutoDecisionStateTests.Fixture
 
-    /// Each develop's jobs, as it made them; the develop is stopped there, before any frame.
     @MainActor final class Jobs {
         var runs: [[RollDeveloper.Job]] = []
         var totals: [Int] = []
         var last: [URL] { runs.last?.map(\.frame.url) ?? [] }
     }
 
-    /// The Auto suite's roll of eight frames, its models' flag writes done before it goes.
     static func withRoll(_ body: (Fixture) async throws -> Void) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             var failure: (any Error)?
@@ -31,7 +24,6 @@ import Testing
         }
     }
 
-    /// A model keeping its decisions, recipes and flags in the fixture's library, or its flags in `flags`.
     static func model(_ fixture: Fixture, flags: URL? = nil) -> RollModel {
         let model = RollModel(bookmarks: BookmarkStore(file: fixture.folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                               stocksDirectory: fixture.stocks, decisions: AutoDecisionStore(library: fixture.library),
@@ -42,7 +34,6 @@ import Testing
         return model
     }
 
-    /// Opens the fixture's roll in `model`, each frame measured as soon as it is asked for.
     static func open(_ fixture: Fixture, in model: RollModel, through gate: MeasurementGate) async throws -> [Frame] {
         try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
         let frames = try #require(model.roll?.frames)
@@ -68,7 +59,6 @@ import Testing
         return jobs
     }
 
-    /// Waits for the develop `start` began, if it began one.
     static func develop(_ model: RollModel, _ start: () -> Void) async {
         start()
         await model.developTask?.value
@@ -85,7 +75,6 @@ import Testing
             #expect(model.flaggedCount == 0 && model.menuState.canFlag && !model.menuState.isFlagged)
             #expect(model.flagStore.stored(for: fixture.roll) == FlagStore.Stored.none)
 
-            // Frame > Flag acts on the selected frame, and its title follows it.
             model.flagSelection(nil)
             #expect(model.isFlagged(frames[0]) && model.menuState.isFlagged && model.flaggedCount == 1)
             model.selection = 3
@@ -97,7 +86,6 @@ import Testing
             let kept = try #require(model.flagStore.record(for: fixture.roll))
             #expect(kept.frames == [FlagRecord.Entry(frames[3], byteCount: RecipeStore.byteCount(of: frames[3].url))])
 
-            // A flag changes no print, no settled decision and writes no recipe.
             #expect(frames.map { model.settings(for: $0, stock: stock) } == before)
             #expect(model.isBalanced && model.autoDecision?.revision == decision.revision)
             #expect(frames.allSatisfy { !FileManager.default.fileExists(atPath: RecipeStore.besideRaw($0.url).path) })
@@ -122,7 +110,6 @@ import Testing
             model.flagFilter = .all
             #expect(model.shownFrames == frames && RollHeading.subtitle(model).contains("8 frames"))
 
-            // The frame view counts the frames shown, and the roll with All Frames.
             model.selection = 3
             model.openFrame()
             #expect(RollHeading.subtitle(model).hasPrefix("4 of 8"))
@@ -141,7 +128,6 @@ import Testing
             defer { AutoDecisionStateTests.close(model, gate) }
             Self.flag(model, [1, 3, 6])
             model.flagFilter = .flagged
-            // The selection left out moved to the next frame shown.
             #expect(model.selection == 1)
             var visited: [Int?] = []
             for offset in [1, 1, 1, -1, -5] {
@@ -154,7 +140,6 @@ import Testing
             model.moveSelection(toLast: false)
             #expect(model.selection == 1 && !model.canStep(by: -1) && model.canStep(by: 1))
 
-            // So in the frame view.
             model.openFrame()
             model.moveSelection(by: 1)
             #expect(model.shownFrame?.id == 3)
@@ -180,7 +165,6 @@ import Testing
             Self.flag(model, [1])
             #expect(Self.ids(model.shownFrames) == [1, 2, 5])
             model.selection = 2
-            // Unflagged from the sheet, it leaves: the next shown after it, else the one before, else none.
             model.toggleFlag(frames[2])
             #expect(model.selection == 5)
             model.toggleFlag(frames[5])
@@ -188,7 +172,6 @@ import Testing
             model.toggleFlag(frames[1])
             #expect(model.selection == nil && model.shownFrames.isEmpty)
             #expect(!model.menuState.canFlag && !model.menuState.canOpenFrame)
-            // Shown again, it comes back near where it was: the next shown after it.
             Self.flag(model, [4, 0])
             #expect(model.selection == 4)
         }
@@ -205,7 +188,6 @@ import Testing
             model.openFrame()
             model.toggleFlag(frames[3])
             #expect(model.isFrameOpen && model.shownFrame?.id == 3 && !model.isShown(frames[3]))
-            // Why it is left out: not flagged, under Flagged; and flagged, under Unflagged.
             #expect(RollHeading.subtitle(model).hasPrefix("Not flagged ·"), "\(RollHeading.subtitle(model))")
             let title = WorkspaceTopBar.context(model)
             #expect(title.subtitle.hasPrefix("Not flagged · \(frames[3].name)"))
@@ -214,14 +196,12 @@ import Testing
             model.selection = 1
             #expect(RollHeading.subtitle(model).hasPrefix("Flagged ·"), "\(RollHeading.subtitle(model))")
             model.flagFilter = .flagged
-            // The arrows go on from its place in the roll.
             model.moveSelection(by: 1)
             #expect(model.shownFrame?.id == 6 && RollHeading.subtitle(model).hasPrefix("2 of 2"))
             model.selection = 3
             model.moveSelection(by: -1)
             #expect(model.shownFrame?.id == 1)
 
-            // Escape: the open frame when shown, else the nearest shown, the later of two as near.
             model.selection = 3
             model.closeFrame()
             #expect(!model.isFrameOpen && model.selection == 1)
@@ -243,7 +223,6 @@ import Testing
             Self.flag(model, [2, 4])
             model.flagFilter = .flagged
             await model.flagSave?.value
-            // Opened again in the same window, it shows every frame, its flags back from the library.
             _ = try await Self.open(fixture, in: model, through: gate)
             #expect(model.flagFilter == .all && model.shownFrames.count == frames.count && model.selection == 0)
             #expect(Self.ids(frames.filter(model.isFlagged)) == [2, 4])
@@ -254,7 +233,6 @@ import Testing
             #expect(Self.ids(frames.filter(again.isFlagged)) == [2, 4] && again.flagFilter == .all)
             AutoDecisionStateTests.close(again, waiting)
 
-            // Another library keeps another roll's flags.
             let elsewhere = Self.model(fixture, flags: fixture.folder.appendingPathComponent("Other library"))
             let other = MeasurementGate()
             _ = try await Self.open(fixture, in: elsewhere, through: other)
@@ -263,8 +241,6 @@ import Testing
         }
     }
 
-    /// A raw replaced while the roll is open is another raw: it loses the flag, which is kept for the
-    /// raw it was given to and comes back with it.
     @Test func aRawReplacedWhileOpenLosesItsFlagUntilItComesBack() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -283,8 +259,6 @@ import Testing
         }
     }
 
-    /// A develop with a filter on develops the frames shown, each with the job a develop of the whole
-    /// roll gives it, after the whole roll's settled decision.
     @Test func aFilteredDevelopsJobsAreTheShownFramesAsTheWholeRollPrintsThem() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -307,7 +281,6 @@ import Testing
                 #expect(job.recipe == same.recipe, "\(job.frame.name)")
                 #expect(job.autoRevision == same.autoRevision && job.measuredFrom == same.measuredFrom && job.frameSource == same.frameSource)
             }
-            // The decision it printed is the whole roll's.
             let decision = try #require(model.autoDecision)
             #expect(model.isBalanced && decision.aims.count == frames.count && decision.record.frames.count == frames.count)
             #expect(filtered.allSatisfy { $0.autoRevision == decision.revision })
@@ -332,8 +305,6 @@ import Testing
         }
     }
 
-    /// Resume goes on with the stopped develop's frames whatever the sheet shows now; Develop, and
-    /// Develop Again, the frames shown then.
     @Test func resumeKeepsTheStoppedDevelopsFrames() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -350,7 +321,6 @@ import Testing
             #expect(model.canStartDevelop)
             await Self.develop(model) { model.develop(resuming: stopped) }
             #expect(jobs.runs.count == 2 && Self.ids(jobs.runs[1].map(\.frame)) == [1, 3, 6] && jobs.totals.last == 3)
-            // Even with nothing shown.
             model.flagFilter = .flagged
             for frame in model.shownFrames { model.setFlag(false, for: frame) }
             #expect(model.shownFrames.isEmpty && !model.canDevelop && model.canStartDevelop)
@@ -363,8 +333,6 @@ import Testing
         }
     }
 
-    /// Only the frames developed can hold a develop up: an adjustment issue or an unread recipe
-    /// outside it is left for its own develop.
     @Test func aFrameOutsideTheDevelopDoesNotBlockIt() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -379,7 +347,6 @@ import Testing
             #expect(Self.ids(jobs.runs.last?.map(\.frame) ?? []) == [1, 3] && model.message == nil)
             #expect(!model.manualLoaded.contains(frames[5].url))
 
-            // One inside it still does.
             model.manualErrors[frames[3].url] = "fixture issue"
             await Self.develop(model) { model.startDevelop(to: destination) }
             #expect(jobs.runs.count == 1)
@@ -387,8 +354,6 @@ import Testing
         }
     }
 
-    /// A flags file this build cannot read is left as it is; flags still change for the session, and
-    /// the roll says they will not be saved.
     @Test func aFlagsFileThisBuildCannotReadIsLeftAndFlagsLastTheSession() async throws {
         try await Self.withRoll { fixture in
             let store = FlagStore(library: fixture.library), file = store.file(for: fixture.roll)
@@ -410,8 +375,6 @@ import Testing
         }
     }
 
-    /// A file there that cannot be read, such as one at mode 000, may hold the roll's flags: it is not
-    /// read as none, and never written over.
     @Test func aFlagsFileThatCannotBeReadIsNeverWrittenOver() async throws {
         try await Self.withRoll { fixture in
             let store = FlagStore(library: fixture.library), file = store.file(for: fixture.roll)
@@ -433,8 +396,6 @@ import Testing
         }
     }
 
-    /// A flags file another build writes, or that becomes unreadable, while the roll is open: the next
-    /// write leaves it, the roll says its flags cannot be saved, and no later change writes.
     @Test func aWriteRefusedMidSessionLeavesTheFileAndSaysSo() async throws {
         try await Self.withRoll { fixture in
             let file = FlagStore(library: fixture.library).file(for: fixture.roll)
@@ -470,7 +431,6 @@ import Testing
         }
     }
 
-    /// Holds what waits on it until it is opened.
     @MainActor final class Latch {
         private var isOpen = false
         private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -491,22 +451,18 @@ import Testing
         var isDone = false
     }
 
-    /// F, as the keyboard sends it: the press, or a repeat of the key held down.
     static func f(repeating: Bool) throws -> NSEvent {
         _ = NSApplication.shared
         return try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
                                              characters: "f", charactersIgnoringModifiers: "f", isARepeat: repeating, keyCode: 3))
     }
 
-    /// Frame > Flag is disabled while a roll opens, and F changes nothing then: the open reads the
-    /// roll's flags file once the writes before it are done, and a flag set meanwhile would be lost.
     @Test func fIsRefusedWhileARollOpens() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
             let frames = try await Self.open(fixture, in: model, through: gate)
             defer { AutoDecisionStateTests.close(model, gate) }
             #expect(model.menuState.canFlag)
-            // The open waits on a write of the flags until it is let go.
             let latch = Latch()
             defer { latch.open() }
             model.flagSave = Task { await latch.wait() }
@@ -526,15 +482,12 @@ import Testing
         }
     }
 
-    /// An open reads the roll's flags after the last write of them is done, whenever that finishes.
     @Test func anOpenReadsTheFlagsAfterTheLastWrite() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
             let frames = try await Self.open(fixture, in: model, through: gate)
             defer { AutoDecisionStateTests.close(model, gate) }
             let store = model.flagStore, roll = fixture.roll, entry = try #require(model.flagIdentity(frames[2]))
-            // A write still under way, done once the open is, or after half a second: an open that did not
-            // wait for it would read the roll's flags first.
             let reopened = Done()
             model.flagSave = Task {
                 var waited = 0
@@ -550,7 +503,6 @@ import Testing
         }
     }
 
-    /// Quitting waits for the last write of the flags, as for the roll's settled decision.
     @Test func quittingWaitsForTheFlagsToBeWritten() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -572,9 +524,6 @@ import Testing
         }
     }
 
-    /// A frame whose raw is gone, with its card or moved, has no size a flag could name it by: Frame >
-    /// Flag is disabled, F changes nothing and no entry is kept. A flag given before the raw went
-    /// comes back with it.
     @Test func aFrameWhoseRawIsGoneCannotBeFlagged() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -606,8 +555,6 @@ import Testing
         }
     }
 
-    /// A key held down repeats Frame > Flag; only the press counts. Under a filter the selection moves
-    /// on as the frame leaves, and each repeat would unflag the next.
     @Test func aRepeatOfFChangesNothing() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -620,7 +567,6 @@ import Testing
             #expect(!model.isFlagged(frames[1]) && model.selection == 3)
             for _ in 0..<3 { model.flagSelection(try Self.f(repeating: true)) }
             #expect(Self.ids(model.shownFrames) == [3, 6] && model.selection == 3)
-            // Chosen with the pointer, the menu's event is not a key's.
             let click = try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
                                                         context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
             model.flagSelection(click)
@@ -628,9 +574,6 @@ import Testing
         }
     }
 
-    /// Edit > Undo Flag and Undo Unflag, and Redo: the frame's flag as it was, saved as any change is;
-    /// on the sheet the frame is selected where it shows. A roll opened clears them, as it clears
-    /// the manual edits' undo.
     @Test func undoAndRedoPutAFlagBackAndSaveIt() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -659,7 +602,6 @@ import Testing
             #expect(model.isFlagged(frames[0]) && undo.undoActionName == "Flag")
             #expect(await saved() == [0])
 
-            // Under a filter: undone, an unflagged frame comes back to the sheet, selected.
             for index in [1, 3, 6] {
                 model.selection = index
                 press { model.flagSelection(nil) }
@@ -675,14 +617,12 @@ import Testing
             undo.redo()
             #expect(Self.ids(model.shownFrames) == [0, 1, 6] && model.selection == 6)
             #expect(await saved() == [0, 1, 6])
-            // In the frame view the open frame stays.
             model.openFrame()
             undo.undo()
             #expect(model.isFlagged(frames[3]) && model.shownFrame?.id == 6)
             undo.undo()
             #expect(!model.isFlagged(frames[6]) && model.shownFrame?.id == 6)
 
-            // Another roll, or this one again, starts with nothing to undo.
             #expect(undo.canUndo && undo.canRedo)
             _ = try await Self.open(fixture, in: model, through: gate)
             #expect(!undo.canUndo && !undo.canRedo)
@@ -690,8 +630,6 @@ import Testing
         }
     }
 
-    /// On the Develop page the filter is which frames develop, and a flag changes them: both act there as on the
-    /// sheet, and the page's button counts the frames they leave. Away from the roll's frames neither does.
     @Test func flagAndShowActOnTheDevelopPage() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -714,7 +652,6 @@ import Testing
         }
     }
 
-    /// Under a filter the frame view decodes ahead the frames the arrows go to among those shown.
     @Test func theFrameViewDecodesAheadTheNextFrameShown() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -737,9 +674,6 @@ import Testing
         }
     }
 
-    /// Roll > Develop from the roll opens the Develop page and starts nothing; on the page it is the page's button,
-    /// which develops the frames the page shows into the folder chosen. Once that develop has stopped the button is
-    /// Resume, and the same command goes on with that develop's frames, whatever the page shows by then.
     @Test func developOpensThePageAndOnItDevelopsTheFramesShown() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -763,13 +697,11 @@ import Testing
             await Self.develop(model) { model.developCommand() }
             #expect(jobs.runs.count == 2 && Self.ids(jobs.runs.last?.map(\.frame) ?? []) == [0, 2, 4, 5, 7])
 
-            // Its status closed, the button is Develop again, with the frames the page shows.
             model.areIssuesDismissed = true
             #expect(model.developPrimary == .develop(count: 3) && model.developStatus == nil)
             await Self.develop(model) { model.developCommand() }
             #expect(Self.ids(jobs.runs.last?.map(\.frame) ?? []) == [1, 3, 6])
 
-            // While a develop runs the command neither stops it nor starts another.
             model.developPhase = .developing(DevelopProgress(total: 3))
             model.developCommand()
             #expect(model.isDeveloping && jobs.runs.count == 3)
@@ -777,9 +709,6 @@ import Testing
         }
     }
 
-    /// A develop that finishes cleanly shows its done note whatever the sheet shows by then: a Resume
-    /// of other frames than those shown, or a develop whose filter changed while it ran. A change to
-    /// one of its own frames still takes the note away.
     @Test func aCleanDevelopIsDoneWhateverTheSheetShowsNow() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -796,7 +725,6 @@ import Testing
             model.recordDevelop(report, inputs: inputs)
             #expect(model.developPhase == .done)
 
-            // A frame the develop left out changes nothing; one of its own does.
             model.developPhase = .developing(DevelopProgress(total: 3))
             model.setRatedAt(.oneStopUnder, for: frames[0])
             model.recordDevelop(report, inputs: inputs)
@@ -808,9 +736,6 @@ import Testing
         }
     }
 
-    /// A filtered develop as the roll's first, started before Auto has settled the roll: it waits for
-    /// the whole roll's decision, and its jobs are those a first develop of the whole roll gives the
-    /// same frames, in a library of its own.
     @Test func aFilteredFirstDevelopBeforeTheRollSettlesPrintsAsTheWholeRoll() async throws {
         try await Self.withRoll { fixture in
             @MainActor func firstDevelop(_ model: RollModel, flags: [Int]) async throws -> [RollDeveloper.Job] {
@@ -846,7 +771,6 @@ import Testing
             fixture.made.models.append(whole)
             let byFrame = Dictionary(uniqueKeysWithValues: try await firstDevelop(whole, flags: []).map { ($0.frame.url, $0) })
             #expect(byFrame.count == 8)
-            /// The recipe apart from the session that made it.
             func print(_ recipe: Recipe) -> Recipe {
                 var recipe = recipe
                 recipe.editRevision = nil
@@ -862,7 +786,6 @@ import Testing
         }
     }
 
-    /// The menu bar is rebuilt when Frame > Flag changes, not at each arrow press on the sheet.
     @Test func anArrowPressOnTheSheetLeavesTheMenuBarAlone() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()
@@ -883,7 +806,6 @@ import Testing
         }
     }
 
-    /// While the filter shows no frame, the stock palette shows the frame the selection comes back to.
     @Test func thePaletteKeepsAFrameWhileTheFilterShowsNone() async throws {
         try await Self.withRoll { fixture in
             let model = Self.model(fixture), gate = MeasurementGate()

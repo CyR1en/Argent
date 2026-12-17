@@ -1,5 +1,3 @@
-"""The main actor, suspended edit calls, and the recipe writer."""
-
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import NamedTuple
@@ -308,7 +306,6 @@ def save_moves(state, fault):
             completions = (("saved", True, durable), ("saved", False, durable), ("save_failed", False, state))
         for outcome, published, updated in completions:
             receipt = Receipt(key, outcome, published)
-            # The writer records the exact outcome even if delivery to the call is stale or misrouted.
             if any(isinstance(connection.call, Applied) and connection.call.key == key
                    for connection in state.connections):
                 prior = tuple(result for result in state.writer_receipts if result.key != key)

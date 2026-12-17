@@ -3,11 +3,6 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// A recipe beside a raw is the raw's only while the raw is the file it was made from, byte for
-/// byte. These replace a raw under its recipe, with another size and with the same size, edit one
-/// in place, and move one unchanged, with fake raws: none of them decodes, so a frame skipped as
-/// developed shows as `alreadyDeveloped` and one developed again as a decode failure, and no
-/// sample is needed.
 @Suite struct SourceIdentityTests {
     private static func stock() -> Stock {
         Stock(id: "toy", displayName: "Toy", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
@@ -17,7 +12,6 @@ import Testing
     private static let analysis = ExposureAnalysis(meanStops: -0.4, validWeight: 0.9)
     private static let captured = Date(timeIntervalSince1970: 1_697_732_028.776)
 
-    /// `count` bytes from `seed`, a raw's stand-in.
     static func bytes(_ count: Int, seed: UInt64) -> Data {
         var state = seed &* 0x9E37_79B9_7F4A_7C15 | 1
         var words = [UInt64](repeating: 0, count: (count + 7) / 8)
@@ -30,7 +24,6 @@ import Testing
         return words.withUnsafeBytes { Data($0.prefix(count)) }
     }
 
-    /// `url`'s bytes with the one at `offset` changed, written over it in place, at the same size.
     static func edit(_ url: URL, at offset: Int) throws {
         let handle = try FileHandle(forUpdating: url)
         defer { try? handle.close() }
@@ -44,7 +37,6 @@ import Testing
         Frame(id: 0, url: url, info: ARWFrameInfo(captureDate: captured))
     }
 
-    /// A pin set this build records, for the decoder `decoderVersion`.
     private static func pins(_ decoderVersion: String) -> DecodePins {
         DecodePins(version: DecodePins.currentVersion, decoderVersion: decoderVersion, baselineExposure: 0, shadowBias: 0,
                    sharpness: 0, boost: 0, boostShadow: 0, gamutMapping: false, highlightRecovery: true,
@@ -53,8 +45,6 @@ import Testing
                    luminanceNoiseReduction: 0.4, colorNoiseReduction: 0.5, lensCorrection: true, scale: 1, draftMode: false)
     }
 
-    /// A roll of fake raws, a developer, and the output folder. The digests are the scene's own,
-    /// kept as soon as read, so what each step reads is counted.
     private struct Scene {
         let root: URL
         let roll: URL
@@ -81,8 +71,6 @@ import Testing
 
         func read(_ frame: Frame? = nil) -> Recipe? { RecipeStore.read(for: frame ?? self.frame, library: library, digests: digests) }
 
-        /// The recipe the app makes for the frame now, from what is beside it: as `read` gives it,
-        /// or, `known`, as the app's develop does, from what the digests know without reading the raw.
         func job(for frame: Frame? = nil, analysis: ExposureAnalysis? = SourceIdentityTests.analysis,
                  measuredFrom: SourceStamp? = nil, known: Bool = false) -> RollDeveloper.Job {
             let frame = frame ?? self.frame
@@ -94,13 +82,10 @@ import Testing
                 grain: output.grain, sharpen: true, previous: previous), measuredFrom: measuredFrom)
         }
 
-        /// The recipes as opening the roll finds them, reading no raw.
         func opened(_ frames: [Frame]? = nil, stopped: @escaping @Sendable () -> Bool = { false }) -> [RecipeStore.Checked?] {
             RecipeStore.checked(for: frames ?? [frame], library: library, digests: digests, check: .knownOnly, stopped: stopped)
         }
 
-        /// The recipe a develop of this build leaves beside the raw, to `developed`, which is
-        /// there: the one the next develop skips. It records the raw's whole SHA-256.
         @discardableResult
         func developedRecipe() throws -> Recipe {
             var recipe = job().recipe
@@ -114,7 +99,6 @@ import Testing
             return recipe
         }
 
-        /// One develop of the frame as the app starts it.
         func develop(_ frame: Frame? = nil, measuredFrom: SourceStamp? = nil, known: Bool = false) async -> RollDeveloper.Outcome {
             await developer.develop([job(for: frame, measuredFrom: measuredFrom, known: known)], to: out, output: output)[0]
         }
@@ -137,8 +121,6 @@ import Testing
         return false
     }
 
-    // MARK: Another raw under the recipe's name
-
     @Test func aRawOfAnotherSizeGivesBackNeitherItsMeasurementNorItsDevelop() async throws {
         let scene = try Scene(rawBytes: Self.bytes(600_000, seed: 1))
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -147,13 +129,10 @@ import Testing
 
         #expect(scene.restored().analyses.isEmpty)
         #expect(scene.read()?.develops.isEmpty == true)
-        // The settings are the user's and stay.
         #expect(scene.restored().overrides == [scene.raw: FrameControls(labBalance: .warm)])
         #expect(scene.restored().controls == RollControls(ratedAt: .oneStopOver))
-        // Developed again, not skipped: the fake raw fails at its decode.
         let outcome = await scene.develop()
         #expect(!Self.isAlreadyDeveloped(outcome), "\(outcome)")
-        // The develop of the other raw is not written over.
         #expect(try Data(contentsOf: scene.developed) == Data("developed".utf8))
     }
 
@@ -169,7 +148,6 @@ import Testing
         #expect(read.stock == recipe.stock && read.roll == recipe.roll && read.frame == recipe.frame)
         #expect(scene.restored().analyses.isEmpty && scene.restored().sources.isEmpty)
         #expect(scene.restored().overrides == [scene.raw: FrameControls(labBalance: .warm)])
-        // The other raw's develop is not this one's: another name, and not skipped.
         #expect(RollDeveloper.files(for: [scene.job()], in: scene.out, output: scene.output).map(\.lastPathComponent)
                 == ["DSC00601 2.jpg"])
         let outcome = await scene.develop()
@@ -177,9 +155,6 @@ import Testing
         #expect(try Data(contentsOf: scene.developed) == Data("developed".utf8))
     }
 
-    /// The counterexample to the sampled fingerprint of the first round: a 2,000,000-byte raw edited
-    /// in place at byte 300,000, after the 256 KB head and before the first block it sampled, at the
-    /// same size with the same headers. The whole file's SHA-256 sees it.
     @Test func aRawEditedInPlaceBetweenWhereAnySampleWouldFallIsAnotherRaw() async throws {
         let scene = try Scene(rawBytes: Self.bytes(2_000_000, seed: 1))
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -192,7 +167,6 @@ import Testing
         let outcome = await scene.develop()
         #expect(!Self.isAlreadyDeveloped(outcome), "\(outcome)")
         #expect(try Data(contentsOf: scene.developed) == Data("developed".utf8))
-        // Any byte, the last one too.
         let other = try Scene(rawBytes: Self.bytes(2_000_000, seed: 1))
         defer { try? FileManager.default.removeItem(at: other.root) }
         try other.developedRecipe()
@@ -201,10 +175,6 @@ import Testing
         #expect(!Self.isAlreadyDeveloped(await other.develop()))
     }
 
-    // MARK: The same raw
-
-    /// Found unchanged, read whole once: a second open and a second develop read nothing, and the
-    /// recipe is not written again.
     @Test func theSameRawComesBackWholeIsSkippedAndIsReadOnce() async throws {
         let scene = try Scene(rawBytes: Self.bytes(2_000_000, seed: 1))
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -220,8 +190,6 @@ import Testing
         #expect(scene.digests.readCount == 1)
     }
 
-    /// A raw rewritten with the same bytes, or touched, has another version: read whole again,
-    /// found the same, and still skipped.
     @Test func theSameBytesWrittenAgainAreReadAgainAndStillTheSameRaw() async throws {
         let scene = try Scene(rawBytes: Self.bytes(2_000_000, seed: 1))
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -238,7 +206,6 @@ import Testing
         let scene = try Scene(rawBytes: Self.bytes(2_000_000, seed: 1))
         defer { try? FileManager.default.removeItem(at: scene.root) }
         let recipe = try scene.developedRecipe()
-        // Copied, so another file, and moved, so the same file under another name.
         for move in [false, true] {
             let moved = scene.root.appendingPathComponent(move ? "moved" : "copied")
             try FileManager.default.createDirectory(at: moved, withIntermediateDirectories: true)
@@ -253,9 +220,6 @@ import Testing
         }
     }
 
-    /// Recipes from before this build: the first round's, which also carried a sampled fingerprint
-    /// of the raw, and the ones before it, with the whole file's SHA-256 alone. The fingerprint is
-    /// read past: the SHA-256 alone decides.
     @Test func aRecipeWithTheFirstRoundsFingerprintIsCheckedByItsSHA256Alone() async throws {
         let scene = try Scene(rawBytes: Self.bytes(2_000_000, seed: 1))
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -272,7 +236,6 @@ import Testing
         #expect(scene.restored().analyses.isEmpty)
         #expect(!Self.isAlreadyDeveloped(await scene.develop()))
 
-        // Without a SHA-256 nothing vouches for the measurement or the develops.
         var unhashed = recipe
         unhashed.raw.sha256 = nil
         try RecipeStore.write(unhashed, for: scene.frame, library: scene.library)
@@ -281,12 +244,6 @@ import Testing
                 .job?.recipe.develops.isEmpty == true)
     }
 
-    // MARK: Opening a roll
-
-    /// Opening a roll reads no raw whole. A recipe whose raw's version the digests do not know comes
-    /// back with its stock, controls and develops but not its measurement, which the sheet makes
-    /// again; once the raw has been read whole, by the disk cache or a develop's check, all of it.
-    /// A raw replaced at the same size is not known either, so nothing of the old one is trusted.
     @Test func openingReadsNoRawAndTrustsOnlyAMeasurementOfAKnownVersion() throws {
         let scene = try Scene(rawBytes: Self.bytes(3 << 20, seed: 1))
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -313,15 +270,12 @@ import Testing
         #expect(scene.digests.readCount == 1)
         #expect(replaced == [RecipeStore.Checked(recipe: recipe.forgettingMeasurement(), source: nil)])
         #expect(RestoredRoll(frames: [scene.frame], checked: replaced).analyses.isEmpty)
-        // Read whole since, by the sheet's disk cache: known to be another raw, its settings alone.
         _ = try scene.digests.digest(of: scene.raw)
         #expect(scene.opened() == [RecipeStore.Checked(recipe: recipe.forgettingSource(), source: nil)])
-        // The exact read for those that need it still reads a raw it does not know.
         try Self.bytes(3 << 20, seed: 3).write(to: scene.raw)
         #expect(scene.read() == recipe.forgettingSource() && scene.digests.readCount == 3)
     }
 
-    /// An open superseded by another reads no more recipes.
     @Test func anOpenSupersededReadsNoMoreRecipes() throws {
         let scene = try Scene(rawBytes: Self.bytes(600_000, seed: 1))
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -332,10 +286,6 @@ import Testing
         #expect(scene.digests.readCount == 0)
     }
 
-    /// The app's develop builds its jobs from the recipes as opening finds them, reading no raw;
-    /// its own check then reads each raw once and keeps the develops only for the raw they were
-    /// made from: skipped for the same raw, made again, under another name, for another raw of
-    /// the same size.
     @Test func aDevelopFromRecipesAsOpenedKeepsTheirDevelopsOnlyForTheirRaw() async throws {
         let scene = try Scene(rawBytes: Self.bytes(2_000_000, seed: 1))
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -366,11 +316,6 @@ import Testing
         #expect(other.develops.isEmpty && other.raw.sha256 == nil)
     }
 
-    // MARK: A measurement is the raw's it was made from
-
-    /// A develop given a recipe it cannot trust, as from a caller that did not read it through the
-    /// store, checks the raw itself: a recipe measured from the raw it records fails for another
-    /// raw rather than print it with the other raw's exposure and cast, and writes nothing.
     @Test func aMeasurementOfAnotherRawFailsTheFrame() async throws {
         let scene = try Scene(rawBytes: Self.bytes(2_000_000, seed: 1))
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -382,26 +327,19 @@ import Testing
                               saying: "changed after it was measured"))
         #expect(scene.sidecar == sidecar && (try? Data(contentsOf: scene.developed)) == Data("developed".utf8))
 
-        // Measured from the raw there now by the caller: printed, its old develops gone.
         let now = try #require(SourceStamp.of(scene.raw))
         let fresh = RollDeveloper.Job(frame: scene.frame, recipe: recipe, measuredFrom: now)
         let checked = try #require(RollDeveloper.checkingSource(fresh, digests: scene.digests).job)
         #expect(checked.recipe.develops.isEmpty && checked.recipe.analysis == recipe.analysis)
         #expect(try checked.recipe.raw.sha256 == RecipeStore.sha256(of: scene.raw))
 
-        // Measured from a version of the raw it is no longer at.
         try Self.edit(scene.raw, at: 1_000_000)
         #expect(Self.isFailed(await scene.develop(measuredFrom: now), saying: "changed after it was measured"))
-        // With nothing measured there is nothing to fail: developed from the controls alone.
         let unmeasured = scene.job(analysis: nil, measuredFrom: now)
         #expect(!unmeasured.recipe.isMeasured)
         #expect(RollDeveloper.checkingSource(unmeasured, digests: scene.digests).job != nil)
     }
 
-    // MARK: Reading the raw
-
-    /// A raw that cannot be read to its end, or changes while it is read, is not given a SHA-256,
-    /// and nothing is kept of the read.
     @Test func aReadThatIsNotWholeAndStillIsNotTrusted() throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -412,7 +350,6 @@ import Testing
             var chunks = 0
             let writer = try FileHandle(forUpdating: url)
             defer { try? writer.close() }
-            // Called before each megabyte: the file changes after the first.
             return Result {
                 try digests.digest(of: url, stopped: {
                     chunks += 1
@@ -421,7 +358,6 @@ import Testing
                 })
             }
         }
-        // Cut short, grown, and written over in place at the same size.
         let short = try reading { try $0.truncate(atOffset: 1_500_000) }
         #expect(throws: SourceDigests.Failure.incomplete(expected: 3 << 20, read: 1_500_000)) { try short.get() }
         let grown = try reading { try $0.seekToEnd(); try $0.write(contentsOf: Data(count: 10)) }
@@ -429,7 +365,6 @@ import Testing
         let rewritten = try reading { try $0.seek(toOffset: 3 << 20 - 1); try $0.write(contentsOf: Data([7])) }
         #expect(throws: SourceDigests.Failure.changedWhileRead) { try rewritten.get() }
         #expect(digests.known(url) == nil && digests.readCount == 0)
-        // Replaced under its name while read.
         let replaced = try reading { _ in
             try Self.bytes(3 << 20, seed: 9).write(to: root.appendingPathComponent("other"))
             _ = try FileManager.default.replaceItemAt(url, withItemAt: root.appendingPathComponent("other"))
@@ -437,7 +372,6 @@ import Testing
         #expect(throws: SourceDigests.Failure.changedWhileRead) { try replaced.get() }
         #expect(throws: SourceDigests.Failure.self) { try digests.digest(of: root.appendingPathComponent("none")) }
 
-        // Read whole and unchanged, it is kept; a change just before the read is not trusted to show.
         let whole = try digests.digest(of: url)
         #expect(try digests.known(url) == whole && whole.sha256 == RecipeStore.sha256(of: url))
         let careful = SourceDigests()
@@ -465,15 +399,12 @@ import Testing
         #expect(throws: SourceDigests.Failure.self) { try SourceDigests.read(remote) }
         let digests = SourceDigests(settle: 0)
         #expect(throws: SourceDigests.Failure.self) { try digests.digest(of: remote) }
-        // With the local file's digest kept, the other scheme's URL is still not that file.
         let local = try digests.digest(of: url)
         try #require(digests.known(url) == local)
         #expect(digests.known(remote) == nil)
         #expect(throws: SourceDigests.Failure.self) { try digests.digest(of: remote) }
     }
 
-    /// The digests kept go to their file and come back from it, so a roll opened again after a
-    /// relaunch is not read whole; at most `limit`, the least recently used going first.
     @Test func keptDigestsPersistAndAreBounded() throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -492,7 +423,6 @@ import Testing
         #expect(urls.prefix(3).allSatisfy { again.known($0) != nil })
         _ = try again.digest(of: urls[3])
         #expect(urls.filter { again.known($0) != nil }.count <= 3 && again.known(urls[3]) != nil)
-        // A file changed since is read again.
         try Self.edit(urls[3], at: 5)
         #expect(again.known(urls[3]) == nil)
     }
@@ -509,8 +439,6 @@ import Testing
         #expect(SourceDigests.volumeName(of: url) == uuid)
     }
 
-    /// A stamp of the file at one path is the same version with another device, as a share mounted
-    /// again gives it, and another with any other field changed.
     @Test func aStampIsTheSameVersionOnAShareMountedAgain() throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -549,10 +477,6 @@ import Testing
         #expect(after.changed != before.changed && after.modified == before.modified)
     }
 
-    // MARK: Stopping
-
-    /// A roll of `count` frames developed before by a recipe with the raw's SHA-256, whose files
-    /// are there: each would be read whole and skipped.
     private static func developedRoll(_ count: Int, in root: URL) throws -> (jobs: [RollDeveloper.Job], out: URL, sidecars: [Data]) {
         let stock = stock(), out = root.appendingPathComponent("out")
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -602,8 +526,6 @@ import Testing
         #expect(try Self.unchanged(roll))
     }
 
-    /// Stopped as the first raw begins its check: the raws being read stop between megabytes, and
-    /// the rest of the roll is neither read, decoded nor written.
     @Test func aDevelopStoppedWhileCheckingStopsThere() async throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -635,7 +557,6 @@ private final class Counter: @unchecked Sendable {
     var value: Int { lock.withLock { count } }
 }
 
-/// The develop's task, for a check that starts before it is set to cancel it.
 private final class TaskHolder: @unchecked Sendable {
     private let lock = NSLock()
     private var held: Task<[RollDeveloper.Outcome], Never>?
@@ -650,13 +571,11 @@ private final class TaskHolder: @unchecked Sendable {
     }
 }
 
-/// The same with real raws, decoded: runs only where the CC0 samples are present.
 @Suite(.serialized, .rawDecodes) struct SourceIdentitySampleTests {
     private static let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples/ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW")
     private static var hasSample: Bool { FileManager.default.fileExists(atPath: sample.path) }
 
-    /// A copy of the sample in a roll of its own, and a toy stock.
     private static func roll() async throws -> (root: URL, frame: Frame, stocks: [Stock]) {
         let root = try temporaryFolder()
         let folder = root.appendingPathComponent("roll")
@@ -667,8 +586,6 @@ private final class TaskHolder: @unchecked Sendable {
         return (root, frame, StockLibrary.load(from: root).stocks)
     }
 
-    /// The raw darkened in place at the same size: its raw samples from a third of the way in to a
-    /// megabyte from its end zeroed, its header, Exif and preview as they were.
     private static func darken(_ url: URL) throws {
         var bytes = try Data(contentsOf: url)
         let start = bytes.count / 3, end = bytes.count - (1 << 20)
@@ -678,8 +595,6 @@ private final class TaskHolder: @unchecked Sendable {
         try handle.write(contentsOf: bytes)
     }
 
-    /// Developed, skipped, then a byte in its raw samples changed in place, at the same size:
-    /// developed again, beside the other raw's file.
     @Test(.enabled(if: SourceIdentitySampleTests.hasSample))
     func aRawChangedInPlaceIsDevelopedAgain() async throws {
         let (root, frame, _) = try await Self.roll()
@@ -713,8 +628,6 @@ private final class TaskHolder: @unchecked Sendable {
         developer.trim()
     }
 
-    /// A roll opened again after its raw was changed at the same size, past the first 256 KB the disk
-    /// cache once keyed: decoded and measured again, not read back from the old raw's pixels.
     @Test(.enabled(if: SourceIdentitySampleTests.hasSample))
     func theDiskCacheDoesNotGiveAChangedRawTheOldPixels() async throws {
         let (root, frame, stocks) = try await Self.roll()
@@ -723,7 +636,6 @@ private final class TaskHolder: @unchecked Sendable {
         let first = try FilmPreviews(stocks: stocks, diskCache: disk)
         let before = try #require(await first.analysis(frame))
         disk.flush()
-        // Unchanged, it is read back.
         let unchanged = try FilmPreviews(stocks: stocks, diskCache: disk)
         #expect(await unchanged.analysis(frame) == before && unchanged.diskHitCount == 1 && unchanged.decodeCount == 0)
 
@@ -734,8 +646,6 @@ private final class TaskHolder: @unchecked Sendable {
         #expect(after.meanStops < before.meanStops - 0.5, "\(before.meanStops) to \(after.meanStops)")
     }
 
-    /// A raw changed while its roll is open: its decode, render and measurement are made again
-    /// from the raw there now, and the measurement says which version it is of.
     @Test(.enabled(if: SourceIdentitySampleTests.hasSample))
     func aRawChangedWhileItsRollIsOpenIsMeasuredAgain() async throws {
         let (root, frame, stocks) = try await Self.roll()
@@ -744,7 +654,6 @@ private final class TaskHolder: @unchecked Sendable {
         let before = try #require(await films.measurement(frame))
         #expect(before.source == SourceStamp.of(frame.url))
         let film = try #require(await films.film(frame, stock: 0, settings: DevelopSettings(), maxPixelSize: 336))
-        // A measurement from a recipe of this version is not taken over the one made of it.
         films.seedAnalysis(ExposureAnalysis(meanStops: 2, validWeight: 1), for: frame, source: before.source)
         #expect(films.cachedMeasurement(frame) == before)
 

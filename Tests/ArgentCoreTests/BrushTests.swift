@@ -3,12 +3,10 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Shared fixtures: strokes from a seeded generator, so every run paints the same.
 enum Brush {
     static let picture = try! MaskSpace(width: 7008, height: 4672)
     static let frame = try! MaskFrame(orientation: 1, width: 7008, height: 4672, decoder: .apple, lensCorrection: true)
 
-    /// xorshift64*, so a "random" path is the same on every run.
     struct Random {
         var state: UInt64
         mutating func next() -> Float {
@@ -17,7 +15,6 @@ enum Brush {
         }
     }
 
-    /// A hand-like path of `count` pointer points: a slowly turning heading, a speed that varies, an occasional sharp turn.
     static func path(_ count: Int, seed: UInt64, start: MaskPoint = MaskPoint(x: 0.3, y: 0.3), step: Float = 0.004) -> [MaskPoint] {
         var random = Random(state: seed | 1), heading = random.next() * 6.283, point = start
         var out: [MaskPoint] = []
@@ -36,7 +33,6 @@ enum Brush {
         return try Brush.end(&sampler).stroke
     }
 
-    /// `sampler.end()`, which a stroke with a point always has.
     static func end(_ sampler: inout StrokeSampler) throws -> (dabs: [BrushDab], stroke: BrushStroke) {
         guard let ended = sampler.end() else { throw MaskError.invalid("a stroke with no point") }
         return ended
@@ -48,7 +44,6 @@ enum Brush {
 
     static func cache(_ gpu: GPU) -> MaskFieldCache { MaskFieldCache(device: gpu.device, queue: gpu.queue) }
 
-    /// A texture's half floats as bits, row 0 first: what "bit for bit" compares.
     static func bits(_ texture: MTLTexture) -> [UInt16] {
         var out = [UInt16](repeating: 0, count: texture.width * texture.height)
         out.withUnsafeMutableBytes {
@@ -60,10 +55,7 @@ enum Brush {
     static func dabBits(_ dabs: [BrushDab]) -> [UInt64] { dabs.map { UInt64($0.x.bitPattern) << 32 | UInt64($0.y.bitPattern) } }
 }
 
-// MARK: - The sampler
-
 @Suite struct StrokeSamplerTests {
-    /// A straight stroke lays a dab at its start, one every tenth of the diameter, and one at its end.
     @Test func dabsFallEveryTenthOfTheDiameter() throws {
         for radius: Float in [0.003, 0.02, 0.15] {
             let a = StrokeSampler.quantized(MaskPoint(x: 0.1, y: 0.2)), b = StrokeSampler.quantized(MaskPoint(x: 0.7, y: 0.2))
@@ -75,13 +67,10 @@ enum Brush {
             #expect(gaps.last! > 0 && gaps.last! <= spacing + 2e-6)
             #expect(dabs.allSatisfy { $0.y == a.y })
         }
-        // The smallest brush is held to half a canvas texel.
         let tiny = BrushDabPath(radius: MaskSpace.brushRadiusRange.lowerBound)
         #expect(tiny.spacing == 0.5 / 2048)
     }
 
-    /// Each segment's dabs lie within a quarter of its chord's length of the chord, on hairpins and corners too, and the curve passes
-    /// through every kept point.
     @Test func smoothingStaysWithinTheChordBound() throws {
         var worst: Double = 0
         for seed in UInt64(1)...40 {
@@ -90,7 +79,6 @@ enum Brush {
             var p = MaskPoint(x: 0.5, y: 0.3)
             for _ in 0..<60 {
                 points.append(StrokeSampler.quantized(p))
-                // Steps of very different lengths, and turns up to a full reversal, which unbounded Catmull-Rom would loop on.
                 let angle = random.next() * 6.283, length = 0.0005 + 0.03 * random.next() * random.next()
                 p = MaskPoint(x: min(max(p.x + cos(angle) * length, 0.05), 0.95), y: min(max(p.y + sin(angle) * length, 0.05), 0.6))
             }
@@ -99,7 +87,6 @@ enum Brush {
             for point in points {
                 let before = path.points.count
                 let dabs = path.add(point)
-                // A point that is kept makes the segment before the one it ends certain; the end dab lies on the last point.
                 if path.points.count > before, path.points.count >= 3 { segments.append(dabs) }
             }
             segments.append(path.end())
@@ -120,7 +107,6 @@ enum Brush {
         #expect(worst > 0.01, "the curve does bend")
     }
 
-    /// The sampler smooths: a right-angled corner is rounded, so the dabs near the corner leave the polyline.
     @Test func aCornerIsRounded() throws {
         let points = (0...10).map { MaskPoint(x: 0.2 + 0.01 * Float($0), y: 0.3) } + (1...10).map { MaskPoint(x: 0.3, y: 0.3 + 0.01 * Float($0)) }
         let dabs = BrushDabPath.dabs(of: try Brush.stroke(points, radius: 0.01))
@@ -128,7 +114,6 @@ enum Brush {
         #expect(off > 0.0005 && off < 0.0025)
     }
 
-    /// Shift-drag keeps nothing until the pointer is 0.005 long sides away, then holds to the axis it went further along.
     @Test func shiftDragHoldsToAnAxis() throws {
         var sampler = try StrokeSampler(settings: BrushSettings(radius: 0.01), constraint: .axis)
         _ = sampler.add(MaskPoint(x: 0.4, y: 0.4))
@@ -145,8 +130,6 @@ enum Brush {
         #expect(try Brush.end(&vertical).stroke.points.points.allSatisfy { $0.x == StrokeSampler.quantized(MaskPoint(x: 0.4, y: 0)).x })
     }
 
-    /// Shift-click is a straight stroke from a point to the pointer, its end following the pointer until release; a long line is
-    /// reached through evenly spaced points on it, so its dabs keep their spacing.
     @Test func shiftClickDrawsAStraightLine() throws {
         let from = MaskPoint(x: 0.2, y: 0.5)
         var sampler = try StrokeSampler(settings: BrushSettings(radius: 0.003), constraint: .line(from: from))
@@ -169,7 +152,6 @@ enum Brush {
         #expect(throws: MaskError.self) { try StrokeSampler(settings: BrushSettings(radius: 0.01), constraint: .line(from: from), pointBudget: 1) }
     }
 
-    /// Erasing changes what a stroke does, never where its dabs fall.
     @Test func eraseIsAFlagOnTheSameDabs() throws {
         let points = Brush.path(80, seed: 7)
         let paint = try Brush.stroke(points, radius: 0.01), erase = try Brush.stroke(points, radius: 0.01, erase: true)
@@ -177,8 +159,6 @@ enum Brush {
         #expect(BrushDabPath.dabs(of: erase) == BrushDabPath.dabs(of: paint))
     }
 
-    /// What a stroke laid live is what its stored points replay: every tick's certain dabs plus the tail it showed equal the replay of
-    /// the stroke as it stood, and the whole equals the replay of the stroke kept, bit for bit, through the recipe's JSON.
     @Test func liveDabsAreTheReplayedDabs() throws {
         for (seed, radius) in [(UInt64(3), Float(0.002)), (11, 0.02), (23, 0.12)] {
             var sampler = try StrokeSampler(settings: BrushSettings(radius: radius, feather: 0.3, flow: 0.6))
@@ -201,8 +181,6 @@ enum Brush {
         }
     }
 
-    /// Dab placement is a function of the stored points alone: these values were recorded when the rule was written, so a change of
-    /// the rule fails here and needs a new masks compiler.
     @Test func dabPlacementIsBitExactAcrossRuns() throws {
         let stroke = try Brush.stroke(Brush.path(40, seed: 99), radius: 0.01, feather: 0.5, flow: 0.5)
         let dabs = BrushDabPath.dabs(of: stroke)
@@ -213,12 +191,9 @@ enum Brush {
         #expect(String(hash, radix: 16) == "2dd24683217abf42")
     }
 
-    /// The pointer's path as fractions of the picture, met at two picture sizes and two zooms, gives the same points and so the same
-    /// dabs: dabs are in long sides, and nothing in the sampler knows a pixel.
     @Test func theSameStrokeAtAnyPictureSizeGivesTheSameDabs() throws {
         let fractions = Brush.path(60, seed: 5).map { CGPoint(x: Double($0.x), y: Double($0.y) / (2.0 / 3.0)) }
         func dabs(width: Double, height: Double, zoom: Double) throws -> [BrushDab] {
-            // As `FrameGeometry.maskPoint` converts: area points over the drawn picture's long side.
             let drawn = CGSize(width: width * zoom, height: height * zoom), long = max(drawn.width, drawn.height)
             let points = fractions.map { MaskPoint(x: Float($0.x * drawn.width / long), y: Float($0.y * drawn.height / long)) }
             return BrushDabPath.dabs(of: try Brush.stroke(points, radius: 0.01))
@@ -228,27 +203,22 @@ enum Brush {
         #expect(try dabs(width: 960, height: 640, zoom: 3.7) == reference)
     }
 
-    /// The stored points bound the dabs: at most 65 a segment, met only by a stroke from elsewhere, since a fling across the frame
-    /// is reached through kept points and keeps its tenth-of-a-diameter spacing.
     @Test func theDabCountIsBounded() throws {
         let fling = try Brush.stroke([MaskPoint(x: 0, y: 0.1), MaskPoint(x: 1, y: 0.6), MaskPoint(x: 0.1, y: 0.6)], radius: 0.001)
         let dabs = BrushDabPath.dabs(of: fling)
         #expect(dabs.count <= 2 + fling.points.count * (BrushModel.maximumDabsPerSegment + 1))
         let gaps = zip(dabs.dropFirst(), dabs).map { hypot($0.x - $1.x, $0.y - $1.y) }
         #expect(gaps.dropLast().allSatisfy { $0 <= Float(BrushModel.minimumSpacing) * 1.01 })
-        // Stored elsewhere, two points a frame apart: the cap spaces the dabs, and bounds them.
         let crafted = BrushStroke(radius: 0.001, points: try PackedPoints.pack([MaskPoint(x: -1, y: -1), MaskPoint(x: 2, y: 2)]))
         #expect(BrushDabPath.dabs(of: crafted).count <= 2 + BrushModel.maximumDabsPerSegment)
         for seed in UInt64(1)...10 {
             let stroke = try Brush.stroke(Brush.path(200, seed: seed, step: 0.05), radius: 0.001)
             #expect(BrushDabPath.dabs(of: stroke).count <= 2 + stroke.points.count * (BrushModel.maximumDabsPerSegment + 1))
         }
-        // An ordinary stroke keeps its spacing.
         let ordinary = BrushDabPath.dabs(of: try Brush.stroke(Brush.path(100, seed: 4), radius: 0.01))
         #expect(zip(ordinary.dropFirst(), ordinary).dropLast().allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) <= 0.002 + 1e-6 })
     }
 
-    /// Points nearer the last kept one than half a spacing are not kept, except the last.
     @Test func aSlowHandIsThinned() throws {
         var sampler = try StrokeSampler(settings: BrushSettings(radius: 0.02))
         for i in 0..<100 { _ = sampler.add(MaskPoint(x: 0.3 + 0.0002 * Float(i), y: 0.3)) }
@@ -256,14 +226,12 @@ enum Brush {
         let points = stroke.points.points
         #expect(points.count < 15)
         #expect(points.last == StrokeSampler.quantized(MaskPoint(x: 0.3 + 0.0002 * 99, y: 0.3)))
-        // A click is one point and one dab.
         var click = try StrokeSampler(settings: BrushSettings(radius: 0.02))
         _ = click.add(MaskPoint(x: 0.5, y: 0.5))
         let ended = try Brush.end(&click)
         #expect(ended.stroke.points.count == 1 && BrushDabPath.dabs(of: ended.stroke).count == 1)
     }
 
-    /// The point cap: the stroke stops keeping points at the mask's remaining budget, says so, and a mask at the cap takes no stroke.
     @Test func thePointCapStopsTheStroke() throws {
         var sampler = try StrokeSampler(settings: BrushSettings(radius: 0.002), pointBudget: 100)
         let path = Brush.path(400, seed: 8, step: 0.01)
@@ -272,14 +240,12 @@ enum Brush {
         let stroke = try Brush.end(&sampler).stroke
         #expect(stroke.points.count == 100)
         #expect(throws: MaskError.self) { try StrokeSampler(settings: BrushSettings(radius: 0.002), pointBudget: 0) }
-        // The set's own rule agrees: 16,384 points a mask, then a Flatten step.
         let full = try PackedPoints.pack((0..<MaskSet.maximumBrushPoints).map { MaskPoint(x: Float($0 % 1000) / 1000, y: Float($0 / 1000) / 100) })
         let atCap = BrushStroke(radius: 0.01, points: full)
         _ = try MaskSet(masks: [Brush.brushMask([atCap])])
         #expect(throws: MaskError.self) { try MaskSet(masks: [Brush.brushMask([atCap, try Brush.stroke([MaskPoint(x: 0.5, y: 0.5)], radius: 0.01)])]) }
     }
 
-    /// Settings out of range refuse before anything is painted.
     @Test func settingsOutOfRangeRefuse() {
         for settings in [BrushSettings(radius: 0.0005), BrushSettings(radius: 0.3), BrushSettings(radius: 0.01, feather: 1.5),
                          BrushSettings(radius: 0.01, flow: -0.1), BrushSettings(radius: .nan)] {
@@ -287,7 +253,6 @@ enum Brush {
         }
     }
 
-    /// Points off the picture are clamped to where a brush point may lie, so the stroke can always be stored.
     @Test func pointsFarOffThePictureAreClamped() throws {
         let stroke = try Brush.stroke([MaskPoint(x: -5, y: 0.2), MaskPoint(x: 9, y: .infinity)], radius: 0.01)
         let points = stroke.points.points
@@ -296,18 +261,13 @@ enum Brush {
     }
 }
 
-// MARK: - The canvas
-
 @Suite struct BrushCanvasTests {
-    /// Three committed strokes, an erase among them, as a brush that is being repaired holds.
     static func committed() throws -> [BrushStroke] {
         [try Brush.stroke(Brush.path(120, seed: 31, start: MaskPoint(x: 0.4, y: 0.3)), radius: 0.03, feather: 0.6, flow: 0.7),
          try Brush.stroke(Brush.path(80, seed: 32, start: MaskPoint(x: 0.45, y: 0.32)), radius: 0.012, feather: 0, flow: 1),
          try Brush.stroke(Brush.path(60, seed: 33, start: MaskPoint(x: 0.42, y: 0.31)), radius: 0.02, feather: 1, flow: 0.5, erase: true)]
     }
 
-    /// The gate: a stroke painted tick by tick equals the recipe's strokes replayed from nothing, bit for bit, at every tick checked
-    /// (with the stroke as if it ended there) and at the end, for paint and erase, hard and soft, small and large.
     @Test func replayEqualsIncremental() throws {
         let gpu = try GPU()
         let committed = try Self.committed()
@@ -333,7 +293,6 @@ enum Brush {
         }
     }
 
-    /// A canvas continued with new strokes equals the same strokes laid from nothing: what the cache does after an undo or a commit.
     @Test func aContinuedCanvasEqualsOneLaidFromNothing() throws {
         let gpu = try GPU()
         let strokes = try Self.committed()
@@ -346,7 +305,6 @@ enum Brush {
         #expect(Brush.bits(continued.texture) == Brush.bits(fresh.texture))
     }
 
-    /// The canvas is the CPU's arithmetic at each texel's centre: within one half-float step, and equal on nearly every texel.
     @Test func theCanvasIsTheCPUReference() throws {
         let gpu = try GPU()
         let strokes = try Self.committed()
@@ -367,9 +325,6 @@ enum Brush {
         #expect(touched > 10_000 && worst <= 0.0005 && Double(differ) < 0.01 * Double(touched))
     }
 
-    /// R8 13 row 6: the half-float canvas against an `r32Float` one, within 0.005. On R8's own case, one soft stroke of Flow 0.05, the
-    /// canvas takes one rounding; on a heavy build-up, 30 soft passes of Flow 0.1 with erasing among them, one a stroke. The extreme,
-    /// 120 passes of Flow 0.05, is measured and bounded looser: each stroke's rounding shrinks by only (1 − 0.05) a stroke after it.
     @Test func halfFloatAgreesWithFullFloat() throws {
         let gpu = try GPU()
         let size = MaskFieldSize(picture: Brush.picture)
@@ -402,14 +357,12 @@ enum Brush {
         #expect(try measure(passes(120, flow: 0.05, seed: 200), "120 passes of Flow 0.05, every fifth erasing") < 0.01)
     }
 
-    /// A hard brush's edge on the print: the canvas holds it one texel wide, so at 7008 px its 10 to 90 % rise takes about 3 px.
     @Test func aHardEdgeSoftensAboutThreePixelsAt7008() throws {
         let gpu = try GPU()
         let stroke = try Brush.stroke([MaskPoint(x: 0.5, y: 0.33)], radius: 0.1, feather: 0)
         let masks = try MaskSet(masks: [Brush.brushMask([stroke])])
         let coverage = try #require(try Brush.cache(gpu).coverage(for: masks, picture: Brush.picture))
         let field = coverage.values(slot: 0), size = coverage.slots.size
-        // Along the row through the centre, bilinear at each 7008 px column's centre, as a kernel samples the slice.
         let row = Int((0.33 / size.texelToPoint.y - 0.5).rounded())
         var profile: [(x: Double, c: Float)] = []
         for column in 3_800...4_300 {
@@ -430,10 +383,7 @@ enum Brush {
     }
 }
 
-// MARK: - Coverage
-
 @Suite struct BrushCoverageTests {
-    /// A brush composes with gradients, through Add, Subtract and Intersect and Invert: the slice is the CPU reference's composite.
     @Test func aBrushComposesWithGradients() throws {
         let gpu = try GPU()
         let strokes = try BrushCanvasTests.committed()
@@ -462,7 +412,6 @@ enum Brush {
         }
     }
 
-    /// A slider never lays a stroke or bakes; a new stroke continues the kept canvas with that stroke alone; the undo of it lays nothing.
     @Test func theCacheIsKeyedByStrokes() throws {
         let gpu = try GPU()
         let cache = Brush.cache(gpu)
@@ -486,8 +435,6 @@ enum Brush {
         #expect(cache.canvasBytes == 0 && cache.residentBytes == 0)
     }
 
-    /// The stroke in progress stays out of the kept canvases: its print snapshot is found by a render and laid by nobody, and is never
-    /// kept; when it ends its canvas is kept, and the bake after it lays nothing.
     @Test func aLiveStrokeIsKeptOutOfTheCacheUntilItEnds() throws {
         let gpu = try GPU()
         let cache = Brush.cache(gpu)
@@ -521,7 +468,6 @@ enum Brush {
         #expect(cache.statistics.replays == before, "the bake after the stroke lays nothing")
     }
 
-    /// A session's overlay is the mask's coverage at the slice's texels, live: after the first full read only what changed.
     @Test func theOverlayIsTheMasksCoverage() throws {
         let gpu = try GPU()
         let cache = Brush.cache(gpu)
@@ -547,8 +493,6 @@ enum Brush {
         #expect(cache.liveCount == 0 && cache.canvasBytes == BrushCanvas.byteCount(size), "a cancelled stroke keeps nothing but its base")
     }
 
-    /// A brush with no stroke yet covers nothing, and inverted everything; a Follow edges stroke with no measured shape, and a smart shape,
-    /// refuse.
     @Test func emptyBrushesAndUnbakedShapes() throws {
         let gpu = try GPU()
         let cache = Brush.cache(gpu)
@@ -563,8 +507,6 @@ enum Brush {
         }
         let pending = Mask(components: [MaskComponent(shape: .smart(SmartSelection(kind: .sky)))])
         #expect(throws: MaskRefinerError.selectionPending(.sky)) { try cache.coverage(for: MaskSet(masks: [pending]), picture: Brush.picture) }
-        // A smart selection with a seed bakes only with its decode's refinement (`MaskRefinerTests`): without one it refuses, and a stroke
-        // on such a mask refuses at the press, not at the first overlay.
         let seed = try MaskRaster(width: 16, height: 16, plane: [UInt8](repeating: 200, count: 256))
         let smart = Mask(components: [MaskComponent(shape: .smart(SmartSelection(kind: .sky, raster: seed.ref, frame: Brush.frame)))])
         #expect(throws: MaskCoverageError.unbakedShape("smart")) { try cache.coverage(for: MaskSet(masks: [smart]), picture: Brush.picture) }
@@ -578,8 +520,6 @@ enum Brush {
         }
     }
 
-    /// The develop's memory gate counts a canvas for each different list of strokes on a mask that is on, and a develop's cache, whose
-    /// limit is 0, keeps none after the bake.
     @Test func aDevelopCountsItsBrushCanvases() throws {
         let gpu = try GPU()
         let strokes = try BrushCanvasTests.committed()
@@ -594,7 +534,6 @@ enum Brush {
         #expect(cache.statistics.replays == 2 && cache.canvasBytes == 0)
     }
 
-    /// The render key's identity holds a brush's strokes: another stroke is another identity, the same strokes the same one.
     @Test func theIdentityHoldsTheStrokes() throws {
         let strokes = try BrushCanvasTests.committed()
         func identity(_ strokes: [BrushStroke]) throws -> String {
@@ -607,7 +546,6 @@ enum Brush {
         #expect(try identity(strokes) != identity(flipped))
     }
 
-    /// A brush mask prints: Exposure through it darkens where it was painted and nowhere else.
     @Test func aBrushMaskRenders() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: LightCompilerBaselineTests.toyStock())
@@ -617,7 +555,6 @@ enum Brush {
         let stroke = try Brush.stroke([MaskPoint(x: 0.2, y: 0.33), MaskPoint(x: 0.5, y: 0.33)], radius: 0.06, feather: 0.2)
         let manual = try MaskRender.manual(masks: [MaskRender.mask(MaskComponent(shape: .brush(BrushPaint(frame: Brush.frame, strokes: [stroke]))),
                                                                    ManualAdjustments(exposureEV: -2))])
-        // Read while the render is held: its texture goes back to the pool with it.
         func greens(_ settings: DevelopSettings) throws -> (painted: Float, away: Float) {
             let rendered = try renderer.render(frame, settings: settings)
             func pixel(_ x: Int, _ yTop: Int) -> Float {
@@ -633,10 +570,6 @@ enum Brush {
     }
 }
 
-// MARK: - Measurements
-
-/// Timings and memory, printed for the evidence: `ARGENT_BRUSH_MEASURE=1 swift test --filter BrushMeasureTests`. Not a gate; the numbers
-/// depend on what else the machine is doing.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_BRUSH_MEASURE"] != nil))
 struct BrushMeasureTests {
     static func line(_ text: String) { print("[measure] " + text) }
@@ -648,7 +581,6 @@ struct BrushMeasureTests {
         return "min \(ms(sorted[0])) median \(ms(sorted[sorted.count / 2])) p95 \(ms(sorted[min(sorted.count - 1, sorted.count * 95 / 100)])) ms"
     }
 
-    /// A tick: the dabs one pointer event makes certain, at R8's radii and dabs a tick, on the 2048 canvas.
     @Test func tick() throws {
         let gpu = try GPU()
         Self.line("load \(ProcessInfo.processInfo.environment["ARGENT_LOAD"] ?? "?")")
@@ -658,7 +590,6 @@ struct BrushMeasureTests {
                 let mask = Brush.brushMask([])
                 let session = try BrushStrokeSession(cache: cache, picture: Brush.picture, mask: mask, component: 0,
                                                      settings: BrushSettings(radius: radius, feather: 0.5, flow: 0.5))
-                // A walk that bounces inside the frame, each event as far as `perTick` dabs; a step past 0.6 long sides is not a pointer event.
                 let step = Float(perTick) * 0.2 * radius * 0.999
                 guard step <= 0.6 else {
                     Self.line(String(format: "tick r %.3f %2d dabs a tick: skipped, an event %.2f long sides long", radius, perTick, step))
@@ -680,7 +611,6 @@ struct BrushMeasureTests {
         }
     }
 
-    /// A replay from nothing of about 1,000, 5,000 and 20,000 dabs, at R8's radii: CPU (dabs and bins) and GPU.
     @Test func replay() throws {
         let gpu = try GPU()
         for radius: Float in [0.005, 0.02, 0.08] {
@@ -709,7 +639,6 @@ struct BrushMeasureTests {
         }
     }
 
-    /// What a canvas and a stroke in progress hold, and what the session's other calls cost.
     @Test func memoryAndSession() throws {
         let gpu = try GPU()
         for (w, h) in [(7008, 4672), (6000, 6000), (4672, 7008)] {

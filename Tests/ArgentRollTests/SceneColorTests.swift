@@ -135,13 +135,11 @@ import Testing
             #expect(decoded.manual?.baseline.baseRender.retiredPrintCorrections?.sceneInputStops == .number(-0.5))
             #expect(decoded.manual?.baseline.baseRender.retiredPrintCorrections?.localPrintCast != nil)
 
-            // Re-encoding preserves retired print corrections rather than stripping them.
             let roundTripped = try Recipe.decodeStrict(decoded.encoded())
             #expect(roundTripped.render.retiredPrintCorrections == decoded.render.retiredPrintCorrections)
             #expect(roundTripped.manual?.baseline.baseRender.retiredPrintCorrections
                     == decoded.manual?.baseline.baseRender.retiredPrintCorrections)
 
-            // Pinned edits referencing retired corrections fail explicitly instead of silently changing render output.
             #expect(throws: DevelopmentResolver.Failure.retiredBaseline) {
                 _ = try DevelopmentResolver.resolve(stock: stock, stockDigest: stock.digest,
                                                     controls: RollControls(labBalance: .auto), aim: PrintAim(),
@@ -151,8 +149,6 @@ import Testing
     }
 
     @Test func hybridKeepsVerifiedOverlapWhenRollSmoothingShiftsLevel() throws {
-        // Two verified overlapping frames sit in the same RollSmoothing cluster alongside a brighter
-        // third frame, so RollSmoothing shifts frame 0's level by > 0.25 stops from its original level.
         let baseTime = Date(timeIntervalSince1970: 1_792_000_000)
         let frames = [
             Frame(id: 0, url: URL(fileURLWithPath: "/hybrid-shift/0.ARW"),
@@ -184,8 +180,6 @@ import Testing
     }
 
     @Test func hybridPreservesRollSmoothingForUnlinkedFramesAndSolvesVerifiedOverlaps() throws {
-        // Frames 0 and 1 are unlinked (different scenes) in one RollSmoothing cluster;
-        // frames 2 and 3 overlap geometrically across a histogram split and exposure shift.
         let baseTime = Date(timeIntervalSince1970: 1_792_000_000)
         let frames = [
             Frame(id: 0, url: URL(fileURLWithPath: "/hybrid/0.ARW"),
@@ -219,12 +213,10 @@ import Testing
         let detail = SequenceAims.resolve(roll, method: .detail)
         let hybrid = SequenceAims.resolve(roll, method: .hybrid, parameters: .frozenRender)
 
-        // Unlinked cluster frames 0 & 1 keep RollSmoothing's shared cast and pulled levels.
         #expect(hybrid.aims[frames[0].url] == detail.aims[frames[0].url])
         #expect(hybrid.aims[frames[1].url] == detail.aims[frames[1].url])
         #expect(hybrid.aims[frames[0].url]?.cast == hybrid.aims[frames[1].url]?.cast)
 
-        // Overlapping frames 2 & 3 link across the histogram split, sharing uniform cast and converging in printed lightness.
         let link = try #require(hybrid.links.first(where: { $0.earlier == 2 && $0.later == 3 }))
         let aim2 = try #require(hybrid.aims[frames[2].url])
         let aim3 = try #require(hybrid.aims[frames[3].url])

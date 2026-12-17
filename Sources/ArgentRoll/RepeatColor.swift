@@ -5,8 +5,6 @@ import simd
 enum RepeatColor {
     static let maximum: Float = 0.05
 
-    /// Joint bounds for one color axis. All linked frames have the same
-    /// starting cast, so the sign of a move is fixed by the frame's own gray.
     struct AxisBounds {
         private struct Step {
             let to: Int
@@ -19,15 +17,11 @@ enum RepeatColor {
             guard measured * direct > 0, abs(direct) <= maximum else { return }
             let limit = min(abs(measured), abs(direct))
             if left * right <= 0 {
-                // Across the shared gray, split the supported difference in
-                // proportion to each distance. Respect every pair's share.
                 let scale = limit / max(limit, abs(left) + abs(right))
                 let a = scale * left, b = scale * right
                 if abs(a) < abs(moves[i] ?? .infinity) { moves[i] = a }
                 if abs(b) < abs(moves[j] ?? .infinity) { moves[j] = b }
             } else {
-                // On the same side, magnitudes must obey near <= far <= near + limit.
-                // A frame with no spanning pair or incoming step starts at zero.
                 let (near, far) = left * direct > 0 ? (i, j) : (j, i)
                 if moves[far] == nil { moves[far] = copysign(maximum, left) }
                 steps[near, default: []].append(Step(to: far, limit: limit))
@@ -36,9 +30,6 @@ enum RepeatColor {
         }
 
         mutating func apply(axis: Int, to changes: inout [Int: SIMD2<Float>]) {
-            // Each tighter bound can only reduce a magnitude. Propagate it
-            // along the affected steps, including back toward the shared
-            // gray when a second path has capped the farther frame.
             var pending = steps.keys.filter { abs(moves[$0] ?? 0) < maximum }
             var head = 0
             while head < pending.count {
@@ -72,11 +63,6 @@ enum RepeatColor {
         return (ma, mb)
     }
 
-    /// A nonuniform color shift can end the verified links one frame before the
-    /// roll's shared gray ends. Correcting only the linked side can then reverse
-    /// the observed shift. Undo smoothing of that axis on the isolated endpoint
-    /// only if every region supports its own estimate. It receives no other
-    /// frame's color, no link and no change to exposure or tone.
     static func keepIndependentGray(_ input: SequenceAims.Input, links: [SequenceAims.Link],
                                     changes: [Int: SIMD2<Float>], maximum: Float, aims: inout [URL: PrintAim]) {
         let frames = input.frames
@@ -101,8 +87,6 @@ enum RepeatColor {
                       left.cast == right.cast, left.indoorBalance == right.indoorBalance,
                       let da = input.descriptors[a.url], let db = input.descriptors[b.url] else { continue }
 
-                // A step past the corrected neighbour must agree with both
-                // independent grays. A single region can veto either axis.
                 let center = axes(right.cast), own = axes(AutoBalance.cast(mb))
                 let measured = own - axes(AutoBalance.cast(ma))
                 var target = center
@@ -121,9 +105,6 @@ enum RepeatColor {
         }
     }
 
-    /// For a measured difference d, |d − step| < |d| iff d passes step/2
-    /// in the proposed direction. Compare channel products against that one
-    /// precomputed ratio. Green–magenta uses G²/(RB), doubling the log shift.
     private static func supports(_ a: SequenceDescriptor, _ b: SequenceDescriptor, exposure: Float,
                                  axis: Int, step: Float) -> Bool {
         let w = a.width, h = a.height
@@ -155,12 +136,9 @@ enum RepeatColor {
                     }
                 }
                 let count = rows.count * cols.count
-                // Keep the 80% lightness gate used in measuredShift. Count
-                // missing cells against the color majority in each region.
                 guard aligned * 5 >= count * 4, closer * 2 > count else { return false }
             }
         }
-        // Require at least 10% RMS contrast on both sides of the correlation.
         return sums.n * sums.xx > 1.01 * sums.x * sums.x && sums.n * sums.yy > 1.01 * sums.y * sums.y
             && SequenceEvidence.correlation(sums) >= 0.99
     }

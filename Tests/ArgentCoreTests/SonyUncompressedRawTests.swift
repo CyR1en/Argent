@@ -3,15 +3,8 @@ import Foundation
 import Testing
 @testable import ArgentCore
 
-// MARK: Synthetic uncompressed files
-
-/// The sample at stored position (x, y) in the synthetic uncompressed files: 14-bit, every value
-/// distinct along a row and down a column.
 func uncompressedSample(_ x: Int, _ y: Int) -> UInt16 { UInt16(512 + (x * 37 + y * 113 + (x ^ y) % 11) % 15000) }
 
-/// A small synthetic uncompressed ARW: `width` by `height` samples (`uncompressedSample`) in
-/// `strips` strips of whole rows, each a blob, after `gap` bytes of other data, with the a7 IV's tags
-/// and a crop of everything but a margin of `origin`.
 func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 1, origin: (x: Int, y: Int) = (4, 2),
                                crop: (width: Int, height: Int)? = nil, overrides: [(UInt16, TIFFBuilder.Value)] = [],
                                model: String = "ILCE-7M4", fill: UInt16? = nil, samples: ((Int, Int) -> UInt16)? = nil) -> Data {
@@ -21,7 +14,6 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
     for s in 0..<strips {
         let rows = (s * rowsPerStrip)..<min(height, (s + 1) * rowsPerStrip)
         if let fill {
-            // One value everywhere, written at once: a full-size frame in a moment.
             let words = [UInt16](repeating: fill.littleEndian, count: rows.count * width)
             blobs.append(words.withUnsafeBytes { Data($0) })
             continue
@@ -46,8 +38,6 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
         raw.removeAll { $0.0 == tag }
         raw.append((tag, value))
     }
-    // The strip tables point at the blobs after the first; laid out with placeholders of the same
-    // size first, as `syntheticLosslessFile` does.
     var builder = TIFFBuilder()
     builder.blobs = blobs
     let placeholder = [UInt32](repeating: 0, count: strips)
@@ -71,11 +61,8 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
 @Suite struct SonyUncompressedRawTests {
     static let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples/ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW")
-    /// The CC0 sample from `scripts/fetch-samples.sh`, required by the real-RAW regression suite.
     static var hasSample: Bool { FileManager.default.fileExists(atPath: sample.path) }
 
-    /// The raw IFD: size, strips, CFA, the four black levels in CFA order, white, crop, and the valid
-    /// area as the crop with its origin's margin on every side, the file writing none.
     @Test func readsTheRawIFD() throws {
         let url = try temporaryRaw(syntheticUncompressedFile())
         defer { try? FileManager.default.removeItem(at: url) }
@@ -91,7 +78,6 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
                 && layout.blackLevels == raw.blackLevels && layout.whiteLevel == 16383 && layout.cfa == raw.cfa)
     }
 
-    /// A valid area the file writes is taken as written; the derived one never passes the stored frame.
     @Test func takesAWrittenValidAreaAndKeepsTheDerivedOneInside() throws {
         let written = try temporaryRaw(syntheticUncompressedFile(overrides: [(0x7038, .short([44, 31]))]))
         defer { try? FileManager.default.removeItem(at: written) }
@@ -104,8 +90,6 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
                                               width: 32, height: 32) == .init(width: 32, height: 32))
     }
 
-    /// Every sample lands at its stored position, read in place from the file or unpacked from it in
-    /// memory, in one strip or in several with other data between.
     @Test(arguments: [1, 3, 32])
     func readsEverySampleInPlace(strips: Int) throws {
         let data = syntheticUncompressedFile(strips: strips)
@@ -124,9 +108,6 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
         #expect(unpacked == read)
     }
 
-    /// A strip large enough to be read in parallel is read to its last byte whatever its length: one
-    /// a few bytes past a whole number of page-aligned shares for any worker count, as a strip of
-    /// 49152 k + 8 bytes is for twelve, leaves none of its tail as the destination held it.
     @Test func readsTheTailOfAStripReadInParallel() throws {
         let largest = 4096 * 12 * 88 + 11
         let gap = 6
@@ -157,8 +138,6 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
         }
     }
 
-    /// A file shortened after its structure was read is a short read, which the decoder reports as
-    /// a damaged file, and never a crash.
     @Test func aFileCutShortIsAShortRead() throws {
         let data = syntheticUncompressedFile()
         let url = try temporaryRaw(data)
@@ -174,7 +153,6 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
         #expect(throws: SonyUncompressedRaw.ReadFailure.short) {
             try data.prefix(data.count - 100).withUnsafeBytes { file in try out.withUnsafeMutableBytes { try raw.unpack(file, into: $0.baseAddress!) } }
         }
-        // Read again, the shortened file is refused before any read.
         #expect(throws: (any Error).self) { _ = try SonyUncompressedRaw.read(from: url) }
     }
 
@@ -208,7 +186,6 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
         #expect(throws: SonyUncompressedRaw.ReadError.notUncompressed) { _ = try SonyUncompressedRaw.read(from: lossless) }
     }
 
-    /// A stored frame larger than a texture is refused before its length is computed.
     @Test func refusesAStoredFrameLargerThanATexture() throws {
         let side = UInt32(SonyLosslessRaw.largestSide * 2)
         let url = try temporaryRaw(syntheticUncompressedFile(overrides: [(0x0100, .long([side])), (0x0101, .long([side]))]))
@@ -218,9 +195,6 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
         }
     }
 
-    /// The CC0 uncompressed sample: 7040 by 4688 in one strip, the crop and levels lossless L has,
-    /// a valid area of 7032 by 4688 (lossless L's 0x7038), past which the stored columns carry on the
-    /// last two as a ramp, and the lens tags.
     @Test(.enabled(if: SonyUncompressedRawTests.hasSample))
     func readsTheSample() throws {
         let raw = try SonyUncompressedRaw.read(from: Self.sample)
@@ -235,8 +209,6 @@ func syntheticUncompressedFile(width: Int = 48, height: Int = 32, strips: Int = 
         defer { close(descriptor) }
         try mosaic.withUnsafeMutableBytes { try raw.readSamples(from: descriptor, into: $0.baseAddress!) }
         #expect(mosaic.max()! <= 16383 && mosaic.min()! >= 400)
-        // The share of rows where a column is within 4 DN of the one two to its left: nearly all past
-        // the valid area (0.96 and 0.97 measured), few inside it (0.04 to 0.06).
         func near(_ column: Int) -> Double {
             let rows = stride(from: 0, to: raw.height, by: 7)
             let close = rows.filter { abs(Int(mosaic[$0 * raw.width + column]) - Int(mosaic[$0 * raw.width + column - 2])) <= 4 }.count

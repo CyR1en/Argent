@@ -3,7 +3,6 @@ import Foundation
 import Observation
 import SwiftUI
 
-/// Which of a theme's versions the window shows: the Mac's own appearance, or always one of the two.
 enum ThemeMode: String, CaseIterable, Sendable {
     case system, light, dark
 
@@ -24,12 +23,7 @@ enum ThemeMode: String, CaseIterable, Sendable {
     }
 }
 
-/// The colours of one version of a theme, as sRGB values, which `Graphite` hands to every screen.
-/// What the catalog leaves out is derived: the frame view's surround is a neutral gray, so no
-/// theme's tint sits against a photograph, and the small steps of the workspace are mixed from it.
 struct ThemePalette: Equatable, Sendable {
-    /// The system's light surround, when a light theme names none: mid-light, never the sheet's
-    /// white or cream beside a photograph.
     static let lightSurround: UInt32 = 0xc8c8c8
 
     var isDark: Bool
@@ -69,7 +63,6 @@ struct ThemePalette: Equatable, Sendable {
         self.floatingOpaque = floatingOpaque ?? Self.mix(chrome, workspace, 0.25)
     }
 
-    /// `a` moved toward `b` in sRGB. Amounts above one extend the tint to the edge of the gamut.
     static func mix(_ a: UInt32, _ b: UInt32, _ amount: Double) -> UInt32 {
         func channel(_ shift: UInt32) -> UInt32 {
             let from = Double((a >> shift) & 0xff), to = Double((b >> shift) & 0xff)
@@ -78,7 +71,6 @@ struct ThemePalette: Equatable, Sendable {
         return channel(16) | channel(8) | channel(0)
     }
 
-    /// Relative luminance (WCAG): what contrast is measured from.
     static func luminance(_ color: UInt32) -> Double {
         func linear(_ shift: UInt32) -> Double {
             let value = Double((color >> shift) & 0xff) / 255
@@ -87,7 +79,6 @@ struct ThemePalette: Equatable, Sendable {
         return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
     }
 
-    /// The gray as bright as `color`.
     static func neutralGray(matching color: UInt32) -> UInt32 {
         let y = luminance(color)
         let encoded = y <= 0.0031308 ? 12.92 * y : 1.055 * pow(y, 1 / 2.4) - 0.055
@@ -96,14 +87,12 @@ struct ThemePalette: Equatable, Sendable {
     }
 }
 
-/// One version of a theme, with the name its theme gives it ("Latte", "Dark Dimmed").
 struct ThemeVersion: Identifiable, Equatable, Sendable {
     let id: String
     let title: String
     let palette: ThemePalette
 }
 
-/// A theme: one light version, or none, and one or more dark versions, the first the default.
 struct AppTheme: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
@@ -115,10 +104,6 @@ struct AppTheme: Identifiable, Equatable, Sendable {
     }
 }
 
-/// The app's themes. Graphite's dark version is the app's own design; Graphite Light and Middle gray
-/// are Argent's, the gray after darktable's; the rest take their surfaces and text from the schemes'
-/// published palettes, except where a value is moved so text reaches 4.5 to 1: see docs/M2-shell.md
-/// section 16 for each change.
 enum ThemeCatalog {
     private static func dark(_ id: String, _ title: String, chrome: UInt32, workspace: UInt32, surround: UInt32? = nil, well: UInt32,
                              text: UInt32, secondary: Double, tertiary: Double, selection: UInt32? = nil,
@@ -217,7 +202,6 @@ private func color(_ hex: UInt32, _ opacity: Double = 1) -> Color {
           blue: Double(hex & 0xff) / 255, opacity: opacity)
 }
 
-/// The tint over the sidebar material, shared by the main window and its Mode previews.
 struct WindowShellStyle {
     enum SaturationControl { case available, neutral, transparent }
 
@@ -230,7 +214,6 @@ struct WindowShellStyle {
         opacity = reduceTransparency ? 1 : 1 - transparency
         let chrome = palette.chrome
         let red = chrome >> 16, green = chrome >> 8 & 255, blue = chrome & 255
-        // A channel spread under 2% includes Graphite's near neutrals. Keep that slight cast as designed.
         let neutral = max(red, green, blue) - min(red, green, blue) <= 5
         tint = neutral ? chrome : ThemePalette.mix(ThemePalette.neutralGray(matching: chrome), chrome, saturation)
         if neutral {
@@ -241,21 +224,17 @@ struct WindowShellStyle {
     }
 }
 
-/// A palette as the colours views draw with, built once when the palette changes.
 struct GraphiteColors {
     let isDark: Bool
     let chrome, workspace, photoSurround, well, placeholder, control: Color
     let text, secondaryText, tertiaryText, selection: Color
     let primaryTop, primaryBottom, onPrimary, floatingOpaque: Color
-    /// White over a dark theme's surfaces, black over a light one's, for hairlines and light fills.
     let ink: Color
     var shellSecondaryText: Color { ink.opacity(0.96) }
-    /// A surface's firm edge with Increase Contrast (`Graphite.strongBorder`).
     var strongBorder: Color { ink.opacity(0.42) }
     var proofBackdrop: Color { Color(white: isDark ? 0.17 : 0.85) }
     var proofHighlight: Color { .white }
     var proofBadgeShadow: Color { .black.opacity(0.6) }
-    /// The chosen segment lifted on its track.
     let segmentThumb: Color
 
     init(_ palette: ThemePalette) {
@@ -279,10 +258,6 @@ struct GraphiteColors {
     }
 }
 
-/// The owner's Mode and theme, kept across launches, and the palette they come to, and whether the
-/// Open roll page shows its backdrop. `Graphite` reads
-/// `colors` here, so any view that draws with a token follows a change without being told. The
-/// windows ask for the matching scheme (`colorScheme`), so glass, menus and sheets go with them;
 /// `NSApp.appearance` stays unset, so the app can always read the Mac's own appearance, even under
 /// a theme that keeps to dark.
 @MainActor @Observable final class AppearanceSettings {
@@ -308,13 +283,10 @@ struct GraphiteColors {
 
     private(set) var mode: ThemeMode
     private(set) var themeID: String
-    /// The dark version chosen for each theme that has several, by theme id.
     private(set) var darkVersionIDs: [String: String]
-    /// The Mac's own appearance, whatever the window is asked for.
     private(set) var systemIsDark: Bool
     private(set) var palette: ThemePalette
     private(set) var colors: GraphiteColors
-    /// The Open roll page shows its backdrop, the Latent image. Not part of the palette.
     private(set) var showsOpenRollBackdrop: Bool
     var rollsLayout: RollsLayout {
         didSet { defaults.set(rollsLayout.rawValue, forKey: Self.rollsLayoutKey) }
@@ -328,9 +300,7 @@ struct GraphiteColors {
     var showsRollSources: Bool {
         didSet { defaults.set(showsRollSources, forKey: Self.sourcesKey) }
     }
-    /// The frame view picks up diffused edge colours from the open photograph instead of a flat surround.
     private(set) var showsAmbientSurround: Bool
-    /// How strongly the ambient surround tints the neutral base, 0 to 1.
     var ambientSurroundIntensity: Double {
         didSet {
             guard ambientSurroundIntensity.isFinite else {
@@ -346,7 +316,6 @@ struct GraphiteColors {
             defaults.set(ambientSurroundIntensity, forKey: Self.ambientIntensityKey)
         }
     }
-    /// Soft grounding shadow behind the crisp photo edge while Ambient Surround is on.
     private(set) var showsAmbientSurroundShadow: Bool
     var shellTransparency: Double {
         didSet { defaults.set(shellTransparency, forKey: Self.transparencyKey) }
@@ -361,7 +330,6 @@ struct GraphiteColors {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var systemObservation: NSKeyValueObservation?
 
-    /// First launch uses Graphite Dark, the Rolls backdrop, Ambient Surround and a lightly tinted frosted shell.
     init(defaults: UserDefaults, systemIsDark: Bool = true) {
         self.defaults = defaults
         self.systemIsDark = systemIsDark
@@ -398,7 +366,6 @@ struct GraphiteColors {
         shellTintSaturation = saved(Self.saturationKey, in: Self.tintSaturationRange, fallback: Self.defaultShellTintSaturation)
     }
 
-    /// What `mode` and the Mac come to in `theme`. A theme without a light version stays dark.
     static func palette(theme: AppTheme, darkVersionID: String?, mode: ThemeMode, systemIsDark: Bool) -> ThemePalette {
         let wantsLight = mode == .light || (mode == .system && !systemIsDark)
         if wantsLight, let light = theme.light { return light.palette }
@@ -412,10 +379,8 @@ struct GraphiteColors {
                          saturation: shellTintSaturation, reduceTransparency: reduceTransparency)
     }
 
-    /// The scheme the windows ask for.
     var colorScheme: ColorScheme { palette.isDark ? .dark : .light }
 
-    /// The theme has no light version, and the mode would otherwise show one.
     var staysDarkForWantOfLight: Bool {
         theme.light == nil && (mode == .light || (mode == .system && !systemIsDark))
     }
@@ -474,7 +439,6 @@ struct GraphiteColors {
         refresh()
     }
 
-    /// Chooses one of `theme`'s dark versions, which selects the theme too.
     func selectDarkVersion(_ versionID: String, of themeID: String) {
         darkVersionIDs[themeID] = versionID
         defaults.set(darkVersionIDs, forKey: Self.versionsKey)
@@ -486,7 +450,6 @@ struct GraphiteColors {
         refresh()
     }
 
-    /// Follows the Mac's appearance from here on. Called once as the app starts, when `NSApp` exists.
     func followSystemAppearance() {
         let application = NSApplication.shared
         setSystemIsDark(Self.isDark(application.effectiveAppearance))

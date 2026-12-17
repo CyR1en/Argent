@@ -1,10 +1,5 @@
 import SwiftUI
 
-// The Adjust inspector's own parts, which its pages share: a group's heading and its reset, a group that folds, a switch,
-// a menu's chip and the step wedge. Each is drawn plainly on the inspector's panel, in the theme's ink.
-
-/// A group's reset, on its heading: what VoiceOver calls it ("Reset Grain"), its help tag, whether the group has anything
-/// to clear, and the reset itself.
 struct InspectorReset {
     var title: String
     var help: String
@@ -12,9 +7,6 @@ struct InspectorReset {
     var action: () -> Void
 }
 
-/// A group's name over its rows ("Presence", "Defringe"), in the small secondary type, with what belongs on its line after it:
-/// a switch, a count's button. Its Reset shows while the pointer is over the heading or the keyboard is on the button, and
-/// only while the group has something to clear, so a column of headings at rest is words alone.
 struct InspectorSectionHeader<Trailing: View>: View {
     let title: String
     var reset: InspectorReset?
@@ -51,7 +43,6 @@ struct InspectorSectionHeader<Trailing: View>: View {
             }
             trailing
         }
-        // A button on its line is taller than its words.
         .frame(minHeight: Self.height)
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
@@ -65,8 +56,6 @@ extension InspectorSectionHeader where Trailing == EmptyView {
     }
 }
 
-/// A word or a symbol that is a button on the inspector's glass: secondary until the pointer is over it, then the text's
-/// colour on a light fill. It draws its own disabled look (`MaskPressStyle`).
 struct InspectorQuietStyle: ButtonStyle {
     var radius: CGFloat = 5
 
@@ -151,14 +140,12 @@ struct InspectorButtonStyle: ButtonStyle {
                 }
                 .overlay {
                     if kind == .primary {
-                        // The primary's own light along its top edge.
                         shape.strokeBorder(LinearGradient(colors: [.white.opacity(isEnabled ? 0.45 : 0), .clear], startPoint: .top, endPoint: .center),
                                            lineWidth: 0.5)
                     } else {
                         shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.1), lineWidth: 1)
                     }
                 }
-                // The panel's light along the top, inside the edge.
                 .overlay(alignment: .top) {
                     if kind != .primary {
                         Rectangle()
@@ -178,10 +165,7 @@ struct InspectorButtonStyle: ButtonStyle {
     }
 }
 
-/// A switch in the theme's own colours, on a group's heading or a row's trailing edge: Graphite has no accent for the system's
-/// to draw in. On, its track is the selection colour and its knob the colour text takes on that.
 struct InspectorSwitch: View {
-    /// What VoiceOver calls it; its words are the heading or the row beside it.
     let title: String
     let isOn: Bool
     let help: String
@@ -216,11 +200,8 @@ struct InspectorSwitch: View {
     }
 }
 
-/// A group of rows that folds under its name: open, the rows; closed, the name with what the group holds beside it
-/// ("Warmth −8"), so a long panel is a few lines until a group is wanted, and a closed group still says what it does.
 struct InspectorGroup<Content: View>: View {
     let title: String
-    /// What the closed group holds, in a row's own words; "No changes" with nothing moved.
     let summary: String
     let isOpen: Bool
     let toggle: () -> Void
@@ -272,7 +253,6 @@ struct InspectorGroup<Content: View>: View {
     }
 }
 
-/// A folding group's head: its words secondary, the text's colour under the pointer, with no fill.
 private struct InspectorGroupHeadStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration) }
 
@@ -289,7 +269,6 @@ private struct InspectorGroupHeadStyle: ButtonStyle {
     }
 }
 
-/// A small pop-up's face in a line of words: its value and a chevron on a light fill ("Auto ⌄" after "starting from").
 struct InspectorChipFace<Icon: View>: View {
     let text: String
     let icon: Icon
@@ -327,9 +306,6 @@ struct InspectorChipFace<Icon: View>: View {
     }
 }
 
-/// A menu's face beside a button at the inspector's foot: its word and a chevron on the glass, a small button's height and no
-/// wider than its word needs. `MenuFace` gives its word 12 points a side and a spring before its chevron, 17 points more for
-/// "Reset", which the foot's Compare needs for "Compare to Original" (`AdjustFooter`).
 struct InspectorMenuFace: View {
     let title: String
     @State private var isHovered = false
@@ -361,9 +337,6 @@ struct InspectorMenuFace: View {
     }
 }
 
-/// A menu's face that is one glyph, beside a button at the inspector's foot: the glyph and a chevron on the glass, a small
-/// button's height. For a menu whose name its glyph says and VoiceOver is told, where the foot's line has no room for the
-/// word (`AdjustFooter`'s Reset).
 struct InspectorGlyphMenuFace: View {
     let symbol: String
     @State private var isHovered = false
@@ -395,9 +368,6 @@ struct InspectorGlyphMenuFace: View {
     }
 }
 
-/// A step wedge: eleven grays from black to white, as a darkroom's step tablet has them. Under the histogram and along the
-/// curve graph's two axes it says which end is dark, in the picture's own terms and in every theme alike, where a word would
-/// need turning on its side.
 struct StepWedge: View {
     enum Direction { case leftToRight, bottomToTop }
     var direction = Direction.leftToRight
@@ -408,7 +378,6 @@ struct StepWedge: View {
     var body: some View {
         Canvas { context, size in
             for step in 0..<Self.steps {
-                // A little brighter than linear in code, so the dark steps part on a dark panel.
                 let level = pow(Double(step) / Double(Self.steps - 1), 1 / 1.15)
                 let start = CGFloat(step) / CGFloat(Self.steps), end = CGFloat(step + 1) / CGFloat(Self.steps)
                 let rect = direction == .leftToRight

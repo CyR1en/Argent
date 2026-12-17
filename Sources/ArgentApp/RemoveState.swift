@@ -3,12 +3,6 @@ import ArgentRoll
 import Foundation
 import Observation
 
-// What the Remove tab shows and what it can ask for (docs/remove-plan.md, section 4.8): the seam between the model (package E, which
-// fills in `RollModel+Remove.swift`) and the interface (package F, which draws from these and calls those). Neither package edits
-// this file; a change here is the coordinator's.
-
-/// Coverage to draw over the photograph: a selection, or a removal's outline. 0 outside and 255 inside, row 0 the top, at any size,
-/// stretched over `frame`, which is in fractions of the corrected picture from its top left.
 struct RemoveCoverage: Equatable, Sendable {
     var width: Int
     var height: Int
@@ -16,56 +10,38 @@ struct RemoveCoverage: Equatable, Sendable {
     var frame = CGRect(x: 0, y: 0, width: 1, height: 1)
 }
 
-/// The selection being made on the open frame, before Return.
 struct RemoveSelectionState: Equatable, Sendable {
-    /// What is selected so far; `nil` when nothing is.
     var coverage: RemoveCoverage?
-    /// The stroke under the pointer, in fractions of the picture from its top left, shown until it is released and snaps.
     var stroke: [CGPoint] = []
-    /// That stroke takes away from the selection (Option held at the press).
     var strokeSubtracts = false
-    /// The segmenter is finding the object under the last stroke.
     var isSnapping = false
-    /// Snap to Object, the tab's switch, and whether this Mac can (`ObjectSelector.availability`). Off, or unavailable, a stroke is
-    /// the selection as painted.
     var snapsToObject = true
     var snap: ObjectSelector.Availability = .unavailable("Snap to Object is not built yet")
 
-    /// Whether Return and the Remove button have something to remove.
     var canRemove: Bool { coverage != nil && !isSnapping }
 }
 
-/// One row of the Remove tab: a removal in the frame's edit, or a run that has no patch yet.
 struct RemovalRowState: Identifiable, Equatable, Sendable {
-    /// The removal's id; a run's own while it has no patch.
     let id: UUID
-    /// Its place in the frame's list, from 1.
     var number: Int
     var isOn = true
     var includesEffects = true
-    /// A run with no patch yet: the row has its caption and Cancel, and nothing else. A removal being made again (Try Again,
-    /// Better) is not pending: it keeps its controls and its old pixels, and its caption says it is running.
     var isPending = false
     var caption: Caption?
 
     var title: String { "Removal \(number)" }
 
-    /// The one line under a row's name.
     enum Caption: Equatable, Sendable {
-        /// The model's one-time preparation, and how far it is where that is known.
         case preparing(Double?)
         case loading
         case waitingForDevelop
-        /// Behind another removal.
         case queued
         case removing(step: Int, of: Int)
-        /// The run ended without a picture, and why. The row offers Try Again.
         case failed(String)
         case missing
         case redrewFace
         case olderDecode
         case soft
-        /// Filled from its surroundings, with no model (`RemovalPipeline.healed`).
         case healed
 
         var text: String {
@@ -85,7 +61,6 @@ struct RemovalRowState: Identifiable, Equatable, Sendable {
             }
         }
 
-        /// The longer sentence, for the help tag.
         var help: String? {
             switch self {
             case .failed(let why): why
@@ -98,7 +73,6 @@ struct RemovalRowState: Identifiable, Equatable, Sendable {
             }
         }
 
-        /// A wait: a spinner, or `progress` as a bar.
         var isBusy: Bool {
             switch self {
             case .preparing, .loading, .waitingForDevelop, .queued, .removing: true
@@ -106,7 +80,6 @@ struct RemovalRowState: Identifiable, Equatable, Sendable {
             }
         }
 
-        /// 0 to 1 where the wait can say how far it is.
         var progress: Double? {
             switch self {
             case .preparing(let fraction): fraction
@@ -115,15 +88,11 @@ struct RemovalRowState: Identifiable, Equatable, Sendable {
             }
         }
 
-        /// The caption's symbol, where it has one.
         var symbol: String? { self == .redrewFace ? "face.dashed" : nil }
 
-        /// A click on it glides the frame to the face at 100 % (`RollModel.showRemovalFace`).
         var opensFace: Bool { self == .redrewFace }
     }
 
-    /// The first caption that applies, in section 4.8's order: the run's state, then what is wrong or notable about the patch,
-    /// and last that no model drew it (section 18).
     static func caption(run: Caption?, isMissing: Bool, redrewFace: Bool, olderDecode: Bool, isSoft: Bool, isHealed: Bool = false) -> Caption? {
         if let run { return run }
         if isMissing { return .missing }
@@ -133,7 +102,6 @@ struct RemovalRowState: Identifiable, Equatable, Sendable {
         return isHealed ? .healed : nil
     }
 
-    /// The caption of a run that waits on the engine or runs, from the queue's own words (`RemovalQueue.Progress`).
     static func caption(for progress: RemovalQueue.Progress) -> Caption {
         switch progress {
         case .waiting(_, forDevelop: true): .waitingForDevelop
@@ -144,34 +112,23 @@ struct RemovalRowState: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// What the row's controls may do. A pending row can only be cancelled; a patch that is missing can only be deleted.
     var canCancel: Bool { caption?.isBusy == true }
     var canToggle: Bool { !isPending && caption != .missing }
     var canRemake: Bool { !isPending && caption?.isBusy != true }
     var canDelete: Bool { !isPending }
 }
 
-/// The Remove tab's state that is not in the frame's edit: the selection, the runs in flight and what the pointer is over. The
-/// model writes it and the interface reads it; what the model needs beyond this (its queue, its store, its tasks) it keeps itself.
 @MainActor @Observable
 final class RemoveSession {
-    /// The frame the selection is being made on.
     var frame: URL?
     var selection = RemoveSelectionState()
-    /// Runs with no patch yet, by frame, oldest first; and the caption of a removal being made again, by its id.
     var pending: [URL: [RemovalRowState]] = [:]
     var remaking: [UUID: RemovalRowState.Caption] = [:]
-    /// The engine as the tab last saw it.
     var engine: RemovalEngineState = .absent("Remove is not built yet")
-    /// There is no engine because Remove's model is not installed (`RemovalSteps.needsModel`): the tab offers its download.
     var needsModel = false
-    /// The brush's diameter, in hundredths of the picture's long side, as the masks' brush counts it.
     var brushSize: Double = 4
-    /// The row the pointer is over, whose outline shows.
     var hovered: UUID?
 
-    /// Nothing is written that is already so: the menu bar's state reads `frame`, and a write of the same value would have it made
-    /// again on every arrow press between frames while the Remove tab shows.
     func reset() {
         if frame != nil { frame = nil }
         let cleared = RemoveSelectionState(snapsToObject: selection.snapsToObject, snap: selection.snap)

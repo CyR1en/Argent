@@ -4,7 +4,6 @@ import Observation
 import os
 import Sparkle
 
-/// Which builds Argent offers through Sparkle 2 (`SPUUpdaterDelegate.allowedChannels(for:)`).
 /// Sparkle always includes the default (stable) channel, so Nightly also receives newer stable releases.
 enum UpdateChannel: String, CaseIterable, Equatable, Sendable {
     case stable
@@ -24,7 +23,6 @@ enum UpdateChannel: String, CaseIterable, Equatable, Sendable {
         }
     }
 
-    /// Additional Sparkle channel names beyond the default channel.
     var sparkleChannels: Set<String> {
         switch self {
         case .stable: []
@@ -32,46 +30,32 @@ enum UpdateChannel: String, CaseIterable, Equatable, Sendable {
         }
     }
 
-    /// Default channel when the user has not chosen one yet: a nightly build stays on nightlies;
-    /// a release or local dev build defaults to stable.
     static func defaultChannel(bundleChannel: String?) -> UpdateChannel {
         bundleChannel == "nightly" ? .nightly : .stable
     }
 }
 
-/// Manages Sparkle 2 over-the-air updates, channel selection, Settings bindings, and relaunch safety.
-///
-/// Nothing starts on `init()`, so tests and `RollModel()` construction never touch the network or
-/// Sparkle's XPC services. `AppDelegate.attach(_:)` starts the updater once the main window appears,
-/// only in a bundled `camera.argent.Argent` app (and in debug builds only when
-/// `ARGENT_ENABLE_SPARKLE_DEBUG=1` is set).
 @MainActor @Observable
 final class UpdateController: NSObject, SPUUpdaterDelegate {
     nonisolated static let channelDefaultsKey = "updateChannel"
     nonisolated static let expectedBundleIdentifier = "camera.argent.Argent"
     private static let logger = Logger(subsystem: expectedBundleIdentifier, category: "updates")
 
-    /// An update Sparkle has already downloaded in the background and staged to install on quit.
     struct PendingQuitUpdate: Equatable, Sendable {
         var buildVersion: String
         var version: String
         var isNightly: Bool
     }
 
-    /// Whether Sparkle started in this build (false in tests, swift run, lanes, and unconfigured builds).
     private(set) var isAvailable = false
-    /// Observed from `SPUUpdater.canCheckForUpdates` so the menu bar and Settings button stay in sync.
     private(set) var canCheckForUpdates = false
     private(set) var automaticallyChecksForUpdates = true
     private(set) var automaticallyDownloadsUpdates = false
     private(set) var allowsAutomaticUpdates = false
     private(set) var lastUpdateCheckDate: Date?
     private(set) var channel: UpdateChannel
-    /// Populated when Sparkle's automatic background updater stages an update to install on quit.
     private(set) var pendingQuitUpdate: PendingQuitUpdate?
 
-    /// Prompts before switching from Nightly to Stable while a nightly install is already staged on quit.
-    /// Injected so tests can drive both confirmation and cancellation without presenting an alert.
     @ObservationIgnored var confirmChannelSwitchWithPendingNightly: @MainActor (PendingQuitUpdate) -> Bool = UpdateController.askAboutPendingNightlySwitch
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var controller: SPUStandardUpdaterController?
@@ -87,7 +71,6 @@ final class UpdateController: NSObject, SPUUpdaterDelegate {
         super.init()
     }
 
-    /// Whether this process should start Sparkle. Separated as a pure check for unit tests.
     nonisolated static func shouldStartUpdater(
         bundleURL: URL,
         bundleIdentifier: String?,
@@ -109,8 +92,6 @@ final class UpdateController: NSObject, SPUUpdaterDelegate {
         return true
     }
 
-    /// Starts Sparkle once when the running app is eligible. Called from `AppDelegate.attach(_:)`,
-    /// after the main window appears, so launch-to-empty-state latency is unaffected.
     func start(for model: RollModel, bundle: Bundle = .main, environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.model = model
         guard controller == nil else { return }
@@ -159,8 +140,6 @@ final class UpdateController: NSObject, SPUUpdaterDelegate {
         controller?.updater.automaticallyDownloadsUpdates = enabled
     }
 
-    /// Row subtitle for Settings › Updates › Channel: discloses when a previously staged nightly will
-    /// still install on quit even though Stable is now selected for subsequent updates.
     var channelNote: String {
         if channel == .stable, let pending = pendingQuitUpdate, pending.isNightly {
             return "Nightly \(pending.version) will still install on quit; Stable applies to subsequent updates"
@@ -198,8 +177,6 @@ final class UpdateController: NSObject, SPUUpdaterDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    /// Human-readable description of active long-running work that should not be interrupted silently
-    /// by an update relaunch, or `nil` when idle.
     nonisolated static func activeWorkDescription(
         isDeveloping: Bool,
         isImporting: Bool,
@@ -226,7 +203,6 @@ final class UpdateController: NSObject, SPUUpdaterDelegate {
         )
     }
 
-    /// Schedules `installHandler` to run once `isBusy` turns false; testable without Sparkle.
     func deferRelaunchUntilIdle(isBusy: @escaping @MainActor () -> Bool, installHandler: @escaping () -> Void) {
         pendingInstallHandler = installHandler
         activeWorkWatchTask?.cancel()
@@ -271,8 +247,6 @@ final class UpdateController: NSObject, SPUUpdaterDelegate {
             },
         ]
     }
-
-    // MARK: SPUUpdaterDelegate
 
     func allowedChannels(for updater: SPUUpdater) -> Set<String> {
         channel.sparkleChannels

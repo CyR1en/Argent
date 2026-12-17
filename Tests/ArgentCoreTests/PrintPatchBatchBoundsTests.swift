@@ -2,9 +2,6 @@ import Foundation
 import Testing
 @testable import ArgentCore
 
-/// `PrintPatchBatch.evaluate` reads its samples' companions through raw pointers: a weight for each, and with tone a base for
-/// each and a table for every level. Given fewer, it stops the process rather than read past them. Each test checks the stop
-/// is the check's own, by what it printed, so a crash elsewhere (a read past the end that faults) does not pass for it.
 @Suite struct PrintPatchBatchBoundsTests {
     static func stock() -> Stock {
         Stock(id: "patch", displayName: "Patch", status: "synthetic", boxSpeed: 400, densityRange: 2.5,

@@ -2,7 +2,6 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// Crop and Perspective share the same on-canvas framing controls.
 struct CropTransformView: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -10,7 +9,6 @@ struct CropTransformView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.valueEntryCommit) private var entryCommit
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The picture Auto was asked about, while it looks: the frame's file as it was on screen at the press.
     @State private var leveling: FrameSourceRequest?
     private var isLeveling: Bool { leveling != nil }
     @State private var isEditingAspect = false
@@ -63,19 +61,15 @@ struct CropTransformView: View {
             leveling = nil
             isEditingAspect = false
         }
-        // A tool taken in hand elsewhere, by a key or the photograph's menu, brings the face that has its button.
         .onChange(of: model.cropEditor.activeTool, initial: true) { _, tool in
             if let face = tool.face, face != model.cropFace { model.cropFace = face }
         }
     }
 
-    /// The crop's shape and its size: the tiles choose the one, and the line under them says the other in the photo's own
-    /// pixels, where it can be typed.
     @ViewBuilder private func cropSection(_ settings: GeometrySettings) -> some View {
         let selected = settings.aspectLock
         let sizing = CropSizing(source: model.cropSourceSize(for: frame), settings: settings)
         let pixels = sizing.pixels
-        // A square stands the way its photo does.
         let isPortrait = pixels.width == pixels.height ? sizing.canvas.height > sizing.canvas.width : pixels.height > pixels.width
         VStack(alignment: .leading, spacing: compact ? AdjustRowMetric.rowSpacing : Graphite.Metric.s) {
             if isEditingAspect {
@@ -148,7 +142,6 @@ struct CropTransformView: View {
         .revealsEdit(.constrainToImage)
     }
 
-    /// A line of Crop's foot: its name, and what it sets at the column's trailing edge.
     private static let optionRowHeight: CGFloat = 24
 
     private func optionRow(_ title: String, @ViewBuilder control: () -> some View) -> some View {
@@ -163,9 +156,6 @@ struct CropTransformView: View {
         .frame(height: Self.optionRowHeight)
     }
 
-    /// The page's instrument, on a card as Light's Exposure is: the angle over its dial, and at the card's foot the two ways
-    /// to find level without turning it by hand. While a line is being drawn the foot says so in their place, so nothing
-    /// under the dial moves.
     private var straightenSection: some View {
         let editor = model.cropEditor
         let lining = editor.activeTool == .level
@@ -183,7 +173,6 @@ struct CropTransformView: View {
                             .font(.system(size: 13, weight: .light))
                             .foregroundStyle(Graphite.selection)
                             .accessibilityHidden(true)
-                        // What to do stays on the foot's one line; why Auto came here instead may take a second.
                         Group {
                             if let message = editor.validationMessage {
                                 Text(verbatim: message).fixedSize(horizontal: false, vertical: true)
@@ -256,8 +245,6 @@ struct CropTransformView: View {
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: lining)
     }
 
-    /// Show the simplified ratio and the source pixels it would retain, using exactly the
-    /// framing Apply will use. Typing never edits the photo or adds an undo step.
     private func customAspectBar(_ sizing: CropSizing) -> some View {
         let ratio = CropSizing.customRatio(width: aspectWidth, height: aspectHeight)
         let preview = ratio.flatMap { try? sizing.selecting($0) }
@@ -272,9 +259,7 @@ struct CropTransformView: View {
                     .buttonStyle(InspectorButtonStyle(kind: .small))
                     .disabled(preview == nil)
             }
-            // Its buttons are taller than Aspect's heading, which this one stands in for.
             .frame(height: InspectorSectionHeader<EmptyView>.height)
-            // The two fields and what they give stand where the tiles did, so the page under them stays put.
             VStack(alignment: .leading, spacing: compact ? AdjustRowMetric.rowSpacing : Graphite.Metric.s) {
             HStack(spacing: Graphite.Metric.xs) {
                 CropNumberField(axis: .width, isRatio: true, text: $aspectWidth, focus: $aspectField)
@@ -328,7 +313,6 @@ struct CropTransformView: View {
         aspectField = .width
     }
 
-    /// The quarter turns and the two flips on one line, as plain as the lines under it.
     private var rotationRow: some View {
         optionRow("Rotate & flip") {
             HStack(spacing: 2) {
@@ -347,13 +331,11 @@ struct CropTransformView: View {
                 }
             }
             .font(.system(size: 15, weight: .light))
-            // The last glyph, not its box, ends where the column does.
             .padding(.trailing, -5)
         }
         .revealsEdit(.orientation)
     }
 
-    /// The first pair belongs to a placed correction until Clear restores manual tilt.
     private func transformSection(_ settings: GeometrySettings) -> some View {
         let pairSpacing = compact ? 10 : AdjustRowMetric.pairSpacing
         return VStack(alignment: .leading, spacing: 0) {
@@ -375,8 +357,6 @@ struct CropTransformView: View {
         }
     }
 
-    /// The two corrections made on the photograph, on a card as Straighten's is: the tools on its face, the one in hand
-    /// held down, and at its foot what to do next, which changes in place so the sliders under it stay still.
     private func warpSection(_ settings: GeometrySettings) -> some View {
         let editor = model.cropEditor
         let count = guideCount(in: settings.warpMode)
@@ -403,7 +383,6 @@ struct CropTransformView: View {
             .revealsEdit(.warp)
             Graphite.hairline.frame(height: 1).accessibilityHidden(true)
             HStack(alignment: .top, spacing: Graphite.Metric.xs) {
-                // Two lines, whatever it says.
                 Group {
                     if let message = editor.validationMessage {
                         Text(verbatim: message)
@@ -494,8 +473,6 @@ struct CropTransformView: View {
     }
 }
 
-/// A tool on a card's face or an action at its foot: its words on the card itself, lit under the pointer, and held down
-/// while its tool is in hand. The card's edge is its edge, so two of them side by side are parted by a hairline alone.
 struct CardActionStyle: ButtonStyle {
     var height: CGFloat
     var isOn = false
@@ -528,8 +505,6 @@ struct CardActionStyle: ButtonStyle {
     }
 }
 
-/// Both faces finish here, in reach even while a validation message makes the editor scroll.
-/// Done asks the fields for pending edits before leaving the page, just as Stock Builder's Save does.
 struct CropPageActions: ViewModifier {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -603,7 +578,6 @@ private struct GeometryAdjustmentRow: View {
         let isControlledByWarp = (control == .vertical || control == .horizontal)
             && model.geometrySettings(for: frame).warpMode != .sliders
         let value = Binding(
-            // Canvas gestures update the displayed geometry before committing the undo step.
             get: { model.geometrySettings(for: frame).value(for: control) },
             set: { value in
                 guard !isControlledByWarp, model.lightGestureGeneration == gesture else { return }
@@ -629,9 +603,6 @@ private struct GeometryAdjustmentRow: View {
     }
 }
 
-/// A flip as the mock draws it: two right triangles mirrored across a dashed line, the line the picture turns over on,
-/// so Flip horizontally stands its line upright and Flip vertically lays it down. It strokes in the button's own ink,
-/// at the weight of the light symbols beside it.
 private struct FlipGlyph: View {
     enum Axis { case vertical, horizontal }
 
@@ -647,8 +618,6 @@ private struct FlipGlyph: View {
         .accessibilityHidden(true)
     }
 
-    /// The figure on the mock's 24-unit grid: the line down the middle, and a triangle each side with its square corner
-    /// at the foot, against the line.
     private struct Figure: Shape {
         enum Part { case axis, triangles }
 
@@ -676,7 +645,6 @@ private struct FlipGlyph: View {
 }
 
 extension GeometrySettings.AspectRatio {
-    /// The aspect as Crop's menu and Edits' Crop line say it.
     var inspectorTitle: String {
         switch self {
         case .original: "Original"

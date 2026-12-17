@@ -3,32 +3,13 @@ import Foundation
 import Metal
 import Vision
 
-/// A face auto development found in a frame and how bright it is.
 public struct FaceMeasure: Sendable, Equatable, Codable {
-    /// The face's box in the upright frame, as fractions of its width and height from the top
-    /// left: x, y, width, height.
     public var box: [Float]
-    /// The mean log2 luminance of the inset's retained skin cells, against mid-gray; the whole
-    /// inset's mean log2 luminance when too little skin can be measured.
     public var levelStops: Float
-    /// The metered inset's share of the frame.
     public var area: Float
-    /// The mean light of the inset's skin, linear red, green and blue in the working space: the
-    /// inset's cells less those that do not look like the rest of it (eyes, brows, lips, hair,
-    /// highlights; `FaceMeter.skin`). `nil` when too little of the inset looks alike, and in
-    /// measurements made before 2026-10-07.
     public var skin: [Float]?
-    /// The skin cells' share of the frame.
     public var skinArea: Float?
-    /// How sure Vision is that the box holds a face, 0 to 1 (`VNFaceObservation.confidence`).
-    /// `nil` for a box that did not come from Vision, and in measurements written before
-    /// 2026-10-22, which stay current since the level is measured as before. For telling a doubtful
-    /// face from a reliable one between frames (docs/auto-exposure-consistency-plan.md, step 2);
-    /// placement does not read it yet.
     public var confidence: Float?
-    /// The share of the inset's pixels that are clipped: one less the mean unclipped share of the
-    /// cells it was metered over, each counted by its pixels. `nil` in measurements written before
-    /// 2026-10-22. Placement does not read it yet.
     public var clipped: Float?
 
     public init(box: [Float], levelStops: Float, area: Float, skin: [Float]? = nil, skinArea: Float? = nil,
@@ -43,19 +24,10 @@ public struct FaceMeasure: Sendable, Equatable, Codable {
     }
 }
 
-/// Finds faces with Vision in a scene-linear decode, and meters them.
-///
-/// Vision reads scene-linear light inside a colour-managed image (M3 research: confidence 0.69
-/// to 0.75 from -6 to +4 EV, 4 to 6 ms a frame at 1 to 2 megapixels). The revision is pinned so
-/// macOS 26 and 27 find the same faces; revision 3 is the newest macOS 26 has. Each face is
-/// metered over the middle of its box, 11/16 of its width and 14/16 of its height (Apple's
-/// face-metering patent), which keeps hair and background out.
 public enum FaceMeter {
     public static let insetWidth: Float = 11.0 / 16
     public static let insetHeight: Float = 14.0 / 16
 
-    /// A face Vision found: its box, upright, as fractions of the frame's size from the top left,
-    /// and how sure Vision is of it, `nil` for a box from elsewhere.
     public struct Detection: Sendable, Equatable {
         public var box: CGRect
         public var confidence: Float?
@@ -66,12 +38,10 @@ public enum FaceMeter {
         }
     }
 
-    /// The face boxes in `texture`, upright, as fractions of its size from the top left.
     public static func detect(_ texture: MTLTexture, workingSpace: CGColorSpace) -> [CGRect] {
         detections(texture, workingSpace: workingSpace).map(\.box)
     }
 
-    /// The faces in `texture` with Vision's confidence in each; `detect`'s boxes.
     public static func detections(_ texture: MTLTexture, workingSpace: CGColorSpace) -> [Detection] {
         // The render graph's textures are laid out as Core Image renders them, first row at the
         // picture's bottom, so the texture read as an image is upright as it is.
@@ -88,22 +58,14 @@ public enum FaceMeter {
         }
     }
 
-    /// Meters each box over `pixels`, RGBA half floats in the working space, row by row from
-    /// the picture's bottom, as a texture of the render graph reads back.
     public static func meter(_ boxes: [CGRect], pixels: [Float16], width: Int, height: Int) -> [FaceMeasure] {
         meter(boxes, grid: ExposureAnalyzer.grid(pixels: pixels, width: width, height: height))
     }
 
-    /// Meters each box over the analysis grid, its confidence unknown.
     public static func meter(_ boxes: [CGRect], grid: ExposureAnalyzer.Grid) -> [FaceMeasure] {
         meter(boxes.map { Detection(box: $0) }, grid: grid)
     }
 
-    /// Meters each face over the analysis grid's cells whose middles fall inside its box's inset, or
-    /// the one cell under the inset's middle when the inset is smaller than a cell. Its level is the
-    /// mean log2 luminance of the same unclipped, noise-corrected cells used for its skin colour,
-    /// or of all the inset's cells when skin is unavailable, against mid-gray. Its confidence is
-    /// the detection's, and its clipped share is over all the inset's cells, skin or not.
     public static func meter(_ detections: [Detection], grid: ExposureAnalyzer.Grid) -> [FaceMeasure] {
         let width = grid.frameWidth, height = grid.frameHeight
         let floor = 0.18 * exp2(ExposureAnalyzer.floorStops)
@@ -115,7 +77,6 @@ public enum FaceMeter {
         }
         return detections.compactMap { detection in
             let box = detection.box
-            // A box that is not a number, empty, or whose inset lies off the frame meters nothing.
             guard [box.minX, box.minY, box.width, box.height].allSatisfy(\.isFinite), box.width > 0, box.height > 0
             else { return nil }
             let measuredBox = [Float(box.minX), Float(box.minY), Float(box.width), Float(box.height)]
@@ -129,7 +90,6 @@ public enum FaceMeter {
             guard max(0, x0) < min(width, x1), max(0, y0) < min(height, y1), grid.width > 0, grid.height > 0 else { return nil }
             let xs = max(0, x0)..<min(width, x1), ys = max(0, y0)..<min(height, y1)
             let step = grid.step
-            // Cells whose middle, at step / 2 past their corner, lies in the inset.
             let columns = max(0, (xs.lowerBound - step / 2 + step - 1) / step)..<min(grid.width, max(0, (xs.upperBound - step / 2 + step - 1) / step))
             let rows = max(0, (ys.lowerBound - step / 2 + step - 1) / step)..<min(grid.height, max(0, (ys.upperBound - step / 2 + step - 1) / step))
             var cells: [Int] = []
@@ -140,8 +100,6 @@ public enum FaceMeter {
                 cells = [row * grid.width + column]
             }
             var sum: Float = 0
-            // The cells' pixels, and those not clipped: a cell in the grid's last column or row
-            // can hold fewer pixels than the rest.
             var pixels: Float = 0, unclipped: Float = 0
             for index in cells {
                 sum += log2(max((grid.all[index] * Rec2020.luma).sum(), floor))
@@ -152,8 +110,6 @@ public enum FaceMeter {
             }
             let area = Float(xs.count * ys.count) / Float(width * height)
             let skin = Self.skin(cells, grid: grid)
-            // A recipe cannot hold a value that is not finite, as a hand-made grid's cells of no
-            // pixels would give.
             let clipped = 1 - unclipped / pixels
             return FaceMeasure(box: measuredBox,
                                levelStops: skin?.level ?? (sum / Float(cells.count) - log2(0.18)), area: area,
@@ -163,20 +119,11 @@ public enum FaceMeter {
         }
     }
 
-    /// A cell of the inset is skin when its luminance lies within `skinLuminance` stops of the
-    /// inset's median and its colour within `skinRedBlue` and `skinGreenMagenta` stops of the
-    /// median colour: the inset is mostly skin, and eyes, brows, lips, nostrils, hair and specular
-    /// highlights stand apart from it in brightness or colour. Round values (engineering).
     public static let skinLuminance: ClosedRange<Float> = -1...0.75
     public static let skinRedBlue: Float = 0.35
     public static let skinGreenMagenta: Float = 0.2
-    /// The share of the inset's cells that must be skin for the face to give its skin's colour
-    /// and level.
     public static let minimumSkinShare: Float = 0.5
 
-    /// The mean light of the cells of `cells` that look like skin, their share of `cells`, and
-    /// their mean log2 luminance against mid-gray; `nil` when under `minimumSkinShare` of them
-    /// do, or fewer than four. Colour averages linear RGB; level averages each cell's log light.
     static func skin(_ cells: [Int], grid: ExposureAnalyzer.Grid) -> (rgb: SIMD3<Float>, share: Float, level: Float)? {
         let floor = 0.18 * exp2(ExposureAnalyzer.floorStops)
         struct Cell { var rgb: SIMD3<Float>; var stops: Float; var redBlue: Float; var greenMagenta: Float }

@@ -4,8 +4,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// Presence through the model (docs/presence-plan.md, section 3): Light's gesture and its print-only lane, the release, undo, the
-/// save, Update Automatic Baseline, and the two resets, a drag held through them included.
 @MainActor @Suite(.serialized) struct PresenceModelTests {
     private func header(_ url: URL) throws {
         func u16(_ n: Int) -> [UInt8] { [UInt8(n & 255), UInt8(n >> 8 & 255)] }
@@ -16,7 +14,6 @@ import Testing
         try Data(b).write(to: url, options: .atomic)
     }
 
-    /// A roll of one frame with an edit pinned on it, as `ManualStateTests` makes one.
     private func fixture(_ values: ManualAdjustments) async throws -> (RollModel, Frame, URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-presence-model-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -40,7 +37,6 @@ import Testing
         return (model, frame, folder)
     }
 
-    /// One undo group, as one event of the app makes.
     private func step(_ model: RollModel, _ action: () -> Void) {
         model.manualUndoManager?.beginUndoGrouping()
         action()
@@ -65,14 +61,11 @@ import Testing
         #expect(model.manualEdits[frame.url]?.baseline == before.baseline)
         model.manualUndoManager?.undo()
         #expect(model.manualEdits[frame.url] == before && model.manualUndoManager?.canUndo == false)
-        // Nothing left to clear is no undo step.
         model.manualEdits[frame.url]?.adjustments = try ManualAdjustments(exposureEV: 0.5)
         model.resetPresence(for: frame)
         #expect(model.manualUndoManager?.canUndo == false)
     }
 
-    /// A Presence row's drag rides Light's lane: its steps reach the print alone, and its release writes them over the edit as one
-    /// undo step. A value outside Light's six was lost twice on that lane, unprinted and unwritten.
     @Test func aPresenceDragPrintsAndIsWrittenAtRelease() async throws {
         let (model, frame, folder) = try await fixture(try ManualAdjustments(exposureEV: 0.5, shadows: 40))
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -99,7 +92,6 @@ import Testing
         #expect(model.manualAdjustments(for: frame) == written)
     }
 
-    /// A Presence slider moves through the Light tab's gesture: outside a drag it writes the edit at once.
     @Test func aPresenceSliderMovesThroughTheLightGesture() async throws {
         let (model, frame, folder) = try await fixture(try ManualAdjustments(exposureEV: 0.5))
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -109,17 +101,12 @@ import Testing
         #expect(model.manualAdjustments(for: frame).presence.dehaze == 25 && model.manualAdjustments(for: frame).exposureEV == 0.5)
     }
 
-    // MARK: A reset while a Light-tab drag is held (docs/presence-plan.md, section 3)
-
-    /// Reset Light with a drag held clears the six, and the drag's pending values do not write them back as it ends. What the drag
-    /// sets after the reset is shown and written at its release, as a step of its own.
     @Test func resetLightWithADragHeldClearsTheSixForGood() async throws {
         let presence = try Presence([.clarity: 30, .vibrance: -20])
         let start = try ManualAdjustments(exposureEV: 0.5, shadows: 40, presence: presence)
         let (model, frame, folder) = try await fixture(start)
         defer { try? FileManager.default.removeItem(at: folder) }
 
-        // A Presence row held: what the print holds pending under its Clarity is Light's six as they were.
         model.beginLightAdjusting(for: frame)
         model.moveLight(.presence(.clarity), to: 45, for: frame)
         step(model) { model.resetLight(for: frame) }
@@ -129,7 +116,6 @@ import Testing
         #expect(model.manualAdjustments(for: frame) == cleared, "the six stay cleared when the drag ends")
         #expect(model.printedLight == nil && model.manualGestures[frame.url] == nil)
 
-        // A Light row held: after the reset its steps print over the cleared six, and its release writes them.
         model.manualEdits[frame.url]?.adjustments = start
         let before = try #require(model.manualEdits[frame.url])
         model.beginLightAdjusting(for: frame)
@@ -149,14 +135,11 @@ import Testing
         #expect(model.manualEdits[frame.url] == before)
     }
 
-    /// Reset Presence with a drag held clears the five, and the drag's pending values do not write them back as it ends. What the
-    /// drag sets after the reset is shown and written at its release, as a step of its own.
     @Test func resetPresenceWithADragHeldClearsTheFiveForGood() async throws {
         let start = try ManualAdjustments(exposureEV: 0.5, shadows: 40, presence: Presence([.clarity: 30, .vibrance: -20]))
         let (model, frame, folder) = try await fixture(start)
         defer { try? FileManager.default.removeItem(at: folder) }
 
-        // A Light row held: what the print holds pending under its Exposure is Presence's five as they were.
         model.beginLightAdjusting(for: frame)
         model.moveLight(.light(.exposure), to: 1, for: frame)
         step(model) { model.resetPresence(for: frame) }
@@ -166,7 +149,6 @@ import Testing
         #expect(model.manualAdjustments(for: frame) == cleared, "the five stay cleared when the drag ends")
         #expect(model.printedLight == nil && model.manualGestures[frame.url] == nil)
 
-        // A Presence row held: after the reset its steps print over the cleared five, and its release writes them.
         model.manualEdits[frame.url]?.adjustments = start
         let before = try #require(model.manualEdits[frame.url])
         model.beginLightAdjusting(for: frame)
@@ -187,9 +169,6 @@ import Testing
         #expect(model.manualEdits[frame.url] == before)
     }
 
-    // MARK: On a roll whose Auto has settled
-
-    /// Opens the fixture's roll with every frame measured and its Auto settled, and the first frame's Auto on screen.
     private func withSettledFrame(_ body: (AutoDecisionStateTests.Fixture, RollModel, Frame) async throws -> Void) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
@@ -208,8 +187,6 @@ import Testing
         }
     }
 
-    /// A Presence row's first step on a frame with no edit pins the Auto on screen, as a Light row's does, and the drag is one undo
-    /// step. The save writes Presence in a version 7 recipe, and the roll opened again reads it back.
     @Test func aPresenceDragsFirstStepPinsAndTheSaveReadsBack() async throws {
         try await withSettledFrame { fixture, model, frame in
             #expect(model.manualEdits[frame.url] == nil && model.canAdjust(frame))
@@ -231,7 +208,6 @@ import Testing
 
             try await model.flushManualSaves()
             let saved = try #require(try await RecipeWriter.shared.load(for: frame, library: model.recipeLibrary))
-            // A frame new to the app records the output gamut mapping (v27); its Presence alone requires v7.
             #expect(saved.manual == edit && saved.version == 27 && saved.versionWithoutTheMapping == 7)
             await model.open(fixture.roll)
             if let restoration = model.manualRestoreTask { await restoration.value }
@@ -239,8 +215,6 @@ import Testing
         }
     }
 
-    /// Reset to Current Auto and Reset to Original with a drag held clear every value, and the drag's pending values, Presence's
-    /// among them, do not come back as it ends. What the drag sets after the reset is written at its release, from the new start.
     @Test(arguments: [AutomaticBaseline.Origin.auto, .original])
     func aStartingPointResetWithADragHeldClearsForGood(origin: AutomaticBaseline.Origin) async throws {
         try await withSettledFrame { _, model, frame in
@@ -262,8 +236,6 @@ import Testing
         }
     }
 
-    /// Update Automatic Baseline takes Presence again at the current constants, its values kept, as it does the curves and the
-    /// masks: a recipe whose Presence a build with other constants recorded renders after it.
     @Test func updateAutomaticBaselineTakesPresenceAtTheCurrentConstants() async throws {
         try await withSettledFrame { _, model, frame in
             step(model) { model.setManualAdjustments(try! ManualAdjustments(exposureEV: 0.5), for: frame) }

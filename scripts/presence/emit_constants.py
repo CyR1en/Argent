@@ -34,7 +34,6 @@ def apply(m, v):
 
 
 def bradford(spaces, src, dst):
-    """fit_colour.py's bradford: inv(B) diag((B dst) / (B src)) B."""
     b = spaces["bradford"]
     s, t = apply(b, spaces[src]), apply(b, spaces[dst])
     return matmul(inverse(b), matmul([[t[i] / s[i] if i == j else 0.0 for j in range(3)] for i in range(3)], b))
@@ -64,7 +63,6 @@ def law(magnitudes, values):
 
 
 def detail_side(side):
-    """F1's side: k at |v| 25, 50, 75 and 100, 0 at 0 (fit_texture_clarity.py strength), and m at L* 0, 10, ..., 100."""
     assert len(side["law"]) == 4 and len(side["weight"]) == 11
     return (f"DetailSide(strength: {law([0, 25, 50, 75, 100], [0, *side['law']])},\n"
             f"                                    weight: ToneWeight(values: {floats(side['weight'])}))")
@@ -85,7 +83,6 @@ def strength(s):
 
 
 def grid_minimum(grid, errors):
-    """fit_colour.grid_minimum: interpolate the lowest three adjacent samples in log strength."""
     i = min(range(len(grid)), key=errors.__getitem__)
     if not 0 < i < len(grid) - 1:
         return grid[i]
@@ -100,13 +97,10 @@ def grid_minimum(grid, errors):
 
 
 def fit_strengths(grid, measurements, previous):
-    """One strength per sign, selected once offline. Every candidate uses the same five training frames."""
     training, validation = measurements["training"], measurements["validation"]
     unit = grid.index(1)
-    # Give both negative amounts equal influence despite their different error scales.
     negative = grid_minimum(grid, [a / training["-50"][unit] + b / training["-100"][unit]
                                    for a, b in zip(training["-50"], training["-100"])])
-    # Prefer the mid-slider fit, then the original V3 joint fit if the former misses either check.
     middle = grid_minimum(grid, training["50"])
     joint = grid_minimum(grid, [a + b for a, b in zip(training["50"], training["100"])])
 
@@ -124,7 +118,6 @@ def fit_strengths(grid, measurements, previous):
 
 
 def vibrance_update(version, method):
-    """Retain the other measured laws and matrices by reference to the pinned version."""
     parent = method["inherits"]
     previous = json.loads((HERE / parent / "method.json").read_text())["vibrance"]["strength"]
     limit = method["negativeLimit"]

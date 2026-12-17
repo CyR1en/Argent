@@ -249,7 +249,6 @@ import Testing
         let secondIdentifier = try #require(FrameFiles.arrival(of: arrivedSecond, sha256: digest))
         try #require(firstIdentifier != secondIdentifier)
 
-        // The record as another volume wrote it, where each file's number was the other's here.
         let record = destination.appendingPathComponent(".argent-arrival-\(digest)")
         var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [[String: Any]])
         try #require(entries.count == 2)
@@ -263,11 +262,9 @@ import Testing
 
         #expect(FrameFiles.arrival(of: arrivedFirst, sha256: digest) == firstIdentifier)
         #expect(FrameFiles.arrival(of: arrivedSecond, sha256: digest) == secondIdentifier)
-        // Without a digest every record of the roll is searched, and the same holds.
         #expect(FrameFiles.arrival(of: arrivedFirst, sha256: nil) == firstIdentifier)
         #expect(FrameFiles.arrival(of: arrivedSecond, sha256: nil) == secondIdentifier)
 
-        // Leaving takes the entry of the file that left, not the one whose number it has.
         let onward = root.appendingPathComponent("Onward")
         try files.createDirectory(at: onward, withIntermediateDirectories: true)
         try #require(FrameFiles.move([arrivedFirst], into: onward) == [.moved(onward.appendingPathComponent("A.ARW"))])
@@ -276,8 +273,6 @@ import Testing
         #expect(left.map { $0["name"] as? String } == ["B.ARW"])
     }
 
-    /// Two arrivals with the same bytes trade names in Finder: each is still found by its inode, and the one that
-    /// leaves takes its own entry, not the one under the name it has now.
     @Test func arrivalsThatTradedNamesKeepTheirOwnEntries() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("argent-move-\(UUID().uuidString)")
@@ -301,7 +296,6 @@ import Testing
         try files.moveItem(at: nameA, to: aside)
         try files.moveItem(at: nameB, to: nameA)
         try files.moveItem(at: aside, to: nameB)
-        // The first arrival is now B.ARW and the second A.ARW.
         #expect(FrameFiles.arrival(of: nameB, sha256: digest) == firstIdentifier)
         #expect(FrameFiles.arrival(of: nameA, sha256: digest) == secondIdentifier)
         #expect(FrameFiles.arrival(of: nameB, sha256: nil) == firstIdentifier)
@@ -313,8 +307,6 @@ import Testing
         #expect(left.map { $0["identifier"] as? String } == [secondIdentifier])
     }
 
-    /// The rule itself, where a test cannot make the volume: a share named by its address, a volume with no name,
-    /// and another volume.
     @Test func anInodeDecidesFirstOnlyOnAVolumeKnownToBeItsOwn() {
         func entries(on volume: String?) -> [FrameFiles.Arrival] {
             [("first", 1, "A.ARW"), ("second", 2, "B.ARW")].map {
@@ -326,28 +318,20 @@ import Testing
         }
         let share = "smb://server.local/Shared", alias = "smb://10.0.0.2/Shared"
 
-        // Recorded on this share, and the two have since traded names: the inode tells.
         #expect(arrival(entries(on: share), inode: 1, volume: share, name: "B.ARW") == "first")
         #expect(arrival(entries(on: share), inode: 2, volume: share, name: "A.ARW") == "second")
 
-        // A volume with no name cannot be told from the one a roll was copied from, where a copy that kept its name can
-        // have the number another entry holds: the name tells.
         #expect(arrival(entries(on: nil), inode: 2, volume: nil, name: "A.ARW") == "first")
         #expect(arrival(entries(on: nil), inode: 1, volume: nil, name: "B.ARW") == "second")
-        // Renamed there, it is still found by its inode.
         #expect(arrival(entries(on: nil), inode: 1, volume: nil, name: "C.ARW") == "first")
 
-        // Recorded on another volume, whose numbers mean nothing here: the name tells.
         for volume in [share, nil] as [String?] {
             #expect(arrival(entries(on: "another-volume"), inode: 2, volume: volume, name: "A.ARW") == "first")
             #expect(arrival(entries(on: "another-volume"), inode: 1, volume: volume, name: "B.ARW") == "second")
         }
-        // The same share mounted under another address is another volume by name: a raw that kept its name is found by
-        // it, and one renamed by its inode.
         #expect(arrival(entries(on: share), inode: 1, volume: alias, name: "A.ARW") == "first")
         #expect(arrival(entries(on: share), inode: 1, volume: alias, name: "C.ARW") == "first")
 
-        // A raw with neither is no arrival.
         for volume in [share, alias, nil] as [String?] {
             #expect(arrival(entries(on: share), inode: 3, volume: volume, name: "C.ARW") == nil)
         }
@@ -416,8 +400,6 @@ import Testing
         let sidecars = frames.map { RecipeStore.checked(for: $0, library: library, check: .knownOnly) }
         let reopened = RestoredRoll(frames: frames, checked: sidecars)
         let reader = RecipeWriter()
-        // The renamed sidecar still names the original RAW. Test RecipeWriter's recovery from
-        // that sidecar alone, without falling back to the journal for the same recipe.
         let restoreLibrary = rename && !journalOnly ? root.appendingPathComponent("Sidecar Recovery") : library
         let loaded = try await reader.load(for: moved, library: restoreLibrary)
         let kept = try #require(loaded)
@@ -436,7 +418,6 @@ import Testing
         }
         #expect(kept.render == saved.render)
 
-        // A later save in the destination can let the frame follow its new roll and restore that roll's latest choices.
         let updated = RollControls(ratedAt: .boxSpeed, labBalance: .warm)
         let editedHere = Recipe(frame: moved, byteCount: RecipeStore.byteCount(of: moved.url),
                                 stock: destinationStock, stockDigest: destinationStock.digest,
@@ -564,7 +545,6 @@ import Testing
         let incoming = try frame("DSC00001.ARW", in: source)
         let target = destination.appendingPathComponent(incoming.url.lastPathComponent)
         if !digestKnown {
-            // A prior arrival under the same name can leave its record behind.
             try #require(FrameFiles.move([incoming.url], into: destination) == [.moved(target)])
             try files.removeItem(at: target)
             try Data("A different exposure".utf8).write(to: incoming.url)
@@ -634,7 +614,6 @@ import Testing
 
     private func cacheDigest(of url: URL) async throws {
         let digests = SourceDigests.shared
-        // A fresh or just-renamed fixture is too recent for SourceDigests to cache.
         try await Task.sleep(for: .nanoseconds(digests.settleNanoseconds))
         let verified = try digests.digest(of: url)
         try #require(digests.known(url) == verified)

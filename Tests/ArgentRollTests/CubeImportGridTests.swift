@@ -4,11 +4,7 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// The grid an imported `.cube` is resampled onto, 97 points a side since 2026-12-08 (`CubeImporter.gridSize`), and the
-/// looks imported on 65 before it, which stay as they were (colour audit of 2026-12-08, B2).
 @Suite struct CubeImportGridTests {
-    /// A smooth creative grade on sRGB-encoded values, 17 points a side, read from `.cube` text as the import sheet reads a
-    /// file: an S-curve, a saturation change that turns with hue, and a split tone (the colour audit's synthetic look).
     static func lookCube() throws -> LUT3D {
         let size = 17
         var values: [Float] = []
@@ -28,8 +24,6 @@ import Testing
     static let options = CubeImporter.Options(grain: .fine, halation: .subtle, boxSpeed: 200,
                                               canisterColor: .init(red: 0.8, green: 0.5, blue: 0.2))
 
-    /// `Stock.digest` of `lookCube` imported with `options` by `main` at 08870c3e, whose importer baked every look at 65
-    /// points a side: the digest each edit of a frame through such a stock records, and must go on finding.
     static let digestAt65 = "bb27fdf1c2c47974093b09d62b7faadbb26c9c5638372e2494a29a8ade160c54"
 
     @Test func aNewImportIsBakedOnTheFinerGridAndRoundTripsThroughTheStoreAndAnArchive() throws {
@@ -52,7 +46,6 @@ import Testing
             #expect(loaded.grain == stock.grain && loaded.halation == stock.halation && loaded.boxSpeed == 200)
             #expect(loaded.digest == stock.digest)
 
-            // An exported package installs the same tables elsewhere.
             let package = root.appendingPathComponent("New Look.argentstock")
             try store.exportStock(id: stock.id, to: package)
             let received = try UserStockStore(folder: root.appendingPathComponent("Received")).importStock(from: package)
@@ -62,14 +55,10 @@ import Testing
         }
     }
 
-    /// A look imported before the grid moved, as the app stored it, is the stock it was: it loads on its 65 points with the
-    /// digest `main` gave it and bakes nothing on the way, an edit that names `(id, digest)` still finds it, and the develop
-    /// renders through it what its 65-point table renders, not what a new import of the same cube would.
     @Test func aLookImportedOnSixtyFivePointsLoadsResolvesAndRendersAsItDid() throws {
         try withFolder { root in
             let cube = try Self.lookCube()
             let old = try CubeImporter.bake(cube, id: "user-old-look", name: "Old Look", options: Self.options, size: 65)
-            // Byte for byte the stock an import made before 2026-12-08.
             #expect(old.digest == Self.digestAt65)
             let store = UserStockStore(folder: root.appendingPathComponent("Stocks"))
             let folder = try store.install(old)
@@ -106,14 +95,11 @@ import Testing
         }
     }
 
-    /// Each file of a stock folder by name, with its bytes.
     private static func files(in folder: URL) throws -> [String: Data] {
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         return try Dictionary(uniqueKeysWithValues: names.map { ($0, try Data(contentsOf: folder.appendingPathComponent($0))) })
     }
 
-    /// A frame of saturated and gentle colours, every hue, from four stops under mid-gray to four over, through `renderer`:
-    /// the half floats its print pass wrote.
     private static func render(_ renderer: FilmRenderer, _ settings: DevelopSettings, gpu: GPU) throws -> [UInt16] {
         let (width, height) = (64, 48)
         let texture = try gpu.makeTexture(width: width, height: height)

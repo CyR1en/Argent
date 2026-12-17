@@ -88,32 +88,27 @@ import Testing
 
         print("=== AGENT 5 BENCHMARK SUITE ===")
 
-        // 1. StockLibrary.load (15 baked stocks)
         var loadedStocks: [Stock] = []
         Self.bench("StockLibrary.load (15 baked stocks)", warmup: 1, iterations: 5) {
             loadedStocks = StockLibrary.load(from: Self.stocksDir).stocks
         }
         #expect(loadedStocks.count == 15)
 
-        // 2. Stock.digest x15
         Self.bench("Stock.digest x15", warmup: 1, iterations: 5) {
             let digests = loadedStocks.map(\.digest)
             #expect(digests.count == 15)
         }
 
-        // 3. FilmPreviews.init (prepareStocks x15)
         try Self.bench("FilmPreviews.init (15 baked stocks)", warmup: 1, iterations: 3) {
             _ = try FilmPreviews(stocks: loadedStocks)
         }
 
-        // 4. RollScanner.scan (IR gallery 42 ARWs)
         var irRoll = Roll(folder: Self.irGalleryDir, frames: [])
         await Self.benchAsync("RollScanner.scan (IR gallery 42 ARWs)", warmup: 1, iterations: 7) {
             irRoll = await RollScanner.scan(Self.irGalleryDir)
         }
         #expect(irRoll.frames.count == 42)
 
-        // 5. SourceDigests.read (49 MB Lossless L & 73 MB Uncompressed) + warm known x1000
         let sample49 = Self.samplesDir.appendingPathComponent("ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW")
         let sample73 = Self.samplesDir.appendingPathComponent("ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW")
         try Self.bench("SourceDigests.read (49 MB ARW)", warmup: 1, iterations: 5) {
@@ -128,7 +123,6 @@ import Testing
             for _ in 0..<1000 { _ = digests.known(sample49) }
         }
 
-        // 6. LinearDiskCache store x14 & load x14 (960x640)
         let gpu = try GPU()
         let linearFrame = try Self.syntheticFrame(gpu, width: 960, height: 640)
         let diskDir = try temporaryFolder()
@@ -150,7 +144,6 @@ import Testing
             }
         }
 
-        // 7. FilmPreviews.displayImage (480, 960, 2190, 4912; clip vs current)
         let resize = try AreaResize(gpu: gpu)
         let tex960 = try Self.syntheticFrame(gpu, width: 960, height: 640)
         let tex2190 = try Self.syntheticFrame(gpu, width: 2190, height: 1460)
@@ -180,7 +173,6 @@ import Testing
                                               gpu: gpu, resize: resize, context: gpu.ciContext, ownsTexture: false)
         }
 
-        // 8. FilmPreviews 14-fr sheet (photographyblog-a7iv)
         let pbRoll = await RollScanner.scan(Self.photoBlogDir)
         #expect(pbRoll.frames.count == 14)
         let portraIndex = try #require(loadedStocks.firstIndex(where: { $0.id == "kodak-portra-400" }),
@@ -191,7 +183,6 @@ import Testing
             return s
         }()
 
-        // Cold decode+render (no disk cache, excluding init)
         let coldFilms = try FilmPreviews(stocks: loadedStocks)
         await Self.benchAsync("FilmPreviews 14-fr sheet (cold, no disk)", warmup: 0, iterations: 2) {
             coldFilms.removeAll()
@@ -207,7 +198,6 @@ import Testing
             }
         }
 
-        // Cold decode+render WITH fresh disk cache & fresh digests (excluding init)
         let sheetCacheDir = try temporaryFolder()
         defer { try? fm.removeItem(at: sheetCacheDir) }
         let sheetDigests = SourceDigests(settle: 0)
@@ -227,7 +217,6 @@ import Testing
             sheetDisk.flush()
         }
 
-        // Disk-warm decode+render (excluding init)
         let diskWarmFilms = try FilmPreviews(stocks: loadedStocks, diskCache: sheetDisk, digests: sheetDigests)
         await Self.benchAsync("FilmPreviews 14-fr sheet (disk-warm, 480px)", warmup: 1, iterations: 3) {
             diskWarmFilms.removeAll()
@@ -243,7 +232,6 @@ import Testing
             }
         }
 
-        // Memory-warm decodes + render (stock switch across 14 frames, 480px)
         let warmFilms = try FilmPreviews(stocks: loadedStocks, diskCache: sheetDisk, digests: sheetDigests)
         await withTaskGroup(of: Void.self) { group in
             for frame in pbRoll.frames {
@@ -268,7 +256,6 @@ import Testing
             }
         }
 
-        // 9. FilmPreviews.frameFilm interactive slider drag (20 steps @ 2190px)
         let sampleRoll = await RollScanner.scan(Self.samplesDir)
         let sampleFrame = try #require(sampleRoll.frames.first { $0.name.contains("Large") })
         _ = await warmFilms.frameFilm(sampleFrame, stock: portraIndex, settings: sheetSettings, space: .displayP3, pixels: 2190)
@@ -283,7 +270,6 @@ import Testing
             }
         }
 
-        // 10. RenderedImageCache churn (2000 slider updates with 200 existing entries)
         let smallImg = try FilmPreviews.displayImage(tex960.texture, space: .displayP3, gamut: .clip, maxPixelSize: 32,
                                                      gpu: gpu, resize: resize, context: gpu.ciContext)
         let cache = RenderedImageCache(byteLimit: 256 << 20)
@@ -305,7 +291,6 @@ import Testing
             }
         }
 
-        // 11. ThumbnailLoader 14-fr thumbnails (cold + warm)
         await Self.benchAsync("ThumbnailLoader 14-fr sheet (cold)", warmup: 1, iterations: 5) {
             let loader = ThumbnailLoader()
             await withTaskGroup(of: CGImage?.self) { group in
@@ -325,7 +310,6 @@ import Testing
             }
         }
 
-        // 12. RollDeveloper.develop (5 sample frames to JPEG)
         let devOutDir = try temporaryFolder()
         defer { try? fm.removeItem(at: devOutDir) }
         let devLibDir = try temporaryFolder()
@@ -346,7 +330,6 @@ import Testing
             #expect(outcomes.allSatisfy { if case .developed = $0 { true } else { false } })
         }
 
-        // 13. PreviewScoring (3 frames) & Cull.verdicts (1000 frames)
         let thumbs = await withTaskGroup(of: CGImage?.self) { group in
             for frame in pbRoll.frames.prefix(3) {
                 group.addTask { await warmThumbLoader.thumbnail(for: frame, maxPixelSize: 512) }
@@ -373,7 +356,6 @@ import Testing
             #expect(v.count == 1000)
         }
 
-        // 14. Recipe encode/decode x500
         let sampleRecipe = devJobs[0].recipe
         let encodedRecipe = try sampleRecipe.encoded()
         try Self.bench("Recipe encode+decode x500", warmup: 1, iterations: 5) {
@@ -446,7 +428,6 @@ import Testing
             let frame2190 = try Self.syntheticFrame(gpu, width: 2190, height: 1460)
             var s = DevelopSettings(grain: 1, halation: true, sharpen: true)
             s.outputGamut = .current
-            // Warmup
             _ = try renderer.render(frame960, settings: s, reuseToneBase: true)
             _ = try renderer.render(frame2190, settings: s, reuseToneBase: true)
 
@@ -471,7 +452,6 @@ import Testing
             print(String(format: "960: render=%.2f ms (gpu=%.2f) + display480=%.2f ms | 2190: render=%.2f ms (gpu=%.2f) + display2190=%.2f ms",
                          r960Ms, r960.gpuSeconds * 1000, d480Ms, r2190Ms, r2190.gpuSeconds * 1000, d2190Ms))
 
-            // Check stock without structural grain (e.g. argent-neutral or portra-160-natural)
             for st in stocks {
                 let rr = try FilmRenderer(gpu: gpu, stock: st)
                 _ = try rr.render(frame960, settings: s, reuseToneBase: true)
@@ -489,7 +469,6 @@ import Testing
             let resize = try AreaResize(gpu: gpu)
             for (w, h, target) in [(960, 640, 480), (2190, 1460, 2190), (4912, 3275, 4912)] {
                 let frame = try Self.syntheticFrame(gpu, width: w, height: h)
-                // warmup
                 _ = try FilmPreviews.displayImage(frame.texture, space: .displayP3, gamut: .current, maxPixelSize: target,
                                                   gpu: gpu, resize: resize, context: gpu.ciContext, ownsTexture: false)
                 var t0 = clock.now
@@ -561,10 +540,6 @@ import Testing
         }
     }
 
-    // MARK: - Optimization Correctness Tests (always run)
-
-    /// `FilmPreviews.displayImage` against the Core Image reference it was written as, `main`'s own `displayImage`, in every space and
-    /// gamut, resized and not: the same code values, so a faster converter wired in behind it keeps the sheet's pictures to the bit.
     @Test func displayImageMatchesCoreImageReference() throws {
         let gpu = try GPU(maxIdlePoolBytes: 32 << 20)
         let resize = try AreaResize(gpu: gpu)
@@ -655,8 +630,6 @@ import Testing
         #expect(orig == got)
     }
 
-    /// `FastUTCDate` writes and reads a recipe's dates to the bit as Foundation's ISO 8601 styles do, near the reference date
-    /// too, and leaves every other shape and year to them.
     @Test func fastUTCDateMatchesFoundation() throws {
         let whole = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
         let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
@@ -691,7 +664,6 @@ import Testing
         }
     }
 
-    /// A stock's digests hash its tables as they stand, without copying them out, to the same bytes as `LUT3D.binaryData`.
     @Test func streamedLUTDigestMatchesBinaryData() throws {
         var luts = [LUT3D.identity(size: 3), LUT3D.identity(size: 17)]
         let cube = "LUT_3D_SIZE 2\nDOMAIN_MIN -2 -2 -2\nDOMAIN_MAX 3 3 3\n"
@@ -711,9 +683,9 @@ import Testing
         let testDates: [Date] = [
             Date(timeIntervalSince1970: 0.0),
             Date(timeIntervalSince1970: -86_400.123),
-            Date(timeIntervalSince1970: 951_782_400.999),  // 2000-02-29T00:00:00.999Z
-            Date(timeIntervalSince1970: 1_709_164_800.456), // 2024-02-29T00:00:00.456Z
-            Date(timeIntervalSince1970: 1_796_800_123.789), // 2026-12-09
+            Date(timeIntervalSince1970: 951_782_400.999),
+            Date(timeIntervalSince1970: 1_709_164_800.456),
+            Date(timeIntervalSince1970: 1_796_800_123.789),
         ]
         for date in testDates {
             let frame = Frame(id: 0, url: URL(fileURLWithPath: "/tmp/DSC00001.ARW"), info: ARWFrameInfo(captureDate: date))

@@ -2,8 +2,6 @@
 import Foundation
 import Testing
 
-/// The roll's film look on the wire: what `list_stocks` lists of a stock's process, print media, capture lights, optics
-/// and film formats, and the choices `set_roll_look` takes and replies with.
 struct FilmLookSchemaTests {
     private let opening = AgentValue.string("11111111-1111-4111-8111-111111111111")
     private let revision = AgentValue.string(String(repeating: "a", count: 64))
@@ -53,7 +51,6 @@ struct FilmLookSchemaTests {
         look["spatial_optics"] = .bool(true)
         reply["look"] = .object(look)
         #expect(MCPValidation.validatesToolOutput(reply, against: schema))
-        // Every reply says the whole film look, the stock's own included.
         for key in ["process_id", "print_medium_id", "film_format", "capture_illuminant_id", "spatial_optics"] {
             var partial = look
             partial[key] = nil
@@ -71,7 +68,6 @@ struct FilmLookSchemaTests {
         #expect(MCPValidation.validatesToolOutput(example, against: schema))
         guard case .array(let rows)? = example["stocks"], rows.count == 2, case .object(let plain) = rows[0],
               case .object(let layered) = rows[1] else { Issue.record("The example lists two stocks"); return }
-        // A stock without a film look lists exactly what it did before.
         #expect(Set(plain.keys) == ["id", "revision", "name", "origin", "monochrome", "box_speed", "has_halation"])
         #expect(Set(layered.keys).isSuperset(of: ["process_variants", "print_variants", "capture_illuminants", "has_optics",
                                                   "supported_film_formats"]))

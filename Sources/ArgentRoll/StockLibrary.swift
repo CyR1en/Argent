@@ -1,8 +1,6 @@
 import ArgentCore
 import Foundation
 
-/// The stocks the app offers, with Portra 400 as the default and the first nine in number-key
-/// order. Recipes and caches refer to stocks by id.
 public enum StockLibrary {
     public static let order = [
         "argent-neutral",
@@ -14,13 +12,9 @@ public enum StockLibrary {
 
     public struct LoadResult: Sendable {
         public let stocks: [Stock]
-        /// Folders that are not loadable stocks, with the reason, for a log line.
         public let failures: [(folder: String, reason: String)]
     }
 
-    /// Every stock folder under `directory` (bundled) plus optional user stocks under `userDirectory`.
-    /// Bundled stocks appear first in library order (then any extra bundled test stocks by id),
-    /// followed by user stocks sorted alphabetically by display name.
     public static func load(from directory: URL, userDirectory: URL? = nil, includeMonochrome: Bool = false) -> LoadResult {
         let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey],
                                                                     options: [.skipsHiddenFiles])) ?? []
@@ -46,7 +40,6 @@ public enum StockLibrary {
             }
         }
         let ordered = includeMonochrome ? order + MonochromeFilm.stocks.map(\.id) : order
-        // The first place an id has, as `firstIndex(of:)` gave it.
         let rankByID = Dictionary(ordered.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
         let fallbackRank = ordered.count
         bundled.sort { (rankByID[$0.id] ?? fallbackRank, $0.id) < (rankByID[$1.id] ?? fallbackRank, $1.id) }
@@ -60,8 +53,6 @@ public enum StockLibrary {
         return LoadResult(stocks: stocks, failures: failures.sorted { $0.0 < $1.0 })
     }
 
-    /// Loads user stock folders from `directory`, enforcing the `user-` id prefix and rejecting any id
-    /// that collides with `reservedIDs` or another folder in `directory`.
     public static func loadUserStocks(from directory: URL, excluding reservedIDs: Set<String> = []) -> LoadResult {
         let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey],
                                                                     options: [.skipsHiddenFiles])) ?? []
@@ -108,24 +99,11 @@ public enum StockLibrary {
     }
 }
 
-/// Released stock revisions kept by `(id, digest)`, so a recipe written against a stock since rebaked, to schema 3 or
-/// otherwise, develops through the exact revision it names rather than failing or drifting to the current bake.
-///
-/// Each root holds `<root>/<stock id>/<digest or a prefix of it, 12 hex digits or more>/` with the revision's
-/// `stock.json` and assets as released. A revision is offered for a digest only when the folder's stock, loaded, has
-/// that id and that digest: the folder name only finds it.
-///
-/// A revision folder in the app holds its manifest, any spec, and only the assets no bundled stock holds byte for byte
-/// (`scripts/build-app.sh`): each other asset its manifest declares is read from `sharedAssets` by its SHA-256 and verified
-/// against it (`Stock.load(from:origin:sharedAssets:)`). A folder that holds all its own files loads from them alone.
 public struct StockArchive: Sendable {
-    /// The roots' conventional names beside a bundled stocks folder: `Stocks/Archive` and `Stocks/LegacyStocks`.
     public static let folderNames: Set<String> = ["Archive", "LegacyStocks"]
-    /// The shortest digest prefix a revision folder may be named by.
     public static let minimumPrefix = 12
 
     public let roots: [URL]
-    /// The bundled stock folders an archived revision may take a declared asset from.
     public let sharedAssets: [URL]
 
     public init(roots: [URL], sharedAssets: [URL] = []) {
@@ -135,7 +113,6 @@ public struct StockArchive: Sendable {
         self.sharedAssets = sharedAssets.filter { seenShared.insert($0.standardizedFileURL.path).inserted }
     }
 
-    /// The archive kept beside a bundled stocks folder, sharing the files of the stock folders in it.
     public static func beside(_ stocksDirectory: URL) -> StockArchive {
         let folders = (try? FileManager.default.contentsOfDirectory(at: stocksDirectory, includingPropertiesForKeys: [.isDirectoryKey],
                                                                     options: [.skipsHiddenFiles])) ?? []
@@ -146,7 +123,6 @@ public struct StockArchive: Sendable {
                             sharedAssets: stockFolders.sorted { $0.lastPathComponent < $1.lastPathComponent })
     }
 
-    /// The archive beside the folder each bundled stock in `stocks` was loaded from, sharing those stocks' files.
     public static func inferred(from stocks: [Stock]) -> StockArchive {
         let folders = stocks.filter { $0.origin == .bundled }.compactMap(\.sourceDirectory)
         var seen = Set<String>()
@@ -158,7 +134,6 @@ public struct StockArchive: Sendable {
         folderNames.sorted().map { stocksDirectory.appendingPathComponent($0, isDirectory: true) }
     }
 
-    /// The archived revision of `id` whose `digest` is `digest`, or `nil` when no root holds it.
     public func revision(id: String, digest: String) -> Stock? {
         guard Self.isPlainComponent(id), digest.count >= Self.minimumPrefix, digest.allSatisfy(\.isHexDigit) else { return nil }
         let fm = FileManager.default
@@ -179,8 +154,6 @@ public struct StockArchive: Sendable {
         return nil
     }
 
-    /// Copies the stock folder at `source` into `root` as the revision its stock is, exactly as released: its manifest,
-    /// every file the manifest names that is there, and its spec. Returns the revision's folder.
     @discardableResult
     public static func archive(stockAt source: URL, into root: URL) throws -> URL {
         let stock = try Stock.load(from: source, origin: .bundled)

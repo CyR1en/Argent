@@ -214,7 +214,6 @@ final class AgentUndoHistory {
     final class Step {
         var change: AgentChange
         var values: Plan
-        // The native groups retain their payloads. A discarded group drops out of the run.
         weak var previous: Step?
         let sources: [URL: SourceStamp]
         var consumed = false
@@ -251,8 +250,6 @@ final class AgentUndoHistory {
 
     private static let key = UndoManager.UserInfoKey("camera.argent.agent-edit")
 
-    // The tool refreshes a receipt only when native replay starts from a verified
-    // position. The popover walks the native stack without consulting this stamp.
     private struct Position {
         let opening: UUID
         let stockVersion: Int
@@ -411,7 +408,6 @@ final class AgentUndoHistory {
         guard frames?.count == revisions.count || frames == nil else { return }
         let current = frames.map { Set($0.keys) } ?? trackedFrames
         for url in current where position.counts[url] != model.agentEdits.changeCount(for: url) {
-            // A verified pending operation can advance its exact receipt without a native group.
             guard !redo, let receipt = step?.change.revisions[url], revisions[url] == receipt.after else { return }
         }
         let lookRevision = values?.look.flatMap { _ in state.references.rollLook(in: model).revision }

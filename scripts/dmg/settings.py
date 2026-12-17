@@ -1,5 +1,3 @@
-# dmgbuild settings for Argent's disk image, read by scripts/build-dmg.sh with -D app=... -D background=...
-# The icon positions are the marks drawn by design/dmg/background.py (APP and APPLICATIONS); keep the two in step.
 import os.path
 
 app = defines["app"]  # noqa: F821, dmgbuild supplies defines
@@ -9,7 +7,6 @@ files = [app]
 symlinks = {"Applications": "/Applications"}
 icon = os.path.join(app, "Contents/Resources/Argent.icns")
 
-# lzfse, opens on any Mac that runs Argent. HFS+ since the volume is read-only and small.
 format = "ULFO"
 filesystem = "HFS+"
 

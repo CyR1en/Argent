@@ -499,8 +499,6 @@ struct AgentAdjustFramesTests {
         #expect(first.fields["outcome"] == .string("applied"))
         let afterFirst = try AgentFrameReference(#require(first.fields["reference"]))
 
-        // Simulate reopening a roll with a saved edit while the Adjust inspector stays closed:
-        // FrameView's print triggers background preparation so `canAdjust` becomes true.
         fixture.model.manualReadySources[fixture.frame.url] = nil
         #expect(!fixture.model.canAdjust(fixture.frame))
         fixture.showAutomatic()
@@ -510,8 +508,6 @@ struct AgentAdjustFramesTests {
         }
         #expect(fixture.model.canAdjust(fixture.frame))
 
-        // Even if `adjust_frames` arrives before background preparation finishes, `waitForOpenFrame`
-        // kicks off preparation instead of spinning until `timed_out`.
         if SourceDigests.shared.known(fixture.frame.url) == nil {
             try await Task.sleep(for: .milliseconds(2100))
             _ = try SourceDigests.shared.digest(of: fixture.frame.url)

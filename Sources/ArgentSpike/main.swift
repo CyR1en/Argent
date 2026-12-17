@@ -4,11 +4,6 @@ import Foundation
 import ImageIO
 import Metal
 
-// argent-spike: the M0 gate. One 33 MP ARW through decode, a LUT pass, and encode,
-// with per-stage timings. The original M0 gate was under 400 ms (docs/M1-spikes.md); the
-// app's T4 is in docs/SPEC.md, Performance targets.
-// With --stock it runs the M1 film chain instead: Negative LUT, lab balance, Print LUT.
-
 struct Options {
     var inputs: [URL] = []
     var outputDirectory = URL(fileURLWithPath: "argent-out")
@@ -29,22 +24,15 @@ struct Options {
     var lensScale: Double?
     var measureAnchor = false
     var inHouse = false
-    /// RAW 9 rather than RAW 8 for Apple's decoder.
     var learned = false
-    /// Light values relative to the frame's automatic development, by control.
     var light: [ManualAdjustments.Control: Float] = [:]
-    /// Presence's values, by control, from `--texture` to `--saturation`.
     var presence: [Presence.Control: Float] = [:]
     var manualVersion = ManualRenderSettings.currentVersion
-    /// Masks on the frame, in list order, from `--mask`.
     var masks: [Mask] = []
-    /// The manual reference in stops; `nil` for the level the print is aimed at.
     var referenceStops: Float?
-    /// Each frame printed at its automatic aim, as the app develops it.
     var auto = false
     var tiff = false
     var saveLuminance = false
-    /// The arrays `--scene-out`, `--scene-in` and `--print-out` name.
     var sceneOut: URL?
     var sceneIn: URL?
     var printOut: URL?
@@ -156,7 +144,6 @@ func usage() -> Never {
     exit(2)
 }
 
-/// `--mask`'s value as a mask, or `nil` where it does not read as one.
 func parseMask(_ text: String) -> Mask? {
     let parts = text.split(separator: ":")
     guard parts.count == 2 else { return nil }
@@ -301,7 +288,6 @@ func parse(_ arguments: [String]) -> Options {
     }
     if options.inputs.isEmpty { usage() }
     if options.lutPath != nil && options.stockPath != nil { usage() }
-    // The Light controls and Auto belong to the film chain; Auto sets the rating and lab balance.
     if options.stockPath == nil && (options.auto || !options.light.isEmpty || !options.presence.isEmpty || options.referenceStops != nil
                                     || !options.masks.isEmpty) { usage() }
     if options.stockPath == nil && options.hasArrays { usage() }
@@ -312,13 +298,10 @@ func parse(_ arguments: [String]) -> Options {
     return options
 }
 
-/// The Light values as one edit, validated as the app validates them.
 func adjustments(_ light: [ManualAdjustments.Control: Float]) throws -> ManualAdjustments {
     try light.reduce(ManualAdjustments.identity) { try $0.setting($1.key, to: $1.value) }
 }
 
-/// `texture`'s Rec. 2020 luminance as a float32 `.npy`, top row first: the texture runs from the
-/// picture's bottom.
 func writeLuminance(_ texture: MTLTexture, to url: URL) throws {
     let width = texture.width, height = texture.height
     let pixels = ExposureAnalyzer.pixels(of: texture)
@@ -340,14 +323,12 @@ struct ArrayError: Error, CustomStringConvertible {
     let description: String
 }
 
-/// The header's dictionary for little-endian float32 in C order, as `numpy.save` writes it.
 func npyDictionary(shape: [Int]) -> String {
     "{'descr': '<f4', 'fortran_order': False, 'shape': (\(shape.map(String.init).joined(separator: ", "))), }"
 }
 
 let npyMagic = Data([0x93] + Array("NUMPY".utf8) + [1, 0])
 
-/// A `.npy` 1.0 file's bytes up to its data, for float32 in C order.
 func npyHeader(shape: [Int]) -> Data {
     var header = npyDictionary(shape: shape)
     header += String(repeating: " ", count: 63 - (10 + header.utf8.count) % 64) + "\n"
@@ -357,10 +338,8 @@ func npyHeader(shape: [Int]) -> Data {
     return data
 }
 
-/// The rows the arrays move at a time, a few megabytes, so a frame's array, 393 MB at 33 MP, is never held whole.
 let bandRows = 64
 
-/// `texture`'s RGB as a (height, width, 3) float32 `.npy`, top row first: the texture runs from the picture's bottom.
 func writeRGB(_ texture: MTLTexture, to url: URL) throws {
     let width = texture.width, height = texture.height
     guard FileManager.default.createFile(atPath: url.path, contents: npyHeader(shape: [height, width, 3])) else {
@@ -385,8 +364,6 @@ func writeRGB(_ texture: MTLTexture, to url: URL) throws {
     }
 }
 
-/// The array `writeRGB` writes, read from `url` over `texture`'s RGB in half floats; its alpha stays. Refuses any other
-/// type, order or size.
 func readRGB(_ url: URL, into texture: MTLTexture) throws {
     let width = texture.width, height = texture.height
     let data = try Data(contentsOf: url, options: .alwaysMapped)
@@ -449,8 +426,6 @@ func median(_ values: [Double]) -> Double {
 
 func ms(_ seconds: Double) -> String { String(format: "%7.1f", seconds * 1000) }
 
-/// The decoder pins that are the same for every frame, one line per group. The ISO-keyed
-/// ones, gain and luminance noise reduction, print per file through `describeFrame`.
 func describe(_ pins: DecodePins) -> String {
     let onOff = { (flag: Bool) in flag ? "on" : "off" }
     let moire = pins.moireReduction.map { String($0) } ?? "unsupported"
@@ -467,7 +442,6 @@ func describe(_ pins: DecodePins) -> String {
     """
 }
 
-/// The pins that follow each frame: its ISO and its raw mode.
 func describeFrame(_ pins: DecodePins) -> String {
     var line = String(format: "gain %+.2f stops, luma nr %.2f, mode %@", pins.exposureGainStops,
                       pins.luminanceNoiseReduction, pins.rawMode ?? "unprofiled")
@@ -556,8 +530,6 @@ guard !options.hasArrays || files.count == 1 else {
     exit(2)
 }
 
-/// Gray-card raws, shot filling the frame at exposure compensation 0: decode each with the
-/// production pins, read the central fifth, and say what the anchor should be.
 func measureAnchor(_ files: [URL]) throws -> Never {
     let gpu = try GPU()
     let decoder = AppleRawDecoder(gpu: gpu)
@@ -643,15 +615,12 @@ do {
     decodeOptions.lensCorrection = options.lensCorrection && options.lensStage == nil
     let format: OutputFormat = options.heic ? .heic(quality: 0.9) : options.tiff ? .tiff16 : .jpeg(quality: 0.92)
 
-    /// The frame's render settings: the spike's own, or with `--auto` the app's automatic ones
-    /// from its sheet measurement, and the Light values about the reference; with what Auto chose.
     func frameSettings(_ file: URL) throws -> (settings: DevelopSettings, auto: String?) {
         var settings = options.settings
         guard let film else { return (settings, nil) }
         var level: Float = 0
         var autoLine: String?
         if options.auto {
-            // As FilmPreviews measures a new frame: the lens-off sheet decode, the header's noise model, faces.
             var sheet = DecodeOptions()
             sheet.maxLongSide = FilmPreviews.previewLongSide
             sheet.lensCorrection = false
@@ -697,9 +666,6 @@ do {
           + "lens corrections off")
     print("files    \(files.count)")
 
-    // The pins are the same for every file apart from the ISO-keyed values, so they print
-    // once, after the warm-up when there is one and otherwise after the first develop. The
-    // ISO-keyed values print per file.
     var printedPins = false
     func printPinsOnce(_ t: StageTimings) {
         guard !printedPins, let pins = t.pins else { return }
@@ -712,7 +678,6 @@ do {
 
     let lensStage = try options.lensStage.map { _ in try LensStage(gpu: gpu) }
 
-    // The arrays' own times, by flag, kept out of the stage timings.
     var arrayTimes: [String: [Double]] = [:]
     func timed(_ flag: String, _ body: () throws -> Void) throws {
         let start = ContinuousClock.now
@@ -770,7 +735,6 @@ do {
                 else {
                     print(String(format: "lens stage  distortion %@  scale %.9g  %.3f ms",
                                  options.lensStage!, resolved.scale, milliseconds))
-                    // DevelopPipeline's hook accepts a texture, so hand the corrected pixels back through it.
                     guard let buffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
                     guard let blit = buffer.makeBlitCommandEncoder() else { throw GPUError.noEncoder }
                     blit.copy(from: corrected.texture, to: texture)

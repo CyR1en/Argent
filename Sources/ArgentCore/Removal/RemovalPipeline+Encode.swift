@@ -1,40 +1,27 @@
 import Foundation
 
-/// The job's steps: the crop at the working size, its gain and curve, and the masks' own resampling and growth
-/// (docs/remove-plan.md, section 4.4, steps 3 to 5 and 7). Each is the prototype's function it names, in its order of
-/// operations, so a job equals what the research gave the model.
 extension RemovalPipeline {
-    /// The median is taken over every eleventh pixel of the crop (P).
     static let medianStride = 11
-    /// A crop darker than this is given the gain of one this bright, so a black crop is not multiplied without end (P).
     static let medianFloor: Float = 1e-4
-    /// Where the curve's shoulder would reach display white, in multiples of it (P: `shoulderWhite`).
     static let shoulderWhite: Float = 6
 
-    /// Pointers for a loop over rows, each writing its own.
     private struct Rows: @unchecked Sendable {
         let source: UnsafePointer<Float16>
         let out: UnsafeMutablePointer<Float>
         let columns: UnsafePointer<Range<Int>>
     }
 
-    /// The crop's pixels under one working pixel along one side, from `first`, each with the part of the working pixel it is:
-    /// the parts add to one.
     private struct Shares: Sendable {
         let first: Int
         let parts: [Float]
     }
 
-    /// Pointers for the area mean's loop over rows.
     private struct SharedRows: @unchecked Sendable {
         let source: UnsafePointer<Float16>
         let out: UnsafeMutablePointer<Float>
         let columns: UnsafePointer<Shares>
     }
 
-    // MARK: the gain
-
-    /// Step 4's gain (P): `medianTarget` over the crop's median luminance.
     static func gain(for crop: Crop) -> Float {
         let pixels = crop.box.width * crop.box.height, luma = Rec2020.luma
         var lights = [Float]()
@@ -42,15 +29,12 @@ extension RemovalPipeline {
         crop.rgb.withUnsafeBufferPointer { rgb in
             for i in stride(from: 0, to: pixels, by: medianStride) {
                 let light = luma.x * Float(rgb[i * 3]) + luma.y * Float(rgb[i * 3 + 1]) + luma.z * Float(rgb[i * 3 + 2])
-                // A value that is not a number has no place in an order.
                 lights.append(light.isNaN ? 0 : light)
             }
         }
         return medianTarget / max(ordered(&lights, at: lights.count / 2), medianFloor)
     }
 
-    /// The value at `index` of `values` in ascending order: what the prototype read after sorting them all, found by
-    /// partitioning around a middle value until the index is settled, which leaves the rest unsorted.
     static func ordered(_ values: inout [Float], at index: Int) -> Float {
         values.withUnsafeMutableBufferPointer { v in
             var low = 0, high = v.count - 1
@@ -68,16 +52,6 @@ extension RemovalPipeline {
         }
     }
 
-    // MARK: the working size
-
-    /// Step 3: each working pixel is the mean of the crop's area under it, a pixel that lies partly under it counted by that
-    /// part. A crop smaller than the working size both ways is enlarged between its pixels instead (P: `resizeBilinear`), which
-    /// leaves a crop of the working size as it is. A pixel whose sum is not finite, which no decode gives, is black.
-    ///
-    /// With `wholePixels` it is the prototype's (P: `resizeArea`): every pixel a working pixel touches counts whole, summed row
-    /// by row. That is what its two runs were made with, at half the picture's scale and less, and what the suite that holds
-    /// this port against its files asks for. It is not what the app uses: a crop reduced by a hair, 1345 pixels to 1344, has
-    /// two pixels each way under nearly every working pixel, and their plain mean blurs the whole crop.
     static func resized(_ rgb: [Float16], width: Int, height: Int, to size: (width: Int, height: Int), wholePixels: Bool = false) -> [Float] {
         let nw = size.width, nh = size.height
         if nw >= width && nh >= height {
@@ -115,7 +89,6 @@ extension RemovalPipeline {
         return out
     }
 
-    /// The area mean of `resized`: the rows and the columns each have their shares, and a pixel's weight is the product.
     private static func areaMean(_ rgb: [Float16], width: Int, height: Int, to size: (width: Int, height: Int)) -> [Float] {
         let nw = size.width, nh = size.height
         let across = Double(width) / Double(nw), down = Double(height) / Double(nh)
@@ -150,8 +123,6 @@ extension RemovalPipeline {
         return out
     }
 
-    /// The crop's pixels under working pixel `index` along one side, which reaches from `index * scale` to the next one's
-    /// start: each pixel's part is the length of it that lies in that reach, over the reach's own length.
     private static func shares(_ index: Int, _ scale: Double, _ limit: Int) -> Shares {
         let start = Double(index) * scale, end = min(Double(limit), Double(index + 1) * scale)
         let first = min(limit - 1, Int(start)), last = min(limit - 1, max(first, Int(end.rounded(.up)) - 1))
@@ -161,14 +132,11 @@ extension RemovalPipeline {
         return Shares(first: first, parts: lengths.map { Float($0 / whole) })
     }
 
-    /// The prototype's reach: the crop's pixels under working pixel `index` along one side, from where it starts, rounded down,
-    /// to where the next starts, rounded up, and one pixel at the least (P).
     private static func under(_ index: Int, _ scale: Float, _ limit: Int) -> Range<Int> {
         let first = Int(Float(index) * scale)
         return first..<max(first + 1, min(limit, Int((Float(index + 1) * scale).rounded(.up))))
     }
 
-    /// P: `resizeBilinear`. A picture of `channels` values a pixel enlarged to `size`, pixel middles aligned and held at the edge.
     static func enlarged(_ values: [Float], width: Int, height: Int, channels c: Int, to size: (width: Int, height: Int)) -> [Float] {
         let nw = size.width, nh = size.height
         var out = [Float](repeating: 0, count: nw * nh * c)
@@ -195,10 +163,6 @@ extension RemovalPipeline {
         return out
     }
 
-    // MARK: the curve
-
-    /// Step 4 (P: `lamaEncode`): scene-linear Rec. 2020 to the 8-bit sRGB picture the model sees. The gain puts the crop's median
-    /// at `medianTarget`, and a soft shoulder keeps highlights from clipping outright.
     static func encoded(_ rgb: [Float], gain: Float) -> [UInt8] {
         let white = shoulderWhite * shoulderWhite
         func byte(_ light: Float) -> UInt8 {
@@ -222,8 +186,6 @@ extension RemovalPipeline {
         return out
     }
 
-    /// Step 7 (P: `lamaDecode`): the model's 8-bit picture back to scene-linear Rec. 2020 with the job's gain. A byte has 256
-    /// values, so the curve is undone once for each.
     static func decoded(_ image: [UInt8], gain: Float) -> [Float] {
         let white = shoulderWhite * shoulderWhite
         let light = (0...255).map { byte -> Float in
@@ -245,15 +207,8 @@ extension RemovalPipeline {
         return out
     }
 
-    // MARK: masks
-
-    /// A mask at another size, 0 and 255. Along a side that gets shorter, a pixel is selected when any pixel under it is, each
-    /// source pixel under one target (P's reduction of the object's mask). Along a side that gets longer, each pixel takes the
-    /// one it lies in. The two undo each other: a mask stretched and reduced again is the mask it was, which is what lets a
-    /// removal be tried again on its own mask (`plan(retrying:)`).
     static func resampled(_ mask: [UInt8], width: Int, height: Int, to size: (width: Int, height: Int)) -> [UInt8] {
         let nw = size.width, nh = size.height
-        // For each pixel of the longer side, its pixel of the shorter.
         func pairs(_ source: Int, _ target: Int) -> [Int] {
             source >= target ? (0..<source).map { min(target - 1, $0 * target / source) } : (0..<target).map { min(source - 1, $0 * source / target) }
         }
@@ -275,15 +230,12 @@ extension RemovalPipeline {
         return out
     }
 
-    /// P: `dilated`. A mask grown `reach` pixels as a square: along rows, then along columns, each pixel selected when one
-    /// within reach is.
     static func grown(_ mask: [UInt8], width: Int, height: Int, by reach: Int) -> [UInt8] {
         guard reach > 0 else { return mask.map { $0 >= 128 ? 255 : 0 } }
         var rows = [UInt8](repeating: 0, count: mask.count), out = rows
         mask.withUnsafeBufferPointer { mask in
             rows.withUnsafeMutableBufferPointer { rows in
                 for y in 0..<height {
-                    // How far back the last selected pixel lies, from the left and then from the right.
                     var away = reach + 1
                     for x in 0..<width {
                         away = mask[y * width + x] >= 128 ? 0 : min(away + 1, reach + 1)
@@ -314,8 +266,6 @@ extension RemovalPipeline {
         return out
     }
 
-    /// A mask shrunk `reach` pixels: what is left when all that is not selected is grown. Past the raster's edge counts as
-    /// selected, so a mask that runs to the edge keeps it, and growing the result gives back a mask that was itself grown.
     static func shrunk(_ mask: [UInt8], width: Int, height: Int, by reach: Int) -> [UInt8] {
         grown(mask.map { $0 >= 128 ? 0 : 255 }, width: width, height: height, by: reach).map { $0 != 0 ? 0 : 255 }
     }

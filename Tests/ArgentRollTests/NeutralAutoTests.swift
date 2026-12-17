@@ -13,28 +13,23 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
 
 @Suite struct NeutralAutoTests {
     @Test func moodPreservingWhiteBalanceRemovesTintAndCoolCastsWhileKeepingSunsetWarm() {
-        // Minor foliage/ambient green-magenta variance within deadband does NOT push pink/magenta.
         let foliageBounce = AutoBalance.cast(redBlue: 0, greenMagenta: 0.05)
         let foliageFix = AutoBalance.axes(NeutralAuto.whiteBalanceCorrection(for: foliageBounce))
         #expect(abs(foliageFix.greenMagenta) < 1e-5)
 
-        // Genuine fluorescent green cast above deadband is cleaned without over-correcting.
         let greenCast = AutoBalance.cast(redBlue: 0, greenMagenta: 0.30)
         let greenFix = AutoBalance.axes(NeutralAuto.whiteBalanceCorrection(for: greenCast))
         #expect(abs(greenFix.greenMagenta - 0.60 * (0.30 - 0.06)) < 1e-4)
         #expect(abs(greenFix.redBlue) < 1e-5)
 
-        // Cool blue cast above deadband is gently warmed (45%, up to 0.35 stops) without killing blue skies.
         let coolCast = AutoBalance.cast(redBlue: -0.60, greenMagenta: 0)
         let coolFix = AutoBalance.axes(NeutralAuto.whiteBalanceCorrection(for: coolCast))
         #expect(abs(coolFix.redBlue + 0.45 * (0.60 - 0.12)) < 1e-4)
 
-        // Mild warm indoor cast above deadband is trimmed gently (55%).
         let mildWarm = AutoBalance.cast(redBlue: 0.30, greenMagenta: 0)
         let mildFix = AutoBalance.axes(NeutralAuto.whiteBalanceCorrection(for: mildWarm))
         #expect(abs(mildFix.redBlue - 0.55 * (0.30 - 0.12)) < 1e-4)
 
-        // Strong sunset warmth stays intact; film AutoBalance still trims it.
         let sunset = AutoBalance.cast(redBlue: 1.24, greenMagenta: 0)
         let sunsetFix = AutoBalance.axes(NeutralAuto.whiteBalanceCorrection(for: sunset))
         let remainingWarmth = 1.24 - sunsetFix.redBlue
@@ -61,10 +56,8 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
 
     @Test func indoorTungstenIsBalancedWhileSunsetsKeepWarmth() {
         let bulb = AutoBalance.cast(redBlue: 1.97, greenMagenta: 0.344)
-        // Without indoor signal, strong warm light keeps its red-blue balance and does not strip Planckian green.
         let sunsetFix = AutoBalance.axes(NeutralAuto.whiteBalanceCorrection(for: bulb, indoor: 0))
         #expect(sunsetFix.redBlue == 0 && abs(sunsetFix.greenMagenta) < 1e-5)
-        // With indoor signal, warm tungsten is cleaned strongly with proportional Planckian green removal.
         let indoorFix = AutoBalance.axes(NeutralAuto.whiteBalanceCorrection(for: bulb, indoor: 1))
         let expectedRB = min(NeutralAuto.indoorWarmShare * (1.97 - NeutralAuto.redBlueDeadband), NeutralAuto.indoorWarmLimit)
         #expect(abs(indoorFix.redBlue - expectedRB) < 1e-4)
@@ -88,7 +81,6 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
 
     @Test func sunsetStrengthPrintKeepsPlainNeutralWarmth() {
         let neutral = makeStock(id: NeutralAuto.stockID, displayName: "Neutral")
-        // Red-blue cast measured on the public DSC09550 beach sunset.
         let aim = PrintAim(level: -0.67, cast: AutoBalance.cast(redBlue: 0.776, greenMagenta: 0))
         let auto = RollControls(labBalance: .auto).settings(for: neutral, aim: aim)
         let plain = RollControls(labBalance: .neutral).settings(for: neutral, aim: aim)
@@ -104,7 +96,6 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
         let portraSettings = RollControls(labBalance: .auto).settings(for: portra, aim: aim)
         #expect(neutralSettings.labBalance != portraSettings.labBalance)
 
-        // Neutral Lab balance off (.neutral) leaves both untouched.
         #expect(RollControls(labBalance: .neutral).settings(for: neutral, aim: aim).labBalance == .zero)
     }
 
@@ -158,7 +149,6 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
                                               settings: edited, space: .sRGB, pixels: 960, frameSized: true)
         #expect(editedKey.isManual && editedKey.slot != autoKey.slot)
 
-        // Switching to a film stock drops Neutral's auto polish; switching back to Neutral restores it.
         let switchedToPortra = try DevelopmentResolver.resolve(stock: portra, stockDigest: portra.digest, controls: RollControls(),
                                                                aim: aim, manual: maskEdit, grain: 0, grainSeed: 0)
         #expect(!switchedToPortra.autoPresence.isActive && switchedToPortra.effectivePresence.isIdentity)
@@ -174,7 +164,6 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
                                                                 aim: aim, manual: portraEdit, grain: 0, grainSeed: 0)
         #expect(switchedToNeutral.autoPresence == autoSettings.autoPresence)
 
-        // Recipe round-trip at version 15 and rejection by older readers.
         let frame = Frame(id: 0, url: URL(fileURLWithPath: "/tmp/DSC04445.ARW"), info: ARWFrameInfo())
         var recipe = try Recipe.make(frame: frame, byteCount: 4096, stock: neutral, stockDigest: neutral.digest,
                                      roll: RollControls(), own: FrameControls(), aim: aim, manual: maskEdit)
@@ -189,7 +178,6 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
             try recipe.validate()
         }
 
-        // Film stocks stay free of autoPresence and keep their earlier recipe version.
         let filmRecipe = try Recipe.make(frame: frame, byteCount: 4096, stock: portra, stockDigest: portra.digest,
                                          roll: RollControls(), own: FrameControls(), aim: aim)
         #expect(filmRecipe.render.autoPresence == nil && filmRecipe.requiredVersion == 2)
@@ -201,7 +189,6 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
         let brightScene = ExposureAnalysis(meanStops: 0.2, validWeight: 1, faces: [])
         let faceLevel = AutoPrint.levelStops(darkFace)
         let sceneLevel = AutoPrint.levelStops(brightScene)
-        // A darker face pulls the frame's aim down (so printing lifts the face brighter).
         #expect(faceLevel < sceneLevel)
     }
 
@@ -227,13 +214,11 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
         let decoded = try JSONDecoder().decode(OutputSettings.self, from: encoded)
         #expect(decoded == feed)
 
-        // Applying an Instagram preset preserves roll grain and halation choices.
         let customRoll = OutputSettings(format: .tiff16, size: .full, space: .displayP3, grain: .natural, quality: 100, halation: 0)
         let social = customRoll.applyingInstagramPreset(.instagramPortrait)
         #expect(social.format == .jpeg && social.space == .sRGB && social.size == .instagramPortrait && social.quality == 90)
         #expect(social.grain == .natural && social.halation == 0)
 
-        // Social sizes suffix filenames so they never overwrite full-size JPEGs.
         #expect(OutputSettings.Size.full.fileSuffix == "")
         #expect(OutputSettings.Size.instagramFeed.fileSuffix == "-1080px")
         #expect(OutputSettings.Size.instagramPortrait.fileSuffix == "-1350px")

@@ -5,27 +5,14 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// The decoder switch measured in the app's own paths (docs/decoder.md, section 14). Each runs in
-/// a process of its own, with ARGENT_DECODER=apple for Apple's decoder everywhere, the app as it was
-/// before the switch, or without it for the switch. They need the samples, the corpus and
-/// build/stocks, and run only with ARGENT_MEASURE=1, in a release build with testing on, one at a
-/// time:
-///
-///     ARGENT_MEASURE=1 ARGENT_MAKE_ROLL=/tmp/argent-switch-measure swift test -c release -Xswiftc -enable-testing --skip-build --filter DecoderSwitchMeasureTests/makeRoll
-///     ARGENT_MEASURE=1 ARGENT_ROLL=/tmp/argent-switch-measure/mixed [ARGENT_DECODER=apple] swift test ... --filter DecoderSwitchMeasureTests/sheetFill
-///
-/// The develop is `DevelopMemoryTests/peakDuringADevelop` with ARGENT_ROLL.
 @Suite(.serialized) struct DecoderSwitchMeasureTests {
     typealias M = FrameViewMeasureTests
     typealias A = AutoMeasureTests
     static var enabled: Bool { M.enabled }
     static let lossless = InHouseDecoderMeasureTests.lossless
 
-    /// The lossless L sample's copies on the measurement roll, at ISOs either side of the cutoff.
     static let copyISOs = [100, 160, 200, 320, 400, 500, 640, 800, 1600, 3200, 6400]
 
-    /// A copy of the raw at `source` with its Exif ISO (ISOSpeedRatings and RecommendedExposureIndex)
-    /// set to `iso`, which both decoders and the decoder choice read.
     static func copyRaw(_ source: URL, to url: URL, iso: Int) throws {
         var data = try Data(contentsOf: source)
         func u16(_ o: Int) -> Int { Int(data[o]) | Int(data[o + 1]) << 8 }
@@ -41,13 +28,6 @@ import Testing
         try data.write(to: url)
     }
 
-    /// Writes the measurement rolls into `folder`: `mixed`, hard links to the M2 gate's 19 files (the
-    /// five CC0 samples, one in each raw mode, and the 14 photographyblog frames, uncompressed and
-    /// compressed) and copies of the lossless L sample at `copyISOs`, 30 frames of which 8 went to the
-    /// in-house decoder at ISO 1250's cutoff; `inhouse`, the frames M8's route gives the in-house
-    /// decoder; and `owner`, the mixed roll with photographyblog's frames given back the a7 IV's model
-    /// name (`DecoderCoverageMeasureTests.asA7IV`), as the owner's files read: RAW 9's route gives RAW 9
-    /// 28 of its 30 frames and RAW 8 lossless M and S, M8's route the in-house decoder 25.
     static func makeRolls(in folder: URL) throws {
         let mixed = folder.appendingPathComponent("mixed"), inHouse = folder.appendingPathComponent("inhouse")
         let owner = folder.appendingPathComponent("owner")
@@ -79,7 +59,6 @@ import Testing
         }
     }
 
-    /// The roll's frames: ARGENT_ROLL, or the M2 gate's files.
     static func frames() async -> [Frame] {
         if let roll = ProcessInfo.processInfo.environment["ARGENT_ROLL"] {
             return await RollScanner.scan(URL(fileURLWithPath: roll)).frames
@@ -91,10 +70,8 @@ import Testing
         return frames
     }
 
-    /// build/stocks, which may be a link to another checkout's (the library does not follow one).
     static var stocks: URL { M.root.appendingPathComponent("build/stocks").resolvingSymlinksInPath() }
 
-    /// ARGENT_INHOUSE_AT_ONCE for the previews' bound on in-house decodes, 0 for none.
     static var atOnce: Int? {
         guard let given = ProcessInfo.processInfo.environment["ARGENT_INHOUSE_AT_ONCE"].flatMap(Int.init) else {
             return FilmPreviews.inHouseDecodesAtOnce
@@ -102,11 +79,8 @@ import Testing
         return given > 0 ? given : nil
     }
 
-    /// The route this process runs, as the measurements name it.
     static var decoderName: String { routeName(DecoderChoices.requestedRoute) }
 
-    /// A route as the measurements name it: RAW 8 everywhere is "Apple's decoder only" and M8's route
-    /// "the decoder switch", as the measurements before RAW 9 named them.
     static func routeName(_ route: DecoderRoute) -> String {
         switch route {
         case .apple: return "Apple's decoder only"
@@ -115,8 +89,6 @@ import Testing
         }
     }
 
-    /// How a run on `route` groups its frames: by the decoder its route gives each by header, and a run
-    /// of RAW 8 alone as RAW 9's route would, so its groups line up with that run's.
     static func group(_ url: URL, _ route: DecoderRoute) -> DecoderChoice {
         DecoderChoice.of(url, route: route == .apple ? .raw9 : route)
     }
@@ -125,23 +97,16 @@ import Testing
         DevelopSettings(grain: 1, grainSeed: frame.grainSeed, halation: true, sharpen: true)
     }
 
-    /// A roll's sheet filling as the app fills it: every frame asked for at once at a cell's
-    /// pixels, through the six stocks' previews, decodes two at a time, first with an empty disk
-    /// cache and then opened again from it. When each film arrives, the decodes, and the process's
-    /// footprint at its peak, as the last film arrives, once the sheet has been idle past
-    /// `FilmPreviews.idleTrimDelay`, and after the trim a develop makes.
     @Test(.enabled(if: enabled))
     func sheetFill() async throws {
         let stocks = StockLibrary.load(from: Self.stocks).stocks
         #expect(stocks.count == 6)
         let frames = await Self.frames()
         let choices = DecoderChoices()
-        // Grouped by the decoder the route gives each frame, a run of RAW 8 alone as RAW 9's route would.
         let byDecoder = Dictionary(grouping: frames.indices) { Self.group(frames[$0].url, choices.route) }
         let cache = FileManager.default.temporaryDirectory.appendingPathComponent("argent-sheet-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: cache) }
         let disk = LinearDiskCache(folder: cache)
-        // Shaders and decoders warmed outside the measurement, with no disk cache.
         do {
             let warm = try FilmPreviews(stocks: stocks, decoderChoices: choices)
             for frame in byDecoder.values.compactMap({ $0.first }).map({ frames[$0] }) {
@@ -150,14 +115,12 @@ import Testing
             warm.removeAll()
             warm.trimForDevelop()
         }
-        // Until the warm-up's idle trim has run and let it go.
         try await Task.sleep(for: FilmPreviews.idleTrimDelay + .seconds(1))
         print("MEASURE sheet fill with \(Self.decoderName), \(frames.count) frames (\(byDecoder[.raw9]?.count ?? 0) RAW 9's, \(byDecoder[.inHouse]?.count ?? 0) the in-house decoder's by header), decodes at once \(FilmPreviews.concurrentDecodes), in-house \(Self.atOnce.map(String.init) ?? "unbounded"), load \(InHouseDecoderMeasureTests.loadAverage())")
         for pass in ["first open", "opened again"] {
             let films = try FilmPreviews(stocks: stocks, diskCache: disk, decoderChoices: choices, inHouseDecodesAtOnce: Self.atOnce)
             let clock = ContinuousClock(), start = clock.now
             let arrivals = Arrivals(count: frames.count)
-            // The footprint by kind where a 5 ms sampler saw its highest.
             let kinds = StageTimeline([])
             kinds.start()
             let (base, peak) = await peakFootprint {
@@ -184,7 +147,6 @@ import Testing
                 let t = indices.map { times[$0] }.sorted()
                 return String(format: "%d, last at %.0f ms", t.count, t.last!)
             }
-            // Each group is the frames the route gives that decoder by header, in every run.
             print(String(format: "MEASURE   %@: all %d films in %.0f ms (%.1f frames a second), %d decodes, %d from disk; RAW 9 frames %@; in-house frames %@; RAW 8's %@; footprint %d MB at start, peak %d MB, %d MB filled, %d MB idle, %d MB after the develop's trim",
                          pass, frames.count, total, Double(frames.count) / total * 1000, films.decodeCount, films.diskHitCount,
                          part(.raw9), part(.inHouse), part(.apple), base >> 20, peak >> 20, filled >> 20, idle >> 20, trimmed >> 20))
@@ -192,10 +154,6 @@ import Testing
         }
     }
 
-    /// Opening each frame of the roll in the frame view as the app does (docs/M2-shell.md,
-    /// section 4): its film at 2190 px, its neutral raw and the stock strip's six chips from one
-    /// decode; a stock switch; and the film of a frame decoded ahead. By decoder. With ARGENT_REFINE=1,
-    /// also when an Apple-decoded frame's film from its refined decode is up.
     @Test(.enabled(if: enabled))
     func frameView() async throws {
         let stocks = StockLibrary.load(from: Self.stocks).stocks
@@ -211,14 +169,11 @@ import Testing
         }
         films.removeAll()
         let pixels = 2190
-        // ARGENT_PAUSE seconds between frames, as a person looks at each; past the idle trim the
-        // in-house decoder makes its buffers again.
         let pause = ProcessInfo.processInfo.environment["ARGENT_PAUSE"].flatMap(Double.init) ?? 0
         var firstFilm: [DecoderChoice: [Double]] = [:], allChips: [DecoderChoice: [Double]] = [:]
         var switches: [DecoderChoice: [Double]] = [:], ahead: [DecoderChoice: [Double]] = [:]
         for frame in frames {
             if pause > 0 { try await Task.sleep(for: .seconds(pause)) }
-            // Grouped by the decoder the route gives the frame, a run of RAW 8 alone as RAW 9's route would.
             let decoder = Self.group(frame.url, choices.route)
             let before = films.decodeCount
             let start = clock.now
@@ -261,9 +216,6 @@ import Testing
         }
         let all = firstFilm.values.flatMap { $0 }
         print("MEASURE   every frame: first film \(M.summary(all)); six chips done \(M.summary(allChips.values.flatMap { $0 }))")
-        // ARGENT_REFINE=1: each frame Apple decodes opened again as the frame view opens it, its film up
-        // and on screen `refineSettle`, then refined (`refineFrame`) and its film rendered from the
-        // develop's own decode: when the refined film is up, from the open.
         guard ProcessInfo.processInfo.environment["ARGENT_REFINE"] == "1" else { return }
         films.removeAll()
         var refinedUp: [DecoderChoice: [Double]] = [:], refinement: [DecoderChoice: [Double]] = [:]
@@ -286,12 +238,6 @@ import Testing
         print("MEASURE   refinement with RAW 9 tile \(learnedTile.map(String.init) ?? "whole"): footprint \(refineBase >> 20) MB at start, peak \(refinePeak >> 20) MB")
     }
 
-    /// The in-house decoder's scaled decodes, rendered as the sheet and the frame view render
-    /// them, against its full-size develop area-resized to the same pixels (docs/M3-auto.md,
-    /// sections 9 and 11): the three detail bands' amplitude, and Apple's decoder the same way
-    /// beside it. On the CC0 lossless L sample through the decoder, the CC0 uncompressed sample and
-    /// Imaging Resource's ISO 100 still life through its GPU half (the still life for evaluation
-    /// only), with the still life's two chart edges.
     @Test(.enabled(if: enabled))
     func sharpness() throws {
         typealias F = FrameViewSharpnessMeasureTests
@@ -330,7 +276,6 @@ import Testing
                 let appleRender = try renderer.render(appleScaled, settings: sharpened).image
                 let t = A.bands(A.lightness(ourTarget.pixels), width: ourTarget.width)
                 let u = A.bands(A.lightness(appleTarget.pixels), width: appleTarget.width)
-                // The neutral raw against the full-size decode area-resized.
                 let rawTarget = try A.area(ourFull.texture, longSide: side, resize: resize)
                 var line = String(format: "MEASURE   %d px: in-house %@ (%d by %d, scaling mask %@); Apple %@ (%@); in-house neutral raw %@",
                                   side, ratio(bands(ourRender.texture), t), ourScaled.width, ourScaled.height,
@@ -344,8 +289,6 @@ import Testing
                 }
                 print(line)
             }
-            // The sheet's picture made from the frame view's decode, as FilmPreviews makes it when the
-            // frame view is open: the frame view's decode area-resized to 960 before the film.
             for side in [2190, 3700] {
                 var options = DecodeOptions()
                 options.maxLongSide = side
@@ -361,10 +304,6 @@ import Testing
         }
     }
 
-    /// Auto development's measurement of a frame from each decoder's 960-pixel decode: the level,
-    /// the gray estimate and the histogram, in-house against Apple. On the CC0 lossless L sample and
-    /// its copies at other ISOs, and through the GPU half on the CC0 uncompressed sample and the
-    /// photographyblog frames whose mosaics it reads (evaluation only).
     @Test(.enabled(if: enabled))
     func analysis() throws {
         let gpu = try GPU(maxIdlePoolBytes: 1 << 30)
@@ -394,7 +333,6 @@ import Testing
             levels.append(Double(a.meanStops - b.meanStops))
             if let worst = gray.map({ abs(Double($0)) }).max() { grays.append(worst) }
             distances.append(Double(distance))
-            // What auto lab balance prints from each: the correction's two axes, in mired and in stops.
             let ca = AutoBalance.correction(for: AutoBalance.cast(a)), cb = AutoBalance.correction(for: AutoBalance.cast(b))
             let axesA = AutoBalance.axes(ca), axesB = AutoBalance.axes(cb)
             corrections.append(Double(abs(axesA.redBlue - axesB.redBlue) / AutoBalance.stopsPerMired))

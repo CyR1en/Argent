@@ -1,24 +1,9 @@
-"""EoMT-DINOv3-L/16, ADE20K-150 semantic head, written for inference and for Core AI conversion. Needs only torch and safetensors.
-
-Weights: Hugging Face `tue-mps/eomt-dinov3-ade-semantic-large-512` (key names are kept, so `load_file` fits `load_state_dict`).
-The graph is Hugging Face's `EomtDinov3ForUniversalSegmentation` (transformers 5.22.1) with these changes, and only these:
+"""
   1. The masked-attention branch of the last four blocks is dropped. In that code it runs only when `attn_mask_probs[i] > 0`, and the checkpoint stores
      [-1, -1, -1, -1], so at inference the attention mask is None and the branch is dead. `load_weights` refuses a checkpoint where it is not.
      (A data-dependent `if` on a buffer cannot be traced by torch.export, which is why it is removed rather than left in.)
-  2. The rotary tables depend only on the input size, so they are computed once in fp32 (as Hugging Face computes them, then cast) and kept as constants.
-  3. `grid_size` is the fixed (H/16, W/16) of the input the model is built for. Nothing else in the graph depends on the input size.
-  4. The semantic map is made inside the graph: softmax(class logits)[..., :-1] contracted with sigmoid(mask logits), normalised over the 150 classes,
-     as S4 / R4 made it in PyTorch (`sc / sc.sum(1).clamp_min(1e-6)`). The last contraction and the normalisation run in float32 even in an fp16 model.
   5. fp16 (the reason this file differs from Hugging Face's in anything but form): DINOv3's residual stream carries a massive activation of about 132,000 from
      block 0 on (block 0's MLP output is 44,682 before layer scale and 132,118 after), twice fp16's 65,504, so a plain fp16 conversion returns NaN everywhere.
-     `stream_scale` s folds a constant factor into every weight that writes to the stream (patch embedding, cls and register tokens, the queries, each block's
-     o_proj and down_proj), so the stream is s times the original; every LayerNorm that reads it gets eps * s^2, which makes it exactly the original LayerNorm,
-     and it is computed in float32. `fold_q_scale` folds the attention scale 1/sqrt(64) into q_proj so no intermediate holds an unscaled q.k. Both are exact
-     re-parametrisations (checked in float32 against the unscaled graph, max difference printed by check_scaled.py).
-Output, `outputs="full"`: (1, 150, H/4, W/4) class probabilities (sum over classes = 1).
-Output, `outputs="compact"` (what ships): (1, 3, H/4, W/4) float16, channel 0 = the summed probability of the water classes (`water_ids`), channel 1 = the sky class, channel 2 = the
-index of the most probable class (0..149, exact in fp16). 0.4 MB instead of 39 MB a call at 1024 x 1024, which also removes the runtime's per-call output buffer growth (measured).
-Input: (1, 3, H, W), ImageNet-normalised ((x/255 - mean)/std), H and W multiples of 16.
 """
 import math
 import torch
@@ -34,7 +19,6 @@ def rotate_half(x):
 
 
 def rope_tables(gh, gw, head_dim=DIM // HEADS, theta=THETA):
-    """cos, sin of shape (gh*gw, head_dim), float32: HF's EomtDinov3RotaryEmbedding.forward in eval mode (no shift, jitter or rescale)."""
     ch = torch.arange(0.5, gh, dtype=torch.float32) / gh
     cw = torch.arange(0.5, gw, dtype=torch.float32) / gw
     coords = torch.stack(torch.meshgrid(ch, cw, indexing="ij"), dim=-1).flatten(0, 1)
@@ -45,7 +29,6 @@ def rope_tables(gh, gw, head_dim=DIM // HEADS, theta=THETA):
 
 
 class StreamNorm(nn.LayerNorm):
-    """LayerNorm computed in float32 whatever the input dtype (the stream holds values whose squares overflow fp16)."""
     def forward(self, x):
         return F.layer_norm(x.float(), self.normalized_shape, self.weight.float(), self.bias.float(), self.eps).to(x.dtype)
 
@@ -66,10 +49,10 @@ class Attention(nn.Module):
         k = self.k_proj(x).view(b, n, HEADS, hd).transpose(1, 2)
         v = self.v_proj(x).view(b, n, HEADS, hd).transpose(1, 2)
         npatch = cos.shape[-2]
-        npre = n - npatch                       # cls + registers (+ the 100 queries in the last four blocks)
+        npre = n - npatch
         qp, qx = q.split((npre, npatch), dim=-2)
         kp, kx = k.split((npre, npatch), dim=-2)
-        qx = qx * cos + rotate_half(qx) * sin   # rotary on patch tokens only
+        qx = qx * cos + rotate_half(qx) * sin
         kx = kx * cos + rotate_half(kx) * sin
         q = torch.cat((qp, qx), dim=-2)
         k = torch.cat((kp, kx), dim=-2)
@@ -213,16 +196,16 @@ class EomtL(nn.Module):
             x = layer(x, cos, sin)
         x = self.layernorm(x)
         q = x[:, :NQ]
-        cls_logits = self.class_predictor(q)                                              # (b, 100, 151)
+        cls_logits = self.class_predictor(q)
         p = x[:, NQ + 1 + NREG:].transpose(1, 2).reshape(b, DIM, self.gh, self.gw)
-        p = self.upscale_block(p)                                                         # (b, 1024, 4gh, 4gw)
-        qm = self.mask_head(q)                                                            # (b, 100, 1024)
+        p = self.upscale_block(p)
+        qm = self.mask_head(q)
         h4, w4 = p.shape[-2], p.shape[-1]
-        mask_logits = torch.matmul(qm, p.reshape(b, DIM, h4 * w4))                       # (b, 100, h4*w4)
+        mask_logits = torch.matmul(qm, p.reshape(b, DIM, h4 * w4))
         td = self.tail_dtype
-        cp = torch.softmax(cls_logits.to(td), dim=-1)[..., :-1]                           # (b, 100, 150)
-        mp = torch.sigmoid(mask_logits.to(td))                                            # (b, 100, h4*w4)
-        sem = torch.matmul(cp.transpose(1, 2), mp)                                        # (b, 150, h4*w4)
+        cp = torch.softmax(cls_logits.to(td), dim=-1)[..., :-1]
+        mp = torch.sigmoid(mask_logits.to(td))
+        sem = torch.matmul(cp.transpose(1, 2), mp)
         sem = sem / sem.sum(dim=1, keepdim=True).clamp_min(1e-6)
         sem = sem.reshape(b, NCLS, h4, w4)
         if self.outputs == "full":

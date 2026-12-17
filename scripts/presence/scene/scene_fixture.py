@@ -1,26 +1,3 @@
-"""The scene stages' recorded pixels: the fits' own prototypes of Dehaze, Clarity and Texture run on a real decode, written as a Swift
-test fixture, so `PresenceScene.applying` is held to `fit_dehaze.py`'s `dehaze` and `fit_texture_clarity.py`'s stage without the probe
-kit.
-
-It decodes the CC0 probe raw (raw.pixls.us ILCE-7M4, permitted data) at a quarter of full size with the checkout's release spike, as
-`--scene-out` writes the decode the film's render receives, and writes Tests/ArgentCoreTests/PresenceSceneFitFixture.swift. Run from
-the repository root, in a checkout with samples/, build/stocks and a release spike (`swift build -c release --product argent-spike`):
-
-    .venv/bin/python -I scripts/presence/scene/scene_fixture.py
-
-What each prototype is given, from the fit scripts' own functions:
-
-- Dehaze: `fit_dehaze.Field` of the whole decode with the recommended constants (`dehaze.json`, dark-channel), its (a, b) at each pixel
-  by `sample_at`, `t` by `Field.transmission`, and `dehaze` at each value. Two values also with Exposure before Dehaze, the field made
-  from the exposed decode, which is the prototype's reading of "Exposure multiplies the dehazed light, Dehaze with 2^E A".
-- Dehaze's floor cases, which no photograph reaches: light whose luminance is below 0, at 0 and within four stops of the guide's floor
-  (`Field`'s log2(max(Y, 1e-6))), each under stated coefficients and the decode's airlight, `Field.transmission` and `dehaze` at each
-  value. The review's case comes first: (a, b) = (0.05, 0.9) at the light (0.1, -0.1, 0).
-- Clarity and Texture: `guided_coefficients` and `texture_band` on the decode's luminance as `FilmFrame` holds it (float32, g floored
-  at 2^-20), `strength` and `weight_at` with the constants' laws and weights, so delta = k(v) m(L*(base)) D. The print's transfer from
-  scene stops to L* is a stated line, L* = 50 + x / 0.15 clipped to 0 and 100: the weights through a stock's transfer are package A's to
-  prove, and with this line every kink of m(L*(x)) falls on a sample of the Swift test's tables, so they hold m exactly.
-"""
 import json
 import sys
 import tempfile
@@ -63,8 +40,6 @@ def decode():
 
 
 def chosen(Y, t, A_Y, rng):
-    """Pixels across the frame's levels, its transmission and the fade band: ranks evenly spaced in luminance, then in t, then the
-    pixels between 1 and 2 times the airlight's luminance and past it."""
     flat = np.flatnonzero(Y.ravel() > 1e-4)
     by_y = flat[np.argsort(Y.ravel()[flat])]
     by_t = flat[np.argsort(t.ravel()[flat])]
@@ -78,9 +53,6 @@ def chosen(Y, t, A_Y, rng):
 
 
 def floor_cases(airlight, c):
-    """Each of `FLOOR_LIGHT` under each of `FLOOR_COEFFICIENTS`, in float32 as the fixture holds them, through the prototype's own
-    per-pixel step: a frame two pixels wide whose rows are the cases, under grids of its size that hold each case's coefficients on
-    its row, so `sample_at` reads them back as they are. Returns the light, the coefficients, t and the result at each value."""
     light = np.array([rgb for rgb in FLOOR_LIGHT for _ in FLOOR_COEFFICIENTS], dtype=np.float32).astype(np.float64)
     ab = np.array([ab for _ in FLOOR_LIGHT for ab in FLOOR_COEFFICIENTS], dtype=np.float32).astype(np.float64)
     fld = object.__new__(FD.Field)
@@ -137,7 +109,6 @@ def main():
     exposed = np.stack(exposed, axis=1)
     floor_light, floor_ab, floor_t, floor_dehazed = floor_cases(field.A, c)
 
-    # The detail stage as FilmFrame holds the decode: float32 luminance, g floored at 2^-20.
     Y32 = scene32 @ FT.REC2020_Y
     g = np.log2(np.maximum(Y32, 2.0 ** -20)).astype(np.float32)
     rec = json.loads((INPUTS / "clarity-round2.json").read_text())["recommendation"]["clarity-guided"]

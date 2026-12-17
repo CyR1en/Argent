@@ -1,15 +1,6 @@
 extension ShaderSource {
-    /// Linear output limits shared with the interval proof in OutputGamutInteriorTests. Two lines let the lower
-    /// bound follow the shadows down without excluding saturated midtones.
     static let outputGamutInterior = (ceiling: 0.85, shadows: (slope: 0.18, offset: 0.002), lights: (slope: 0.08, offset: 0.01))
 
-    /// The output gamut mapping (`OutputGamut.map`, its CPU reference, step for step), in a library of its own
-    /// (`GPU.outputGamutStage()`). It reads and writes float, so a picture in half or full floats maps alike.
-    ///
-    /// `output_gamut_map` retains the original mapping for saved recipes: the shaders compile with fast math, so the same
-    /// sums written another way (a ray `r0 + s * dr`, a cusp from a table, a secant) round to other bits, and a picture's bytes are
-    /// the mapping's contract. What makes the stage fast is only which pixels reach it (`output_gamut_unchanged`) and how they are
-    /// dispatched (a list of them, `OutputGamutStage`): every pixel it might move is mapped by `output_gamut_map` itself.
     static let outputGamut = """
     #include <metal_stdlib>
     using namespace metal;

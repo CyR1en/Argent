@@ -56,19 +56,16 @@ import Testing
         #expect(stock.negative.encoding == LogEncoding())
         #expect(stock.negative.encoding.stopsAboveMidGray == 5)
 
-        // The binary file holds the floats exactly.
         let expected = ToyStock.lut(size: 9, ToyStock.negative)
         #expect(stock.negative.values == expected.values)
     }
 
     @Test func fallsBackToTheCubeWhenTheBinaryFileIsMissing() throws {
-        // The schema 2 manifest names the binaries, but only the .cube files are written.
         let directory = try ToyStock.write(size: 9)
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let stock = try Stock.load(from: directory)
         #expect(stock.exposurePerUnit == ToyStock.exposurePerUnit)
-        // The cube text keeps six decimals, so the round trip is exact to about 1e-6.
         let expected = ToyStock.lut(size: 9, ToyStock.negative)
         for (a, b) in zip(stock.negative.values, expected.values) {
             #expect(abs(a - b) < 1e-5)
@@ -108,7 +105,6 @@ import Testing
     @Test func prefersTheBinaryFileOverTheCube() throws {
         let directory = try ToyStock.write(size: 9, binary: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        // A .cube that would not parse proves the loader never opened it.
         for name in ["negative.cube", "print.cube"] {
             try "LUT_3D_SIZE 9\nnot a number\n".write(to: directory.appendingPathComponent(name),
                                                        atomically: true, encoding: .utf8)
@@ -136,9 +132,6 @@ import Testing
         #expect(stock.negative.size == 9)
     }
 
-    /// A stock carries the name the app shows and, apart from it, the film it models, which the
-    /// app names in full in one descriptive line. A manifest
-    /// written before the field existed, or for a stock modelled on no film, has none.
     @Test func readsTheFilmTheStockModelsApartFromItsName() throws {
         var manifest = ToyStock.manifest()
         manifest["displayName"] = "Portra 400"
@@ -289,8 +282,6 @@ import Testing
         }
     }
 
-    /// The load time the spike reports, measured on a stock the size the bake writes.
-    /// The M0 addendum measured about 440 ms for two 65 cubed `.cube` files.
     @Test func loadsABinaryStockMuchFasterThanTheCube() throws {
         let directory = try ToyStock.write(size: 65, manifest: ToyStock.manifest(size: 65), binary: true)
         defer { try? FileManager.default.removeItem(at: directory) }

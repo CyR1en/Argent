@@ -2,7 +2,6 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// A mask's two balance sliders. Lab balance's own words, since this is that move on part of the frame (`docs/SPEC.md`'s vocabulary).
 enum MaskBalanceControl: CaseIterable, Hashable {
     case warmth, magenta
 
@@ -20,7 +19,6 @@ enum MaskBalanceControl: CaseIterable, Hashable {
         }
     }
 
-    /// The control a drive command names ("warmth"), as `ManualAdjustments.Control`'s raw value names a Light control.
     init?(named name: String) {
         guard let control = Self.allCases.first(where: { $0.title.lowercased() == name.lowercased() }) else { return nil }
         self = control
@@ -43,9 +41,7 @@ enum MaskBalanceControl: CaseIterable, Hashable {
     }
 }
 
-/// What a mask's row says it does. Pure, so `AdjustInspectorStateTests` holds the words.
 enum MaskSummary {
-    /// A shape in the panel's words.
     static func title(of shape: MaskShape) -> String {
         switch shape {
         case .linear: "Linear"
@@ -55,14 +51,11 @@ enum MaskSummary {
         }
     }
 
-    /// The row's second line: the sliders that are moved, as the Light rows read them, with Amount if it is
-    /// not at its default. With none moved, what it is.
     static func line(for mask: Mask) -> String {
         let moved = movedLight(mask) + movedBalance(mask)
         if moved.isEmpty {
             let more = mask.components.count - 1
             let title = mask.components.first.map { component -> String in
-                // A gradient says so; a brush is its strokes, a smart mask its kind.
                 switch component.shape {
                 case .linear, .radial: "\(title(of: component.shape)) gradient"
                 case .brush: "Brush strokes"
@@ -75,7 +68,6 @@ enum MaskSummary {
         return (moved + (amount == 100 ? [] : ["Amount \(AdjustmentSliderSpec.maskAmount.formatted(amount))"])).joined(separator: ", ")
     }
 
-    /// The mask's Light rows that are moved, as the rows read them, and its balance's.
     private static func movedLight(_ mask: Mask) -> [String] {
         ManualAdjustments.Control.allCases.compactMap { control in
             let value = mask.adjustments.value(for: control)
@@ -90,28 +82,18 @@ enum MaskSummary {
         }
     }
 
-    /// What VoiceOver says of a row after its name: selected or not, on or off, then what its status says or what it does.
     static func spoken(_ mask: Mask, isSelected: Bool, status: SmartRowStatus?) -> String {
         (isSelected ? "Selected, " : "") + (mask.isEnabled ? "on, " : "off, ") + (status?.text ?? line(for: mask))
     }
 }
 
-/// One row of the mask list: its switch, a small picture of what it covers, its name and what it does, and its
-/// menu. Everything a mask owns is here or in the panel under the list; a click selects it, the pointer resting
-/// on it shows its overlay. A right-click selects it too and opens the ⋯'s menu, one table (`InspectorMenus.maskRow`).
-/// One element for VoiceOver, with its actions named.
 struct MaskRow: View, Equatable {
     let frame: Frame
     let mask: Mask
-    /// What the row shows of the frame's edit beyond the mask, given as values with it, so a row whose mask a
-    /// write left as it was compares equal and is not built again (`MaskPanel`, T9).
     let name: String
     let canAdjust: Bool
     let canDuplicate: Bool
-    /// What a smart mask's row says of its selection while it is not simply made (`RollModel.smartStatus`).
     var status: SmartRowStatus? = nil
-    /// A right-click selected the row: the list takes the keyboard, as a click on the row gives it (`MaskList`). Not compared, being
-    /// what the row does rather than what it shows.
     var onMenu: (() -> Void)? = nil
     @Environment(RollModel.self) private var model
     @State private var isHovered = false
@@ -119,11 +101,8 @@ struct MaskRow: View, Equatable {
     @FocusState private var nameFocused: Bool
 
     static let height: CGFloat = 44
-    /// The line of a smart row's buttons under it: Paint It Instead and Remove, Try Again, Update and Keep. Their 28 points, and room above
-    /// the row's foot: at 28 they ran into the selection ring (R).
     static let actionLineHeight: CGFloat = 34
 
-    /// A row's height with what its status shows.
     static func height(for status: SmartRowStatus?) -> CGFloat { height + (status?.hasActionLine == true ? actionLineHeight : 0) }
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
@@ -131,8 +110,6 @@ struct MaskRow: View, Equatable {
             && a.status == b.status
     }
 
-    /// The row's tile, as the mock draws a mask: a light fill at rest that deepens under the pointer, and selected a deeper one
-    /// with the selection's fine ring. No mark for the list's keyboard: the panel's controls show no focus indicator.
     static let radius: CGFloat = 9
     static let restInk = 0.04, hoverInk = 0.065, selectedInk = 0.075
     static let ring: CGFloat = 1.5
@@ -150,7 +127,6 @@ struct MaskRow: View, Equatable {
         .frame(height: Self.height(for: status), alignment: .top)
         .background { shape.fill(Graphite.ink(isSelected ? Self.selectedInk : isHovered ? Self.hoverInk : Self.restInk)) }
         .overlay { if isSelected { shape.strokeBorder(Graphite.selection, lineWidth: Self.ring) } }
-        // The ⋯'s menu, for the row selected first; not while its name is typed in, whose field has its own.
         .rowMenu(isActive: editor.renaming != mask.id, onOpen: { select(); onMenu?() }, entries: menuEntries)
         .contentShape(shape)
         .onTapGesture { select() }
@@ -164,7 +140,6 @@ struct MaskRow: View, Equatable {
         }
         .onDisappear { if editor.hover == .mask(mask.id) { editor.hover = nil } }
         .help(status.map { $0.detail ?? $0.text } ?? MaskSummary.line(for: mask))
-        // One element with its actions named, but for the name field while it is open, which has to be reached.
         .accessibilityElement(children: editor.renaming == mask.id ? .contain : .ignore)
         .accessibilityLabel("\(name) mask")
         .accessibilityValue(MaskSummary.spoken(mask, isSelected: isSelected, status: status))
@@ -172,7 +147,6 @@ struct MaskRow: View, Equatable {
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { select() }
         .accessibilityActions {
-            // As the row's menu: nothing it offers can be done to a frame that cannot be adjusted.
             if canAdjust {
                 Button(mask.isEnabled ? "Turn off" : "Turn on", action: toggle)
                 Button("Invert") { select(); model.invertSelectedComponent(for: frame) }
@@ -188,12 +162,9 @@ struct MaskRow: View, Equatable {
         .modifier(SmartRowActions(actions: (status?.actions ?? []).filter { $0 == .cancel || canAdjust }) { model.perform($0, on: mask.id, for: frame) })
     }
 
-    /// The row's one line: its switch, its picture, its name and what it does, and its menu; while a selection is found, a spinner
-    /// in the picture's place, the wait in words, and Cancel in the menu's.
     private func line(editor: MaskEditor) -> some View {
         HStack(spacing: Graphite.Metric.s) {
             switchButton
-            // A row with buttons under it has nothing to picture yet, and its words need the room.
             if status?.hasActionLine != true { thumbnail }
             VStack(alignment: .leading, spacing: 1) {
                 if editor.renaming == mask.id {
@@ -229,7 +200,6 @@ struct MaskRow: View, Equatable {
         }
     }
 
-    /// Cancel, in the menu's place while a selection is found: the click undone.
     private var cancelButton: some View {
         Button { model.perform(.cancel, on: mask.id, for: frame) } label: {
             Image(systemName: "xmark")
@@ -243,7 +213,6 @@ struct MaskRow: View, Equatable {
         .accessibilityLabel("Cancel")
     }
 
-    /// The buttons under a smart row's name: what can be done about its selection, small and plain on the inspector's glass.
     private func actionLine(_ status: SmartRowStatus) -> some View {
         HStack(spacing: Graphite.Metric.xs) {
             ForEach(status.actions.filter { $0 != .cancel }, id: \.self) { action in
@@ -254,7 +223,6 @@ struct MaskRow: View, Equatable {
             }
             Spacer(minLength: 0)
         }
-        // Under the name, past the switch.
         .padding(.leading, 18 + Graphite.Metric.s)
         .frame(height: Self.actionLineHeight - 4, alignment: .top)
     }
@@ -265,8 +233,6 @@ struct MaskRow: View, Equatable {
 
     private func toggle() { model.setMaskEnabled(!mask.isEnabled, mask: mask.id, for: frame) }
 
-    /// The mask's master switch: off, it changes no pixel and keeps everything. An eye, as Lightroom's, since
-    /// it hides what the mask does; the overlay has its own.
     private var switchButton: some View {
         Button(action: toggle) {
             Image(systemName: mask.isEnabled ? "eye" : "eye.slash")
@@ -280,8 +246,6 @@ struct MaskRow: View, Equatable {
         .help(mask.isEnabled ? "Turn this mask off. It stays as it is." : "Turn this mask on.")
     }
 
-    /// What it covers, the theme's text on the bed of a thumbnail, for telling rows apart at a glance; a spinner while a selection
-    /// is being found.
     @ViewBuilder private var thumbnail: some View {
         let busy = status?.isBusy == true
         let picture = busy ? nil : model.maskEditor.overlay.thumbnail(of: mask.components, portrait: frame.info.isPortrait,
@@ -338,7 +302,6 @@ struct MaskRow: View, Equatable {
         model.renameMask(mask.id, to: draftName, for: frame)
     }
 
-    /// What the ⋯ and a right-click on the row offer, made as either opens.
     private func menuEntries() -> [MenuEntry] {
         InspectorMenus.maskRow(mask, frame: frame, canAdjust: canAdjust, canDuplicate: canDuplicate, model: model)
     }
@@ -355,24 +318,18 @@ struct MaskRow: View, Equatable {
         }
         .graphiteMenu()
         .disabled(!canAdjust)
-        // Under the pointer only, as the mock's row keeps its one action out of sight until then; a right-click opens the same.
         .opacity(isHovered ? 1 : 0)
         .help("Rename, invert, duplicate or delete \(name)")
         .accessibilityLabel("\(name) actions")
     }
 }
 
-/// One component in the selected mask's panel: what shape it is, how it joins the ones before it, and its menu.
-/// A click selects it, for Invert, the handles and Delete; the pointer resting on it shows it alone. A right-click
-/// selects it too and opens the ⋯'s menu, one table (`InspectorMenus.componentRow`).
 struct MaskComponentRow: View, Equatable {
     let frame: Frame
     let maskID: UUID
-    /// The component as values, not its mask, so a write of the mask's sliders leaves the row equal and unbuilt (T9).
     let component: MaskComponent
     let index: Int
     let canAdjust: Bool
-    /// The mask's one component: selected by itself, so its row wears no ring for it.
     var isOnly = false
     @Environment(RollModel.self) private var model
     @State private var isHovered = false
@@ -382,7 +339,6 @@ struct MaskComponentRow: View, Equatable {
             && a.isOnly == b.isOnly
     }
 
-    /// The mock's component tile: 30 points on a light fill, 8 round.
     static let height: CGFloat = 30
 
     var body: some View {
@@ -432,7 +388,6 @@ struct MaskComponentRow: View, Equatable {
         .accessibilityActions {
             if canAdjust {
                 Button("Invert") { select(); model.invertSelectedComponent(for: frame) }
-                // The menu's choices. The first of a mask is always added.
                 if index > 0 {
                     ForEach(MaskOperation.allCases.filter { $0 != component.operation }, id: \.self) { operation in
                         Button("Change to \(operation.title)") { model.setComponentOperation(operation, component: index, of: maskID, for: frame) }
@@ -456,7 +411,6 @@ struct MaskComponentRow: View, Equatable {
         model.maskEditor.selection = MaskEditor.Selection(mask: maskID, component: index)
     }
 
-    /// What the ⋯ and a right-click on the row offer, made as either opens.
     private func menuEntries() -> [MenuEntry] {
         InspectorMenus.componentRow(component, index: index, of: maskID, frame: frame, canAdjust: canAdjust, model: model)
     }
@@ -478,7 +432,6 @@ struct MaskComponentRow: View, Equatable {
     }
 }
 
-/// A smart row's actions for VoiceOver, named as the buttons are.
 private struct SmartRowActions: ViewModifier {
     let actions: [SmartRowStatus.Action]
     let perform: (SmartRowStatus.Action) -> Void

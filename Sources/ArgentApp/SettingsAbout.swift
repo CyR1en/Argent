@@ -1,9 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// What Argent says of itself, in Settings' About pane and wherever its version is shown.
 enum About {
-    /// A page of the project the pane links to, opened in the browser.
     struct Link: Identifiable, Sendable {
         let title: String
         let note: String
@@ -14,32 +12,26 @@ enum About {
 
     static let tagline = "A digital roll. A film finish."
 
-    /// What Argent is, in the README's words.
     static let summary = """
         Argent turns a folder of RAW files into a roll of finished film-look images. Choose a stock, let Auto find the \
         print exposure and lab balance, and refine only the frames that need it. Every frame passes through a modelled \
         colour negative and print, and all of it is developed on your Mac.
         """
 
-    /// Datasheet status (spec, Film library, amended 2026-10-07): no stock is fitted to scans.
     static let statusNote = """
         Most stocks are based on Kodak and Fujifilm datasheets. ColorPlus 200 uses Gold 200 as a proxy; \
         Tungsten 800 uses CineStill's published C-41 curves with proxy spectra. \
         Portra Natural reduces Portra 160's coupling for gentler skin colour. None is fitted to lab scans.
         """
 
-    /// The smart masks' models are not Argent's and not under its licence: their notice, and where their terms are.
     static let modelsNote = """
         Built with DINOv3. Subject, Background and Sky use models made by others, under their own licences; Argent shows the mask models' licences before they download.
         """
 
     static let supportNote = "Argent is free and open source. If it has earned a place in your work, a donation helps keep it developed."
 
-    /// Where the project lives.
     static let repository = URL(string: "https://github.com/CyR1en/Argent")!
 
-    /// Where a donation goes: a Stripe payment link for the author's open-source work, Argent among it. The pane's
-    /// Support card shows while there is one; `nil` takes the card out.
     static let donation: URL? = URL(string: "https://buy.stripe.com/00w6oGfBA77b0qU6JkeQM02")
 
     static let links = [
@@ -49,8 +41,6 @@ enum About {
         Link(title: "Acknowledgements", note: "Licences and third-party notices", url: repository.appending(path: "blob/main/NOTICE")),
     ]
 
-    /// "Version 0.2.0 (412)" for a release; a nightly or a local build names its channel and commit,
-    /// "Version 0.1.0 nightly (412 · a1b2c3d)". scripts/build-app.sh writes the keys from the v* tag.
     static func versionText(info: [String: Any]? = Bundle.main.infoDictionary) -> String {
         var text = shortVersionText(info: info)
         let build = info?["CFBundleVersion"] as? String
@@ -62,7 +52,6 @@ enum About {
         return text
     }
 
-    /// The version without its build, for a line with little room: "Version 0.2.0", or "Version 0.1.0 nightly".
     static func shortVersionText(info: [String: Any]? = Bundle.main.infoDictionary) -> String {
         let short = info?["ArgentVersion"] as? String
             ?? info?["CFBundleShortVersionString"] as? String ?? "development"
@@ -77,9 +66,7 @@ enum About {
 /// photograph, what Argent is, where to support it, the project's pages, and the stocks' and the models' notices. The DINOv3
 /// License asks for "Built with DINOv3" where a product built with it is described (Subject's S3OD and EoMT, Sky's EoMT).
 struct SettingsAbout: View {
-    /// A print and the negative it came from, cut from the README's banner (`design/banner.jpg`).
     static let photograph = bundledProofPhotograph("AboutBand", subdirectory: "Resources")
-    /// The widest the pane's sentences run, so a line stays short enough to read.
     private static let measure: CGFloat = 540
 
     @Environment(RollModel.self) private var model
@@ -120,8 +107,6 @@ struct SettingsAbout: View {
         }
     }
 
-    // MARK: Name and version
-
     private var identity: some View {
         HStack(spacing: Graphite.Metric.m) {
             // The icon's picture stops short of its image's edges, as every app icon's does: drawn a little out, it lines up
@@ -155,7 +140,6 @@ struct SettingsAbout: View {
                 .accessibilityHint("Copies the version")
             }
         }
-        // Clear of the page's close button in a window too narrow to keep the column away from it.
         .padding(.trailing, 40)
     }
 
@@ -172,8 +156,6 @@ struct SettingsAbout: View {
         }
     }
 
-    // MARK: The photograph
-
     @ViewBuilder private var photograph: some View {
         if let image = Self.photograph {
             let shape = RoundedRectangle(cornerRadius: Graphite.Metric.m, style: .continuous)
@@ -189,11 +171,8 @@ struct SettingsAbout: View {
         }
     }
 
-    // MARK: Support
-
     private func support(_ donation: URL) -> some View {
         let tile = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        // The negative's orange, from the icon: the one colour Argent has of its own.
         let negative = LinearGradient(colors: [Color(red: 0.949, green: 0.698, blue: 0.478), Color(red: 0.769, green: 0.404, blue: 0.180)],
                                       startPoint: .top, endPoint: .bottom)
         return HStack(spacing: 14) {
@@ -233,9 +212,6 @@ struct SettingsAbout: View {
         .graphiteCard(cornerRadius: Graphite.Metric.m)
     }
 
-    // MARK: The project's pages
-
-    /// Two to a row, a hairline between each.
     private var links: some View {
         let rows = stride(from: 0, to: About.links.count, by: 2).map { Array(About.links[$0..<min($0 + 2, About.links.count)]) }
         return VStack(spacing: 0) {
@@ -253,8 +229,6 @@ struct SettingsAbout: View {
         .graphiteCard(cornerRadius: Graphite.Metric.m)
     }
 
-    // MARK: Notices
-
     private func notice(_ title: String, _ words: String) -> some View {
         Text("\(Text(verbatim: title).fontWeight(.semibold).foregroundStyle(Graphite.secondaryText))  \(Text(verbatim: words))")
             .font(Graphite.Typeface.caption)
@@ -264,8 +238,6 @@ struct SettingsAbout: View {
     }
 }
 
-/// One of the project's pages in the About pane's card: its name over a line about it, and the mark of a link that leaves
-/// the app.
 private struct AboutLinkCell: View {
     let link: About.Link
     @Environment(\.openURL) private var openURL

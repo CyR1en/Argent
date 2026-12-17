@@ -1,13 +1,4 @@
 #!/bin/zsh
-# Builds the develop-memory measuring app (docs/manual-development-validation.md, "Develops started
-# with the frame view open"): an optimized build with the drive hook compiled in (-DDEBUG), under its
-# own bundle identifier, camera.argent.Argent.m3mem, so it has its own container and recipe library
-# and answers only camera.argent.Argent.m3mem.drive. It is assembled with the six baked stocks and
-# signed ad hoc with the app's entitlements as scripts/build-app.sh does, so it runs sandboxed. Also
-# builds argent-drive, which posts the hook's commands. Both go into EVIDENCE/build, beside a note of
-# the commit they were built from.
-#
-#   scripts/measure/develop-memory/build-measure-app.sh EVIDENCE
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
@@ -20,7 +11,6 @@ mkdir -p $out
 if [[ $(xcode-select -p) == */CommandLineTools && -z ${DEVELOPER_DIR:-} ]]; then
   for xcode in /Applications/Xcode*.app(N); do export DEVELOPER_DIR=$xcode/Contents/Developer; break; done
 fi
-# The stocks as scripts/build-app.sh bakes them from bake/ as it is now.
 [[ -f build/stocks/.stamp && $(<build/stocks/.stamp) == $(scripts/stocks-stamp.sh) ]] \
   || { echo "error: build/stocks is missing or baked from another bake/; run scripts/build-app.sh first" >&2; exit 1 }
 
@@ -51,7 +41,6 @@ xcrun swiftc -O -o $out/argent-drive scripts/measure/develop-memory/drive.swift
 
 {
   print "commit $(git rev-parse HEAD)"
-  # Untracked files too, which git diff leaves out.
   [[ -z $(git status --porcelain -- Sources Package.swift App) ]] && print "Sources, Package.swift and App as committed" \
     || print "UNCOMMITTED CHANGES in Sources, Package.swift or App"
   print "stocks $(<build/stocks/.stamp)"

@@ -5,9 +5,6 @@ import os
 import Testing
 @testable import ArgentApp
 
-/// Pure-Swift tests for `FrameSurroundSample`, `FrameSurroundMotion`, and `FrameSurroundController`:
-/// orientation-preserving downsampling, cubic ease-out timing, Reduce Motion snapping, single-slot
-/// coalescing on rapid scrubs, deduplication, occlusion detection, and token-scoped detach.
 @MainActor @Suite struct FrameSurroundControllerTests {
     private static func solidImage(width: Int, height: Int, r: UInt8, g: UInt8, b: UInt8) throws -> CGImage {
         var bytes = [UInt8](repeating: 255, count: width * height * 4)
@@ -53,19 +50,16 @@ import Testing
         motion.begin(.step, reduceMotion: false)
         #expect(motion.isAnimating && motion.blend == 0)
 
-        // Halfway through 0.28 s -> cubic ease-out is past 0.5 (0.875).
         motion.step(dt: 0.07, reduceMotion: false)
         motion.step(dt: 0.07, reduceMotion: false)
         #expect(motion.isAnimating)
         #expect(motion.blend > 0.8 && motion.blend < 0.95)
 
-        // Large hitch is clamped to maximumStep (0.1 s), so a single huge dt cannot jump backward or overshoot.
         motion.step(dt: 5.0, reduceMotion: false)
         #expect(motion.blend > 0.95)
         motion.step(dt: 0.1, reduceMotion: false)
         #expect(!motion.isAnimating && motion.blend == 1)
 
-        // Reduce Motion snaps immediately on begin and on mid-flight step.
         motion.begin(.step, reduceMotion: true)
         #expect(!motion.isAnimating && motion.blend == 1)
         motion.begin(.live, reduceMotion: false)
@@ -94,7 +88,6 @@ import Testing
         #expect(controller.sampleGeneration == 1)
         #expect(reasons == [.sample])
 
-        // Re-submitting the exact same CGImage + space + frame URL does nothing.
         controller.submit(image: image, for: url, space: .sRGB, pacing: .step, seedSynchronously: false)
         #expect(extractions.withLock { $0 } == 1)
         #expect(controller.sampleGeneration == 1)
@@ -112,7 +105,6 @@ import Testing
         controller.submit(image: img1, for: firstURL, space: .sRGB, pacing: .instant, seedSynchronously: true)
         let firstSample = controller.currentSample
 
-        // Queue two frames synchronously before the detached worker runs: only the latest frame needs to land.
         controller.submit(image: img2, for: secondURL, space: .sRGB, pacing: .step)
         controller.submit(image: img3, for: thirdURL, space: .sRGB, pacing: .live)
         await controller.waitUntilIdle()
@@ -129,11 +121,9 @@ import Testing
         controller.updateGeometry(photoRect: CGRect(x: 0, y: 100, width: 1000, height: 500), for: url)
         #expect(!controller.isSurroundOccluded(workspaceSize: CGSize(width: 1000, height: 780)))
 
-        // Zoomed past every edge of the workspace -> surround is fully occluded.
         controller.updateGeometry(photoRect: CGRect(x: -50, y: -40, width: 1200, height: 900), for: url)
         #expect(controller.isSurroundOccluded(workspaceSize: CGSize(width: 1000, height: 780)))
 
-        // A stale view's detach must never clear a newer host's listener or samples.
         let image = try Self.solidImage(width: 60, height: 40, r: 200, g: 150, b: 90)
         let oldToken = controller.attach { _ in }
         let newToken = controller.attach { _ in }
@@ -141,13 +131,10 @@ import Testing
         controller.detach(oldToken, clearSamples: true)
         #expect(controller.currentSample != nil)
 
-        // Detaching the active view clears samples but keeps photoRect for same-frame toggles
-        // (e.g. Gray Surround off -> on -> off while FramePicture remains mounted).
         controller.detach(newToken, clearSamples: true)
         #expect(controller.currentSample == nil)
         #expect(controller.photoRect != nil)
 
-        // A full reset (e.g. switching rolls) clears the stale zoomed photoRect too.
         controller.reset()
         #expect(controller.photoRect == nil)
         #expect(!controller.isSurroundOccluded(workspaceSize: CGSize(width: 1000, height: 780)))
@@ -166,8 +153,6 @@ import Testing
         controller.submit(image: landscapeImage, for: landscapeURL, space: .sRGB, pacing: .instant, seedSynchronously: true)
         #expect(controller.currentPhotoRect == landscapeRect)
 
-        // Stepping to a portrait frame publishes its geometry on the main thread before its sample
-        // finishes extracting off-thread: the outgoing sample's rect must stay landscape.
         controller.updateGeometry(photoRect: portraitRect, for: portraitURL)
         #expect(controller.currentPhotoRect == landscapeRect)
 
@@ -218,17 +203,13 @@ import Testing
         controller.submit(image: img1, for: url1, space: .sRGB, pacing: .step)
         _ = await firstIterator.next()
 
-        // Cancel worker 1 and immediately start worker 2 before worker 1 resumes on MainActor.
         controller.reset()
         controller.submit(image: img2, for: url2, space: .sRGB, pacing: .step)
         _ = await secondIterator.next()
 
-        // Let cancelled worker 1 finish and resume on MainActor: it must NOT nil out worker 2.
         releaseFirst.signal()
         try await Task.sleep(for: .milliseconds(25))
 
-        // Queue a third job while worker 2 is still blocked: it must coalesce behind worker 2
-        // instead of launching a concurrent worker 3 that races with worker 2.
         controller.submit(image: img3, for: url3, space: .sRGB, pacing: .live)
         try await Task.sleep(for: .milliseconds(25))
         #expect(!thirdRanWhileSecondActive.withLock { $0 })
@@ -243,15 +224,12 @@ import Testing
 
     @Test func clampedShadowRectBoundsHighZoomAndOmitsFullyOccludedFrames() {
         let workspace = CGRect(x: 0, y: 0, width: 1000, height: 780)
-        // Normal fitted photo passes through untouched.
         let fitted = CGRect(x: 50, y: 40, width: 900, height: 600)
         #expect(FrameSurroundController.clampedShadowRect(for: fitted, visibleWorkspace: workspace) == fitted)
 
-        // Zoomed 4x centered covers well past the margin on all sides -> shadow omitted.
         let occluded = CGRect(x: -6500, y: -4300, width: 14000, height: 9300)
         #expect(FrameSurroundController.clampedShadowRect(for: occluded, visibleWorkspace: workspace) == nil)
 
-        // Zoomed 4x panned to the top-left corner keeps visible edges exact and clamps off-screen edges.
         let corner = CGRect(x: 0, y: 0, width: 14000, height: 9300)
         let clamped = FrameSurroundController.clampedShadowRect(for: corner, visibleWorkspace: workspace, margin: 72)
         #expect(clamped == CGRect(x: 0, y: 0, width: 1072, height: 852))

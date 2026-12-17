@@ -2,50 +2,33 @@ import ArgentCore
 import CoreGraphics
 import Metal
 
-/// What one frame of the Open roll page's backdrop is drawn from.
 struct OpenRollBackdropFrame: Equatable {
-    /// The field in points.
     var size: CGSize
-    /// The column of words, in points from the field's top left; nil for no clear zone.
     var column: CGRect?
-    /// The drop zone round the page's centre, in the same coordinates; nil for none, which draws
-    /// neither the bands of a drop nor the front of a read.
     var heroZone: CGRect?
-    /// The theme: its text is the ink, its primary bottom the accent, and whether it is dark picks the strength.
     var palette: ThemePalette
     var motion: OpenRollBackdropMotion
 }
 
-/// Draws the Latent image: a fixed lattice of cells, each lit or not by comparing its coverage
-/// with an ordered threshold, into a texture with one texel per cell. The texture is premultiplied
-/// alpha over nothing, for Core Animation to composite over the page.
-///
 /// The source is compiled at run time, as the core's shaders are, so the package builds without a
 /// Metal toolchain step.
 @MainActor final class OpenRollBackdropRenderer {
-    /// A cell's side in points.
     nonisolated static let cell: CGFloat = 2
     /// The texture's format: the colours go in sRGB-encoded and stay so, and the compositor blends
     /// the encoded values as SwiftUI's opacity does.
     nonisolated static let pixelFormat: MTLPixelFormat = .bgra8Unorm
-    /// How far the column's rect is grown on every side before it is kept clear, in points.
     nonisolated static let columnMargin: CGFloat = 10
-    /// The widest falloff of the clear zone, in points, and the narrowest a narrow field takes it to.
     nonisolated static let widestFalloff: CGFloat = 110
     nonisolated static let narrowestFalloff: CGFloat = 48
-    /// A lit cell's opacity on a dark palette and on a light one.
     nonisolated static let darkStrength: Float = 0.095
     nonisolated static let lightStrength: Float = 0.085
 
     let device: MTLDevice
-    /// The size of the uniforms the fragment function reads, as the compiled pipeline reports it.
     let shaderUniformsSize: Int
-    /// Where each uniform starts, by its name in the source, as the compiled pipeline reports it.
     let shaderUniformOffsets: [String: Int]
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
 
-    /// The cells that cover `size`: its sides divided by the cell and rounded up, at least 1 by 1.
     nonisolated static func cells(for size: CGSize) -> (width: Int, height: Int) {
         func count(_ side: CGFloat) -> Int {
             guard side.isFinite, side > 0 else { return 1 }
@@ -54,7 +37,6 @@ struct OpenRollBackdropFrame: Equatable {
         return (count(size.width), count(size.height))
     }
 
-    /// Compiles the source and makes the pipeline.
     init(device: MTLDevice) throws {
         self.device = device
         guard let queue = device.makeCommandQueue() else { throw GPUError.noCommandQueue }
@@ -78,8 +60,6 @@ struct OpenRollBackdropFrame: Equatable {
         shaderUniformOffsets = Dictionary(uniqueKeysWithValues: (binding?.bufferStructType?.members ?? []).map { ($0.name, $0.offset) })
     }
 
-    /// Encodes one frame into `texture`, which is cells wide and high in `pixelFormat`, and returns
-    /// the command buffer, not yet committed, so that a caller can present a drawable with it.
     func draw(_ frame: OpenRollBackdropFrame, to texture: MTLTexture) -> MTLCommandBuffer? {
         guard let buffer = queue.makeCommandBuffer() else { return nil }
         buffer.label = "Open roll backdrop"
@@ -97,8 +77,6 @@ struct OpenRollBackdropFrame: Equatable {
         return buffer
     }
 
-    /// The clear zone's falloff in points: 110, but narrower where the room between the grown
-    /// column and the nearer side of the field is short, so that a narrow window still shows grain.
     nonisolated static func falloff(column: CGRect, width: CGFloat) -> CGFloat {
         let room = min(column.minX, width - column.maxX)
         return min(widestFalloff, max(narrowestFalloff, 0.6 * room))
@@ -108,31 +86,18 @@ struct OpenRollBackdropFrame: Equatable {
     /// the source. Every member is a float or a vector of 2 or 4, which are laid out alike in Swift
     /// and Metal; the sizes are compared in the tests.
     struct Uniforms {
-        /// The field in points.
         var size: SIMD2<Float>
-        /// A cell's side in points.
         var cellPoints: Float
-        /// The field's clock in seconds.
         var time: Float
-        /// The grown column's rect, x, y, width and height.
         var column: SIMD4<Float>
-        /// The drop zone's rect, x, y, width and height.
         var hero: SIMD4<Float>
-        /// The pointer's x and y, its presence and its dwell.
         var pointer: SIMD4<Float>
-        /// The ink's components, sRGB-encoded, and the lit cell's strength.
         var ink: SIMD4<Float>
-        /// The accent's components, sRGB-encoded; the fourth is unused.
         var accent: SIMD4<Float>
-        /// The clear zone's falloff in points; 0 for no clear zone.
         var columnFalloff: Float
-        /// How far the bands have gathered for a drop, 0 without a drop zone.
         var drop: Float
-        /// How far the front of a read has come up, 0 without a drop zone.
         var read: Float
-        /// The intro's eased progress.
         var intro: Float
-        /// The trail newest first: x, y, age in seconds, and 1 for a sample or 0 for an empty slot.
         var trail: InlineArray<20, SIMD4<Float>>
     }
 

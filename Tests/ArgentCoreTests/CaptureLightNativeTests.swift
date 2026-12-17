@@ -5,10 +5,7 @@ import simd
 
 @testable import ArgentCore
 
-/// The native capture light remains the stock's native transform. The other lights now
-/// use signed unit-row fits. Archived revisions keep the transforms they shipped with.
 @Suite(.serialized) struct CaptureLightNativeTests {
-    /// Every bundled stock with capture lights, as `argent_bake bake --all` writes them.
     private static let captureStocks = [
         "cinestill-800t", "fujifilm-c200", "fujifilm-pro-400h", "fujifilm-superia-400", "kodak-colorplus-200",
         "kodak-ektar-100", "kodak-gold-200", "kodak-portra-160", "kodak-portra-160-natural", "kodak-portra-400",
@@ -27,9 +24,6 @@ import simd
 
     private static var hasBakedStocks: Bool { captureStocks.allSatisfy { bakedStock($0) != nil } }
 
-    /// A layer-log stock on a 5^3 negative and print with a native D55 light and a tungsten one. With
-    /// `nativeIsTransform` the D55 entry is the exposure transform itself, as every stock is baked now; without it the
-    /// entry is a matrix of its own, as the archived 2026-12-06-schema3 stocks carry.
     static func stock(nativeIsTransform: Bool) throws -> Stock {
         let encoding = LogEncoding(stopsBelowMidGray: 12, stopsAboveMidGray: 11, midGray: 0.18)
         let ramp = LUT3D.identity(size: 5)
@@ -52,7 +46,6 @@ import simd
                                                       illuminants: ["daylight": native, "tungsten-3200k": tungsten]))
     }
 
-    /// Scene colours from deep shadow to past the shoulder: grays, primaries, skin and foliage.
     private func frame(_ gpu: GPU) throws -> LinearFrame {
         let colours: [SIMD3<Float>] = [
             SIMD3(0.18, 0.18, 0.18), SIMD3(0.01, 0.01, 0.01), SIMD3(2.9, 2.9, 2.9), SIMD3(0.42, 0.29, 0.22),
@@ -71,7 +64,6 @@ import simd
         return LinearFrame(image: PooledTexture(unpooled: t), decoderVersion: "fixture", scale: 1)
     }
 
-    /// The rendered halves of `stock` under each capture light id, `nil` first.
     private func renders(_ stock: Stock, lights: [String?]) throws -> [[Float16]] {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: stock)
@@ -110,7 +102,6 @@ import simd
         #expect(LayerExposureParameters(stock: stock, illuminantID: "daylight") == LayerExposureParameters(stock: stock, illuminantID: nil))
         #expect(LayerExposureParameters(stock: stock, illuminantID: "tungsten-3200k") != LayerExposureParameters(stock: stock, illuminantID: nil))
 
-        // An archived revision whose native entry is a matrix of its own renders that entry, as it was released.
         let archived = try Self.stock(nativeIsTransform: false)
         #expect(archived.captureIlluminant("daylight") == "daylight")
         #expect(archived.captureTransform("daylight")?.matrix == matrix_identity_float3x3)
@@ -139,7 +130,6 @@ import simd
             let base = try #require(stock.exposureTransform?.matrix)
             #expect(response.illuminants[native]?.matrix == base)
             for (key, light) in response.illuminants {
-                // A gray card through the actual float32 matrix exposes every layer at its physical gain.
                 let gray = SIMD3<Float>(repeating: 0.18) * light.cameraGray
                 let exposed = light.targetGain * (light.matrix * (gray / light.cameraGray))
                 #expect(simd_distance(exposed, 0.18 * light.targetGain) < 1e-6, "\(id) \(key)")

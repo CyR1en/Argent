@@ -4,12 +4,9 @@ import simd
 import Testing
 @testable import ArgentCore
 
-/// The render graph on the GPU against a CPU walk through the same two LUTs.
 @Suite struct FilmRendererGPUTests {
     private static let side = 8
 
-    /// Values a half-float texture holds exactly, spread across the log range and including
-    /// zero and over-white, with the channels deliberately unequal.
     private static func testPixels() -> [SIMD3<Float>] {
         let ramp: [Float] = [-0.125, 0, 0.0005, 0.003, 0.01, 0.05, 0.1, 0.18, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 6]
         return (0..<(side * side)).map { (i: Int) -> SIMD3<Float> in
@@ -20,7 +17,6 @@ import Testing
         }
     }
 
-    /// What a half-float texture holds after it stores `value`.
     private static func halfRounded(_ value: SIMD3<Float>) -> SIMD3<Float> {
         SIMD3<Float>(Float(Float16(value.x)), Float(Float16(value.y)), Float(Float16(value.z)))
     }
@@ -63,7 +59,6 @@ import Testing
         return pixels
     }
 
-    /// The same chain on the CPU: exposure shift, log encoding, Negative LUT, lab balance, Print LUT.
     private func reference(_ rgb: SIMD3<Float>, stock: Stock, settings: DevelopSettings) -> SIMD3<Float> {
         let encoding = stock.negative.encoding
         let stops = settings.exposureStops(boxSpeed: stock.boxSpeed)
@@ -113,8 +108,6 @@ import Testing
         expectClose(actual, expected)
     }
 
-    /// The renderer must divide the offset by the stock's `exposurePerUnit`: the same
-    /// settings on a stock with ones give a different print.
     @Test func theOffsetUsesTheStocksExposurePerUnit() throws {
         let settings = DevelopSettings(labBalance: SIMD3(0.5, 0, -0.5), printExposure: 0.5)
         let ones = Stock(id: "toy-ones", displayName: "Toy", status: "synthetic", boxSpeed: ToyStock.boxSpeed,
@@ -127,8 +120,6 @@ import Testing
         #expect(largest > 0.01)
     }
 
-    /// With the bake's Jacobian (colour audit 2026-12-08, A2) the GPU shifts the Print LUT's input by the offset it gives, as
-    /// the CPU walk does, and that is another print than the diagonal's.
     @Test func theOffsetGoesThroughTheStocksJacobian() throws {
         let toy = ToyStock.make()
         let rows: [SIMD3<Float>] = [SIMD3(-2.46, -0.05, -0.002), SIMD3(-0.43, -2.52, -0.37), SIMD3(-0.07, -0.26, -2.37)]
@@ -191,7 +182,6 @@ import Testing
         let other = pipelines(of: try FilmRenderer(gpu: try GPU(), stock: ToyStock.make()))
         for index in shared.indices { #expect(other[index] !== shared[index]) }
 
-        // Each pass populates and reads the GPU's shared set on its own.
         let lutGPU = try GPU()
         #expect(!lutGPU.hasFilmPipelines)
         let lutPass = try LUTPass(gpu: lutGPU)
@@ -269,7 +259,6 @@ import Testing
             let rendered = try renderer.render(try makeFrame(gpu, pixels: pixels), settings: DevelopSettings())
             withExtendedLifetime(rendered) {}
         }
-        // One density texture and one output texture, reused every frame.
         #expect(gpu.texturePool.allocationCount == 2)
     }
 
@@ -338,40 +327,29 @@ import Testing
     }
 }
 
-/// The baked-stock contract between `argent-bake` and the Swift loader and renderer: the format, the LUT domains, and the
-/// mid-gray calibration, which depends on the print medium. A reflection paper prints scene mid-gray at 0.18; a projection
-/// print film is timed to its Laboratory Aim Density, `kodak-vision-2383`'s LAD `(0.112, 0.115, 0.120)`, and is never held
-/// to 0.18. Synthetic fixtures run every time; a stock baked locally and named by `ARGENT_BAKED_STOCK` (bake/README.md)
-/// runs the same checks against the bake itself.
 @Suite struct BakedStockContractTests {
     private static let path = ProcessInfo.processInfo.environment["ARGENT_BAKED_STOCK"]
 
-    /// Where scene mid-gray prints, per medium.
     static let reflectionMidGray = SIMD3<Float>(repeating: 0.18)
     static let vision2383LAD = SIMD3<Float>(0.112, 0.115, 0.120)
     static let anchorTolerance: Float = 0.01
 
-    /// A `.cube` holds six decimals of the bake's float64 and the `.lut3d` its float32: rounding to six decimals (0.5e-6)
-    /// plus two float32 half-ULPs. Staged Portra 400 measures 5.364418e-7.
     static let cubeTolerance: Float = 5.5e-7
     static let stagedPortra400CubeDifference: Float = 5.364418e-7
 
     static func midGrayAnchor(for stock: Stock) -> SIMD3<Float>? {
         switch stock.printMedium {
         case .reflection: return reflectionMidGray
-        // The only projection print film Argent models.
         case .projection: return stock.modelledPrint?.contains("2383") == true ? vision2383LAD : nil
         case .silver: return nil
         }
     }
 
-    /// Under the stock's native illuminant, neutral gray need not have equal scene RGB.
     static func nativeMidGray(_ stock: Stock) -> SIMD3<Float> {
         let reference = stock.negativeCoordinateSpace == .layerLog ? stock.exposureTransform?.nativeReferenceGray : nil
         return (reference ?? SIMD3(repeating: 1)) * stock.negative.encoding.midGray
     }
 
-    /// The dye amounts mid-gray at box speed leaves on the negative.
     static func midGrayDensities(_ stock: Stock) -> SIMD3<Float> {
         let encoding = stock.negative.encoding
         if stock.negativeCoordinateSpace == .layerLog {
@@ -380,7 +358,6 @@ import Testing
         return stock.negative.sample(encoded: SIMD3<Float>(repeating: encoding.encode(encoding.midGray)))
     }
 
-    /// Scene mid-gray at box speed with no lab balance prints at the medium's anchor, and denser negatives print lighter.
     static func checkMidGrayContract(_ stock: Stock, sourceLocation: SourceLocation = #_sourceLocation) {
         guard let anchor = midGrayAnchor(for: stock) else {
             Issue.record("no mid-gray anchor for \(stock.id) on \(stock.printMedium)", sourceLocation: sourceLocation)
@@ -399,8 +376,6 @@ import Testing
         #expect(white.min() > 2 * anchor.max(), sourceLocation: sourceLocation)
     }
 
-    /// The largest difference between a `.cube` and its `.lut3d`, and the largest by which any value exceeds its own bound,
-    /// six-decimal rounding plus two half-ULPs of the binary value (one ULP).
     static func cubeDifference(_ cube: LUT3D, _ binary: LUT3D) -> (max: Float, excess: Float) {
         var largest: Float = 0, excess = -Float.infinity
         for (c, b) in zip(cube.values, binary.values) {
@@ -411,8 +386,6 @@ import Testing
         return (largest, excess)
     }
 
-    /// A size-9 stock whose negative is the identity on a log encoding with mid-gray on the middle node, and whose print
-    /// sends that node to `anchor`, so the contract is checked exactly, off the GPU and on it.
     static func anchoredStock(id: String, anchor: SIMD3<Float>, modelledPrint: String?) throws -> Stock {
         let size = 9
         let encoding = LogEncoding(stopsBelowMidGray: 8, stopsAboveMidGray: 8, midGray: 0.18)
@@ -431,7 +404,6 @@ import Testing
                      print: try LUT3D(size: size, values: values), modelledPrint: modelledPrint)
     }
 
-    /// Renders a 2 by 2 frame of scene mid-gray through `stock`, at default settings unless given others.
     static func renderedMidGray(_ stock: Stock, scene: SIMD3<Float> = SIMD3(repeating: 0.18),
                                 settings: DevelopSettings = DevelopSettings()) throws -> SIMD3<Float> {
         let gpu = try GPU()
@@ -474,7 +446,6 @@ import Testing
         let rendered = try Self.renderedMidGray(stock)
         for channel in 0..<3 {
             #expect(abs(rendered[channel] - Self.vision2383LAD[channel]) < 0.015, "channel \(channel) = \(rendered)")
-            // The reflection anchor would fail a correctly timed projection print.
             #expect(abs(rendered[channel] - 0.18) > 0.05)
         }
     }
@@ -482,7 +453,6 @@ import Testing
     @Test func binaryLUTRoundTripsFloat32Exactly() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("argent-contract-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
-        // Values with no short decimal form, a non-unit v2 domain, and subnormal and negative-zero edge values.
         let size = 7
         var values = (0..<(size * size * size * 3)).map { Float(sin(Double($0) * 0.7314) * 0.49 + 0.5) }
         values[0] = Float.leastNonzeroMagnitude
@@ -507,7 +477,6 @@ import Testing
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("argent-contract-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        // As the bake writes them: a float64 table, "%.6f" in the `.cube` and float32 in the `.lut3d`.
         let size = 17
         let doubles = (0..<(size * size * size * 3)).map { index -> Double in
             let x = Double(index) / Double(size * size * size * 3)
@@ -562,7 +531,6 @@ import Testing
         }
     }
 
-    /// An `ARGLUT3D` v2 file: header, values, then the six-float domain trailer.
     static func binaryV2(size: Int, values: [Float], min: SIMD3<Float>, max: SIMD3<Float>) -> Data {
         var data = LUT3D.binaryMagic
         withUnsafeBytes(of: UInt32(2).littleEndian) { data.append(contentsOf: $0) }
@@ -584,8 +552,6 @@ import Testing
     func bakedCubesMatchTheirBinaries() throws {
         let folder = URL(fileURLWithPath: try #require(Self.path))
         let binary = try Stock.load(from: folder)
-        // Schema 3 authenticates the binary assets. Read the bake's text exports
-        // independently so the manifest and the normal load path stay intact.
         for (name, binaryLUT) in [("negative", binary.negative), ("print", binary.print)] {
             try #require(FileManager.default.fileExists(atPath: folder.appendingPathComponent(name + ".lut3d").path))
             let text = try String(contentsOf: folder.appendingPathComponent(name + ".cube"), encoding: .utf8)
@@ -608,10 +574,6 @@ import Testing
         }
     }
 
-    /// The bake writes `print.exposureJacobian` (colour audit 2026-12-08, A2) on every stock it models a film and paper for,
-    /// and on each print medium and process: its diagonal is the view's own `-exposurePerUnit * densityRange`, no dye
-    /// lightens a layer, and through it a stop of print exposure is one on every paper layer to first order where the
-    /// diagonal alone took more than a stop off green. Neutral models no paper and keeps the diagonal.
     @Test(.enabled(if: BakedStockContractTests.path != nil))
     func carriesAnExposureJacobianConsistentWithItsExposurePerUnit() throws {
         let stock = try Stock.load(from: URL(fileURLWithPath: try #require(Self.path)))
@@ -643,12 +605,9 @@ import Testing
         }
     }
 
-    /// The GPU moves the frame `renderedMidGray` renders under ±0.5 and ±1 stop of print exposure, and under Warm and Cool,
-    /// as the CPU walk through the same offset does. The moves are compared, so the walk's own small difference cancels.
     @Test(.enabled(if: BakedStockContractTests.path != nil))
     func printExposureAndLabBalanceMoveMidGrayOnTheGPUAsOnTheCPU() throws {
         let stock = try Stock.load(from: URL(fileURLWithPath: try #require(Self.path)))
-        // The frame's own 0.18 gray, on a tungsten stock not its native gray.
         let densities = stock.sampleNegative(scene: SIMD3(repeating: Float(Float16(0.18))), settings: DevelopSettings())
         func cpu(_ settings: DevelopSettings) -> SIMD3<Float> {
             stock.print.sample(encoded: (densities + settings.printOffset(for: stock)).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))

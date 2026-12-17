@@ -5,29 +5,16 @@ import Foundation
 import ImageIO
 import Metal
 
-/// The Core Image RAW decoder versions Argent runs, as the pins record them.
 public enum AppleDecoderVersion: String, Sendable, Codable, CaseIterable {
-    /// RAW 8: the classic demosaic and noise reduction, pinned since 2026-10-05, for every file
-    /// RAW 9 does not take and as its fallback.
     case classic = "8"
     /// RAW 9: Apple's learned demosaic and denoise, a tiled Core ML network on the Neural Engine
     /// (macOS 27), for the a7 IV's Bayer modes since 2026-10-19 (docs/decoder.md section 18). It
     /// cannot be pinned across macOS or asset updates; on one build it repeats bit for bit.
     case learned = "9"
 
-    /// The version as Core Image names it. Built from its name, so the app still opens on a
-    /// macOS without RAW 9, where no file offers it.
     var coreImage: CIRAWDecoderVersion { CIRAWDecoderVersion(rawValue: rawValue) }
 }
 
-/// Apple's Core Image RAW decoder with its tone boost disabled, which yields
-/// scene-linear output with Apple's demosaic, lens corrections, and noise reduction.
-///
-/// Every default that would change the pixels under a saved recipe is pinned in
-/// `configure`: the decoder version, baseline exposure, shadow bias, sharpening, white
-/// balance, moire reduction and the rest. A correctly metered mid-tone comes out at 0.18;
-/// see `ExposureAnchor`. The pins travel with the frame as `DecodePins`.
-///
 /// `DecodeOptions.appleDecoder` picks RAW 8 or RAW 9. A RAW 9 decode works in extended linear
 /// sRGB and is converted to the working space as it is written (`GPU.learnedWorkingColorSpace`).
 public final class AppleRawDecoder: RawDecoder {
@@ -35,11 +22,8 @@ public final class AppleRawDecoder: RawDecoder {
     /// as 5501 K with tint +10.0. `neutralTemperature` 5500 with tint 0 is not the same
     /// point: that is the Planckian locus, which sits 10 tint units magenta of D55.
     public static let daylightNeutral = DecodePins.Chromaticity(x: 0.33243, y: 0.34744)
-    /// The version of the mid-tone anchor reasoning in `ExposureAnchor`.
     public static let anchorVersion = "1"
-    /// The Core Image RAW decoder version `configure` pins by default, as the pins record it.
     public static let pinnedDecoderVersion = AppleDecoderVersion.classic.rawValue
-    /// RAW 9's version, as the pins record it.
     public static let learnedDecoderVersion = AppleDecoderVersion.learned.rawValue
 
     /// Whether a decode at `scale` runs in Core Image's draft mode, its faster demosaic: RAW 8 at half
@@ -52,20 +36,15 @@ public final class AppleRawDecoder: RawDecoder {
         version == .classic && scale <= 0.5
     }
 
-    /// Whether Apple's decoder offers `version` for the file `filter` opened.
     public static func offers(_ version: AppleDecoderVersion, _ filter: CIRAWFilter) -> Bool {
         filter.supportedDecoderVersions.contains(version.coreImage)
     }
 
-    /// Reads dual-illuminant DNG 1.7.1 calibration tags pinned to Argent's fixed CIE D55 white when the file carries them.
     public static func dngCalibration(for url: URL) -> DNGColorCalibration? {
         try? DNGColorCalibration(contentsOf: url)
     }
 
     private let gpu: GPU
-    /// Whether each decode gets a Core Image context of its own (`init`). A frame view decode leaves 0.3
-    /// to 0.84 GB in a shared context for 1 to 2 s, and in one of its own gives it back within 0.1 s
-    /// (measured, docs/manual-development-validation.md, "Develops started with the frame view open").
     public let contextPerDecode: Bool
 
     /// `contextPerDecode` gives each decode a Core Image context of its own, freed with it.
@@ -85,19 +64,10 @@ public final class AppleRawDecoder: RawDecoder {
         try decode(url, options: options, stopped: { false })
     }
 
-    /// The same, asking `stopped` before each tile of a tiled decode and throwing
-    /// `DecodeError.stopped` once it says so; a decode rendered whole runs to the end.
     public func decode(_ url: URL, options: DecodeOptions, stopped: () -> Bool) throws -> LinearFrame {
         try autoreleasepool { try decodeNow(url, options: options, stopped: stopped) }
     }
 
-    /// The full-size decode `decode` makes in `options.tileSize` tiles, area-resized onto `size`
-    /// without ever being held whole: each tile is rendered into a texture of its own size and its
-    /// share of the resize added before the next (`AreaResize.Pieces`). So it holds a tile and 16
-    /// bytes an output pixel beside Core Image's tiles, where the frame would take 8 bytes a source
-    /// pixel, 250 MB at 33 MP. Its pixels are the whole frame's area-resized to within a step of a
-    /// half float where tiles meet (tested). `stopped` is asked before each tile, as by
-    /// `decode(_:options:stopped:)`. The frame's scale is its long side over the full decode's.
     public func decode(_ url: URL, options: DecodeOptions, areaResizedTo size: (width: Int, height: Int),
                        using resize: AreaResize, stopped: () -> Bool) throws -> LinearFrame {
         try autoreleasepool {
@@ -107,7 +77,6 @@ public final class AppleRawDecoder: RawDecoder {
             let output = try gpu.texturePool.acquire(width: size.width, height: size.height)
             let pieces = try resize.pieces(sourceWidth: width, sourceHeight: height, onto: output.texture)
             let context = self.context(for: pins)
-            // Without a tile size the whole frame is the one piece.
             for rect in Self.tiles(of: extent, side: pins.tileSize ?? max(width, height)) {
                 guard !stopped() else { throw DecodeError.stopped(url) }
                 let piece = try gpu.texturePool.acquire(width: Int(rect.width), height: Int(rect.height))
@@ -126,20 +95,15 @@ public final class AppleRawDecoder: RawDecoder {
         }
     }
 
-    /// A decode ready to render: the raw's image upright and trimmed, its integral extent, and
-    /// what `configure` applied and read back. The filter is kept with its image.
     private struct Prepared {
         let filter: CIRAWFilter
         let image: CIImage
         let extent: CGRect
         let pins: DecodePins
         let readback: DecodeReadback
-        /// The full-size decode's upright, trimmed size, whatever this decode's scale.
         let picture: MaskSpace
     }
 
-    /// The Core Image context a decode under `pins` renders in: RAW 9's in extended linear sRGB,
-    /// RAW 8's in the working space; the shared one, or one of its own (`contextPerDecode`).
     private func context(for pins: DecodePins) -> CIContext {
         let learned = pins.decoderVersion == Self.learnedDecoderVersion
         if contextPerDecode { return learned ? gpu.makeLearnedContext() : gpu.makeContext() }
@@ -149,7 +113,6 @@ public final class AppleRawDecoder: RawDecoder {
     private func prepare(_ url: URL, options: DecodeOptions) throws -> Prepared {
         try MergedFrameNeedsMerge.refuse(url)
         guard let filter = CIRAWFilter(imageURL: url) else { throw DecodeError.unsupportedFile(url) }
-        // RAW 9 only where Apple offers it: not lossless M or S, nor a macOS or camera without it.
         if options.appleDecoder != .classic, !Self.offers(options.appleDecoder, filter) {
             throw DecodeError.versionUnsupported(url, version: options.appleDecoder.rawValue)
         }
@@ -162,11 +125,8 @@ public final class AppleRawDecoder: RawDecoder {
         // not in proportion (3572 by 2120 for the lossless L sample's 7008 by 4672, measured on macOS 27.2), which would put a mask's
         // field on another aspect in a scaled decode than in the develop's. RAW 7, 8 and 9 report the same at scale 1.
         let native = filter.nativeSize
-        // A file whose layout cannot be read decodes without per-mode corrections.
         let layout = try? ARWLayout.read(from: url)
         let iso = Self.isoSpeed(of: filter)
-        // Filled to the frame view's pixels, a trimmed mode is decoded at the scale that puts the
-        // full-size decode's trimmed picture on exactly those pixels, and cut out where it lies.
         var request = options
         var filled: RawMode.FilledPicture?
         if options.fillsMaxLongSide, let longSide = options.maxLongSide, let layout,
@@ -204,8 +164,6 @@ public final class AppleRawDecoder: RawDecoder {
         return Prepared(filter: filter, image: image, extent: extent, pins: pins, readback: configured.readback, picture: picture)
     }
 
-    /// The size a full-size decode of the file comes out at: the sensor's as the filter reports it with no turn set, less the raw mode's
-    /// trim at full size, turned upright. A decode at any scale knows it this way, without making one (tested on the samples).
     static func fullSizePicture(native: CGSize, orientation: CGImagePropertyOrientation, layout: ARWLayout?) throws -> MaskSpace {
         let trim = layout.flatMap { layout in BodyProfile.named(layout.model)?.mode(for: layout)?.trim(for: layout, scale: 1) } ?? (columns: 0, rows: 0)
         let width = Int(native.width.rounded(.up)) - trim.columns, height = Int(native.height.rounded(.up)) - trim.rows
@@ -215,15 +173,11 @@ public final class AppleRawDecoder: RawDecoder {
         }
     }
 
-    /// Whether a decode's integral `extent` has pixels to render: whole sides of at least one pixel. An
-    /// infinite or NaN side is not one, and `Int(_:)` would trap on it, so it is converted only exactly.
     static func hasPixels(_ extent: CGRect) -> Bool {
         guard let width = Int(exactly: extent.width), let height = Int(exactly: extent.height) else { return false }
         return width > 0 && height > 0
     }
 
-    /// `extent` in `side`-pixel tiles, row by row up from Core Image's y = 0, the frame's bottom,
-    /// the last in each row and column cut short.
     private static func tiles(of extent: CGRect, side: Int) -> [CGRect] {
         var tiles: [CGRect] = []
         var y = extent.minY
@@ -263,12 +217,7 @@ public final class AppleRawDecoder: RawDecoder {
                            pins: pins, readback: prepared.readback, picture: prepared.picture)
     }
 
-    /// `picture` cut from `sensorImage`, the decode at `picture.scale` as the sensor sees it. The
-    /// lines the bad data reaches repeat the nearest clean one: at the frame view's sizes from 900
-    /// pixels, up to two columns at the right and one to four rows at the bottom, mostly two
-    /// (computed). The rows are then moved by the picture's row phase with a Lanczos-3
-    /// filter, so each pixel lies where the full-size decode's does once area-resized to the same
-    /// pixels. Core Image cannot place a scaled decode between its own rows: a translation after it
+    /// Core Image cannot place a scaled decode between its own rows: a translation after it
     /// is sampled bilinearly, which cost 9 to 15 percent of the finest detail (measured; docs/M3-auto.md,
     /// section 41).
     static func cut(_ picture: RawMode.FilledPicture, from sensorImage: CIImage) -> CIImage {
@@ -304,13 +253,6 @@ public final class AppleRawDecoder: RawDecoder {
         return CIVector(values: taps.map { CGFloat($0 / total) }, count: 9)
     }
 
-    /// Applies every pin to `filter` and returns what was applied and what the filter said
-    /// about white balance before and after. `iso` is the frame's ISO, which keys the
-    /// exposure gain below ISO 100 and the luminance noise reduction when `options` leaves
-    /// it to the decoder. `layout`, when the file's could be read, selects the body's raw
-    /// mode, whose exposure correction goes into the gain and whose trim goes into the pins
-    /// for `decode` to apply. The decoder version is `options.appleDecoder` where the file offers
-    /// it; `decode` refuses a file that does not offer RAW 9 when asked for it.
     @discardableResult
     public static func configure(_ filter: CIRAWFilter, options: DecodeOptions, iso: Float?,
                                  layout: ARWLayout? = nil) -> (pins: DecodePins, readback: DecodeReadback) {
@@ -322,9 +264,6 @@ public final class AppleRawDecoder: RawDecoder {
         }
         let learned = filter.decoderVersion.rawValue == learnedDecoderVersion
 
-        // Linear response: no tone curve, no shadow boost, no gamut squeeze, no baseline lift,
-        // no black-point offset. Sharpening is off because the decoder would apply it in
-        // scene-linear light, ahead of the film curve; the spec sharpens after the print.
         filter.boostAmount = 0
         filter.boostShadowAmount = 0
         filter.isGamutMappingEnabled = false
@@ -333,10 +272,6 @@ public final class AppleRawDecoder: RawDecoder {
         filter.sharpnessAmount = 0
         filter.isHighlightRecoveryEnabled = true
 
-        // A fixed daylight white balance, so the decode ignores the camera's. Daylight film
-        // has no white balance: a tungsten scene stays warm and the lab balance trims the
-        // cast without removing it, as the spec says. The camera's own reading is kept for
-        // the readback, taken before the pin replaces it.
         let asShotTemperature = filter.neutralTemperature
         let asShotTint = filter.neutralTint
         filter.neutralChromaticity = CGPoint(x: daylightNeutral.x, y: daylightNeutral.y)
@@ -364,7 +299,6 @@ public final class AppleRawDecoder: RawDecoder {
         // recovery, which extends clipped neutrals to about +4.95 EV over 0.18.
         filter.extendedDynamicRangeAmount = 1
 
-        // Put a correctly metered mid-tone at 0.18, where the film model expects it.
         let gainStops = ExposureAnchor.gainStops(iso: iso)
         let mode = layout.flatMap { BodyProfile.named($0.model)?.mode(for: $0) }
         let modeStops = mode?.exposureStops ?? 0
@@ -377,7 +311,6 @@ public final class AppleRawDecoder: RawDecoder {
         filter.scaleFactor = scale
         filter.isDraftModeEnabled = draftMode(scale: scale, version: learned ? .learned : .classic)
         filter.isLensCorrectionEnabled = options.lensCorrection
-        // Each version on its own scale: RAW 9's table is Apple's RAW 9 defaults, pinned.
         let luminance = learned
             ? options.learnedLuminanceNoiseReduction ?? NoiseReduction.learnedLuminanceAmount(iso: iso)
             : options.luminanceNoiseReduction ?? NoiseReduction.luminanceAmount(iso: iso)
@@ -423,9 +356,6 @@ public final class AppleRawDecoder: RawDecoder {
         return (pins, readback)
     }
 
-    /// What a decode of `url` reports about white balance (`DecodeReadback`), read from the file's
-    /// metadata through the same camera profile without decoding it: the read-back of a frame
-    /// another decoder made. `nil` when Core Image cannot open the file.
     public static func readback(of url: URL) -> DecodeReadback? {
         autoreleasepool {
             guard let filter = CIRAWFilter(imageURL: url) else { return nil }
@@ -437,7 +367,6 @@ public final class AppleRawDecoder: RawDecoder {
         }
     }
 
-    /// The ISO the camera recorded, from the Exif block Core Image reads with the file.
     public static func isoSpeed(of filter: CIRAWFilter) -> Float? {
         guard let exif = filter.properties[kCGImagePropertyExifDictionary as String] as? [String: Any] else { return nil }
         return isoSpeed(exif: exif)

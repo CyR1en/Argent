@@ -63,8 +63,6 @@ def states(family):
     for colour in ("Purple", "Green"):
         for amount in (0, 1, 2, 5, 10, 20):
             result.append((f"{colour.lower()}-amount-{amount:02}", {f"Defringe{colour}Amount": amount}))
-        # Sweep each endpoint separately with the other at the outside limit.
-        # This includes broad and narrow intervals without reversing the handles.
         for endpoint in ("Lo", "Hi"):
             for value in range(0, 101, 5):
                 if (endpoint == "Lo" and value == 100) or (endpoint == "Hi" and value == 0):
@@ -80,7 +78,6 @@ def write(family, name, source, folder):
         raise SystemExit("NAME must contain only letters, digits, hyphens and underscores")
     if not source.is_file() or any(c in str(source) + str(folder) for c in "\t\r\n"):
         raise SystemExit("FILE must exist; paths must not contain tabs or newlines")
-    # Reuse jobs.write's READY check and atomic protocol for an explicitly chosen folder.
     jobs.jobs_dir = lambda: folder
     if not jobs.ready():
         raise SystemExit(f"{folder}/READY is missing")

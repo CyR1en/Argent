@@ -2,15 +2,9 @@ import Foundation
 import Metal
 import simd
 
-/// Crop, quarter turns, flips, straighten and warp in one resample of the film model's display-linear output
-/// (`ResolvedGeometry`). After the film model, so grain, halation and sharpening are made at the frame's own pitch and a crop
-/// changes no tone.
 public final class GeometryStage {
-    /// Bumped whenever the stage changes a develop's pixels with no change to the settings (`RenderGraph.version`).
     public static let version = "2026-12-05-1"
-    /// `LensStage`'s: at or below 41/9 the negative Catmull-Rom weights cannot make positive taps negative.
     static let limiterRatio: Float = LensStage.limiterRatio
-    /// Above this many source texels per output texel, a pixel takes four samples.
     static let supersampleThreshold: Float = 1.5
     var bandRows = 512
 
@@ -32,8 +26,6 @@ public final class GeometryStage {
         var samples: UInt32 = 0
     }
 
-    /// How many samples every output texel of an affine map takes, 1 or 4, when its one Jacobian is clear of `threshold` by more
-    /// than any rounding of the kernel's own measure of it; 0, each texel measures its own, for a perspective map or one near it.
     static func uniformSamples(_ m: simd_float3x3, threshold: Float) -> UInt32 {
         guard m[0][2] == 0, m[1][2] == 0, m[2][2] == 1 else { return 0 }
         let a = Double(m[0][0]), b = Double(m[1][0]), c = Double(m[0][1]), d = Double(m[1][1])
@@ -67,8 +59,6 @@ public final class GeometryStage {
         self.gpu = gpu
     }
 
-    /// `input` cut, turned and warped as `resolved` says, in a new texture of the output's size; `input` itself, untouched, when
-    /// `resolved` is the identity. The caller lets `input` go once this returns.
     public func apply(_ input: PooledTexture, resolved: ResolvedGeometry) throws -> PooledTexture {
         guard input.width == resolved.sourceWidth, input.height == resolved.sourceHeight else {
             throw ManualDevelopmentError.invalidGeometry("The geometry was resolved for another frame size.")
@@ -79,7 +69,6 @@ public final class GeometryStage {
         }
         let output = try gpu.texturePool.acquire(width: resolved.outputWidth, height: resolved.outputHeight)
         guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
-        // The bands write rows of their own, so they may run at once.
         guard let encoder = commandBuffer.makeComputeCommandEncoder(dispatchType: .concurrent) else { throw GPUError.noEncoder }
         encoder.setTexture(input.texture, index: 0)
         encoder.setTexture(output.texture, index: 1)

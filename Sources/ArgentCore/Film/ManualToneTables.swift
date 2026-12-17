@@ -1,10 +1,5 @@
 import Foundation
 
-/// The gain-table compilers' Contrast, Highlights, Shadows, Whites and Blacks for one render: two
-/// tables of scene gain in stops, one read at the pixel's own light and one at its local base. They
-/// are the same for 2026-10-29-1 and 2026-11-06-1, which differ only in where the local one is read:
-/// `ManualCurveParameters.baseOffset`.
-///
 /// Each control is Lightroom's change of output lightness (`LightroomToneTargets`). The render's
 /// neutral transfer T, the print's CIE L* for a neutral scene `x` stops from the manual reference
 /// (through the Negative LUT at the rating, the print offset and the Print LUT), turns a lightness
@@ -13,28 +8,10 @@ import Foundation
 /// stock, rating and print exposure. The targets were fitted with Exposure at 0, where every read
 /// agrees. With Exposure set, the global table reads `x` after it, and on 2026-11-06-1 the local table
 /// reads the base before it, as Lightroom's Highlights and Shadows do.
-///
-/// Choices, each for its reason:
 /// - Lightness is the print's own: its black (T at the bottom of the Negative LUT's range) is 0
 ///   and its white (T at the top) is 100. Lightroom's L* runs from its output's black to its
 ///   white; a print's runs from about 4 to 99, and a target taken literally below the paper's
 ///   black could only be met by crushing the toe to it.
-/// - Targets are linear in the control's value between measured rows (0 changes nothing) and a
-///   shape-preserving cubic in lightness (the tangents `ToneCurves` uses), so the gains have no
-///   corners at the targets' 5 L* columns and no overshoot between them.
-/// - Whites, then Blacks, then Contrast compose into one global map, Highlights then Shadows into
-///   the local one; each is forced to rise by at least `minimumTargetSlope` so the pixel map
-///   keeps luminance order even where the measured targets dip or controls oppose.
-/// - T̃ is T with a slope of at least `minimumSlope` per stop, built out from T's steepest point:
-///   it equals T wherever the film separates tones and only differs in the flat toe and shoulder,
-///   where an exact inverse does not exist. A change of Δ there costs about Δ stops.
-/// - Gains pass through a soft limit: exact up to `gainKnee`, then easing toward `gainLimit`.
-///   Its slope stays within 0...1, so the map stays monotone; the limit is the deepest a pixel
-///   outside the film's range can be brought into it.
-/// - `sampleCount` samples span the Negative LUT's range plus `gainLimit` either side (21 stops
-///   on the baked stocks, 0.041 stops apart), so T's LUT cells (0.2 stops at size 65) are resolved
-///   and both tables fit 4 KB. Interpolation is linear and constant beyond the ends, on the CPU
-///   and in Metal alike, so the two agree by construction.
 public struct ManualToneTables: Sendable, Equatable {
     public static let sampleCount = 512
     static let minimumSlope: Float = 1
@@ -42,22 +19,15 @@ public struct ManualToneTables: Sendable, Equatable {
     static let gainKnee: Float = 2
     static let gainLimit: Float = 4
 
-    /// Stops from the manual reference at the first sample, and between neighbouring samples.
     public let start: Float
     public let step: Float
-    /// Gain in stops at each sample: Whites, Blacks and Contrast at the pixel's own light, after
-    /// Exposure and the local gain; Highlights and Shadows at the pixel's local base, before Exposure
-    /// on 2026-11-06-1 and after it on 2026-10-29-1. Zero where unset.
     public let global: [Float]
     public let local: [Float]
     public let globalActive: Bool
     public let localActive: Bool
-    /// T at each sample in CIE L*, and T̃ in the print's own lightness: what the gains came from.
     let transfer: [Float]
     let regularized: [Float]
 
-    /// `table` at `x` stops: linear between samples, constant beyond the ends. Metal's
-    /// `manual_table` is the same arithmetic.
     public func value(_ table: [Float], at x: Float) -> Float {
         let last = Float(table.count - 1)
         let scaled = (x - start) * (1 / step)
@@ -67,7 +37,6 @@ public struct ManualToneTables: Sendable, Equatable {
         return a + (b - a) * (position - Float(low))
     }
 
-    /// The largest gain the two tables can add together, for the halation source's storage scale.
     var maximumGain: Float { max(0, global.max() ?? 0) + max(0, local.max() ?? 0) }
 
     init(adjustments a: ManualAdjustments, referenceStops: Float, stock: Stock, settings: DevelopSettings) {
@@ -88,15 +57,10 @@ public struct ManualToneTables: Sendable, Equatable {
         local = Self.gains(composing: localTargets, regularized: regularized, xs: neutral.xs, step: step)
     }
 
-    /// The render's neutral transfer over the tables' samples: what any table of gains for this
-    /// stock, rating, print offset and reference is built from (the panel's here, a mask's in
-    /// `LocalScene`). It depends on no control.
     struct Transfer: Sendable, Equatable {
         let start: Float
         let step: Float
-        /// Stops from the manual reference at each sample.
         let xs: [Float]
-        /// T at each sample in CIE L*, and T̃ in the print's own lightness.
         let lightness: [Float]
         let regularized: [Float]
 
@@ -106,7 +70,6 @@ public struct ManualToneTables: Sendable, Equatable {
             let encoding = stock.negative.encoding
             let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
             let offset = settings.printOffset(for: stock)
-            // The Negative LUT's range in stops from the reference 0.18 * 2^-referenceStops.
             let shift = referenceStops - rated - log2(0.18 / encoding.midGray)
             let start = -encoding.stopsBelowMidGray + shift - ManualToneTables.gainLimit
             let step = (encoding.range + 2 * ManualToneTables.gainLimit) / Float(count - 1)
@@ -204,7 +167,6 @@ public struct ManualToneTables: Sendable, Equatable {
         }
     }
 
-    /// `x' − x` at every sample, `x'` where T̃ reaches the composed targets of T̃(x), softly limited.
     static func gains(composing targets: [Target], regularized: [Float], xs: [Float], step: Float) -> [Float] {
         let count = xs.count
         guard !targets.isEmpty else { return [Float](repeating: 0, count: count) }
@@ -241,7 +203,6 @@ public struct ManualToneTables: Sendable, Equatable {
         }
     }
 
-    /// Writes scaled single-target gains directly into `destination` with monotone cursor walking.
     static func writeGains(target: Target, scale: Float, regularized: UnsafeBufferPointer<Float>,
                            xs: UnsafeBufferPointer<Float>, step: Float,
                            into destination: UnsafeMutablePointer<Float>) {
@@ -273,7 +234,6 @@ public struct ManualToneTables: Sendable, Equatable {
         }
     }
 
-    /// The stops where T̃ reaches `lightness`, continuing at the minimum slope beyond the samples.
     static func inverse(_ lightness: Float, regularized t: [Float], start: Float, step: Float) -> Float {
         let last = t.count - 1
         if lightness <= t[0] { return start + (lightness - t[0]) / minimumSlope }
@@ -286,7 +246,6 @@ public struct ManualToneTables: Sendable, Equatable {
         return start + (Float(low) + (lightness - t[low]) / (t[low + 1] - t[low])) * step
     }
 
-    /// Identity up to the knee, then a tanh easing toward the limit with the same slope at the join.
     @inline(__always)
     static func limited(_ gain: Float) -> Float {
         let size = abs(gain)
@@ -295,15 +254,11 @@ public struct ManualToneTables: Sendable, Equatable {
         return (gain < 0 ? -1 : 1) * (gainKnee + room * tanh((size - gainKnee) / room))
     }
 
-    /// CIE L* of a relative luminance, white 1 at 100; continued linearly below zero.
     @inline(__always)
     static func lightness(_ y: Float) -> Float {
         y <= 216 / 24389 ? y * 24389 / 27 : 116 * cbrt(y) - 16
     }
 
-    /// One control's lightness change at its value: rows interpolated linearly in the value, with
-    /// an implicit zero row, then a shape-preserving cubic across lightness, constant beyond it.
-    /// The rows are the panel's unless `values` and `lightness` say otherwise (`LocalScene`'s).
     struct Target {
         let lightness: [Float]
         let change: [Float]
@@ -373,8 +328,6 @@ public struct ManualToneTables: Sendable, Equatable {
                 + (-2 * u3 + 3 * u2) * change[i &+ 1] + (u3 - u2) * h * tangents[i &+ 1]
         }
 
-        /// `ToneCurves`' tangents: weighted harmonic means of the neighbouring slopes, zero at a
-        /// local extremum, scaled into the monotone region.
         private static func tangents(x: [Float], y: [Float]) -> [Float] {
             let n = x.count
             let slopeCount = n - 1

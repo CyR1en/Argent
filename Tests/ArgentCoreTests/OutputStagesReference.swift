@@ -3,11 +3,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// The release's output-stage kernels before the speed pass (main at c4850806), frozen word for word: its area resize
-/// (`ShaderSource.shaders`' `area_resize`), its output gamut mapping (`ShaderSource.outputGamut`) and its Defringe
-/// (`ShaderSource.defringe`). The parity tests compare
-/// the stages and the pictures made from them with these, so they compare the stages with what they replaced, not with
-/// themselves. Do not edit the kernels; a change to the stages' bits is a change to the pictures' contract.
 enum MainOutputStages {
     static let resizeSource = """
     #include <metal_stdlib>
@@ -288,7 +283,6 @@ enum MainOutputStages {
     }
     """
 
-    /// Main's kernels, compiled once a device.
     final class Kernels {
         let gpu: GPU
         let resize: MTLComputePipelineState
@@ -314,7 +308,6 @@ enum MainOutputStages {
             encoder.setComputePipelineState(pipeline)
             for (index, texture) in textures.enumerated() { encoder.setTexture(texture, index: index) }
             if let bytes { encoder.setBytes(bytes.0, length: bytes.1, index: 0) }
-            // As main's `dispatchPixels`.
             let threadWidth = pipeline.threadExecutionWidth
             encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
                                     threadsPerThreadgroup: MTLSize(width: threadWidth,
@@ -325,13 +318,10 @@ enum MainOutputStages {
             if let error = commandBuffer.error { throw error }
         }
 
-        /// Main's `AreaResize.size`, frozen with the kernels: each side at `scale`, rounded to the nearest, at least 1. Not the
-        /// stage's own, so a change to its sizing shows as a picture of another size rather than both made at the same wrong one.
         static func size(width: Int, height: Int, scale: Double) -> (width: Int, height: Int) {
             (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
         }
 
-        /// Main's `AreaResize.resized`: `texture` at `scale`, main's `AreaResize.size` pixels, in half floats.
         func resized(_ texture: MTLTexture, scale: Double) throws -> MTLTexture {
             let size = Self.size(width: texture.width, height: texture.height, scale: scale)
             let output = try GPU.makeTexture(device: gpu.device, width: size.width, height: size.height, usage: [.shaderRead, .shaderWrite])
@@ -339,7 +329,6 @@ enum MainOutputStages {
             return output
         }
 
-        /// Main's `OutputGamutStage.map` into a copy (in place it wrote the same values, changed pixels only): `nil` for the clip.
         func mapped(_ texture: MTLTexture, into space: OutputSpace, gamut: OutputGamut) throws -> MTLTexture? {
             guard var parameters = gamut.parameters(for: space) else { return nil }
             let output = try GPU.makeTexture(device: gpu.device, width: texture.width, height: texture.height,
@@ -350,8 +339,6 @@ enum MainOutputStages {
             return output
         }
 
-        /// Main's `Defringe.repair`: its sums in an array texture of a band's rows and their halo, per band of 512 rows the
-        /// horizontal pass then the repair, each in an encoder of its own.
         func defringed(_ source: MTLTexture, into destination: MTLTexture, with parameters: DefringeParameters, scale: Float) throws {
             struct Parameters {
                 var firstRow: UInt32, scratchFirstRow: UInt32

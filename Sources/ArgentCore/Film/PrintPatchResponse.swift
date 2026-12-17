@@ -1,7 +1,5 @@
 import Foundation
 
-/// The Negative pass uses a half-float local base for the burn's colour and writes it to alpha for the Print pass.
-/// Read the same two table entries with that same fraction for both, once per patch across all print levels.
 private struct PatchTonePosition {
     let low: Int
     let fraction: Float
@@ -23,8 +21,6 @@ private struct PatchTonePosition {
     }
 }
 
-/// A single grade of `BWPaper.light`. Resolve the paper's aim and table once instead of looking up both
-/// dictionaries again for every patch and print level.
 private struct PatchSilverPaper: Sendable {
     let aim: Float
     let range: Float
@@ -43,8 +39,6 @@ private struct PatchSilverPaper: Sendable {
         let h = aim - (amount - 0.5) * range
         let t = min(1023, max(0, (h + 1.5) * (1023 / 4)))
         let i = min(1022, Int(t))
-        // The silver density texture is r32Float, but print_amounts reads it
-        // through texture3d<half>. Round both nodes before interpolation.
         let a = Float(Float16(densities[start + i]))
         let b = Float(Float16(densities[start + i + 1]))
         let light = pow(10, -(a + (t - Float(i)) * (b - a)))
@@ -52,8 +46,6 @@ private struct PatchSilverPaper: Sendable {
     }
 }
 
-/// The parts of a patch's exposure and paper response shared by every print level. The LUTs are borrowed only
-/// while sampling, so evaluating a patch needs no retain of their storage.
 private struct PatchTransform: Sendable {
     let layerExposure: LayerExposureFast?
     let encoding: LogEncoding
@@ -78,7 +70,6 @@ private struct PatchTransform: Sendable {
         toneGray = settings.tone.isActive ? settings.tone.stockGray(stock: stock, settings: settings) : nil
     }
 
-    /// As in Metal's encode_log, a scene-log stock applies its rating after the log floor.
     @inline(__always)
     func encode(_ linear: Float) -> Float {
         let stops = log2(max(linear, logFloor) / encoding.midGray) + ratingStops
@@ -87,8 +78,6 @@ private struct PatchTransform: Sendable {
 
     @inline(__always)
     func sceneAddress(_ compressed: SIMD3<Float>, unitDomain: Bool) -> SIMD3<Float> {
-        // Group the two divisions across RGB. A unit-domain lookup already
-        // clamps the encoded coordinates, just as the Metal sampler does.
         let floor = SIMD3(repeating: logFloor)
         let relative = compressed.replacing(with: floor, where: compressed .< floor) / encoding.midGray
         let stops = SIMD3(log2(relative.x), log2(relative.y), log2(relative.z)) + ratingStops
@@ -120,15 +109,12 @@ private struct PatchTransform: Sendable {
     @inline(__always)
     func colorPrint(_ dye: SIMD3<Float>, unitDomain: Bool, read: (SIMD3<Float>) -> SIMD3<Float>)
         -> (rgb: SIMD3<Float>, clamped: Bool) {
-        // A non-unit table domain requires a separate print-density clamp.
         let address = unitDomain ? dye : LUT3D.clamp(dye, .zero, .one)
         let outside = any((dye .< .zero) .| (dye .> .one))
         return (read(address), outside)
     }
 }
 
-/// A small CPU prediction of a stock print before grain, sharpening, halation and output conversion.
-/// The caller supplies the patch's approximate local tone base; the renderer uses a guided field.
 package struct PrintPatchResponse: Sendable {
     private let negative: LUT3D
     private let print: LUT3D
@@ -167,8 +153,6 @@ package struct PrintPatchResponse: Sendable {
 
     @inline(__always)
     package func sample(_ rgb: SIMD3<Float>, baseStops: Float) -> (rgb: SIMD3<Float>, clamped: Bool) {
-        // A scene-log RGB patch can read both tables directly without
-        // constructing two borrowed samplers for a single pixel.
         if transform.usesSceneRGB {
             let dye = amounts(rgb, baseStops) { scene in
                 negative.storedSample(transform.sceneAddress(GamutCompression.compress(scene), unitDomain: negative.isUnitDomain))
@@ -180,7 +164,6 @@ package struct PrintPatchResponse: Sendable {
         return print.withSampler { transform.printed(dye, $0) }
     }
 
-    /// Zero-ARC batch sampler over the same response (used by AutoDetail and sequence predictors).
     package func withFastSample<R>(_ body: ((SIMD3<Float>, Float) -> (rgb: SIMD3<Float>, clamped: Bool)) -> R) -> R {
         negative.withSampler { neg in
             @inline(__always)
@@ -197,9 +180,6 @@ package struct PrintPatchResponse: Sendable {
     }
 }
 
-/// Multi-level batch evaluator for sequence response curves. Shares stock LUTs, exposure
-/// transforms, and negative dye evaluations across all candidate print levels of one frame
-/// with zero per-sample ARC overhead.
 package struct PrintPatchBatch: Sendable {
     private let negative: LUT3D
     private let print: LUT3D
@@ -237,8 +217,6 @@ package struct PrintPatchBatch: Sendable {
             precondition(bases.count >= samples.count, "a tone base for every sample")
             precondition(toneTables.count >= levels * entries, "a tone table for every level")
         }
-        // Keep each patch's L* in Float, then round the weighted sum back to Float once to reduce sensitivity
-        // to patch order. Clipped weights add in the same precision and order as the caller's total.
         var sumL = [Double](repeating: 0, count: levels)
         let transform = self.transform
         let toneGray = transform.toneGray
@@ -281,8 +259,6 @@ package struct PrintPatchBatch: Sendable {
                             let position = PatchTonePosition(bases[i])
                             var desatFactor: Float = 0
                             var grayDelta = SIMD3<Float>.zero
-                            // As `PrintTone.takingColour`: measure pale against the stock's own gray
-                            // and take colour toward that gray at the scene's luminance.
                             if hasBurn {
                                 let balanced = toneGray.map { rgb / $0 } ?? rgb
                                 let y = (balanced * Rec2020.luma).sum()
@@ -304,8 +280,6 @@ package struct PrintPatchBatch: Sendable {
                                     rowStart &+= entries
                                 }
                             } else {
-                                // Different burn shares can round to exactly the same scene, especially
-                                // on a neutral ramp. Reuse the dye only for an exact match.
                                 var lastScene = SIMD3<Float>(repeating: .nan)
                                 var dye = SIMD3<Float>.zero
                                 for level in offsets.indices {

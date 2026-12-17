@@ -2,8 +2,6 @@ import ArgentCore
 import CryptoKit
 import Foundation
 
-/// One ordered authority for working recipes and export receipts. A completed export only
-/// contributes history; it never replaces settings from a newer acknowledged edit.
 public actor RecipeWriter {
     public static let shared = RecipeWriter()
 
@@ -12,11 +10,7 @@ public actor RecipeWriter {
         case sourceIdentity
         case conflict(String)
         case unsafeLineage
-        /// A record names a smart mask's seed the library does not hold, and the pack beside the raw does not either: nothing is
-        /// written, so no record names nothing (`MaskRasterStore`).
         case missingRaster(RasterID)
-        /// A record names a removal's patch the library does not hold, and the pack beside the raw does not either: nothing is
-        /// written, so no record names nothing (`PatchStore`).
         case missingPatch(PatchID)
 
         public var errorDescription: String? {
@@ -42,7 +36,6 @@ public actor RecipeWriter {
         var recipe: Recipe
         var frame: Frame
         var library: URL
-        /// An export's receipt rather than an edit, which the app saves again itself.
         var isReceipt = false
     }
     private let digests: SourceDigests
@@ -50,19 +43,14 @@ public actor RecipeWriter {
 
     public init(digests: SourceDigests = .shared) { self.digests = digests }
 
-    /// Every smart mask's seed a record names, in its current edit and its held one. Receipts keep a digest of their masks and name none.
     public static func rasterRefs(of recipe: Recipe) -> [RasterRef] {
         (recipe.manual?.adjustments.masks.rasters ?? []) + (recipe.heldManual?.adjustments.masks.rasters ?? [])
     }
 
-    /// Every removal's patch a record names, in its current edit and its held one, shown or not, each once. Receipts keep the
-    /// removals of the render they were made with and are not read here: a patch only a receipt names is no longer the edit's.
     public static func patchRefs(of recipe: Recipe) -> [PatchRef] {
         ((recipe.manual?.adjustments.removals ?? []) + (recipe.heldManual?.adjustments.removals ?? [])).patches
     }
 
-    /// The working records, their backups, and the library's copies of locked-card recipes.
-    /// The sweep needs a complete inventory. If any recipe or directory cannot be read, it removes nothing.
     static func namedAssetIDs<ID: Hashable>(in library: URL, extracting ids: (Recipe) -> [ID]) throws -> Set<ID> {
         let manager = FileManager.default
         let top: [URL]
@@ -71,7 +59,6 @@ public actor RecipeWriter {
         var files = top.filter { $0.pathExtension == Recipe.fileExtension }
 
         let manual = library.appendingPathComponent("ManualDevelopment/v2", isDirectory: true)
-        // A journal that has yet to be created is empty. Once found, any failure to walk it stops the sweep.
         let hasJournal: Bool
         do { hasJournal = try manual.checkResourceIsReachable() }
         catch CocoaError.fileReadNoSuchFile { hasJournal = false }
@@ -101,8 +88,6 @@ public actor RecipeWriter {
         return named
     }
 
-    /// Every seed `recipe` names is in `library`'s store before anything is written, taken from the pack beside the raw where the
-    /// library lacks it, so a record is never written naming a seed that is nowhere.
     private func requireRasters(_ recipe: Recipe, frame: Frame, library: URL) throws {
         let refs = Self.rasterRefs(of: recipe)
         guard !refs.isEmpty else { return }
@@ -115,8 +100,6 @@ public actor RecipeWriter {
         if let lost = lacking.first { throw Failure.missingRaster(lost.id) }
     }
 
-    /// Every patch `recipe` names is in `library`'s store before anything is written, as every seed is (`requireRasters`), so a
-    /// record is never written naming a removal whose pixels are nowhere.
     private func requirePatches(_ recipe: Recipe, frame: Frame, library: URL) throws {
         let refs = Self.patchRefs(of: recipe)
         guard !refs.isEmpty else { return }
@@ -129,9 +112,6 @@ public actor RecipeWriter {
         if let lost = lacking.first { throw Failure.missingPatch(lost.id) }
     }
 
-    /// The seeds `recipe` names that the library lacks, from the pack beside the raw, each checked: a roll moved, or brought from
-    /// another Mac, keeps its masks. Those it has are counted young, so the sweep keeps what a record outside the journal names while
-    /// its roll is in use. A seed in neither stays missing: the frame shows it, and a develop refuses it.
     private func restoreRasters(for recipe: Recipe, frame: Frame, library: URL) {
         let store = MaskRasterStore(library: library)
         restore(Self.rasterRefs(of: recipe), id: \.id, missing: store.missing,
@@ -139,9 +119,6 @@ public actor RecipeWriter {
                 keepAlive: store.keepAlive)
     }
 
-    /// The patches `recipe` names that the library lacks, from the pack beside the raw, and those it has counted young, as the
-    /// seeds are (`restoreRasters`): a roll moved, or brought from another Mac, keeps what was removed. A patch in neither stays
-    /// missing: its row says so, and a develop refuses the frame.
     private func restorePatches(for recipe: Recipe, frame: Frame, library: URL) {
         let store = PatchStore(library: library)
         restore(Self.patchRefs(of: recipe), id: \.id, missing: store.missing,
@@ -160,9 +137,6 @@ public actor RecipeWriter {
         keepAlive(refs.map { $0[keyPath: id] })
     }
 
-    /// The packs of the seeds and of the patches `recipe` names, beside the raw: `true` once each holds them, or when none is
-    /// needed. A read-only card, or a seed or a patch the library has lost, leaves a pack as it was and returns `false`, and the
-    /// sidecar is then left as it was too.
     private func publishPacks(_ recipe: Recipe, for frame: Frame, library: URL) -> Bool {
         let seeds = Self.rasterRefs(of: recipe), patches = Self.patchRefs(of: recipe)
         do {
@@ -188,15 +162,12 @@ public actor RecipeWriter {
             .appendingPathComponent(pathHash).appendingPathExtension("json")
     }
 
-    /// Restores only records bound to the verified bytes. A v1 binary's overwritten sidecar
-    /// cannot outrank its protected working record. Separately edited lineages require review.
     public func load(for frame: Frame, library: URL? = nil) throws -> Recipe? {
         let library = library ?? RecipeStore.defaultLibrary
         let verified = try digests.digest(of: frame.url)
         let recipe: Recipe?
         do { recipe = try read(frame, verified: verified, library: library) }
         catch Failure.sourceChanged(let old) {
-            // Held by the model for a Reapply, its seeds and its patches as they were.
             restoreRasters(for: old, frame: frame, library: library)
             restorePatches(for: old, frame: frame, library: library)
             throw Failure.sourceChanged(old)
@@ -209,7 +180,6 @@ public actor RecipeWriter {
             if try readFile(RecipeStore.besideRaw(frame.url)) != recipe {
                 try persist(recipe, for: frame, library: library)
             } else {
-                // The sidecar is current and its packs may not be: deleted since, or never written by a save a crash cut short.
                 _ = publishPacks(recipe, for: frame, library: library)
             }
         }
@@ -221,10 +191,6 @@ public actor RecipeWriter {
         return try Recipe.decodeStrict(Data(contentsOf: url))
     }
 
-    /// Whether `recipe` is the record of `frame`'s raw: it names the raw, or a file no longer beside
-    /// it, as a raw renamed since leaves it, or one beside it with other bytes, as raws renumbered
-    /// leave it. One naming another raw beside it that has the record's bytes is that raw's, as a
-    /// frame copied over another of its roll has its own; so is one whose neighbour cannot be read.
     private func isRecord(_ recipe: Recipe, of frame: Frame) -> Bool {
         guard recipe.raw.fileName != frame.url.lastPathComponent, let sha = recipe.raw.sha256 else { return true }
         let named = frame.url.deletingLastPathComponent().appendingPathComponent(recipe.raw.fileName)
@@ -238,15 +204,12 @@ public actor RecipeWriter {
         return record
     }
 
-    /// What a twin adds to the lineage it keeps its record under, beside the other raw's of the same
-    /// bytes: derived from its name, so every save of the twin under that lineage reaches the same record.
     private static func twinSuffix(of frame: Frame) -> String {
         "-" + SHA256.hash(data: Data(frame.url.lastPathComponent.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func twinLineage(_ lineage: String, of frame: Frame) -> String { lineage + twinSuffix(of: frame) }
 
-    /// `lineage` without what `frame`'s twin records add to it: the lineage of the frame's roll.
     public static func rollLineage(_ lineage: String, of frame: Frame) -> String {
         let suffix = twinSuffix(of: frame)
         var lineage = lineage
@@ -254,25 +217,18 @@ public actor RecipeWriter {
         return lineage
     }
 
-    /// Whether lineages `a` and `b` are one line of `frame`'s edits, its twin records' included.
     private static func sameLine(_ a: String?, _ b: String?, of frame: Frame) -> Bool {
         a.map { rollLineage($0, of: frame) } == b.map { rollLineage($0, of: frame) }
     }
 
-    /// Where `frame`'s record of `sha256` under `lineage` goes: there, unless that record is
-    /// another raw's, and then the twin's lineage.
     private func ownLineage(_ lineage: String, of frame: Frame, sha256: String, library: URL) throws -> String {
         guard let kept = try readFile(Self.journalURL(sha256: sha256, lineage: lineage, library: library)),
               !isRecord(kept, of: frame) else { return lineage }
         return Self.twinLineage(lineage, of: frame)
     }
 
-    /// A record found by the verified bytes alone must be the only one of them naming the raw, and of
-    /// the line of `continuing`, the lineage a commit or an export saves under, or else of the lineage
-    /// the frame's place had before its raw was replaced.
     private func read(_ frame: Frame, verified: SourceDigests.Verified, library: URL,
                       allowReplacement: Bool = false, continuing: String? = nil) throws -> Recipe? {
-        // A sidecar holding another raw's record, as a build before 2026-10-22 left twins', is not this raw's.
         let sidecar = try readFile(RecipeStore.besideRaw(frame.url)).flatMap { isRecord($0, of: frame) ? $0 : nil }
         let legacy = sidecar == nil ? try readFile(RecipeStore.inLibrary(frame, byteCount: Int(verified.source.size), library: library)) : nil
         let published = sidecar ?? legacy
@@ -291,10 +247,6 @@ public actor RecipeWriter {
             protected = try record(Self.journalURL(sha256: verified.sha256, lineage: lineage, library: library), of: frame)
         }
         if protected == nil {
-            // Found by its bytes alone, as a moved roll's raw is. A raw put in place of another keeps the
-            // lineage that place had, as its sidecar tells, so another roll's record of the same bytes is
-            // not taken for its. A binding tells only what was last at the path, as another card mounted
-            // at one path is.
             var lineages = continuing.map { [$0] } ?? []
             if continuing == nil, let published, let sha = published.raw.sha256, sha != verified.sha256,
                let lineage = published.editLineage { lineages = [lineage] }
@@ -367,7 +319,6 @@ public actor RecipeWriter {
         return merged
     }
 
-    /// Both records' receipts, each once, oldest first, the newest `Recipe.keptDevelops` of them.
     static func mergedDevelops(_ current: [Recipe.Develop], _ other: [Recipe.Develop]) -> [Recipe.Develop] {
         var history = current
         for receipt in other where !history.contains(where: { Recipe.sameDevelopReceipt($0, receipt) }) {
@@ -377,14 +328,11 @@ public actor RecipeWriter {
         return Array(history.suffix(Recipe.keptDevelops))
     }
 
-    /// Durably saves a completed edit before publishing its sidecar. Older commits acknowledge
-    /// the newer record instead of rolling it back. A failed write remains available to flush.
     @discardableResult
     public func commit(recipe: Recipe, for frame: Frame, library: URL? = nil, replacing released: String? = nil,
                        minimumRevision: UInt64 = 0) throws -> Recipe {
         let library = library ?? RecipeStore.defaultLibrary
         try recipe.validate()
-        // First, so a record naming a seed or a patch that is nowhere writes nothing at all.
         try requireRasters(recipe, frame: frame, library: library)
         try requirePatches(recipe, frame: frame, library: library)
         let verified = try digests.digest(of: frame.url)
@@ -425,8 +373,6 @@ public actor RecipeWriter {
         } catch { throw error }
     }
 
-    /// Merges an exported image's develop receipt into the most recent editing revision in the
-    /// library and beside the RAW (when writable), leaving the output folder with only the image.
     @discardableResult
     public func mergeExport(recipe snapshot: Recipe, for frame: Frame,
                             library: URL? = nil) throws -> Recipe {
@@ -449,7 +395,6 @@ public actor RecipeWriter {
         current.editDate = current.editDate ?? Date()
         try validateLineage(current.editLineage!)
         current.editLineage = try ownLineage(current.editLineage!, of: frame, sha256: verified.sha256, library: library)
-        // Verify every seed and patch the persisted record actually names before queuing or writing it.
         try requireRasters(current, frame: frame, library: library)
         try requirePatches(current, frame: frame, library: library)
         let id = key(frame, library)
@@ -459,16 +404,9 @@ public actor RecipeWriter {
         return current
     }
 
-    /// All calls for `library` before this actor barrier have either persisted or remain here for
-    /// retry. Writes whose raws are missing wait here until those raws return.
-    /// Another library's writes are left as they are: they are another model's to flush, and a
-    /// failure of theirs is not this one's. Returns the recipes it persisted, by their raws, so a
-    /// failure they leave behind can be cleared.
     @discardableResult
     public func flush(library: URL? = nil) throws -> [URL: Recipe] {
         let library = (library ?? RecipeStore.defaultLibrary).canonicalPath
-        // Chosen before any is persisted: the first may create a library reached through a symlink, which
-        // then resolves to another path, and the rest would be left pending as another library's.
         let writes = pending.filter { $0.value.library.canonicalPath == library }
         var persisted: [URL: Recipe] = [:]
         for (id, write) in writes {
@@ -480,7 +418,6 @@ public actor RecipeWriter {
                 continue
             }
             guard verified.sha256 == write.recipe.raw.sha256 else {
-                // A receipt of bytes the raw no longer has goes with them, as a save of the frame would replace it.
                 if write.isReceipt { pending.removeValue(forKey: id); continue }
                 throw Failure.sourceIdentity
             }
@@ -491,8 +428,6 @@ public actor RecipeWriter {
         return persisted
     }
 
-    /// Whether a pending edit still needs saving after a flush, including edits from a roll no longer open.
-    /// A failed repeat of a save, or a failure after the journal was written, leaves the adjustments durable.
     public func hasUnsavedAdjustments(library: URL) -> Bool {
         let path = library.canonicalPath
         for write in pending.values where !write.isReceipt && write.library.canonicalPath == path {
@@ -510,8 +445,6 @@ public actor RecipeWriter {
         return false
     }
 
-    /// An explicit Open Without Saving discards only retry state for these frames.
-    /// Acknowledged journals, RAW sidecars, and backups remain intact.
     public func discardPending(for frames: [Frame], library: URL? = nil) {
         let library = library ?? RecipeStore.defaultLibrary
         for frame in frames { pending.removeValue(forKey: key(frame, library)) }
@@ -528,8 +461,6 @@ public actor RecipeWriter {
         if FileManager.default.fileExists(atPath: preferred.path) { return }
         do { try bytes.write(to: preferred, options: .atomic) }
         catch {
-            // A locked card cannot receive either the new sidecar or its migration backup.
-            // Preserve its old bytes in the protected library before acknowledging the edit.
             let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
             let directory = library.appendingPathComponent("ManualDevelopment/v2/Backups", isDirectory: true)
                 .appendingPathComponent(sha256, isDirectory: true)
@@ -556,19 +487,13 @@ public actor RecipeWriter {
             let backup = sidecar.appendingPathExtension("source-\(old.raw.sha256 ?? "unknown")-backup")
             try archive(Data(contentsOf: sidecar), preferred: backup, sha256: sha, lineage: lineage, library: library)
         }
-        // A read-only card is a successful library save. Other publication failures are likewise
-        // recoverable from the protected working record, which is always written first. The seeds
-        // and the patches go before the sidecar that names them; if they cannot, the old sidecar
-        // stays, and the next load publishes them all from the library's record.
         guard publishPacks(recipe, for: frame, library: library),
               !MaskWriteFaults.shared.isSet(.sidecarBesideRaw, library: library) else { return }
         guard (try? data.write(to: sidecar, options: .atomic)) != nil else { return }
-        // A pack beside the raw whose sidecar no longer names a seed has nothing left to carry.
         let pack = RecipeStore.masksBesideRaw(frame.url)
         if Self.rasterRefs(of: recipe).isEmpty, FileManager.default.fileExists(atPath: pack.path) {
             try? FileManager.default.removeItem(at: pack)
         }
-        // Nor has the patches' pack, once the sidecar names no removal.
         let patches = RecipeStore.patchesBesideRaw(frame.url)
         if Self.patchRefs(of: recipe).isEmpty, FileManager.default.fileExists(atPath: patches.path) {
             try? FileManager.default.removeItem(at: patches)

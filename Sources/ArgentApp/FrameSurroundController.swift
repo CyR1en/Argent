@@ -2,20 +2,14 @@ import ArgentCore
 import CoreGraphics
 import Foundation
 
-/// A tiny RGBA8 sample of a photograph, extracted off the main thread in the output colour space
-/// for the single-frame view's context-aware ambient surround (`FrameSurroundRenderer`).
 struct FrameSurroundSample: Equatable, Sendable {
-    /// The longer side of the sampled colour field, in texels: 48×32 for a 3:2 frame (6 KiB).
     static let longSide = 48
 
     var width: Int
     var height: Int
-    /// Tightly packed RGBA8 bytes (`width * height * 4`) encoded in `space`.
     var bytes: [UInt8]
     var space: OutputSpace
 
-    /// Downsamples `image` into a tiny `longSide` RGB bitmap in `targetSpace`, matching the
-    /// window's colour space so wide-gamut Display P3 and Adobe RGB colours stay true.
     static func extract(from image: CGImage, targetSpace: OutputSpace) -> Self? {
         let sourceWidth = image.width, sourceHeight = image.height
         guard sourceWidth > 0, sourceHeight > 0 else { return nil }
@@ -50,16 +44,10 @@ struct FrameSurroundSample: Equatable, Sendable {
     }
 }
 
-/// Pure, clockless crossfade timing for the ambient surround: advances monotonically from `0` to `1`
-/// with cubic ease-out, pauses cleanly at `1` (`isAnimating == false`), and snaps under Reduce Motion.
 struct FrameSurroundMotion: Equatable, Sendable {
-    /// How long each kind of change takes to settle, in seconds.
     enum Pacing: Equatable, Sendable {
-        /// Initial seed when opening from the contact sheet or under Reduce Motion.
         case instant
-        /// Single frame step or film render arriving over a camera preview.
         case step
-        /// Rapid arrow-key scrubbing or live Adjust slider drags.
         case live
 
         var duration: Double {
@@ -71,23 +59,19 @@ struct FrameSurroundMotion: Equatable, Sendable {
         }
     }
 
-    /// Cap each display-link tick so a hitch or wake from sleep never leaps wildly.
     static let maximumStep = 0.1
 
-    /// Linear progress from `0` (previous sample) to `1` (current sample settled).
     private(set) var progress: Double = 1
     private(set) var duration: Double = 0
 
     var isAnimating: Bool { progress < 1 }
 
-    /// Cubic ease-out blend factor handed to the Metal composite shader.
     var blend: Float {
         let t = min(max(progress, 0), 1)
         let inv = 1 - t
         return Float(1 - inv * inv * inv)
     }
 
-    /// Begins a new transition of `pacing`, or snaps immediately when `reduceMotion` is on.
     mutating func begin(_ pacing: Pacing, reduceMotion: Bool) {
         let length = reduceMotion ? 0 : pacing.duration
         if length <= 0 {
@@ -99,7 +83,6 @@ struct FrameSurroundMotion: Equatable, Sendable {
         }
     }
 
-    /// Advances the transition by `dt` seconds.
     mutating func step(dt: Double, reduceMotion: Bool) {
         if reduceMotion || duration <= 0 {
             progress = 1
@@ -112,16 +95,12 @@ struct FrameSurroundMotion: Equatable, Sendable {
         if progress >= 1 { duration = 0 }
     }
 
-    /// Forces the transition to rest immediately.
     mutating func finish() {
         progress = 1
         duration = 0
     }
 }
 
-/// Coordinates off-main-thread image sampling and live geometry updates for the frame view's ambient
-/// surround. Held as `@ObservationIgnored` on `RollModel` so live slider drags and zoom gestures drive
-/// the `CAMetalLayer` directly without invalidating SwiftUI's workspace hierarchy.
 @MainActor final class FrameSurroundController {
     enum ChangeReason: Equatable {
         case sample
@@ -143,13 +122,11 @@ struct FrameSurroundMotion: Equatable, Sendable {
     private(set) var previousSample: FrameSurroundSample?
     private(set) var currentPhotoRect: CGRect?
     private(set) var previousPhotoRect: CGRect?
-    /// Monotonically increases each time a new sample is installed into `currentSample`.
     private(set) var sampleGeneration: UInt64 = 0
     private(set) var lastPacing: FrameSurroundMotion.Pacing = .instant
     private(set) var photoRect: CGRect?
     private var photoRectFrame: URL?
 
-    /// Custom extraction hook for tests; production uses `FrameSurroundSample.extract`.
     var extractor: @Sendable (CGImage, OutputSpace) -> FrameSurroundSample? = { image, space in
         FrameSurroundSample.extract(from: image, targetSpace: space)
     }
@@ -165,8 +142,6 @@ struct FrameSurroundMotion: Equatable, Sendable {
     private var listenerToken: UUID?
     private var listener: (@MainActor (ChangeReason) -> Void)?
 
-    /// Registers the active `FrameSurroundHostView` callback. Returns a token used to detach only
-    /// if a newer view has not already taken over.
     @discardableResult
     func attach(_ onChange: @escaping @MainActor (ChangeReason) -> Void) -> UUID {
         let token = UUID()
@@ -175,10 +150,6 @@ struct FrameSurroundMotion: Equatable, Sendable {
         return token
     }
 
-    /// Detaches a view that is being dismantled. If it was the active host, clears buffered samples
-    /// so closing the frame view releases its memory cleanly without flashing during the fade-out,
-    /// while keeping the last `photoRect` intact in case `FramePicture` remains mounted (e.g. while
-    /// toggling Gray Surround or Increase Contrast).
     func detach(_ token: UUID, clearSamples: Bool = true) {
         guard listenerToken == token else { return }
         listenerToken = nil
@@ -186,13 +157,6 @@ struct FrameSurroundMotion: Equatable, Sendable {
         if clearSamples { reset(notify: false, clearGeometry: false) }
     }
 
-    /// Submits a frame image for ambient surround extraction.
-    ///
-    /// - `seedSynchronously`: when `true` and no sample is currently shown, extracts synchronously
-    ///   (taking <0.5 ms on a tiny 48×32 target) so the hero transition begins with matched colours
-    ///   on its first frame rather than flashing neutral gray.
-    /// - Rapid repeated submissions coalesce in a single slot so live slider drags and held arrow
-    ///   keys never build a backlog.
     func submit(
         image: CGImage,
         for frameURL: URL,
@@ -227,18 +191,9 @@ struct FrameSurroundMotion: Equatable, Sendable {
         }
     }
 
-    /// Updates the open photograph's rectangle in top-left workspace points, directly from
-    /// `FrameGeometry.picture`.
-    ///
-    /// When `frameURL` differs from the currently installed sample's frame (e.g. stepping between
-    /// landscape and portrait frames before the new sample finishes extracting), `photoRect` is
-    /// recorded for the incoming sample while `currentPhotoRect` remains anchored to the outgoing
-    /// frame so the crossfade preserves each frame's own aspect ratio.
     func updateGeometry(photoRect: CGRect, for frameURL: URL? = nil) {
         guard photoRect != self.photoRect || frameURL != self.photoRectFrame else { return }
         if let frameURL, frameURL != lastSubmittedFrame {
-            // Switching frames invalidates the previous frame's raw ObjectIdentifier dedup key
-            // so returning to an earlier frame never collides with a recycled CGImage address.
             lastSubmittedID = nil
         }
         self.photoRect = photoRect
@@ -249,8 +204,6 @@ struct FrameSurroundMotion: Equatable, Sendable {
         }
     }
 
-    /// True when a zoomed photograph completely covers the visible workspace, leaving no surround
-    /// pixels exposed.
     func isSurroundOccluded(workspaceSize: CGSize) -> Bool {
         guard let photoRect, workspaceSize.width > 0, workspaceSize.height > 0 else { return false }
         let margin: CGFloat = 4
@@ -260,10 +213,6 @@ struct FrameSurroundMotion: Equatable, Sendable {
             && photoRect.maxY >= workspaceSize.height + margin
     }
 
-    /// Clamps a photograph's rectangle to `visibleWorkspace` expanded by `margin` so the edge
-    /// shadow never allocates a giant offscreen backing store at high zoom. Returns `nil` when
-    /// all four edges lie past the expanded bounds (shadow is completely off-screen) or the rect
-    /// is too small to cast a clean rounded shadow.
     nonisolated static func clampedShadowRect(
         for photoRect: CGRect,
         visibleWorkspace: CGRect,
@@ -283,7 +232,6 @@ struct FrameSurroundMotion: Equatable, Sendable {
         return clamped
     }
 
-    /// Clears sampled state and cancels any pending background extraction (e.g. when switching rolls).
     func reset(notify: Bool = true, clearGeometry: Bool = true) {
         epoch &+= 1
         workerToken &+= 1
@@ -306,7 +254,6 @@ struct FrameSurroundMotion: Equatable, Sendable {
         if notify { listener?(.reset) }
     }
 
-    /// Awaits any in-flight extraction, for deterministic unit testing.
     func waitUntilIdle() async {
         while let task = worker {
             await task.value
@@ -324,7 +271,6 @@ struct FrameSurroundMotion: Equatable, Sendable {
                     extract(job.image, job.space)
                 }.value
                 guard !Task.isCancelled, self.workerToken == token, self.epoch == job.epoch else { break }
-                // If rapid scrubbing already queued a newer frame, skip installing this stale one.
                 if let newer = self.pending, newer.frameURL != job.frameURL { continue }
                 if let sample {
                     self.install(sample, for: job.frameURL, pacing: job.pacing)

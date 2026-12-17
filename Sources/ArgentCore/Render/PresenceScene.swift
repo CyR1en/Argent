@@ -1,27 +1,7 @@
 import Foundation
 import Metal
 
-/// Dehaze, Clarity and Texture on scene light, inside the Negative LUT pass and the halation source: every Negative kernel calls
-/// `scene_at` where it called `manual_scene_at` (`ShaderSource.sceneArguments`), so the film and its glow see the same light. For a
-/// pixel with untouched light `I`, its luminance `Y` and guide `g` before Exposure:
-///
-///     dehazed = A + (I - A) G(t),  t = clamp(a_d log2(max(Y, floor)) + b_d, tMin, 1)      Dehaze, first, on light before Exposure
-///     stops   = Σ k m(L*(base)) (g - base), held to ±detailLimit        Clarity and Texture
-///     out     = manual_scene_of(dehazed, I) * 2^stops
-///     tone    = log2(max(A_Y + (y - A_Y) G(t), floor)),  y = 2^base, t read at log2(max(y, floor))   Auto's tone step's base under Dehaze
-///
-/// `manual_scene_of` is any compiler's Light mapping, made from `manual_scene_at`'s own text: its Exposure multiplies the dehazed
-/// light, which is Dehaze with `2^E A`, and Contrast, Whites and Blacks read the dehazed light. On the gain-table compilers Highlights
-/// and Shadows read their base from the untouched frame. `2026-10-09-1` has no base, so its Highlights and Shadows weigh the dehazed
-/// pixel's own level (`PresenceLightMappingTests`). Auto's tone step, in the toned kernels, reads the untouched base taken through
-/// Dehaze's map (`presence_dehazed_base`). Clarity's and Texture's stops add to its gains, so their gains multiply. With every scene control at 0,
-/// `scene_at` is `manual_scene_at` itself, a branch on `active`. The block's layout is fixed (`PresenceSceneParameters`); this file
-/// writes what fills it and what reads it. With `active` 1 and every stage off, `scene_at` must render `manual_scene_at`'s bytes
-/// (`PresenceRenderTests`).
 enum PresenceScene {
-    /// The scene inputs for `manual`'s Presence on this render: the block filled from the laws at each value, the side's tables named
-    /// in `weights`, the fields from `analysis` (Clarity's for the side its value is on), and `maximumGainStops`. `.bypass` when no scene
-    /// control is set.
     static func inputs(_ manual: ManualRenderSettings, constants: PresenceConstants, analysis: PresenceAnalysis,
                        weights: (tables: PresenceToneWeights, buffer: MTLBuffer)?) throws -> PresenceSceneInputs {
         try inputs(presence: manual.adjustments.presence, exposureEV: manual.adjustments.exposureEV,
@@ -47,7 +27,6 @@ enum PresenceScene {
                 q.dehaze = 1
                 q.kappa = law.kappa.at(dehaze)
                 if let fade = law.fade { (q.fade, q.fadeStart, q.fadeEnd) = (1, fade.startRatio, fade.endRatio) }
-                // t^-kappa at the least transmission; the negative side only pulls light toward the airlight.
                 inputs.maximumGainStops += q.kappa * -log2(law.minimumTransmission)
             } else {
                 q.dehaze = 2
@@ -62,8 +41,6 @@ enum PresenceScene {
             q.weightCount = UInt32(PresenceToneWeights.samplesPerTable)
             q.weightStart = weights.tables.start
             q.weightScale = 1 / weights.tables.step
-            // `ManualCurveParameters.guideOffset`, which the oldest compiler's block leaves out: a base in the guide's units, before
-            // Exposure, to stops from the reference after it.
             q.weightOffset = exposureEV + referenceStops - log2(Float(0.18))
             q.detailLimit = constants.detailLimitStops
             inputs.weights = weights.buffer
@@ -85,9 +62,6 @@ enum PresenceScene {
         return inputs
     }
 
-    /// The CPU reference of `scene_at` for one pixel, given what the GPU reads at it: its untouched light, the fields' coefficients at
-    /// its uv (`FieldSample`), the weights, and the Light mapping's two-input form (`ManualRenderSettings.applyingScene`'s arithmetic
-    /// with the local base read at the untouched pixel). The kernels are held to it, and it to the fits' prototypes.
     static func applying(to rgb: SIMD3<Float>, inputs: PresenceSceneInputs, at sample: FieldSample, weights: PresenceToneWeights?,
                          light: (_ light: SIMD3<Float>, _ untouched: SIMD3<Float>) throws -> SIMD3<Float>) throws -> SIMD3<Float> {
         let q = inputs.parameters
@@ -95,14 +69,12 @@ enum PresenceScene {
         return try light(dehazed(rgb, q, at: sample.dehaze), rgb) * exp2(detailStops(guide: ToneBaseField.guide(rgb), q, at: sample, weights: weights))
     }
 
-    /// The fields' coefficients at one pixel, interpolated as `tone_base_log2` does (`ToneBaseField.interpolated`).
     struct FieldSample {
         var clarity: SIMD2<Float>?
         var texture: SIMD2<Float>?
         var dehaze: SIMD2<Float>?
     }
 
-    /// `presence_dehaze`.
     static func dehazed(_ rgb: SIMD3<Float>, _ q: PresenceSceneParameters, at coefficients: SIMD2<Float>?) -> SIMD3<Float> {
         guard q.dehaze != 0 else { return rgb }
         guard let ab = coefficients else { preconditionFailure("Dehaze reads its transmission at the pixel") }
@@ -122,16 +94,12 @@ enum PresenceScene {
         return airlight + (rgb - airlight) * gain
     }
 
-    /// `presence_dehazed_base`: the base, in log2 luminance before Exposure, of a grey at that level once Dehaze has taken it as it
-    /// takes any light, its transmission read at its own level. Light Dehaze takes below black is held at the floor of Dehaze's own
-    /// guide, the darkest base, so a region further below black never reads brighter.
     static func dehazedBase(_ base: Float, _ q: PresenceSceneParameters, at coefficients: SIMD2<Float>?) -> Float {
         guard q.dehaze != 0 else { return base }
         let light = ToneBaseField.luminance(dehazed(SIMD3(repeating: exp2(base)), q, at: coefficients))
         return ToneBaseField.limited(log2(.maximum(light, q.hazeGuideFloor)))
     }
 
-    /// `presence_detail_stops`.
     static func detailStops(guide: Float, _ q: PresenceSceneParameters, at sample: FieldSample, weights: PresenceToneWeights?) -> Float {
         func side(_ strength: Float, _ offset: UInt32, _ coefficients: SIMD2<Float>?) -> Float {
             guard strength != 0 else { return 0 }
@@ -143,7 +111,6 @@ enum PresenceScene {
         return min(max(stops, -q.detailLimit), q.detailLimit)
     }
 
-    /// `presence_tone_weight`: the table from `offset` at `x` stops, by the block's geometry, as `PresenceToneWeights.value` reads it.
     static func weight(_ samples: [Float], offset: UInt32, at x: Float, _ q: PresenceSceneParameters) -> Float {
         let scaled = (x - q.weightStart) * q.weightScale
         let position = scaled.isNaN ? 0 : min(max(scaled, 0), Float(q.weightCount - 1))
@@ -154,8 +121,6 @@ enum PresenceScene {
 }
 
 extension ShaderSource {
-    /// Dehaze, Clarity and Texture's per-pixel functions, compiled into `lut3D` after the blocks and before `scene_at`; `PresenceScene`'s
-    /// `dehazed`, `dehazedBase`, `detailStops` and `weight` are their CPU reference.
     static let presenceScene = """
 
     // Dehaze: the pixel's light before Exposure toward or away from the frame's airlight, O = A + (I - A) G(t), t read from the field

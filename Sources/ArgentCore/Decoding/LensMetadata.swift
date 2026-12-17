@@ -28,7 +28,6 @@ public struct LensMetadata: Sendable, Equatable {
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
-    /// "50 mm · f/5.6": the focal length and aperture the frame was taken at, without the lens's name.
     public var takenAt: String? {
         takenAtParts.isEmpty ? nil : takenAtParts.joined(separator: " · ")
     }

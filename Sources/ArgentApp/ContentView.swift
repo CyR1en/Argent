@@ -2,31 +2,16 @@ import ArgentRoll
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The one window, in the Graphite Immersive layout: a title strip across the top with the
-/// window's buttons, what the workspace shows and the view's actions; under it the rail set into a
-/// narrow leading column, one inset rounded workspace beside it, and beyond the workspace one panel
-/// in its own column, so its controls never cover a photograph: in the frame view with Adjust on, the
-/// frame's inspector, and on the Develop page, where the files go, as what, and the Develop button.
-///
-/// The workspace shows the page the rail asks for (`RollModel.workspacePage`): Rolls,
-/// Settings, an import's review, the roll, as its contact sheet or one frame, or the roll's Develop page. Over the roll
-/// float any notices at the top and at the bottom one dock, by context: the frame view's filmstrip or
-/// the sheet's whole-roll controls, with the stock shelf above either while it is open.
-///
-/// The Stock Builder takes both while it is open: the workspace for the frame the stock is tried on (`StockBuilderStage`) and
-/// the panel's column for its controls (`StockBuilderPanel`), over whatever page was there, which comes back as it closes.
 struct ContentView: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.undoManager) private var undoManager
-    /// The row under the title strip, in the window: the rail, the workspace and the panel beside it.
     @State private var row = CGRect.zero
     @State private var browser = RollsBrowser()
 
     var body: some View {
         @Bindable var model = model
-        // The stock being made, while the Stock Builder has the workspace and the panel's column.
         let stockBuilder = model.stockBuilderSession
         let navigation = rollsNavigation
         let rollsBlocked = navigation != nil && (model.isSheetShown || model.isImportSourceShown
@@ -41,7 +26,6 @@ struct ContentView: View {
                 if navigation != .top {
                     AppRail()
                         .disabled(rollsBlocked)
-                        // Over the workspace's drop shadow, as the title strip is, so its lenses stay crisp on the chrome.
                         .zIndex(1)
                 }
                 workspace
@@ -49,7 +33,6 @@ struct ContentView: View {
                     .padding(.bottom, Graphite.Metric.workspaceInset)
                     .padding(.trailing, stockBuilder != nil || showsInspector || showsDevelopPanel || showsImportPanel ? 0 : Graphite.Metric.workspaceInset)
                 if let stockBuilder {
-                    // The Stock Builder's controls, in the inspector's column whatever page it opened over.
                     StockBuilderPanel(session: stockBuilder)
                         .id(stockBuilder.id)
                         .padding(.horizontal, Graphite.Metric.inspectorGutter)
@@ -58,8 +41,6 @@ struct ContentView: View {
                         .frame(maxHeight: .infinity)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 } else if showsInspector, let frame = model.adjustInspectorFrame {
-                    // The Adjust panel sits clear of the workspace and the window's edge, its top and foot
-                    // level with the workspace's.
                     ManualAdjustmentsView(frame: frame)
                         .id(frame.url)
                         .padding(.horizontal, Graphite.Metric.inspectorGutter)
@@ -68,7 +49,6 @@ struct ContentView: View {
                         .frame(maxHeight: .infinity)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 } else if showsDevelopPanel {
-                    // The Develop page's panel, in the inspector's column.
                     DevelopPanel()
                         .padding(.horizontal, Graphite.Metric.inspectorGutter)
                         .padding(.bottom, Graphite.Metric.workspaceInset)
@@ -76,7 +56,6 @@ struct ContentView: View {
                         .frame(maxHeight: .infinity)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 } else if showsImportPanel, case .reviewing(let review) = model.importSession {
-                    // An import's roll and its cull, in the inspector's column beside its frames.
                     ImportPanel(review: review)
                         .padding(.horizontal, Graphite.Metric.inspectorGutter)
                         .padding(.bottom, Graphite.Metric.workspaceInset)
@@ -87,7 +66,6 @@ struct ContentView: View {
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { row = $0 }
         }
-        // A panel comes in from the window's edge as the workspace makes room for it, and goes the same way.
         .animation(reduceMotion ? nil : Graphite.Motion.surface, value: showsInspector)
         .animation(reduceMotion ? nil : Graphite.Motion.surface, value: showsDevelopPanel)
         .animation(reduceMotion ? nil : Graphite.Motion.surface, value: showsImportPanel)
@@ -97,7 +75,6 @@ struct ContentView: View {
         }
         .ignoresSafeArea()
         .foregroundStyle(Graphite.text)
-        // The chosen theme's scheme: menus, sheets and pop-ups follow the window.
         .preferredColorScheme(AppearanceSettings.shared.colorScheme)
         .containerBackground(.clear, for: .window)
         .navigationTitle("Argent")
@@ -137,8 +114,6 @@ struct ContentView: View {
         }
     }
 
-    /// The look presets' sheets. A recipe they hand on to the Stock Builder (`PresetPresentation.builder`) is not theirs to
-    /// show: the sheet closes and the builder takes the workspace, and the sheet's closing does not clear what it handed on.
     private var presetSheet: Binding<PresetPresentation?> {
         Binding(get: {
             if case .builder = model.presetPresentation { return nil }
@@ -149,24 +124,19 @@ struct ContentView: View {
         })
     }
 
-    /// The Develop page's panel shows with its page.
     private var showsDevelopPanel: Bool {
         !model.onboarding.isPresented && model.workspacePage == .develop && model.roll != nil
     }
 
-    /// An import's panel shows while its frames are reviewed.
     private var showsImportPanel: Bool {
         guard !model.onboarding.isPresented, model.workspacePage == .importReview, case .reviewing = model.importSession else { return false }
         return true
     }
 
-    /// The frame's inspector shows in the frame view with Adjust on.
     private var showsInspector: Bool {
         !model.onboarding.isPresented && model.adjustInspectorFrame != nil
     }
 
-    /// Where the workspace is in the window with no panel beside it: the room the contact sheet has, which the frame
-    /// view beside its inspector does not.
     private var sheetRoom: CGRect {
         CGRect(x: row.minX + Graphite.Metric.railWidth, y: row.minY,
                width: max(0, row.width - Graphite.Metric.railWidth - Graphite.Metric.workspaceInset),
@@ -200,23 +170,18 @@ struct ContentView: View {
                         DevelopPage(roll: roll)
                     }
                 }
-                // Over the roll, its sheet or one frame: what a menu's Develop This Frame asks before it develops, and the merge
-                // dialog (docs/bracket-merge-plan.md, 4.2).
                 if model.workspacePage == .roll {
                     QuickDevelopLayer()
                     MergeDialogLayer()
                 }
             }
-            // Under the Stock Builder the page is as it was, and waits: nothing of it is there for the pointer or VoiceOver.
             .allowsHitTesting(stockBuilder == nil)
             .accessibilityHidden(stockBuilder != nil)
-            // The Stock Builder's photograph, over whatever page it was asked for from, which stays as it was under it.
             if let stockBuilder {
                 StockBuilderStage(session: stockBuilder)
                     .id(stockBuilder.id)
                     .transition(.opacity)
             }
-            // The mask models' licences and download, asked for by a Sky, Subject or Background tile or Settings.
             if model.maskModels.isShown {
                 Color.black.opacity(0.3)
                     .contentShape(Rectangle())
@@ -226,7 +191,6 @@ struct ContentView: View {
                 MaskModelsSheet()
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
-            // The licences and download of Remove's model, asked for by the Remove tab or Settings.
             if model.removeModel.isShown {
                 Color.black.opacity(0.3)
                     .contentShape(Rectangle())
@@ -236,7 +200,6 @@ struct ContentView: View {
                 RemoveModelSheet()
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
-            // First-launch welcome and setup flow (or reopened via Help › Welcome to Argent…).
             if model.onboarding.isPresented {
                 OnboardingView()
                     .transition(.opacity.combined(with: .scale(scale: 0.99)))
@@ -270,25 +233,14 @@ struct ContentView: View {
     }
 }
 
-/// The roll in the workspace: its contact sheet or one frame, the top bar and notices over it, and
-/// one dock at the bottom.
-///
-/// Opening a frame grows its thumbnail into the frame view, and closing it shrinks the picture back to where the sheet
-/// will show it (`FrameHero`); the sheet and the surround fade under it. The bottom bar stays anchored as the stock shelf opens above it.
 private struct RollWorkspace: View {
     let roll: Roll
-    /// Where the contact sheet's workspace is in the window: this one, with no panel beside it.
     let sheetRoom: CGRect
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
-    /// The notices' height at the top: the contact sheet starts under them.
     @State private var noticesHeight: CGFloat = 0
-    /// The pictures' top left in the window, measured here, outside the frame view's way in and out, which moves what
-    /// the frame view would measure of itself.
     @State private var origin: CGPoint?
-    /// The visible workspace bounds, handed to the ambient surround so its perimeter falloff aligns
-    /// with the workspace even while trailing overscan extends under a moving inspector.
     @State private var workspaceSize: CGSize = .zero
     private static let sheetTop = ContactSheet.Spacing.pageTop
 
@@ -314,13 +266,8 @@ private struct RollWorkspace: View {
         .animation(reduceMotion ? nil : Motion.stateChange, value: noticesHeight)
     }
 
-    /// The room the notices take under the sheet's filter row, so they never cover a frame.
     private var noticesRoom: CGFloat { noticesHeight > 0.5 ? noticesHeight + Graphite.Metric.s : 0 }
 
-    /// The frame view's way in and out: from the selected frame's well where the sheet shows it now, and back to
-    /// where the sheet will show it. The sheet that comes back is another, scrolled to the frame, in a workspace that
-    /// may have changed, so where the frame was opened from is not where it goes back to. A frame closed before the
-    /// sheet it was opened from has gone gets that one back, which goes to the frame as well (`ContactSheet`).
     private var hero: FrameHero {
         guard let selection = model.selection, let frame = model.selectedFrame else { return FrameHero(isPortrait: false) }
         let shown = model.shownFrames
@@ -336,11 +283,7 @@ private struct RollWorkspace: View {
 
     @ViewBuilder private var pictures: some View {
         if model.isFrameOpen, let frame = model.selectedFrame {
-            // The surround fades; the frame over it grows from its thumbnail.
-            // Both over the sheet on the way back too, where the sheet is the later of the two to come.
             Color.clear
-                // Past the trailing edge, which the workspace clips: with the inspector coming or going the workspace is
-                // on its way to another width, and the sheet would show beside a surround as wide as the frame view.
                 .overlay(alignment: .topLeading) {
                     frameSurroundLayer
                         .padding(.trailing, -Graphite.Metric.adjustInspectorWidth)
@@ -357,23 +300,17 @@ private struct RollWorkspace: View {
             VStack(spacing: 0) {
                 Color.clear.frame(height: Self.sheetTop)
                 SheetFilterBar()
-                    // Over the sheet, whose faded edge runs under the row's foot.
                     .zIndex(1)
-                // Room for the notices floating under the filter row, so they never cover a frame.
                 Color.clear.frame(height: noticesRoom)
                 ContactSheet(roll: roll, isRollSheet: true)
                     .padding(.top, -ContactSheet.Spacing.topOverlap)
             }
-            // To the dock's top edge, where the sheet's pictures fade out.
             .padding(.bottom, Graphite.Metric.dockTop)
-            // The proofing surround is the photographs' surround.
             .background(model.graySurround ? Palette.gray18 : Color.clear)
             .transition(.opacity)
         }
     }
 
-    /// 18% Gray Surround always wins for proofing; otherwise Ambient Surround renders unless turned
-    /// off in Settings or macOS Increase Contrast is active.
     @ViewBuilder private var frameSurroundLayer: some View {
         let appearance = AppearanceSettings.shared
         if model.graySurround {
@@ -395,30 +332,16 @@ private struct RollWorkspace: View {
     }
 }
 
-/// The frame view on its way from the contact sheet and back: scaled and moved so that its picture lies on the selected
-/// frame's well there, at the size of the thumbnail, and at rest when open. A transition's two ends, between which the
-/// workspace's spring moves it (`Graphite.Motion.hero`). It comes `from` the well the sheet shows and goes back `to` the
-/// well the sheet will show, which are not the same place; with no well, a frame whose cell is out of the sheet's view
-/// on the way in or one the sheet will not show on the way back, it fades.
 struct FrameHero: Transition {
-    /// The selected frame's well on the sheet: where the sheet has it now, or what says where a sheet coming back will
-    /// put it.
     struct Well: Equatable, Sendable {
-        /// In the window's content, from its top left: the sheet is up and shows the well.
         var inWindow: CGRect?
-        /// The frame's place among the `count` the sheet will show.
         var index: Int?
         var count = 0
-        /// The narrowest cell at the sheet's size (`Metrics.thumbnailWidths`).
         var cell: CGFloat = Metrics.thumbnailWidths[0]
-        /// From the workspace's top to the sheet's scroll view, and from that view's foot to the workspace's.
         var sheetTop: CGFloat = 0
         var sheetBottom: CGFloat = 0
-        /// The sheet's workspace in the window: as wide as it is with no panel beside it, which is not the frame view's
-        /// width beside its inspector.
         var room = CGRect.zero
 
-        /// The well in the window's content: where the sheet has it, or where a sheet coming back will put it.
         var rect: CGRect? {
             if let inWindow { return inWindow }
             guard let index, count > 0, room.width > 0 else { return nil }
@@ -448,14 +371,10 @@ struct FrameHero: Transition {
                     .offset(move?.offset ?? .zero)
                     .opacity(isOpen || move != nil ? 1 : 0)
             }
-            // On its way out it takes no clicks: they are for the sheet coming back under it.
             .allowsHitTesting(phase != .didDisappear)
             .modifier(LeftByItsCell(isLeaving: phase == .didDisappear))
     }
 
-    /// A frame view on its way out is not drawn once the sheet has been scrolled: it goes to where its cell was as the
-    /// frame was closed and is there until it has left the window, and the cell has gone from under it. The cell shows
-    /// the frame.
     private struct LeftByItsCell: ViewModifier {
         @Environment(RollModel.self) private var model
         let isLeaving: Bool
@@ -469,7 +388,6 @@ struct FrameHero: Transition {
         move(to: well, in: size, aspectRatio: isPortrait ? 2.0 / 3.0 : 3.0 / 2.0)
     }
 
-    /// Positions the fitted picture over the thumbnail, with scaling anchored at the frame view's top left.
     nonisolated static func move(to well: CGRect, in size: CGSize, aspectRatio: CGFloat) -> (scale: CGFloat, offset: CGSize) {
         let area = CGSize(width: size.width, height: max(0, size.height - Graphite.Metric.dockBand))
         let long = FrameAspect.fittedLongSide(in: area, aspectRatio: aspectRatio)

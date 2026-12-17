@@ -3,7 +3,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Fixed values, so a digest is the same on every run.
 private enum Fixture {
     static func id(_ n: UInt8) -> UUID {
         UUID(uuid: (n, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, n))
@@ -30,7 +29,6 @@ private enum Fixture {
     static func smart(_ kind: SmartKind = .sky) throws -> MaskShape {
         .smart(SmartSelection(kind: kind, raster: try raster(), frame: try frame()))
     }
-    /// One mask holding every shape, operation and invert, with every slider set.
     static func everything() throws -> Mask {
         Mask(id: id(1), isEnabled: true, components: [
             MaskComponent(shape: linear),
@@ -56,14 +54,12 @@ private enum Fixture {
         #expect(portrait.extent == MaskPoint(x: Float(4672) / 7008, y: 1))
         #expect(landscape.point(column: 0, yTop: 0) == MaskPoint(x: 0.5 / 7008, y: 0.5 / 7008))
         #expect(landscape.point(column: 7007, yTop: 4671) == MaskPoint(x: 7007.5 / 7008, y: 4671.5 / 7008))
-        // The same place at half the size, so a circle stays a circle and a shape needs no size.
         let half = try MaskSpace(width: 3504, height: 2336)
         #expect(half.extent == landscape.extent)
         #expect(half.point(column: 100, yTop: 200) == MaskPoint(x: Float(201) / 7008, y: Float(401) / 7008))
         #expect(throws: MaskError.self) { try MaskSpace(width: 0, height: 10) }
     }
 
-    /// A frame texture's row 0 is the picture's bottom row: the one flip, at upload and download.
     @Test func aPicturesTopRowIsTheTexturesLast() throws {
         let space = try MaskSpace(width: 6, height: 4)
         #expect(space.textureRow(yTop: 0) == 3 && space.textureRow(yTop: 3) == 0)
@@ -81,7 +77,6 @@ private enum Fixture {
         #expect(try Fixture.frame(lens: false) != frame && Fixture.frame(decoder: .inHouse) != frame)
     }
 
-    /// A gradient needs none; a brush and a made seed carry the frame they were made on.
     @Test func rasterAndBrushComponentsCarryTheirFrame() throws {
         let frame = try Fixture.frame()
         #expect(Fixture.linear.frame == nil && Fixture.radial.frame == nil)
@@ -105,9 +100,7 @@ private enum Fixture {
     @Test func everyValueIsFiniteAndInItsRange() throws {
         let nan = Float.nan, infinity = Float.infinity
         let o = MaskPoint(x: 0.5, y: 0.5), p = MaskPoint(x: 0.5, y: 0.75)
-        // Amount.
         for amount in [nan, infinity, -0.01, 2.01] { refused("amount \(amount)") { [mask(Fixture.linear, amount: amount)] } }
-        // Linear: positions finite and bounded, Full and Zero apart.
         for bad in [MaskPoint(x: nan, y: 0), MaskPoint(x: 0, y: infinity), MaskPoint(x: 16.5, y: 0), MaskPoint(x: 0, y: -16.5)] {
             refused("a linear Full at \(bad)") { [mask(.linear(.init(full: bad, zero: p)))] }
             refused("a linear Zero at \(bad)") { [mask(.linear(.init(full: p, zero: bad)))] }
@@ -116,7 +109,6 @@ private enum Fixture {
         refused("Full and Zero under a tenth of a pixel apart") {
             [mask(.linear(.init(full: o, zero: MaskPoint(x: 0.5, y: 0.5 + MaskSpace.minimumExtent / 4))))]
         }
-        // Radial.
         for bad in [nan, infinity, 0, -0.1, MaskSpace.minimumExtent / 2, 16.5] {
             refused("semi-axis \(bad)") { [mask(.radial(.init(center: o, semiAxisA: bad, semiAxisB: 0.25)))] }
             refused("semi-axis \(bad)") { [mask(.radial(.init(center: o, semiAxisA: 0.25, semiAxisB: bad)))] }
@@ -128,7 +120,6 @@ private enum Fixture {
         refused("a radial centre that is not finite") {
             [mask(.radial(.init(center: MaskPoint(x: nan, y: 0), semiAxisA: 0.25, semiAxisB: 0.25)))]
         }
-        // Brush.
         let points = try PackedPoints.pack([o]), frame = try Fixture.frame()
         for radius in [nan, infinity, 0, 0.0005, 0.25] {
             refused("brush radius \(radius)") { [mask(.brush(BrushPaint(frame: frame, strokes: [BrushStroke(radius: radius, points: points)])))] }
@@ -140,17 +131,15 @@ private enum Fixture {
         refused("a stroke with no points") {
             [mask(.brush(BrushPaint(frame: frame, strokes: [BrushStroke(radius: 0.05, points: try PackedPoints.pack([]))])))]
         }
-        // Smart: a seed and the frame it was made on come together.
         refused("a seed with no frame") { [mask(.smart(SmartSelection(kind: .sky, raster: try Fixture.raster())))] }
         refused("a frame with no seed") { [mask(.smart(SmartSelection(kind: .sky, frame: frame)))] }
-        // And what is in range is taken: the ends of each.
         _ = try Fixture.set(mask(Fixture.linear, amount: 0), mask(Fixture.linear, amount: 2),
                             mask(.linear(.init(full: MaskPoint(x: -16, y: -16), zero: MaskPoint(x: 16, y: 16)))),
                             mask(.radial(.init(center: o, semiAxisA: MaskSpace.minimumExtent, semiAxisB: 16, feather: 0))),
                             mask(.radial(.init(center: o, semiAxisA: 16, semiAxisB: MaskSpace.minimumExtent, feather: 100))),
                             mask(.brush(BrushPaint(frame: frame, strokes: [BrushStroke(radius: 0.001, feather: 0, flow: 0, points: points)]))),
                             mask(.brush(BrushPaint(frame: frame, strokes: [BrushStroke(radius: 0.2, feather: 1, flow: 1, points: points)]))),
-                            mask(.brush(BrushPaint(frame: frame))), // A brush armed before its first stroke.
+                            mask(.brush(BrushPaint(frame: frame))),
                             mask(.smart(SmartSelection(kind: .person))))
     }
 
@@ -163,7 +152,6 @@ private enum Fixture {
         _ = try Fixture.set(Mask(components: parts))
         refused("seventeen components") { [Mask(components: parts + [MaskComponent(shape: Fixture.linear)])] }
         refused("no components") { [Mask(components: [])] }
-        // Across a mask's strokes and its brush components alike.
         let frame = try Fixture.frame(), half = try Fixture.stroke(points: 8192), one8192 = MaskShape.brush(BrushPaint(frame: frame, strokes: [half]))
         _ = try Fixture.set(Mask(components: [MaskComponent(shape: one8192), MaskComponent(shape: one8192)]))
         let more = try Fixture.stroke(points: 1)
@@ -171,7 +159,6 @@ private enum Fixture {
         refused("16,385 points over two components") {
             [Mask(components: [MaskComponent(shape: one8192), MaskComponent(shape: .brush(BrushPaint(frame: frame, strokes: [half, more])))])]
         }
-        // Another mask has its own allowance.
         _ = try Fixture.set(mask(.brush(BrushPaint(frame: frame, strokes: [half, half]))), mask(.brush(BrushPaint(frame: frame, strokes: [half, half]))))
     }
 
@@ -192,7 +179,6 @@ private enum Fixture {
         }
     }
 
-    /// The six sliders are the panel's own: its ranges hold in a mask too, and a stored value out of range fails the read.
     @Test func aMasksSlidersKeepThePanelsRanges() throws {
         let set = try Fixture.set(Mask(id: Fixture.id(1), components: [MaskComponent(shape: Fixture.linear)],
                                        adjustments: try ManualAdjustments(shadows: 25)))
@@ -201,7 +187,6 @@ private enum Fixture {
         #expect(throws: ManualDevelopmentError.self) { try Fixture.decode(text.replacingOccurrences(of: #""shadows":25"#, with: #""shadows":101"#)) }
     }
 
-    /// What a read finds invalid is what a write refuses: the same rules, and the record is kept.
     @Test func aStoredValueOutOfRangeFailsTheRead() throws {
         let text = try Fixture.json(try Fixture.set(Mask(id: Fixture.id(1), components: [MaskComponent(shape: Fixture.radial)])))
         for (old, new) in [(#""amount":1"#, #""amount":2.5"#), (#""feather":35"#, #""feather":101"#), (#""semiAxisA":0.25"#, #""semiAxisA":0"#),
@@ -231,7 +216,6 @@ private enum Fixture {
         #expect(try PackedPoints.pack([]).points.isEmpty)
     }
 
-    /// No pressure: two values a point, so a dense stroke costs under the 5 to 10 bytes the plan allows, before base64.
     @Test func aPointCostsAFewBytes() throws {
         let path = (0..<1000).map { i -> MaskPoint in
             let t = Float(i) / 1000
@@ -254,24 +238,21 @@ private enum Fixture {
         return try JSONDecoder().decode(PackedPoints.self, from: Data(text.utf8))
     }
 
-    /// A stroke that cannot be read fails the record, and one list of points has one byte string, so one digest.
     @Test func malformedBytesFailTheRead() throws {
         #expect(try read(points: [2, 4], count: 1).points == [MaskPoint(x: 1 / 32768, y: 2 / 32768)])
-        #expect(throws: MaskError.self) { try read(points: [2], count: 1) }                  // cut short
-        #expect(throws: MaskError.self) { try read(points: [2, 4, 6], count: 1) }            // bytes past its points
-        #expect(throws: MaskError.self) { try read(points: [2, 4], count: 2) }               // fewer than it says
-        #expect(throws: MaskError.self) { try read(points: [2, 4], count: -1) }              // a count below zero
-        #expect(throws: MaskError.self) { try read(points: [0x82, 0x00, 4], count: 1) }      // an overlong varint for 1
-        #expect(throws: MaskError.self) { try read(points: [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 4], count: 1) } // a huge one
-        let far = 200_000 << 1                                                                // past 2 long sides
+        #expect(throws: MaskError.self) { try read(points: [2], count: 1) }
+        #expect(throws: MaskError.self) { try read(points: [2, 4, 6], count: 1) }
+        #expect(throws: MaskError.self) { try read(points: [2, 4], count: 2) }
+        #expect(throws: MaskError.self) { try read(points: [2, 4], count: -1) }
+        #expect(throws: MaskError.self) { try read(points: [0x82, 0x00, 4], count: 1) }
+        #expect(throws: MaskError.self) { try read(points: [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 4], count: 1) }
+        let far = 200_000 << 1
         let varint: [UInt8] = [UInt8(far & 0x7f) | 0x80, UInt8(far >> 7 & 0x7f) | 0x80, UInt8(far >> 14 & 0x7f)]
         #expect(throws: MaskError.self) { try read(points: varint + [0], count: 1) }
     }
 }
 
 @Suite struct MaskSetTests {
-    /// Written by hand, so no encoder or OS can move it. This value fixes `canonicalBytes`: changing what they write for a field moves
-    /// the digest of every saved mask and develops every masked frame again, so it never gets a new value here.
     @Test func theDigestIsAGoldenValue() throws {
         let set = try Fixture.set(try Fixture.everything())
         #expect(set.digest == "df762b0ce8a1d96c3d68de47478de548a41edbc700c2b8d02ee45de469aa0b86")
@@ -288,7 +269,6 @@ private enum Fixture {
         #expect(MaskSet.empty.digestOnly == .empty)
     }
 
-    /// Every field that reaches a render moves the digest, so moves the fingerprint and the Develop-again comparison.
     @Test func everyFieldMovesTheDigest() throws {
         let base = try Fixture.everything(), original = try Fixture.set(base)
         func changed(_ name: String, _ edit: (inout Mask) throws -> Void) throws {
@@ -334,7 +314,6 @@ private enum Fixture {
         try changed("a seed cleared", shape(3, .smart(SmartSelection(kind: .sky))))
     }
 
-    /// A value that does not change: both signs of zero, one digest, as `ManualAdjustments` keeps one identity.
     @Test func bothZerosAreOneDigestAndAnIdIsPartOfIt() throws {
         func set(_ zero: Float, id: UInt8 = 1) throws -> MaskSet {
             try Fixture.set(Mask(id: Fixture.id(id), components: [MaskComponent(shape: .linear(.init(full: MaskPoint(x: zero, y: 0), zero: MaskPoint(x: 0.5, y: 0.5))))]))
@@ -343,7 +322,6 @@ private enum Fixture {
         #expect(try set(0, id: 2) != set(0))
     }
 
-    /// Long-side units are any float a drag leaves: JSON brings each one back exact, so a saved set keeps its digest.
     @Test func arbitraryPositionsSurviveJSONExactly() throws {
         var generator = SystemRandomNumberGenerator()
         for _ in 0..<2000 {
@@ -374,11 +352,9 @@ private enum Fixture {
                 }
             }
         }
-        // And a component may be first with any shape, added, on its own.
         for shape in shapes { _ = try Fixture.set(Mask(components: [MaskComponent(shape: shape, invert: true)])) }
     }
 
-    /// The record's own digest field is never trusted when it holds the list.
     @Test func aStoredDigestIsRecomputed() throws {
         let set = try Fixture.set(try Fixture.everything())
         let text = try Fixture.json(set)
@@ -401,7 +377,6 @@ private enum Fixture {
         }
     }
 
-    /// Why anything an older reader would drop bumps the schema: a field it does not know is dropped silently.
     @Test func aFieldThisBuildDoesNotKnowIsDropped() throws {
         let set = try Fixture.set(Mask(id: Fixture.id(1), components: [MaskComponent(shape: Fixture.radial)]))
         let text = try Fixture.json(set)
@@ -423,7 +398,6 @@ private enum Fixture {
         #expect(throws: MaskError.digestOnly) { try receipt.removing(mask.id) }
         #expect(throws: MaskError.digestOnly) { try receipt.forAnotherPicture(freshIDs: true) }
         #expect(throws: MaskError.digestOnly) { try receipt.updatingVersion() }
-        // Malformed digests fail the read.
         let digest = String(repeating: "a", count: 64)
         for text in [#"{"schema":1,"version":"v","count":0,"digest":"\#(digest)"}"#, #"{"schema":1,"version":"v","count":17,"digest":"\#(digest)"}"#,
                      #"{"schema":1,"version":"v","count":1,"digest":"short"}"#, #"{"schema":1,"version":"v","count":1}"#, #"{"schema":1,"version":"v"}"#] {
@@ -446,7 +420,6 @@ private enum Fixture {
         #expect(plain.digestingMasks() == plain && ManualRenderSettings.identity.digestingMasks() == .identity)
     }
 
-    /// `coverage` is what a slider cannot change, and every change of shape changes it: the cache key of a coverage field.
     @Test func coverageChangesWithTheShapeAndWithNothingElse() throws {
         let base = try Fixture.everything()
         func sameKey(_ edit: (inout Mask) throws -> Void) throws -> Bool {
@@ -492,7 +465,6 @@ private enum Fixture {
         #expect(try Fixture.decode(try Fixture.json(inverted)).masks[0].components[1].invert)
     }
 
-    /// Another picture takes placed shapes, not a smart seed, which measured this one; a copy takes new ids, a Reapply its own.
     @Test func anotherPictureKeepsPlacedShapesAndClearsSmartRasters() throws {
         let smart = Mask(id: Fixture.id(1), components: [MaskComponent(shape: try Fixture.smart()), MaskComponent(operation: .subtract, shape: try Fixture.brush(), invert: true)],
                          amount: 1.5, adjustments: try ManualAdjustments(exposureEV: -0.5))
@@ -505,7 +477,7 @@ private enum Fixture {
             #expect(other.count == 2 && other.rasters.isEmpty && other != set)
             #expect(other.masks[0].pendingSmart == [.sky])
             #expect(other.masks[0].components[0].shape == .smart(SmartSelection(kind: .sky)))
-            #expect(other.masks[0].components[1] == smart.components[1])     // The brush, with the frame it was painted on.
+            #expect(other.masks[0].components[1] == smart.components[1])
             #expect(other.masks[1].coverage == placed.coverage && other.masks[1].isEnabled == false)
             #expect(other.masks.map(\.amount) == [1.5, 0.5] && other.masks[0].adjustments == smart.adjustments)
             #expect(Set(other.masks.map(\.id)).isDisjoint(with: set.masks.map(\.id)) == fresh)
@@ -525,7 +497,7 @@ private enum Fixture {
         b.amount = 2
         set = try set.replacing(b)
         #expect(set.masks[1].amount == 2)
-        #expect(throws: MaskError.self) { try set.appending(b) } // Its id repeats.
+        #expect(throws: MaskError.self) { try set.appending(b) }
         b.amount = 3
         #expect(throws: MaskError.self) { try set.replacing(b) }
         #expect(throws: MaskError.invalid("no such mask")) { try set.replacing(Mask(components: a.components)) }
@@ -548,7 +520,6 @@ private enum Fixture {
 }
 
 @Suite struct MaskCompilerTests {
-    /// A Light compiler every edit since 2026-10-30 holds, kept supported, whose id is not the masks compiler's.
     private static let otherLight = ManualRenderSettings.currentVersion
 
     private func masks() throws -> MaskSet {
@@ -561,7 +532,6 @@ private enum Fixture {
         let manual = try ManualRenderSettings(adjustments: values, referenceStops: 0.75)
         #expect(!manual.isIdentity && manual.referenceStops == 0.75 && manual != .identity)
         #expect(ManualAdjustments.identity.masks.isEmpty && ManualRenderSettings.identity.adjustments.masks.isEmpty)
-        // No Light value, so no tone tables or base for the panel's own pass.
         #expect(!manual.needsToneTables && !manual.needsToneBase)
     }
 
@@ -577,7 +547,6 @@ private enum Fixture {
         #expect(values.settingMasks(.empty) != values && values.settingMasks(.empty).masks.isEmpty)
     }
 
-    /// A frame with no masks writes what it wrote: no key, and the JSON of an adjustment is unchanged.
     @Test func noMasksMeansNoKeyAndAReadWithoutOneIsEmpty() throws {
         let plain = try ManualAdjustments(exposureEV: 0.5)
         #expect(!String(decoding: try JSONEncoder().encode(plain), as: UTF8.self).contains("masks"))
@@ -604,12 +573,10 @@ private enum Fixture {
         var toned = DevelopSettings(manual: try ManualRenderSettings(adjustments: ManualAdjustments(masks: set), referenceStops: 0))
         toned.tone = PrintTone(burn: 0.5, dodge: 0.5)
         #expect(RenderGraph.version(for: toned) == "\(base)+tone-\(toned.tone.version)+manual-\(light)+masks-2026-11-06-1")
-        // A receipt names the same, so a develop it recorded still matches.
         let manual = try ManualRenderSettings(adjustments: ManualAdjustments(masks: set), referenceStops: 0)
         #expect(RenderGraph.version(for: DevelopSettings(manual: manual.digestingMasks())) == RenderGraph.version(for: DevelopSettings(manual: manual)))
     }
 
-    /// Only the current Light compiler takes masks. A saved edit on an older one keeps its intent and asks for the update.
     @Test func olderLightCompilersRefuseMasksAndTheCurrentOneTakesThem() throws {
         let set = try masks(), regions = ManualRenderSettings.regionsVersion
         let values = try ManualAdjustments(exposureEV: 0.25, masks: set)
@@ -618,19 +585,15 @@ private enum Fixture {
         #expect(throws: MaskError.lightCompiler(ManualRenderSettings.exposedBaseVersion)) { try set.requireRenderable(lightCompiler: ManualRenderSettings.exposedBaseVersion) }
         try set.requireRenderable(lightCompiler: ManualRenderSettings.currentVersion)
         #expect(MaskError.lightCompiler(regions).errorDescription?.contains("Update Automatic Baseline") == true)
-        // No masks: as it always did.
         _ = try ManualRenderSettings(adjustments: ManualAdjustments(exposureEV: 0.25), referenceStops: 0, version: regions)
         try MaskSet.empty.requireRenderable(lightCompiler: regions)
-        // Recorded: the intent reads, and rendering refuses. The masks' own version is another string.
         let saved = try ManualRenderSettings(adjustments: values, referenceStops: 0.5, version: Self.otherLight)
-        // The Light compiler and the masks' are both "version", and today the same string: edit the record's own.
         var record = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
         record["version"] = regions
         let recorded = try JSONDecoder().decode(ManualRenderSettings.self, from: JSONSerialization.data(withJSONObject: record))
         #expect(recorded.version == regions && recorded.adjustments.masks == set && recorded.referenceStops == 0.5)
         #expect(throws: MaskError.lightCompiler(regions)) { try recorded.validateSupportedVersion() }
         #expect(throws: MaskError.lightCompiler(regions)) { try recorded.applyingScene(to: SIMD3(repeating: 0.18)) }
-        // Every other supported compiler: the current one, and the one every edit since 2026-10-30 holds.
         for version in [ManualRenderSettings.currentVersion] {
             let manual = try ManualRenderSettings(adjustments: values, referenceStops: 0, version: version)
             try manual.validateSupportedVersion()
@@ -646,13 +609,11 @@ private enum Fixture {
         #expect(read.version == "future" && read.masks == set.masks && read != set)
         #expect(throws: MaskError.unsupportedVersion("future")) { try read.requireRenderable(lightCompiler: ManualRenderSettings.currentVersion) }
         #expect(MaskError.unsupportedVersion("future").errorDescription?.contains("Update Automatic Baseline") == true)
-        // The explicit updates adopt the current one: Update Automatic Baseline, and Reapply onto new bytes.
         #expect(try read.updatingVersion() == set)
         #expect(try read.forAnotherPicture(freshIDs: false) == set)
         let values = ManualAdjustments.identity.settingMasks(read)
         #expect(throws: MaskError.unsupportedVersion("future")) { try ManualRenderSettings(adjustments: values, referenceStops: 0) }
         let saved = try ManualRenderSettings(adjustments: ManualAdjustments(masks: set), referenceStops: 0, version: Self.otherLight)
-        // The masks' own "version", not the Light compiler's, which is today the same string.
         var record = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
         var adjustments = try #require(record["adjustments"] as? [String: Any])
         var held = try #require(adjustments["masks"] as? [String: Any])

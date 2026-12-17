@@ -3,20 +3,16 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Presence's analysis builds (`PresenceAnalysisBuilder`) on synthetic frames: each part against `ToneBaseField` or its CPU reference,
-/// the band's working set against its budget, and Dehaze's reference against `fit_dehaze.py` on a recorded fixture.
 @Suite struct PresenceAnalysisBuilderTests {
     static let constants = PresenceConstants.named(Presence.currentVersion)!
 
     static func builder(_ gpu: GPU) -> PresenceAnalysisBuilder { PresenceAnalysisBuilder(device: gpu.device, queue: gpu.queue) }
 
-    /// `frame` as a decode of a `picture` the full-size picture's size, as a preview of a larger picture is.
     static func decode(of frame: LinearFrame, picture: (width: Int, height: Int)) throws -> LinearFrame {
         LinearFrame(image: frame.image, decoderVersion: "test", scale: Float(frame.width) / Float(picture.width),
                     picture: try MaskSpace(width: picture.width, height: picture.height))
     }
 
-    /// An `rg32Float` texture's texels, row by row.
     static func texels(_ texture: MTLTexture) -> [SIMD2<Float>] {
         var values = [SIMD2<Float>](repeating: .zero, count: texture.width * texture.height)
         values.withUnsafeMutableBytes { buffer in
@@ -26,16 +22,10 @@ import Testing
         return values
     }
 
-    /// How many texels of two fields differ in any bit.
     static func differing(_ a: [SIMD2<Float>], _ b: [SIMD2<Float>]) -> Int {
         zip(a, b).filter { $0.x.bitPattern != $1.x.bitPattern || $0.y.bitPattern != $1.y.bitPattern }.count
     }
 
-    // MARK: Texture
-
-    /// The band built in bands of rows is the base's own unbanded field (`ToneBaseField.field`) to the bit: for a landscape and a
-    /// portrait decode, a preview whose band is the decode's own size, and a decode smaller than the band's window, each at bands of one
-    /// segment, of several, and of the whole field.
     @Test(arguments: [(1500, 1000, 1500, 1000), (900, 1400, 900, 1400), (1752, 1168, 7008, 4672), (40, 30, 40, 30)])
     func theBandedBandIsTheUnbandedFieldToTheBit(shape: (width: Int, height: Int, pictureWidth: Int, pictureHeight: Int)) throws {
         let gpu = try GPU()
@@ -56,9 +46,6 @@ import Testing
         }
     }
 
-    /// At a 33 MP picture's band, 3504 by 2336, the two working textures stay under `textureWorkingSetBudget` as Metal allocated them,
-    /// in more than one band, and the band itself is the kept texture's only bytes. A 3504 by 2336 decode of the 7008 by 4672 picture
-    /// makes the full-size decode's band, with a quarter of its frame.
     @Test func aDevelopsBandKeepsItsWorkingTexturesUnderTheBudget() throws {
         let gpu = try GPU()
         let builder = Self.builder(gpu)
@@ -73,12 +60,6 @@ import Testing
               + "of \(PresenceAnalyses.textureWorkingSetBudget), kept \(build.keptBytes)")
     }
 
-    // MARK: Clarity
-
-    /// Clarity's two fields, made from one guide pass, are each side's field as the base makes it alone (`ToneBaseField.field`) to
-    /// the bit, and match `ToneBaseField`'s CPU reference with each side's constants: on a frame the 1024 field shrinks by an uneven
-    /// ratio, on one under 1024 pixels, which is its own field, and on one more than eight pixels a field pixel each way, whose guide
-    /// sums its rows a lane each.
     @Test(arguments: [(1100, 300), (700, 467), (9000, 90)])
     func clarityFieldsAreEachSidesOwnField(size: (width: Int, height: Int)) throws {
         let gpu = try GPU()
@@ -105,10 +86,6 @@ import Testing
         }
     }
 
-    // MARK: Dehaze
-
-    /// A hazy scene: a bright sky above, dark textured ground veiled more toward the horizon, a red patch, and a light brighter than
-    /// the haze, with a little noise.
     static func hazy(_ x: Int, _ y: Int, width: Int, height: Int) -> SIMD3<Float> {
         let u = Float(x) / Float(width), v = Float(y) / Float(height)
         let airlight = SIMD3<Float>(1.15, 1.2, 1.32), noise = 1 + 0.04 * (ToneBaseFieldTests.hash(x, y) - 0.5)
@@ -120,7 +97,6 @@ import Testing
         return (ground * t + airlight * (1 - t)) * noise
     }
 
-    /// The version's constants with Dehaze's field made at `longSide` and its radii and quantiles as given.
     static func constants(dehaze c: HazeFixture.Case.Constants) -> PresenceConstants {
         let real = Self.constants
         let dehaze = PresenceConstants.Dehaze(
@@ -133,16 +109,11 @@ import Testing
                                  saturation: real.saturation, vibrance: real.vibrance, detailLimitStops: real.detailLimitStops)
     }
 
-    /// The largest relative difference of two colours, channel by channel.
     static func apart(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double {
         let share = (a - b) / b
         return max(abs(share.x), abs(share.y), abs(share.z))
     }
 
-    /// Dehaze's field on the GPU against `hazeReference`, step by step: the airlight, the eroded normalised dark channel and (a, b).
-    /// With the version's constants on a frame the 1024 field shrinks, and with a small field the frame shrinks by an uneven ratio and
-    /// radii of a few field pixels, the airlight from its brightest half; and on a frame of more than eight pixels a field pixel each
-    /// way, whose field sums its rows a lane each.
     @Test(arguments: [(1100, 300, false), (300, 200, true), (9000, 120, false)])
     func hazeFieldMatchesTheReference(shape: (width: Int, height: Int, small: Bool)) throws {
         let gpu = try GPU()
@@ -171,7 +142,6 @@ import Testing
         #expect(airlight < 1e-6 && darkError < 2e-6 && a < 5e-6 && b < 5e-6)
     }
 
-    /// `fit_dehaze.py`'s `Field`, recorded by `scripts/presence/analysis/haze_fixture.py` on three small hazy scenes.
     struct HazeFixture: Decodable {
         struct Case: Decodable {
             struct Constants: Decodable {
@@ -183,7 +153,6 @@ import Testing
             let name: String
             let width: Int
             let height: Int
-            /// Half floats' bit patterns, row by row and red, green, blue.
             let pixels: [UInt16]
             let constants: Constants
             let fieldWidth: Int
@@ -206,8 +175,6 @@ import Testing
             .appendingPathComponent("scripts/presence/analysis/haze-fixture.json")
     }
 
-    /// `hazeReference`'s steps are `fit_dehaze.py`'s `Field`'s on the recorded scenes: the field's size, the airlight, the eroded
-    /// normalised dark channel and the boxed coefficients. The GPU's are too, within its float sums.
     @Test func hazeReferenceIsFitDehazesField() throws {
         let fixture = try JSONDecoder().decode(HazeFixture.self, from: Data(contentsOf: HazeFixture.url))
         #expect(fixture.cases.count == 3)
@@ -238,7 +205,6 @@ import Testing
         }
     }
 
-    /// A pixel that is not finite keeps the airlight and the transmission finite, as the tone base's guide keeps its field.
     @Test(arguments: [Float.infinity, -Float.infinity, Float.nan])
     func aNonFinitePixelLeavesTheEstimateFinite(_ bad: Float) throws {
         let gpu = try GPU()
@@ -250,8 +216,6 @@ import Testing
         #expect(Self.texels(estimate.transmission).allSatisfy { $0.x.isFinite && $0.y.isFinite })
     }
 
-    /// What the builder assumes of every version's numbers: Clarity's two fields share one guide, and Dehaze's field is its guided
-    /// filter's.
     @Test func everyVersionsFieldsFitTheBuilds() {
         for constants in PresenceConstants.all {
             #expect(constants.clarity.positiveField.fieldLongSide == constants.clarity.negativeField.fieldLongSide, "\(constants.version)")
@@ -259,10 +223,6 @@ import Testing
         }
     }
 
-    // MARK: The cache
-
-    /// The GPU's own cache builds every part through this builder: each a real texture of its constants' size, Dehaze's airlight
-    /// positive, and the bytes Metal allocated for them.
     @Test func theGPUsCacheBuildsEveryPart() throws {
         let gpu = try GPU()
         let (frame, _) = try ToneBaseFieldTests.frame(gpu, width: 1500, height: 1000) { Self.hazy($0, $1, width: 1500, height: 1000) }

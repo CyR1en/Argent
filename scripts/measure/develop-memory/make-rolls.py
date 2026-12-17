@@ -1,17 +1,4 @@
 #!/usr/bin/env python3
-"""Writes the develop-memory rolls (docs/manual-development-validation.md, "Develops started with the
-frame view open").
-
-The 30-frame memory roll is DecoderSwitchMeasureTests.makeRolls's `mixed`: the M2 gate's 19 files (the
-five CC0 samples in samples/, one in each raw mode, and the 14 photographyblog frames in
-references/corpus/photographyblog-a7iv) and eleven copies of the CC0 lossless L sample with their Exif
-ISO rewritten to 100 to 6400. It is written twice under fresh identities, `mixed-a` and `mixed-b`, and a
-three-frame `smoke` roll is written for trying the tools. A fresh identity is a copy with trailing bytes
-of its own: the library keys working edits by the raw's SHA-256, so two rolls of identical copies would
-share their edits. Each roll's SHA-256 values are written beside it.
-
-    make-rolls.py REPOSITORY OUT
-"""
 import hashlib
 import sys
 from pathlib import Path
@@ -24,8 +11,6 @@ SMOKE = ["ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW",
 
 
 def with_iso(data, iso):
-    """DecoderSwitchMeasureTests.copyRaw: the Exif ISOSpeedRatings (SHORT) and
-    RecommendedExposureIndex (LONG) of a little-endian TIFF raw set to `iso`."""
     data = bytearray(data)
 
     def u16(o):
@@ -48,9 +33,6 @@ def with_iso(data, iso):
 
 
 def gate_files(repository):
-    """The M2 gate's files, as FrameViewMeasureTests.gateFiles sorts them, each checked against the
-    SHA-256 recorded for it: the samples' in scripts/samples.manifest, the photographyblog frames' in
-    photographyblog-a7iv.sha256 beside this script."""
     files = [p for folder in ["samples", "references/corpus/photographyblog-a7iv"]
              for p in (repository / folder).iterdir() if p.suffix.lower() == ".arw"]
     expected = {}

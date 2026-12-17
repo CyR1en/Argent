@@ -2,32 +2,19 @@ import ArgentCore
 import CoreGraphics
 import Metal
 
-/// Everything needed to draw one frame of the single-frame view's context-aware ambient surround.
 struct FrameSurroundDrawState: Equatable {
-    /// The Metal view's own bounds in points (may extend past `workspaceSize` on the trailing edge
-    /// while the Adjust inspector slides in or out).
     var viewSize: CGSize
-    /// The visible workspace size in points, used for the outer perimeter falloff.
     var workspaceSize: CGSize
-    /// The open photograph's rectangle in top-left workspace points (`FrameGeometry.picture`).
     var photoRect: CGRect?
-    /// The outgoing photograph's rectangle during a crossfade, so aspect changes never stretch.
     var previousPhotoRect: CGRect?
-    /// The active theme palette (`photoSurround` is the neutral base, `isDark` sets polarity).
     var palette: ThemePalette
-    /// Output colour space matching the window (`WindowChrome`).
     var outputSpace: OutputSpace
-    /// User-tuned ambient intensity (`0...1`).
     var intensity: Float
-    /// Crossfade factor from previous sample (`0`) to current sample (`1`).
     var blend: Float
     var hasCurrent: Bool
     var hasPrevious: Bool
 }
 
-/// Per-host GPU texture set holding two pre-blurred ambient fields (`previous` and `current`)
-/// so crossfading between frames runs purely in the composite fragment pass with zero per-tick
-/// blur cost.
 @MainActor final class FrameSurroundTextureSet {
     struct FieldSlot {
         var near: MTLTexture
@@ -58,8 +45,6 @@ struct FrameSurroundDrawState: Equatable {
         return scratch
     }
 
-    /// Promotes `current` to `previous` (if `keepPrevious`), then returns a target slot sized to
-    /// `(width, height)` for the incoming blurred field, reusing existing textures when possible.
     func nextTargetSlot(device: MTLDevice, width: Int, height: Int, keepPrevious: Bool) -> FieldSlot? {
         let reusable: FieldSlot?
         if keepPrevious {
@@ -93,23 +78,11 @@ struct FrameSurroundDrawState: Equatable {
     }
 }
 
-/// Runtime-compiled Metal renderer for the frame view's context-aware ambient surround:
-/// 1. Two-scale separable Gaussian blur in linear float16 (`near` σ=4.2 + `broad` σ≈15.0)
-///    encoded only when a new sampled frame arrives.
-/// 2. Composite fragment pass: edge-continuous UV sampling aligned to `FrameGeometry.picture`,
-///    smooth near→broad blend to prevent clamp stripes, theme-polarity luminance anchoring &
-///    chroma restraint, perimeter falloff toward `ThemePalette.photoSurround`, and Interleaved
-///    Gradient Noise anti-banding dither. The subtle grounding shadow is drawn by `FramePicture`
-///    itself so it stays spring-locked to the photograph during pinch/zoom animations.
 @MainActor final class FrameSurroundRenderer {
     nonisolated static let pixelFormat: MTLPixelFormat = .bgra8Unorm
-    /// Maximum drawable side in pixels: 1× points up to this cap keeps VRAM tiny and gradients
-    /// silky smooth under linear magnification even on 6K displays.
     nonisolated static let maxDrawableSide = 1600
-    /// Near-field Gaussian sigma on the 48-texel sample grid.
     nonisolated static let nearSigma: Float = 4.2
     nonisolated static let nearRadius: Float = 10
-    /// Additional sigma applied to the near field so total broad sigma ≈ sqrt(4.2² + 14.4²) ≈ 15.0.
     nonisolated static let broadSigma: Float = 14.4
     nonisolated static let broadRadius: Float = 20
 
@@ -122,7 +95,6 @@ struct FrameSurroundDrawState: Equatable {
     private let compositePipeline: MTLRenderPipelineState
     private let fallbackTexture: MTLTexture
 
-    /// Drawable dimensions for a view of `size` in points: 1× points, clamped to `1...maxDrawableSide`.
     nonisolated static func drawableSize(for size: CGSize) -> (width: Int, height: Int) {
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return (1, 1) }
         let longest = max(size.width, size.height)
@@ -186,8 +158,6 @@ struct FrameSurroundDrawState: Equatable {
         fallbackTexture = fallback
     }
 
-    /// Uploads `sample` and encodes its two-scale linear Gaussian blur into `textures`, returning
-    /// the uncommitted command buffer (or appends to an existing `buffer` if supplied).
     @discardableResult
     func uploadAndBlur(
         _ sample: FrameSurroundSample,
@@ -230,22 +200,18 @@ struct FrameSurroundDrawState: Equatable {
         let invH = 1.0 / Float(sample.height)
         let decodeMode: Float = sample.space == .adobeRGB ? 2.0 : 1.0
 
-        // Pass 1: raw (encoded) -> scratch (linear H blur, near sigma)
         encodeBlurPass(
             buffer: buffer, source: raw, target: scratch,
             uniforms: BlurUniforms(direction: SIMD2(invW, 0), sigma: Self.nearSigma, radius: Self.nearRadius, decodeMode: decodeMode)
         )
-        // Pass 2: scratch -> slot.near (linear V blur, near sigma)
         encodeBlurPass(
             buffer: buffer, source: scratch, target: slot.near,
             uniforms: BlurUniforms(direction: SIMD2(0, invH), sigma: Self.nearSigma, radius: Self.nearRadius, decodeMode: 0)
         )
-        // Pass 3: slot.near -> scratch (linear H blur, broad sigma)
         encodeBlurPass(
             buffer: buffer, source: slot.near, target: scratch,
             uniforms: BlurUniforms(direction: SIMD2(invW, 0), sigma: Self.broadSigma, radius: Self.broadRadius, decodeMode: 0)
         )
-        // Pass 4: scratch -> slot.broad (linear V blur, broad sigma)
         encodeBlurPass(
             buffer: buffer, source: scratch, target: slot.broad,
             uniforms: BlurUniforms(direction: SIMD2(0, invH), sigma: Self.broadSigma, radius: Self.broadRadius, decodeMode: 0)
@@ -253,7 +219,6 @@ struct FrameSurroundDrawState: Equatable {
         return buffer
     }
 
-    /// Encodes the full ambient surround composite into `target` (e.g. a `CAMetalDrawable.texture`).
     func draw(
         _ state: FrameSurroundDrawState,
         textures: FrameSurroundTextureSet,
@@ -295,8 +260,6 @@ struct FrameSurroundDrawState: Equatable {
         encoder.endEncoding()
     }
 
-    // MARK: Uniforms
-
     private struct BlurUniforms {
         var direction: SIMD2<Float>
         var sigma: Float
@@ -307,8 +270,6 @@ struct FrameSurroundDrawState: Equatable {
         var pad2: Float = 0
     }
 
-    /// Mirrored field-for-field by `FrameSurroundUniforms` in the Metal source and verified by
-    /// `FrameSurroundShaderTests`.
     struct Uniforms {
         var viewSize: SIMD2<Float>
         var workspaceSize: SIMD2<Float>

@@ -3,27 +3,13 @@ import ArgentCore
 import Foundation
 import simd
 
-/// Step 2 of the merge law and the measured half of step 1 (docs/bracket-merge-plan.md section 3.3): one
-/// homography from the base to a member, and the member's exposure over the base's as the pixels say it.
-///
-/// It runs on two decodes of one size, 2048 pixels long, before the lens stage. The coarse fit comes from
-/// `SceneColorFeatures`' corners on log luminance at a quarter of that size, where an exposure change is a
-/// constant, matched and then held to a similarity by RANSAC; the fine fit is a homography and an exposure
-/// offset refined by Gauss-Newton on log luminance at a quarter, a half and the whole size (Lucas and Kanade's
-/// alignment), over the edges of the pixels both frames hold well. A fit that moves no corner of the frame by more than
-/// `Constants.identityPixels` is stored as exact identity, so a bracket on a tripod is never resampled.
 public enum BracketRegistration {
     public static let version = 1
 
     public struct Fit: Sendable, Equatable {
-        /// 9, row-major: the base's normalised coordinates to the member's, as `BracketMerge.Member.toMember`.
         public var toMember: [Double]
-        /// The member's exposure over the base's, in stops, over the pixels both frames hold well.
         public var measuredStops: Double
-        /// Pixels at the size fitted: the root mean square of what is left of the fit in tiles across the frame,
-        /// each tile's own shift after it.
         public var residual: Double
-        /// Within `Constants.identityPixels` everywhere: stored as exact identity.
         public var isIdentity: Bool
 
         public init(toMember: [Double], measuredStops: Double, residual: Double, isIdentity: Bool) {
@@ -40,42 +26,20 @@ public enum BracketRegistration {
     }
 
     public enum Constants {
-        /// A fit this close to identity everywhere is exact identity (the plan, section 5.2).
         public static let identityPixels = 0.1
-        /// A measured exposure this far from the headers' refuses the member (the plan, section 3.3, *proposed*).
         public static let exposureTolerance = 0.3
-        /// Corners are found at a quarter of the fitted size, 512 pixels long: `SceneColorFeatures`' windows are
-        /// pixels of a small picture (its other users give it 1440 and less), and the fine fit takes over from
-        /// there. Chosen.
         static let featureFactor = 4
-        /// RANSAC's inlier distance at the feature size: two pixels, inside `SceneColorRegistration`'s three at
-        /// 1440, since a bracket's frames differ by exposure alone. Chosen.
         static let inlierPixels: Float = 2
-        /// Fewer agreeing corners than this is not one scene. Chosen: twelve, so a chance agreement of a few
-        /// repeated textures cannot pass.
         static let minimumInliers = 12
-        /// A hand-held bracket turns and zooms far less than this; a fit beyond it is another picture. Chosen.
         static let maximumTurn: Float = 10 * .pi / 180
         static let maximumZoom: Float = 0.1
-        /// A pixel is held well when it is under 0.8 of its clip (G1's trusted range, `BracketMerge.Law.trustEnd`)
-        /// and over 5 stops under mid-gray in its own light, where its modelled noise is under 6 percent at ISO 100
-        /// to 800. Chosen.
         static let heldClip: Float = 0.8
         static let heldFloor: Float = 0.18 / 32
-        /// Log luminance is floored 10 stops under mid-gray, under every pixel held well at the base's exposure.
         static let logFloor: Float = 0.18 / 1024
-        /// Under this share of the frame held well by both, or a median disagreement over this many stops after
-        /// the fit, the frames are not one scene. Chosen.
         static let minimumOverlap: Float = 0.25
         static let maximumDisagreement: Float = 0.25
-        /// Gauss-Newton's robust weight: residuals past this many stops weigh less (Huber), so movement and
-        /// noise do not pull the fit. Chosen.
         static let huberStops: Float = 0.1
-        /// The fit reads the base's pixels with an edge: log luminance changing by more than this a pixel. Flat
-        /// pixels say nothing of where they lie. Chosen.
         static let edge: Float = 0.02
-        /// Gauss-Newton reads about this many pixels a level, on a grid, before it keeps the edges: thousands of
-        /// edges fix eight parameters to a hundredth of a pixel. Chosen for speed.
         static let samplesPerLevel = 40_000
     }
 
@@ -89,11 +53,9 @@ public enum BracketRegistration {
                                                    height: member.height, gain: Float(exp2(-headerStops)),
                                                    clip: clipLevel(of: member, iso: memberISO, model: model), factor: factor)
 
-        // Coarse: corners at a quarter of the size, a similarity by RANSAC.
         let matches = SceneColorFeatures(baseCorners, stopped: { false }).matches(SceneColorFeatures(memberCorners, stopped: { false }))
         guard let similarity = consensus(matches) else { throw Failure.differentScene }
 
-        // Fine: Gauss-Newton on log luminance, a quarter, a half and the whole size.
         let baseHalf = basePlane.halved(), memberHalf = memberPlane.halved()
         let levels = [(baseHalf.halved(), memberHalf.halved(), 10), (baseHalf, memberHalf, 6), (basePlane, memberPlane, 4)]
         var h = Homography(similarity: similarity, scale: 1).atScale(Double(levels[0].0.width) / Double(baseCorners.width))
@@ -102,10 +64,8 @@ public enum BracketRegistration {
             if index > 0 { h = h.atScale(Double(level.0.width) / Double(levels[index - 1].0.width)) }
             refine(&h, offset: &offset, base: level.0, member: level.1, iterations: level.2)
         }
-        // The last level's size is the base's own.
         h = h.atScale(Double(base.width) / Double(basePlane.width))
 
-        // One scene: enough held by both, agreeing once fitted.
         let agreement = basePlane.agreement(memberPlane, through: h)
         guard agreement.overlap >= Constants.minimumOverlap,
               agreement.disagreement <= Constants.maximumDisagreement else { throw Failure.differentScene }
@@ -123,7 +83,6 @@ public enum BracketRegistration {
                    measuredStops: measured, residual: residual, isIdentity: isIdentity)
     }
 
-    /// A decode's plane at the base's exposure, and its picture `factor` times smaller for corners.
     static func prepare(_ pixels: [Float16], width: Int, height: Int, gain: Float, clip: Float,
                         factor: Int) -> (Plane, SceneColorRaster) {
         let n = width * height
@@ -136,7 +95,6 @@ public enum BracketRegistration {
                 vImageConvert_Planar16FtoPlanarF(&s, &t, vImage_Flags(kvImageNoFlags))
             }
         }
-        // Luminance, and the clip level: the largest of the camera channels behind each pixel.
         let length = vDSP_Length(n)
         var light = [Float](repeating: 0, count: n), level = light, channel = light
         let basis = BracketMerge.clipBasis.transpose
@@ -181,7 +139,6 @@ public enum BracketRegistration {
             }
         }
 
-        // The picture for corners, at the base's exposure.
         let w = width / factor, h = height / factor
         var small = [Float](repeating: 0, count: 4 * w * h)
         rgba.withUnsafeMutableBufferPointer { source in
@@ -204,8 +161,6 @@ public enum BracketRegistration {
         return (Plane(width: width, height: height, log: log, held: held), SceneColorRaster(width: w, height: h, pixels: halves))
     }
 
-    /// The clip of the frame's raw mode, from its pins, or the uncompressed mode's, scaled below ISO 100 as
-    /// `BodyProfile.clip(for:iso:)` scales it.
     static func clipLevel(of frame: LinearFrame, iso: Double? = nil, model: String? = nil) -> Float {
         let body = model.flatMap(BodyProfile.named) ?? .a7IV
         let fallback = body.modes.first?.clip ?? BracketMerge.neutralClip
@@ -214,8 +169,6 @@ public enum BracketRegistration {
         return clip * exp2(lowISOStops)
     }
 
-    // MARK: Coarse
-
     struct Similarity {
         var rotation: SIMD2<Float>
         var translation: SIMD2<Float>
@@ -223,7 +176,6 @@ public enum BracketRegistration {
             SIMD2(rotation.x * p.x - rotation.y * p.y, rotation.y * p.x + rotation.x * p.y) + translation
         }
 
-        /// The least-squares similarity taking each `a` to its `b`.
         init?(_ pairs: [(a: SIMD2<Float>, b: SIMD2<Float>)]) {
             guard pairs.count >= 2 else { return nil }
             let n = Float(pairs.count)
@@ -246,7 +198,6 @@ public enum BracketRegistration {
         }
     }
 
-    /// The similarity most matched corners agree on, within the inlier distance, refitted to all of them.
     static func consensus(_ matches: [SceneColorFeatures.Match]) -> Similarity? {
         let pairs = matches.map { (a: $0.a.position, b: $0.b.position) }
         guard pairs.count >= Constants.minimumInliers else { return nil }
@@ -255,7 +206,6 @@ public enum BracketRegistration {
             pairs.indices.filter { simd_distance_squared(model.point(pairs[$0].a), pairs[$0].b) <= tolerance }
         }
         var best: [Int] = []
-        // Matches come best first; every pair of the first 64 that stands apart is a hypothesis.
         let head = Array(pairs.indices.prefix(64))
         for i in head {
             for j in head where j > i && simd_distance_squared(pairs[i].a, pairs[j].a) > 32 * 32 {
@@ -273,18 +223,13 @@ public enum BracketRegistration {
         return model.plausible ? model : nil
     }
 
-    // MARK: Homography
-
-    /// A homography in pixel coordinates (a pixel's centre is its whole-number index), base to member.
     struct Homography {
         var m: simd_double3x3
 
         init(_ m: simd_double3x3) { self.m = m }
 
-        /// A similarity fitted at `1 / scale` of the size, at full size.
         init(similarity: Similarity, scale s: Float) {
             let r = SIMD2<Double>(similarity.rotation), t = SIMD2<Double>(similarity.translation), k = Double(s)
-            // x' = (x + 0.5) / k - 0.5;  y = k (R x' + t + 0.5) - 0.5.
             let small = simd_double3x3(rows: [SIMD3(r.x, -r.y, t.x), SIMD3(r.y, r.x, t.y), SIMD3(0, 0, 1)])
             let toSmall = simd_double3x3(rows: [SIMD3(1 / k, 0, 0.5 / k - 0.5), SIMD3(0, 1 / k, 0.5 / k - 0.5), SIMD3(0, 0, 1)])
             m = toSmall.inverse * small * toSmall
@@ -295,13 +240,11 @@ public enum BracketRegistration {
             return SIMD2(v.x, v.y) / v.z
         }
 
-        /// The same map on a picture `k` times the size.
         func atScale(_ k: Double) -> Homography {
             let to = simd_double3x3(rows: [SIMD3(k, 0, 0.5 * k - 0.5), SIMD3(0, k, 0.5 * k - 0.5), SIMD3(0, 0, 1)])
             return Homography(to * m * to.inverse)
         }
 
-        /// Row-major, in normalised coordinates: 0 to 1 across the width and height, origin at the texture's origin.
         func normalised(width: Double, height: Double) -> [Double] {
             let toPixels = simd_double3x3(rows: [SIMD3(width, 0, -0.5), SIMD3(0, height, -0.5), SIMD3(0, 0, 1)])
             var n = toPixels.inverse * m * toPixels
@@ -310,9 +253,6 @@ public enum BracketRegistration {
         }
     }
 
-    /// Refines `h` and a constant offset of log luminance by Gauss-Newton over the base's held pixels with an
-    /// edge, on a grid of about `Constants.samplesPerLevel`. The eight parameters are the homography's in
-    /// centred coordinates, half the long side to one, so they stand on one scale.
     static func refine(_ h: inout Homography, offset: inout Float, base: Plane, member: Plane, iterations: Int) {
         let cx = Double(base.width - 1) / 2, cy = Double(base.height - 1) / 2, s = Double(max(base.width, base.height)) / 2
         let center = simd_double3x3(rows: [SIMD3(1 / s, 0, -cx / s), SIMD3(0, 1 / s, -cy / s), SIMD3(0, 0, 1)])
@@ -339,7 +279,6 @@ public enum BracketRegistration {
                             guard px >= 1, py >= 1, px <= mw - 1, py <= mh - 1, m.held(px, py) else { continue }
                             let r = Double(m.value(px, py) - b[i] - offset)
                             let weight = abs(r) <= Double(Constants.huberStops) ? 1 : Double(Constants.huberStops) / abs(r)
-                            // Through the pixel's gradient in centred units; the offset lowers the residual.
                             let g = m.gradient(px, py)
                             let gx = Double(g.x) * s, gy = Double(g.y) * s, along = gx * mu + gy * mv
                             j[0] = gx * u * d; j[1] = gx * v * d; j[2] = gx * d
@@ -357,7 +296,6 @@ public enum BracketRegistration {
                         c[0][1] += delta[3]; c[1][1] += delta[4]; c[2][1] += delta[5]
                         c[0][2] += delta[6]; c[1][2] += delta[7]
                         offset += Float(delta[8])
-                        // Under a hundredth of a pixel at the frame's edge: done.
                         let move = (abs(delta[0]) + abs(delta[1]) + abs(delta[2]) + abs(delta[3]) + abs(delta[4]) + abs(delta[5])
                             + abs(delta[6]) + abs(delta[7])) * s
                         if move < 0.01 { break }
@@ -368,7 +306,6 @@ public enum BracketRegistration {
         h = Homography(center.inverse * c * center)
     }
 
-    /// Bilinear reads of a plane through a raw pointer.
     struct Sampler {
         let values: UnsafePointer<Float>
         let heldValues: UnsafePointer<UInt8>
@@ -391,7 +328,6 @@ public enum BracketRegistration {
             return top + (bottom - top) * fy
         }
 
-        /// Central differences of the bilinear surface, a pixel either side.
         func gradient(_ x: Double, _ y: Double) -> SIMD2<Float> {
             SIMD2(value(x + 1, y) - value(x - 1, y), value(x, y + 1) - value(x, y - 1)) / 2
         }
@@ -401,7 +337,6 @@ public enum BracketRegistration {
         }
     }
 
-    /// Gaussian elimination with partial pivoting, or `nil` for a singular system.
     static func solve(_ a: [Double], _ b: [Double]) -> [Double]? {
         let n = b.count
         var m = a, r = b
@@ -428,16 +363,12 @@ public enum BracketRegistration {
         return x
     }
 
-    // MARK: Planes
-
-    /// A decode's log luminance at the base's exposure, and which pixels it holds well.
     struct Plane {
         let width: Int
         let height: Int
         let log: [Float]
         let held: [UInt8]
 
-        /// Half the size: log luminance averaged, held where all four were.
         func halved() -> Plane {
             let w = width / 2, h = height / 2
             var log = [Float](repeating: 0, count: w * h), held = [UInt8](repeating: 0, count: w * h)
@@ -460,7 +391,6 @@ public enum BracketRegistration {
             return Plane(width: w, height: h, log: log, held: held)
         }
 
-        /// The held pixels on a grid of `step` with an edge to them.
         func edges(step: Int) -> [Int] {
             var out: [Int] = []
             let least = 4 * Constants.edge * Constants.edge
@@ -479,9 +409,6 @@ public enum BracketRegistration {
             return out
         }
 
-        /// Over the pixels both hold well once the member is read through `h`, on a grid of four: their share of
-        /// the frame, the median difference of log luminance (the member's exposure over the headers'), and the
-        /// median distance from it.
         func agreement(_ member: Plane, through h: Homography) -> (overlap: Float, medianStops: Float, disagreement: Float) {
             var differences: [Float] = []
             var cells = 0
@@ -517,8 +444,6 @@ public enum BracketRegistration {
             return (Float(differences.count) / Float(cells), median, Self.median(spread))
         }
 
-        /// What a tile-by-tile shift finds left of the fit, root mean square over a 4 by 3 grid of tiles with
-        /// texture enough to say, in pixels, read on a grid of four.
         func residual(_ member: Plane, through h: Homography) -> Double {
             var squares: [Double] = []
             let mw = Double(member.width - 1), mh = Double(member.height - 1)
@@ -534,7 +459,6 @@ public enum BracketRegistration {
                                     let x = $0 % width, y = $0 / width
                                     return x >= x0 && x < x1 && y >= y0 && y < y1
                                 }
-                                // A tile with fewer edges than this says little of its shift. Chosen.
                                 guard points.count > 200 else { continue }
                                 var shift = SIMD2<Double>.zero, offset: Double = 0, solved = true
                                 for _ in 0..<4 {

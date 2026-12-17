@@ -60,7 +60,6 @@ NOT_RAW = {".dng", ".tif", ".tiff"}
 
 
 def jobs_dir():
-    """The installed plug-in's jobs folder, or this checkout's when it is not installed."""
     if PLUGIN.exists():
         found = re.search(r"local JOBDIR = '([^']+)'", PLUGIN.read_text())
         if found:
@@ -86,7 +85,6 @@ def clone(source, target):
 
 
 def write(name, out, items, mode=None, catalog=None):
-    """Writes job `name`: `items` are (path, {crs key: value}). Atomic: the plug-in sees it whole."""
     folder = jobs_dir()
     if not ready():
         raise SystemExit(f"{folder}/READY is missing: the plug-in is not taking jobs")
@@ -98,14 +96,10 @@ def write(name, out, items, mode=None, catalog=None):
 
 
 def settings_for(target, settings):
-    """A raw item names its profile too, as the brief for the Presence probe asks; on top of the sidecar it
-    changes nothing (the smoke test's renders were identical with it and without)."""
     return ({"CameraProfile": "Adobe Standard"} if target.suffix.lower() not in NOT_RAW else {}) | settings
 
 
 def variant_items(name, source, controls, values=None):
-    """The base and each control at each value. The Light controls keep the probe's numbered stems
-    (raw_NN_<control>_<value>); a Presence control's stem is <control>_<value>, at `values` or probe.VALUES."""
     source = Path(source)
     inputs = jobs_dir().parent / "inputs" / name
     items = []
@@ -136,7 +130,6 @@ def combo_items(name, source, specs):
 
 
 def auto_items(name, list_file):
-    """Each listed raw, cloned into inputs/`name`/, so nothing Lightroom does can touch the original folder."""
     inputs = jobs_dir().parent / "inputs" / name
     sources = [Path(line.strip()) for line in Path(list_file).read_text().splitlines() if line.strip()]
     names = [source.name.lower() for source in sources]
@@ -169,9 +162,6 @@ def masks(args):
 def dump(name, photos):
     out = jobs_dir().parent / f"exports-{name}"
     write(name, out, [(Path(p), {}) for p in photos], mode="dump", catalog=masks_plan.CATALOG_GUARD)
-
-
-# MARK: Running the jobs
 
 MENU_SOURCE = Path(__file__).resolve().parent / "lr_menu.swift"
 LIGHTROOM = "Adobe Lightroom Classic.app/Contents/MacOS"
@@ -230,8 +220,6 @@ def frontmost():
 
 
 def job_text(path):
-    """A pending job's text. The plug-in's own poll may rename it .processed at any moment, even with Lightroom in the
-    background (seen in round 2 of the Presence probe: a job taken 1 s after it was written)."""
     try:
         return path.read_text()
     except FileNotFoundError:
@@ -263,7 +251,6 @@ def run(timeout, screens):
     texts = {job: job_text(job) for job in pending}
     for job in pending:
         mode = next((line.split("\t")[1] for line in texts[job].splitlines() if line.startswith("MODE\t")), None)
-        # Before 1.2.0 the plug-in ran any job but auto as a settings job, in whatever catalog is open.
         if mode not in (None, "auto") and (version is None or version < (1, 2, 0)):
             raise SystemExit(f"{job.name} is MODE {mode}, which plug-in {version} would run as a settings job")
     pid, tool = lightroom_pid(), menu_tool()

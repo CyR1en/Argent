@@ -2,58 +2,30 @@ import ArgentCore
 import Darwin
 import Foundation
 
-/// What the server needs of a model: the bundled ObjectClear (`ObjectClearModel`), or none at all (`FakeModel`) for the suites that
-/// prove the folder's rules in milliseconds.
 protocol RemovalModel: AnyObject, Sendable {
-    /// `RemovalOutput.engine`, and the weights' SHA-256.
     var engine: String { get }
     var weights: String { get }
-    /// Whether the one-time preparation has to run before the first load: after an install, a new model or a macOS update.
     func needsPreparation() -> Bool
-    /// The one-time preparation, telling how far it is, 0 to 1.
     func prepare(progress: @escaping @Sendable (Double) -> Void) async throws
     func load() async throws
-    /// Whether a job of this size runs without compiling first.
     func isWarm(width: Int, height: Int) async -> Bool
-    /// Compiles for a size ahead of the job that will have it, telling how far it is.
     func warm(width: Int, height: Int, progress: @escaping @Sendable (Double) -> Void) async throws
-    /// One job: the picture, `H x W x 3`, and the attention map, `H x W`. `step` is told each finished step and stops the run by
-    /// throwing.
     func run(_ job: RemovalFolder.Job, image: [UInt8], mask: [UInt8], step: @escaping (Int) async throws -> Void) async throws
         -> (picture: [UInt8], attention: [UInt8])
 }
 
-/// The job could not be run as it was given; the model was not touched.
 struct RefusedJob: Error {
     let why: String
 }
 
-/// The client asked the run to stop, or took the job's folder away.
 struct CancelledJob: Error {}
 
-/// Serves a `RemovalFolder` with a model, as the PyTorch bridge served it until this passed its gate (Git has it): the other server of the same
-/// folder, and this one's reference for what the layout does not spell out (docs/remove-plan.md, section 4.5).
-///
-/// - `engine.json` says this process's state, its engine, its weights and its id, rewritten on each change and every second.
-/// - It loads when `want` says `loaded`, a wish already there when it starts included, or when a job comes. A model that cannot be
-///   loaded fails every job with the reason, so the row can say it.
-/// - `unloaded` is this process ending with status 0, at once, from a thread of its own, in a load or in a step: a job in flight
-///   or waiting is marked failed, `engine.json` says `idle` as its last word, and the process is gone with its memory. It also
-///   ends when its parent has gone, and when nothing has been asked of it for `idle` seconds.
-/// - One job at a time, in the order their `job.json` arrived; `status.json` at each step; `cancel` honoured between two steps.
-/// - `prepare.json`: while nothing runs, the size it names is compiled for, saying `preparing`; once for each writing of it after
-///   the process started.
-/// - A run that fails inside the model ends the process too: a GPU that answered with zeros is not trusted
-///   with the next job.
 final class RemoveServer: @unchecked Sendable {
     struct Options {
         var root: URL
         var beat: TimeInterval = RemovalFolder.beatInterval
         var poll: TimeInterval = 0.05
-        /// A job older than this at the start was left by an app that has gone, and is failed.
         var stale: TimeInterval = 30
-        /// Seconds with nothing asked before the model is let go; 0 for never. The app does it after two minutes; this is for an
-        /// app that died with the model loaded and a parent that did not.
         var idle: TimeInterval = 600
     }
 
@@ -61,21 +33,18 @@ final class RemoveServer: @unchecked Sendable {
     private let model: any RemovalModel
     private let jobs: URL
     private let lock = NSLock()
-    // Under the lock.
     private var state: RemovalFolder.Engine.State = .idle
     private var preparing: Double?
     private var current: String?
     private var queue: [String] = []
     private var leaving = false
     private var told = Date.distantPast
-    // The serving task's own.
     private var known = Set<String>()
     private var refusal: String?
     private var active = Date()
     private var prepared: FileIdentity?
     private var seen: FileIdentity?
     private let parent = getppid()
-    /// The wish as it was when the process started: an `unloaded` there then was the last session's.
     private let wishAtStart: (word: String?, identity: FileIdentity?)
 
     init(options: Options, model: any RemovalModel) {
@@ -84,14 +53,11 @@ final class RemoveServer: @unchecked Sendable {
         jobs = options.root.appendingPathComponent(RemovalFolder.jobsFolder, isDirectory: true)
         wishAtStart = Self.want(in: options.root)
         seen = wishAtStart.identity
-        // A size announced to an earlier process is no news to this one: only a writing after the start is a hint.
         prepared = FileIdentity(options.root.appendingPathComponent(RemovalFolder.prepareFile))
     }
 
-    /// Serves until the process ends. Never returns.
     func serve() async -> Never {
         try? FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
-        // Pieces of an engine.json a process that died mid-write left.
         for name in (try? FileManager.default.contentsOfDirectory(atPath: options.root.path)) ?? []
         where name.hasPrefix(".\(RemovalFolder.engineFile).tmp-") {
             try? FileManager.default.removeItem(at: options.root.appendingPathComponent(name))
@@ -121,7 +87,6 @@ final class RemoveServer: @unchecked Sendable {
                     await run(next)
                     continue
                 }
-                // Check for jobs and wishes that came during preparation before considering the idle deadline.
                 if await prepareAhead() { continue }
             }
             if options.idle > 0, -active.timeIntervalSinceNow > options.idle {
@@ -130,8 +95,6 @@ final class RemoveServer: @unchecked Sendable {
             try? await Task.sleep(for: .seconds(options.poll))
         }
     }
-
-    // MARK: Loading
 
     private func load() async {
         let began = Date()
@@ -156,8 +119,6 @@ final class RemoveServer: @unchecked Sendable {
         say("loaded in \(Self.seconds(since: began))\(Self.footprint())")
     }
 
-    /// Takes each new `prepare.json` once, compiling for the size it names if needed.
-    /// A valid announcement counts as activity even if the size is already warm.
     private func prepareAhead() async -> Bool {
         let file = options.root.appendingPathComponent(RemovalFolder.prepareFile)
         guard let identity = FileIdentity(file), identity != prepared else { return false }
@@ -179,8 +140,6 @@ final class RemoveServer: @unchecked Sendable {
         return true
     }
 
-    // MARK: Running
-
     private func run(_ name: String) async {
         let folder = jobs.appendingPathComponent(name, isDirectory: true)
         let job: RemovalFolder.Job
@@ -201,7 +160,6 @@ final class RemoveServer: @unchecked Sendable {
             lock.withLock { current = nil }
             active = Date()
         }
-        // A size not compiled for says `preparing` until its first step, so the queue does not take the compile for silence.
         let warm = await model.isWarm(width: job.width, height: job.height)
         become(warm ? .running : .preparing)
         var firstStep: Date?, lastStep: Date?
@@ -260,14 +218,11 @@ final class RemoveServer: @unchecked Sendable {
         become(.ready)
     }
 
-    // MARK: The folder
-
     private func say(_ text: String) {
         let stamp = Date().formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits))
         FileHandle.standardError.write(Data("\(stamp) \(text)\n".utf8))
     }
 
-    /// Writes `engine.json`. Once the process is leaving only its last word is written.
     private func tell(last: Bool = false) {
         lock.withLock {
             if leaving && !last { return }
@@ -288,7 +243,6 @@ final class RemoveServer: @unchecked Sendable {
         if changed { tell() }
     }
 
-    /// A fraction of a preparation, told at most ten times a second.
     private func progress(_ fraction: Double) {
         let due = lock.withLock { () -> Bool in
             preparing = min(max(fraction, 0), 1)
@@ -297,7 +251,6 @@ final class RemoveServer: @unchecked Sendable {
         if due { tell() }
     }
 
-    /// Writes a job's `status.json`. False when it could not: the client took the folder away, or the process is leaving.
     @discardableResult
     private func status(_ name: String, _ state: RemovalFolder.Status.State, step: Int? = nil, steps: Int? = nil, error: String? = nil,
                         forced: Bool = false) -> Bool {
@@ -308,14 +261,11 @@ final class RemoveServer: @unchecked Sendable {
         }
     }
 
-    /// Jobs whose `job.json` has come since the last look join the queue in the order they came; a waiting job the client
-    /// cancelled or took away leaves it.
     private func arrivals(first: Bool = false) {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: jobs.path)) ?? []
         var came: [(when: Int, name: String)] = []
         for name in names where !name.hasPrefix(".") && !known.contains(name) {
             var info = stat()
-            // Not whole yet: job.json is renamed into place last.
             guard stat(jobs.appendingPathComponent(name).appendingPathComponent(RemovalFolder.jobFile).path, &info) == 0 else { continue }
             came.append((info.st_mtimespec.tv_sec * 1_000_000_000 + info.st_mtimespec.tv_nsec, name))
         }
@@ -339,7 +289,6 @@ final class RemoveServer: @unchecked Sendable {
     private func take(_ name: String, when: Int, first: Bool) {
         let folder = jobs.appendingPathComponent(name, isDirectory: true)
         if let data = try? Data(contentsOf: folder.appendingPathComponent(RemovalFolder.statusFile)) {
-            // An earlier server's job. One it did not finish is failed, so its client stops waiting for it.
             if let left = try? JSONDecoder().decode(RemovalFolder.Status.self, from: data), left.state == .queued || left.state == .running {
                 status(name, .failed, error: "the engine stopped during this job")
             }
@@ -358,16 +307,11 @@ final class RemoveServer: @unchecked Sendable {
         lock.withLock { queue.append(name) }
     }
 
-    // MARK: Leaving
-
-    /// A thread of its own: the beat, the wish to unload, the parent's going. It must be heard while the serving task is inside a
-    /// load or a step.
     private func watch() {
         let atStart = wishAtStart
         while true {
             Thread.sleep(forTimeInterval: options.poll)
             let wish = Self.want(in: options.root)
-            // A wish to unload already there at the start was the last session's.
             if wish.word == RemovalFolder.Want.unloaded.rawValue, wish.identity != atStart.identity || atStart.word != wish.word {
                 leave("unloaded")
             }
@@ -376,23 +320,18 @@ final class RemoveServer: @unchecked Sendable {
         }
     }
 
-    /// Ends the process, and with it the model's memory: `engine.json`'s last word is `idle`, so the client need not wait for the
-    /// beat to stop. Every job in flight or waiting is failed first.
     private func leave(_ why: String) -> Never {
         let names = lock.withLock { () -> [String]? in
             if leaving { return nil }
             leaving = true
             return [current].compactMap { $0 } + queue
         }
-        // Another thread is already leaving; it ends the process.
         guard let names else { while true { Thread.sleep(forTimeInterval: 60) } }
         for name in names { status(name, .failed, error: "the engine was unloaded", forced: true) }
         tell(last: true)
         say("\(why)\(Self.footprint())")
         _exit(0)
     }
-
-    // MARK: Support
 
     struct FileIdentity: Equatable {
         let inode: UInt64
@@ -406,7 +345,6 @@ final class RemoveServer: @unchecked Sendable {
         }
     }
 
-    /// The client's wish: its word, and what tells this writing of it from any other.
     static func want(in root: URL) -> (word: String?, identity: FileIdentity?) {
         let file = root.appendingPathComponent(RemovalFolder.wantFile)
         let identity = FileIdentity(file)
@@ -419,7 +357,6 @@ final class RemoveServer: @unchecked Sendable {
         return PatchRef.sideRange.contains(width) && PatchRef.sideRange.contains(height) && width.isMultiple(of: multiple) && height.isMultiple(of: multiple)
     }
 
-    /// Writes `data` under a temporary name beside `url` and renames it into place, so a reader never sees a part.
     static func place(_ data: Data, at url: URL) throws {
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).tmp-\(getpid())-\(UUID().uuidString)")
         try data.write(to: temporary)
@@ -440,8 +377,6 @@ final class RemoveServer: @unchecked Sendable {
         String(format: "%.2f s", -date.timeIntervalSinceNow)
     }
 
-    /// This process's footprint now and at its most, as the system counts it for the develop's gate, and its most resident memory,
-    /// most of it the graphs' files mapped clean.
     static func footprint() -> String {
         guard let usage = Self.usage() else { return "" }
         var resources = rusage()

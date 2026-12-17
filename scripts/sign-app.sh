@@ -1,11 +1,4 @@
 #!/bin/zsh
-# Signs an assembled Argent.app bundle inside-out (never --deep), with hardened runtime and the app's
-# and helper's entitlements, then verifies the whole bundle strictly.
-#
-# Uses a secure timestamp (--timestamp) for Apple-issued identities (Developer ID Application) as required
-# by Apple's notarization service, and --timestamp=none for ad-hoc ("-") or legacy self-signed builds.
-#
-#   scripts/sign-app.sh path/to/Argent.app [IDENTITY] [--entitlements FILE]
 set -euo pipefail
 
 usage() {
@@ -51,13 +44,11 @@ sign_args=(--force --sign "$identity" --options runtime "$timestamp_flag")
 # Clear Finder/quarantine detritus before sealing so codesign never rejects extended attributes.
 xattr -cr "$app"
 
-# 1. Remove's helper first: sandboxed and inheriting the app's sandbox and container.
 helper=$app/Contents/MacOS/argent-remove
 if [[ -f $helper ]]; then
   codesign "${sign_args[@]}" --entitlements "$root/App/ArgentRemoveHelper.entitlements" "$helper"
 fi
 
-# 2. Embedded Sparkle 2 framework inside-out (XPC services and helpers before the framework bundle).
 sparkle=$app/Contents/Frameworks/Sparkle.framework
 if [[ -d $sparkle ]]; then
   sparkle_v=$sparkle/Versions/B
@@ -68,7 +59,6 @@ if [[ -d $sparkle ]]; then
   codesign "${sign_args[@]}" "$sparkle"
 fi
 
-# 3. The app bundle itself, sealing the nested helper, frameworks and resources.
 codesign "${sign_args[@]}" --entitlements "$entitlements" "$app"
 codesign --verify --deep --strict "$app"
 

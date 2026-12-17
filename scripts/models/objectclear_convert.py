@@ -1,13 +1,3 @@
-"""One of ObjectClear's four graphs to Core AI. Run it through scripts/convert-objectclear.zsh.
-usage: objectclear_convert.py --graph vae_decoder|vae_encoder|object_encoder|unet --weights WEIGHTS/ObjectClear --out PATH.aimodel
-                              [--dtype float16|float32] [--norm float32] [--height H --width W | --sizes HxW,HxW,... | --dynamic] [--debug]
-Builds objectclear_port.py's module (beside this file) from the pinned safetensors and converts it. Needs only the 29 locked packages.
-
-Sizes are the picture's, in pixels, height first. One size makes one function, `main`, of that fixed shape. `--sizes` makes one function a size, named
-`s<height>x<width>`, in one asset that stores the weights once. `--dynamic` makes one `main` whose height and width are symbolic: any multiple of 16
-from --min-side to --max-side. The object encoder has one shape, 224 x 224, whatever is asked.
-Names. vae_decoder: latents -> picture.  vae_encoder: picture -> moments.  object_encoder: object -> fused, embeds.
-       unet: sample, timestep, states, pooled, time_ids -> noise, attention.   All float32 at the edge (objectclear_port.py)."""
 import argparse, gc, json, os, resource, shutil, sys, time, warnings
 warnings.filterwarnings("ignore")
 ap = argparse.ArgumentParser()
@@ -39,7 +29,6 @@ print("parameters", round(sum(p.numel() for p in m.parameters()) / 1e6, 1), "M",
 stage("load", t0)
 
 def example(height, width):
-    """Zeros of the graph's input shapes for a picture of height x width pixels."""
     h, w = height // 8, width // 8; z = lambda *s: torch.zeros(*s, dtype=torch.float32)
     return {"vae_decoder": {"latents": z(1, 4, h, w)}, "vae_encoder": {"picture": z(1, 3, height, width)}, "object_encoder": {"object": z(1, 3, 224, 224)},
             "unet": {"sample": z(1, 9, h, w), "timestep": z(1), "states": z(1, 77, 2048), "pooled": z(1, 1280), "time_ids": z(1, 6)}}[args.graph]

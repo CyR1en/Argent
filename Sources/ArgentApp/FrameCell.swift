@@ -2,17 +2,12 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// What a cell's pictures depend on, so it reloads when any of it changes. The frame is part
-/// of it because the stock panel shows whichever frame is selected in the same cells.
 struct PreviewRequest: Equatable {
     var frame: URL
     var pixelSize: Int
-    /// The source decode long side for cropped frame-view renders when it differs from `pixelSize`.
     var decodePixels: Int? = nil
     var source: SourceStamp? = nil
-    /// The frame view's decode at this size has been refined (`FilmPreviews.refineFrame`).
     var refined = false
-    /// A neutral raw's colour space, which follows the film's; nil for an embedded JPEG, which keeps its own.
     var space: OutputSpace? = nil
     var lens: LensSettings = .default
     var developTrimGeneration = 0
@@ -35,8 +30,6 @@ struct FrameSourceRequest: Hashable {
             && snapshot.members.allSatisfy { members[$0.url] == $0.source }
     }
 
-    /// Even a cache hit checks the files of a merge. Keep those reads off the main actor.
-    /// A missing result invalidates the source. A valid source can still have no embedded JPEG.
     @concurrent func thumbnail(for candidate: Frame, pixels: Int, using loader: ThumbnailLoader,
                                arriving: CGImage?) async -> (image: CGImage?, immediate: Bool)? {
         guard !Task.isCancelled, candidate.url == frame, source != nil else { return nil }
@@ -60,26 +53,17 @@ struct FilmRequest: Equatable {
     var stock: Int
     var stockKey: StockKey?
     var settings: DevelopSettings
-    /// The colour space a develop is to write, which the film is shown in.
     var space: OutputSpace
     var pixelSize: Int
-    /// The source decode long side for cropped frame-view renders when it differs from `pixelSize`.
     var decodePixels: Int? = nil
-    /// The frame's auto-development measurement has arrived; a film waits for it.
     var analyzed = true
     var source: SourceStamp? = nil
-    /// The frame view's decode at this size has been refined (`FilmPreviews.refineFrame`).
     var refined = false
     var developTrimGeneration = 0
     var cropped = true
-    /// Committing the preview needs a fresh visible Auto baseline even if the picture is already cached.
     var isStockPreview = false
-    /// Clearing the last crop edit can reuse the exact same uncropped preview. The new
-    /// request still has to register it as the visible automatic baseline for the next edit.
     var hasManualCrop = false
 
-    /// A merge may have a different base since the roll opened. Read any missing headers off the
-    /// main actor and size the shared decode from the same frame we will look up and render.
     @concurrent func cellSource(for candidate: Frame, sharing layout: FrameLayout?) async
         -> (snapshot: FrameHeaders.Snapshot, frameViewSide: Int?)? {
         guard !Task.isCancelled, let source, candidate.url == frame,
@@ -91,7 +75,6 @@ struct FilmRequest: Equatable {
         return (snapshot, side)
     }
 
-    /// Resolve, render and verify on the worker, including the last file check after a resize.
     @concurrent func cellPicture(for candidate: Frame, version: FrameSourceRequest, sharing layout: FrameLayout?,
                                  films: FilmPreviews, stockOverride: (stock: Stock, digest: String)?,
                                  priority: Operation.QueuePriority, glide: (previous: ObjectIdentifier, until: CFTimeInterval)?) async
@@ -121,8 +104,6 @@ struct FilmRequest: Equatable {
     }
 }
 
-/// The previous photograph stays opaque while the new one fades in. A failed resize can
-/// keep the same stock, but a failed stock change must reveal the camera preview instead.
 struct FilmLayers {
     enum Underlay {
         case film(FilmPreviews.FilmPicture)
@@ -141,8 +122,6 @@ struct FilmLayers {
     private(set) var stock: FilmRequest.StockKey?
     var outgoing: Underlay?
 
-    /// A camera JPEG and a cropped film can have different aspect ratios. After the fade
-    /// only the film may be visible, even if the JPEG arrives later.
     func underlay(preview: CGImage?) -> CGImage? {
         outgoing?.image ?? (picture == nil ? preview : nil)
     }
@@ -175,25 +154,13 @@ extension RollModel {
     }
 }
 
-/// One frame in a 3:2 well: its embedded preview at once, then its film render crossfading
-/// over it as it completes, 400 ms the first time and 200 ms when the stock or the settings
-/// change. Portrait frames sit upright inside the well, on its bed, so every frame keeps its
-/// whole picture and the sheet keeps one rhythm. A frame whose file gives no preview says so
-/// quietly in its well rather than waiting on a placeholder that never fills. The selection and
-/// hover outlines are the caller's (`wellOutline`). A film already made comes up with no crossfade.
 struct FrameCell: View {
     let frame: Frame
     let width: CGFloat
-    /// The stock to render through, or `nil` for the embedded preview alone.
     let stock: Int?
     var priority: Operation.QueuePriority = .normal
-    /// A stock sample only shows its own film. It shares the open frame's decode when available.
     var isStockSample = false
-    /// The well's bed; the contact sheet leaves it out on the gray surround, which is then the
-    /// bed itself.
     var showsBed = true
-    /// Whether it is on screen, for a cell that waits to be used again (`SheetGrid`): waiting, it asks
-    /// for no pictures and lets go of those it was waiting for.
     var isActive = true
 
     @Environment(RollModel.self) private var model
@@ -203,8 +170,6 @@ struct FrameCell: View {
     @State private var layers = FilmLayers()
     @State private var filmGeneration = 0
     @State private var shownSource: FrameSourceRequest?
-    /// The preview was asked for and the file gave none: missing, unreadable or without an
-    /// embedded JPEG. Only what the load returned; a film arriving still covers it.
     @State private var previewFailed = false
 
     private var pixelSize: Int { Metrics.pixelSize(forWidth: width, scale: displayScale) }
@@ -251,8 +216,6 @@ struct FrameCell: View {
             guard isActive, !isStockSample else { return }
             resetPicturesIfNeeded(version)
             model.cellPixelSizes.insert(pixelSize)
-            // A merged frame just made shows its base's film as the sheet showed it, and its own crossfades over it as any
-            // first film does (docs/bracket-merge-plan.md, 4.3).
             let arriving = model.arrivingPicture(for: frame, pixelSize: pixelSize)
             let result = await version.thumbnail(for: frame, pixels: pixelSize, using: model.thumbnails, arriving: arriving)
             guard !Task.isCancelled, shownSource == version, model.pictureSource(for: frame) == version else { return }
@@ -272,17 +235,10 @@ struct FrameCell: View {
                 layers = FilmLayers()
                 return
             }
-            // A frame's film waits for its auto-development measurement, from the sheet's decode
-            // whichever cell asks, or for its failure, which prints at the fallback aim; the
-            // arrival changes this task's id and runs it again. Until the roll settles the film is
-            // at the frame's own aim, and moves once, to the settled one (RollModel+Auto).
             if !request.analyzed {
-                // All swatches share the roll's measurement. Only the photograph needs to ask for it.
                 if !isStockSample { await model.analyze(frame, priority: priority) }
                 return
             }
-            // A film for a new thumbnail size waits while the sheet's cells glide to that size: put up at once it would
-            // be at its full size in a cell still on its way there. The film it replaces grows with the cell meanwhile.
             let glide = reduceMotion ? nil : layers.image.map {
                 (previous: ObjectIdentifier($0), until: model.sizeStepChanged + SheetGridController.sizeGlide)
             }
@@ -299,12 +255,10 @@ struct FrameCell: View {
                 return
             }
             if isStockSample { previewFailed = false }
-            // A tucked-away shelf still holds this picture. Reopening it must not crossfade it with itself.
             guard rendered.image !== layers.image else {
                 if layers.stock != request.stockKey { layers.show(rendered, stock: request.stockKey) }
                 return
             }
-            // Cached pictures in cells scrolling into view appear immediately.
             let replaces = layers.image != nil
             let isReturning = result.cached && !replaces
             let arrival = isStockSample ? Graphite.Motion.quick : (replaces ? Motion.stateChange : Motion.filmArrives)
@@ -336,8 +290,6 @@ struct FrameCell: View {
     }
 
     #if DEBUG
-    /// Records a picture put up for `SheetProbe`; the stock panel's tiles, which follow the frame view,
-    /// are not the sheet's.
     private func noteShown(preview: Bool, stock: Int = 0, settings: DevelopSettings = DevelopSettings()) {
         guard !isStockSample else { return }
         if preview { SheetProbe.previews[frame.url] = (pixelSize, CACurrentMediaTime()) }
@@ -359,7 +311,6 @@ struct FrameCell: View {
         previewFailed = false
     }
 
-    /// What a hidden picture holds until it has one of its own.
     private static let noPicture: CGImage = {
         let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -375,8 +326,6 @@ struct FrameCell: View {
     }
 }
 
-/// A well whose file gave no preview: a thin symbol, and where the well has room, "No preview",
-/// both quiet, so a sheet of good frames is not shouted over by one bad file.
 struct NoPreview: View {
     let width: CGFloat
 
@@ -396,9 +345,6 @@ struct NoPreview: View {
     }
 }
 
-/// The ring round a well, a few points outside it with a sliver of the surface showing between:
-/// the selection a 2 pt ring (`Graphite.selection`), a hovered well a quiet 1 pt line,
-/// both stronger with Increase Contrast. `outset` is from the well's edge to the ring's outer edge.
 struct WellOutline: ViewModifier {
     var isSelected: Bool
     var isHovered = false

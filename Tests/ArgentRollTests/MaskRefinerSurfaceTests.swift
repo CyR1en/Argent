@@ -8,22 +8,6 @@ import UniformTypeIdentifiers
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// Smart masks on real frames and real seeds through the film (plan section 4's tolerance table and section 8's gate; the task's proof).
-/// The frames and seeds are private: they are read where they lie and nothing of them enters Git. It runs only when asked:
-///
-///     ARGENT_MEASURE=1 ARGENT_REFINER_FRAMES=<manifest.json> ARGENT_REFINER_OUT=<folder> \
-///       swift test -c release -Xswiftc -enable-testing --filter MaskRefinerSurfaceTests
-///
-/// The manifest lists frames: `{"stem", "raw", "kind": "sky" | "person" | "subject", "seed", "format": "f32" | "png" | "labels",
-/// "seedWidth", "seedHeight", "surfaces": true, "proof": true}`. A `f32` seed is S1b's shipping seed (float32, top row first), quantized
-/// to the 8 bits the store keeps; `png` is Vision's matte as R2 saved it, `labels` its foreground labels (any id above 0 is the subject).
-///
-/// Surfaces (S3's method, grain off): the develop is the full-size decode rendered with tier 2 and area-resized to each preview's size.
-/// The frame view after it refines is the develop's decode area-resized to the frame view's size; before, Apple's scaled decode as
-/// `FilmPreviews.frameDecodeOptions` asks for it; the sheet is the 960 px decode. Each preview refines on its own decode. The band is the
-/// develop's coverage between 0.02 and 0.98, dilated 6 px at the preview's size; a mask's excess is band p99 |ΔL*| against the develop,
-/// less the same with no mask on either side. The step when the frame view refines is band p99 |ΔL*| between its two decodes' renders,
-/// beside the same with no mask (the settle the app already has).
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] != nil
                              && ProcessInfo.processInfo.environment["ARGENT_REFINER_FRAMES"] != nil))
 struct MaskRefinerSurfaceTests {
@@ -68,7 +52,6 @@ struct MaskRefinerSurfaceTests {
     static let environment = ProcessInfo.processInfo.environment
     static var out: URL { URL(fileURLWithPath: environment["ARGENT_REFINER_OUT"] ?? NSTemporaryDirectory() + "argent-refiner") }
 
-    /// The plan's table: excess L* and coverage, band p99, by surface and kind.
     static func limits(surface: String, kind: String) -> (excess: Float, coverage: Float) {
         switch (surface, kind) {
         case ("refined", "person"): return (1, 0.04)
@@ -81,8 +64,6 @@ struct MaskRefinerSurfaceTests {
         default: return (4, 0.12)
         }
     }
-
-    // MARK: inputs
 
     final class Seeds: MaskSeedProvider, @unchecked Sendable {
         private let lock = NSLock()
@@ -98,7 +79,6 @@ struct MaskRefinerSurfaceTests {
         let url = URL(fileURLWithPath: entry.seed)
         switch entry.format {
         case "f32":
-            // S1b's seeds are 756 on the long side, the frame's way up.
             let long = max(entry.seedWidth ?? 756, entry.seedHeight ?? 504), short = min(entry.seedWidth ?? 756, entry.seedHeight ?? 504)
             let (w, h) = frameWidth >= frameHeight ? (long, short) : (short, long)
             let data = try Data(contentsOf: url)
@@ -118,9 +98,6 @@ struct MaskRefinerSurfaceTests {
         }
     }
 
-    // MARK: pictures and numbers
-
-    /// A texture's pixels as floats, row 0 the texture's.
     static func pixels(_ texture: MTLTexture) -> [SIMD3<Float>] {
         var halves = [Float16](repeating: 0, count: texture.width * texture.height * 4)
         halves.withUnsafeMutableBytes {
@@ -129,7 +106,6 @@ struct MaskRefinerSurfaceTests {
         return (0..<(texture.width * texture.height)).map { SIMD3(Float(halves[$0 * 4]), Float(halves[$0 * 4 + 1]), Float(halves[$0 * 4 + 2])) }
     }
 
-    /// CIE L* of display-linear Rec. 2020 light, white 1.
     static func lightness(_ pixels: [SIMD3<Float>]) -> [Float] {
         pixels.map { rgb in
             let y = max((rgb * Rec2020.luma).sum(), 0)
@@ -137,7 +113,6 @@ struct MaskRefinerSurfaceTests {
         }
     }
 
-    /// `values` (`width` by `height`) area-averaged to `toWidth` by `toHeight`, fractional footprints, as `AreaResize` does.
     static func resized(_ values: [Float], width: Int, height: Int, toWidth: Int, toHeight: Int) -> [Float] {
         func weights(_ n: Int, _ m: Int) -> [[(Int, Float)]] {
             (0..<m).map { o in
@@ -167,7 +142,6 @@ struct MaskRefinerSurfaceTests {
         return out
     }
 
-    /// Where the develop's coverage is between 0.02 and 0.98, dilated `reach` px.
     static func band(_ coverage: [Float], width: Int, height: Int, reach: Int = 6) -> [Bool] {
         let seed = coverage.map { $0 > 0.02 && $0 < 0.98 }
         var across = [Bool](repeating: false, count: seed.count)
@@ -196,10 +170,6 @@ struct MaskRefinerSurfaceTests {
         return d[min(d.count - 1, Int(Float(d.count) * 0.99))]
     }
 
-    // MARK: rendering
-
-    /// The frame through the film, and each pixel's coverage of slot 0 as the kernels read it (tier 2 where the rule says).
-    /// The render's texture is a loan from the pool: hold `image` while reading `texture`.
     static func render(_ gpu: GPU, _ renderer: FilmRenderer, _ frame: LinearFrame, _ settings: DevelopSettings,
                        coverage: Bool) throws -> (image: PooledTexture, coverage: [Float]?) {
         let rendered = try renderer.render(frame, settings: settings)
@@ -235,7 +205,6 @@ struct MaskRefinerSurfaceTests {
         return output
     }
 
-    /// A window of a rendered texture (display-linear Rec. 2020) as an sRGB PNG; `y` from the picture's top.
     static func crop(_ gpu: GPU, _ texture: MTLTexture, x: Int, y: Int, width: Int, height: Int, scale: Int = 1, to url: URL) throws {
         guard let image = CIImage(mtlTexture: texture, options: [.colorSpace: gpu.workingColorSpace]) else { return }
         // A texture's row 0 is the picture's bottom, which is CIImage's origin too.
@@ -245,7 +214,6 @@ struct MaskRefinerSurfaceTests {
         try context.writePNGRepresentation(of: window, to: url, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
     }
 
-    /// A coverage map's window as a gray PNG, top row first.
     static func crop(coverage: [Float], width: Int, height: Int, x: Int, y: Int, w: Int, h: Int, to url: URL) throws {
         var plane = [UInt8](repeating: 0, count: w * h)
         for row in 0..<h {
@@ -259,7 +227,6 @@ struct MaskRefinerSurfaceTests {
         CGImageDestinationFinalize(destination)
     }
 
-    /// The windows (`size`, from the picture's top) holding the most of the mask's edge, at most `count`, not overlapping.
     static func windows(_ coverage: [Float], width: Int, height: Int, size: (Int, Int) = (640, 480), count: Int = 3) -> [(Int, Int)] {
         let step = 80
         var scored: [(Int, Int, Int)] = []
@@ -280,7 +247,6 @@ struct MaskRefinerSurfaceTests {
         return chosen
     }
 
-    /// The window at the top of the mask, where a person's or a subject's hair or fur meets what is behind it (S3's "top extreme").
     static func top(_ coverage: [Float], width: Int, height: Int, size: (Int, Int) = (640, 480)) -> (Int, Int)? {
         for yTop in stride(from: 0, to: height, by: 4) {
             let row = (height - 1 - yTop) * width
@@ -292,8 +258,6 @@ struct MaskRefinerSurfaceTests {
         return nil
     }
 
-    // MARK: the run
-
     struct Context {
         let gpu: GPU
         let decoder: ChosenDecoder
@@ -302,7 +266,6 @@ struct MaskRefinerSurfaceTests {
         let seeds: Seeds
     }
 
-    /// A seed that selects nothing: what `masked(tierOne:)` adds to force tier 1.
     static let emptySeed = try! MaskRaster(width: 64, height: 48, plane: [UInt8](repeating: 0, count: 64 * 48))
 
     static func context() throws -> Context {
@@ -317,8 +280,6 @@ struct MaskRefinerSurfaceTests {
                        renderer: try FilmRenderer(gpu: gpu, stock: stock), seeds: seeds)
     }
 
-    /// Auto's settings for the frame, as the spike's `--auto` and the app make them: the sheet decode's measurement, the aim, the roll's
-    /// controls at box speed with lab balance Auto; halation and sharpening on.
     static func settings(_ c: Context, _ url: URL, grain: Bool) throws -> DevelopSettings {
         var sheet = DecodeOptions()
         sheet.maxLongSide = FilmPreviews.previewLongSide
@@ -338,8 +299,6 @@ struct MaskRefinerSurfaceTests {
 
     static func masked(_ settings: DevelopSettings, _ component: MaskComponent, exposure: Float, tierOne: Bool = false) throws -> DevelopSettings {
         var s = settings
-        // A second selection whose seed is 0 everywhere refines to exactly 0, so added after the selection it leaves the coverage as
-        // it was; with two selections the mask is not affine in either, and takes tier 1: the same field, read from the slice.
         let frame = try MaskFrame(orientation: 1, width: 7008, height: 4672, decoder: .raw9, lensCorrection: true)
         let nothing = MaskComponent(shape: .smart(SmartSelection(kind: .sky, raster: Self.emptySeed.ref, frame: frame)))
         let mask = Mask(components: tierOne ? [component, nothing] : [component], adjustments: try ManualAdjustments(exposureEV: exposure))
@@ -348,7 +307,6 @@ struct MaskRefinerSurfaceTests {
         return s
     }
 
-    /// The selection; with `background`, Subject's seed as Background, and any other's inverted.
     static func component(_ kind: String, _ raster: MaskRaster, background: Bool, width: Int, height: Int) throws -> MaskComponent {
         let smart: SmartKind = kind == "sky" ? .sky : kind == "person" ? .person : .subject
         let frame = try MaskFrame(orientation: 1, width: width, height: height, decoder: .raw9, lensCorrection: true)
@@ -361,8 +319,6 @@ struct MaskRefinerSurfaceTests {
         return try JSONDecoder().decode([Entry].self, from: Data(contentsOf: url))
     }
 
-    /// The task's proof: each frame at Exposure −1.5 EV through the whole film with grain, unmasked, tier 1 and tier 2, at the windows
-    /// that hold most of the edge, 100 % and a 3 × zoom; the coverage map beside them; and one window with grain off.
     @Test func theProof() throws {
         let c = try Self.context()
         let folder = Self.out.appendingPathComponent("proof")
@@ -380,7 +336,6 @@ struct MaskRefinerSurfaceTests {
             let selection = try Self.component(entry.kind, raster, background: false, width: frame.width, height: frame.height)
             var noGrain = base
             noGrain.grain = 0
-            // Tier 2 first, for its coverage and the windows; then each other render, cropped as it is made.
             let two = try Self.render(c.gpu, c.renderer, frame, try Self.masked(base, selection, exposure: -1.5), coverage: true)
             let coverage = try #require(two.coverage)
             var chosen = Self.windows(coverage, width: frame.width, height: frame.height)
@@ -416,10 +371,6 @@ struct MaskRefinerSurfaceTests {
         try log.write(to: folder.appendingPathComponent("proof.txt"), atomically: true, encoding: .utf8)
     }
 
-    /// The plan's main repair, Sky with a Subtract brush, through the film at −1.5 EV on R9's DSC04108 (the first sky frame of the manifest
-    /// marked for the proof): a soft stroke across the crown's densest window takes the darkening off there. Tier 2 composed per pixel
-    /// (`MaskSlots.composed`), beside Sky alone, the unmasked render, the tier-2 and tier-1 coverage, a 3 × zoom at the stroke's edge and
-    /// grain off.
     @Test func theComposedProof() throws {
         let c = try Self.context()
         let folder = Self.out.appendingPathComponent("composed")
@@ -435,7 +386,6 @@ struct MaskRefinerSurfaceTests {
         let base = try Self.settings(c, url, grain: true)
         let sky = try Self.component("sky", raster, background: false, width: frame.width, height: frame.height)
         let long = Float(max(frame.width, frame.height))
-        // The stroke runs through the window of the crown with the most edge, as the proof chose it.
         let alone = try Self.render(c.gpu, c.renderer, frame, try Self.masked(base, sky, exposure: -1.5), coverage: true)
         let aloneCoverage = try #require(alone.coverage)
         let (x, y) = try #require(Self.windows(aloneCoverage, width: frame.width, height: frame.height).first)
@@ -449,7 +399,6 @@ struct MaskRefinerSurfaceTests {
         settings.manual = try ManualRenderSettings(adjustments: ManualAdjustments.identity.settingMasks(try MaskSet(masks: [mask])),
                                                    referenceStops: base.manual.referenceStops)
         let composed = try Self.render(c.gpu, c.renderer, frame, settings, coverage: true)
-        // Tier 1 of the same mask: the slice, read by the probe with tier 2 turned off.
         let stock = c.renderer.stock
         var scene = try c.renderer.sceneInputs(frame, settings: settings, exposureStops: settings.exposureStops(boxSpeed: stock.boxSpeed),
                                                printOffset: settings.printOffset(for: stock)).scene
@@ -485,7 +434,6 @@ struct MaskRefinerSurfaceTests {
         noGrain.grain = 0
         try Self.crop(c.gpu, try Self.render(c.gpu, c.renderer, frame, noGrain, coverage: false).image.texture, x: x, y: y, width: 640, height: 480,
                       to: folder.appendingPathComponent(name + "_6composed_tier2_nograin.png"))
-        // Inside the stroke's core the sky keeps its light; outside its reach the composite is Sky alone, pixel for pixel.
         let coverage = try #require(composed.coverage), skyAlone = try #require(alone.coverage)
         var inside: [Float] = [], outside: Float = 0
         for yy in y..<(y + 480) {
@@ -508,10 +456,6 @@ struct MaskRefinerSurfaceTests {
         #expect(outside < 0.002)
     }
 
-    /// Whether a seed's low edge columns survive refinement, and whose they are: the portrait padded square's (task A) or the refiner's.
-    /// The seed the app stored (`ARGENT_REFINER_EDGE_SEED`, a PNG) and the same seed with its outer four columns on each side set to
-    /// the fifth's, each refined on the frame's full-size decode (`ARGENT_REFINER_EDGE_RAW`); tier 2's coverage, by column, over the
-    /// rows where the repaired seed's coverage is sky a few hundred pixels in.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_REFINER_EDGE_SEED"] != nil))
     func theSeedsEdgeColumns() throws {
         let c = try Self.context()
@@ -553,9 +497,6 @@ struct MaskRefinerSurfaceTests {
         try lines.joined(separator: "\n").write(to: Self.out.appendingPathComponent("edge-\(entry.stem).txt"), atomically: true, encoding: .utf8)
     }
 
-    /// What a smart mask costs on each surface: the film passes' GPU time unmasked, with the mask in tier 1 and in tier 2 (minimum of
-    /// five, after a warm-up), and the refinement's build on that decode (guide frame and coefficients, minimum of five). Taken on a
-    /// shared Mac, so read the minimums only as an order of size.
     @Test func theCostPerSurface() throws {
         let c = try Self.context()
         var lines: [String] = []
@@ -608,7 +549,6 @@ struct MaskRefinerSurfaceTests {
         try lines.joined(separator: "\n").write(to: Self.out.appendingPathComponent("cost.txt"), atomically: true, encoding: .utf8)
     }
 
-    /// The plan's per-surface tolerance table (section 4), and the step when the frame view refines (deliverable 4).
     @Test func theSurfacesHoldThePlansTable() throws {
         let c = try Self.context()
         try FileManager.default.createDirectory(at: Self.out, withIntermediateDirectories: true)
@@ -630,7 +570,6 @@ struct MaskRefinerSurfaceTests {
                 adjustments.append(("bg-1.5", try Self.component(entry.kind, raster, background: true, width: develop.width, height: develop.height), -1.5))
             }
             let long = max(develop.width, develop.height)
-            // The previews' decodes: the frame view's at 4912 and 2190 where the frame is larger, scaled and refined, and the sheet's.
             struct Preview { let surface: String; let size: Int; let frame: LinearFrame }
             var previews: [Preview] = []
             var sheetOptions = DecodeOptions()
@@ -644,7 +583,7 @@ struct MaskRefinerSurfaceTests {
                                           scale: Float(scaled.width) / Float(develop.width), picture: develop.picture)
                 previews.append(Preview(surface: "refined", size: size, frame: refined))
             }
-            var plainAt: [String: [Float]] = [:]   // the develop with no mask, resized to each preview's size
+            var plainAt: [String: [Float]] = [:]
             do {
                 let developPlain = try Self.render(c.gpu, c.renderer, develop, base, coverage: false).image
                 for preview in previews where plainAt["\(preview.frame.width)x\(preview.frame.height)"] == nil {
@@ -678,7 +617,6 @@ struct MaskRefinerSurfaceTests {
                     rows.append(row)
                     print("[refiner] \(row)")
                 }
-                // The step when the frame view refines, and the settle the app already has without a mask.
                 for size in [2190, 4912] {
                     guard let scaledIndex = previews.firstIndex(where: { $0.surface == "scaled" && $0.size == size }),
                           let refinedIndex = previews.firstIndex(where: { $0.surface == "refined" && $0.size == size }),
@@ -702,8 +640,6 @@ struct MaskRefinerSurfaceTests {
         for row in rows {
             #expect(row.passes, "\(row.stem) \(row.adjustment) \(row.surface) \(row.size): excess \(row.excess) (\(row.limitExcess)), coverage \(row.coverageP99) (\(row.limitCoverage))")
         }
-        // The step at 4912 px as S3 measured it, the mean step over the mean settle, by kind and adjustment (plan section 4): at most the
-        // settle for darkening and background moves, Subject's 1.1 apart; 1.1 to 1.3 for brightening, where S3's Sky was 1.34.
         let grouped = Dictionary(grouping: steps.filter { $0.size == 4912 }) { "\($0.kind) \($0.adjustment)" }
         for (key, group) in grouped {
             let ratio = group.reduce(0) { $0 + $1.step } / max(group.reduce(0) { $0 + $1.settle }, 1e-6)

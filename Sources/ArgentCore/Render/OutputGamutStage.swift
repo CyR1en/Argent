@@ -1,17 +1,7 @@
 import Foundation
 import Metal
 
-/// The output gamut mapping on the GPU (`OutputGamut`): the last stage before Core Image converts a picture's display-linear
-/// light into its output space, shared by a develop's picture (`ImageEncoder.picture`) and every preview's
-/// (`FilmPreviews.displayImage`), so the file, the frame view, the sheet's thumbnails and an agent's previews map alike. It reads
-/// and writes floats, so it takes a texture in half or in full floats as it comes. `GPU.outputGamutStage()` makes one, shared.
-///
-/// Every pixel the mapping might move is mapped by the mapping as first written (`output_gamut_map`), so the stage's bits are its
-/// bits. The first pass skips pixels the mapping leaves unchanged, maps dense groups directly and gathers isolated
-/// pixels in a list. The second pass maps the list, so a few saturated pixels can share a SIMD group without holding
-/// their neighbours waiting for them.
 public final class OutputGamutStage: @unchecked Sendable {
-    /// `OutputGamutCuspBin` in the shader, field for field.
     struct CuspBin {
         var base: Float
         var rise: Float
@@ -19,7 +9,6 @@ public final class OutputGamutStage: @unchecked Sendable {
         var unused: Float = 0
     }
 
-    /// `OutputGamutList` in the shader.
     private struct ListParameters {
         var capacity: UInt32
         var bins: UInt32
@@ -30,7 +19,6 @@ public final class OutputGamutStage: @unchecked Sendable {
         let space: OutputSpace
     }
 
-    /// The cusp table's bins around the hue circle, and the samples of the search in each.
     static let cuspBins = 4096
     static let cuspSamplesPerBin = 32
 
@@ -50,9 +38,6 @@ public final class OutputGamutStage: @unchecked Sendable {
     private let tableLock = NSLock()
     private var tables: [TableKey: MTLBuffer] = [:]
     private var builds = 0
-    /// A lock a table, held while that table is made, so callers missing the same table at once wait for one build rather than
-    /// each make it, and a miss of another table (a preview into Display P3 while an export maps into sRGB) waits for nothing.
-    /// Made under `tableLock` on first use and kept: there are as many as gamuts times spaces.
     private var buildLocks: [TableKey: NSLock] = [:]
 
     init(device: MTLDevice, queue: MTLCommandQueue, pool: TexturePool) throws {
@@ -74,10 +59,6 @@ public final class OutputGamutStage: @unchecked Sendable {
         cuspSamples = try pipeline("output_gamut_cusp_samples")
     }
 
-    /// `texture`, display-linear light in the working space, mapped into `space` by `gamut`, run now. With `inPlace` it maps
-    /// the texture itself where the texture can be written so, and returns `nil`; otherwise, or where it cannot be, it maps
-    /// into a texture of `texture`'s format and size and returns it, for the caller to read and hold until Core Image has
-    /// rendered it. The clip runs nothing and returns `nil`: Core Image clips `texture` as it always has.
     public func map(_ texture: MTLTexture, into space: OutputSpace, gamut: OutputGamut, inPlace: Bool) throws -> PooledTexture? {
         guard gamut != .clip else { return nil }
         guard let commandBuffer = queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
@@ -88,8 +69,6 @@ public final class OutputGamutStage: @unchecked Sendable {
         return output
     }
 
-    /// `map`'s work encoded into `commandBuffer`, for the caller to commit, with what `map` returns. The texture returned, and
-    /// `texture`, must outlive the command buffer.
     func encode(_ texture: MTLTexture, into space: OutputSpace, gamut: OutputGamut, inPlace: Bool,
                 commandBuffer: MTLCommandBuffer) throws -> PooledTexture? {
         guard var parameters = gamut.parameters(for: space) else { return nil }
@@ -97,7 +76,6 @@ public final class OutputGamutStage: @unchecked Sendable {
         let writable = inPlace && texture.usage.contains(.shaderWrite) && texture.usage.contains(.shaderRead)
             && device.readWriteTextureSupport == .tier2
         let output: PooledTexture? = writable ? nil : try copyTarget(like: texture)
-        // A sixteenth of the pixels. Dense groups and overflow are mapped in the first pass.
         let pixels = texture.width * texture.height
         var list = ListParameters(capacity: UInt32(min(pixels, max(4096, pixels / 16))), bins: UInt32(Self.cuspBins))
         let zeros = [UInt32](repeating: 0, count: 4)
@@ -124,15 +102,6 @@ public final class OutputGamutStage: @unchecked Sendable {
         return output
     }
 
-    /// The table over hue the first pass reads the cusp's lightness from (`output_gamut_unchanged`), made on first use: in each of
-    /// `cuspBins` bins, the line between the search's answers at its ends, and how far from that line the answer can be anywhere
-    /// in it. The search (`output_gamut_cusp_samples`, the mapping's own lines) is sampled `cuspSamplesPerBin` times a bin; the
-    /// bound is the farthest a sample lies from the line, plus the largest step between neighbouring samples (what can lie
-    /// between two of them, a jump where the march finds another crossing among them), plus the line's own rise over a sample,
-    /// plus 2e-5 for a pixel's hue as the mapping computes it (a/C and b/C, not a cosine and sine; its angle through atan2) and
-    /// the GPU's rounding; then the largest of its own and its neighbours' bounds, for a pixel whose angle rounds across the bin's
-    /// edge. Mean bound 5e-5 into each space; a bin with a jump (one into sRGB, 0.047) clears little, as it should.
-    /// `OutputStagesParityTests` checks the bound on hues taken as a pixel's are, at 32 times the sampling.
     func cuspTable(gamut: OutputGamut, space: OutputSpace, parameters: OutputGamut.Parameters) throws -> MTLBuffer {
         let key = TableKey(gamut: gamut, space: space)
         if let made = tableLock.withLock({ tables[key] }) { return made }
@@ -147,7 +116,6 @@ public final class OutputGamutStage: @unchecked Sendable {
         }
     }
 
-    /// The lock held while the table `gamut` maps into `space` by is made; internal for tests, to stand in for a build in flight.
     func buildLock(gamut: OutputGamut, space: OutputSpace) -> NSLock {
         buildLock(for: TableKey(gamut: gamut, space: space))
     }
@@ -161,7 +129,6 @@ public final class OutputGamutStage: @unchecked Sendable {
         }
     }
 
-    /// The tables this stage has made, for tests.
     var cuspTableBuilds: Int { tableLock.withLock { builds } }
 
     private func makeCuspTable(parameters: OutputGamut.Parameters) throws -> MTLBuffer {
@@ -193,8 +160,6 @@ public final class OutputGamutStage: @unchecked Sendable {
                 if j < perBin { step = max(step, abs(cusps[first + j + 1] - cusps[first + j])) }
             }
             let reach = off + step + abs(rise) / Float(perBin) + 2e-5
-            // A cusp is a lightness in (0, 1]: a reach of 4 (the shaders assume finite numbers) leaves every focal gray possible,
-            // where the box is the mapping's own first test's, which the pixel has failed, so the bin clears nothing.
             table[bin] = base.isFinite && rise.isFinite && reach.isFinite ? CuspBin(base: base, rise: rise, reach: min(reach, 4))
                 : CuspBin(base: 0.5, rise: 0, reach: 4)
         }
@@ -207,7 +172,6 @@ public final class OutputGamutStage: @unchecked Sendable {
         return buffer
     }
 
-    /// A texture to map `texture` into: the pool's where it is in half floats, as the render's are, else one of its own format.
     private func copyTarget(like texture: MTLTexture) throws -> PooledTexture {
         if texture.pixelFormat == .rgba16Float {
             return try pool.acquire(width: texture.width, height: texture.height)
@@ -218,8 +182,6 @@ public final class OutputGamutStage: @unchecked Sendable {
 }
 
 extension GPU {
-    /// `OutputGamutStage.map` on this GPU's stage, which the clip neither runs nor compiles: `texture`'s display-linear light
-    /// mapped into `space` by `gamut`, in place where `inPlace` allows (then `nil`), else into a texture of its own returned.
     public func mapOutputGamut(_ texture: MTLTexture, into space: OutputSpace, gamut: OutputGamut, inPlace: Bool) throws -> PooledTexture? {
         guard gamut != .clip else { return nil }
         return try outputGamutStage().map(texture, into: space, gamut: gamut, inPlace: inPlace)

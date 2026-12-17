@@ -4,8 +4,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// In the frame view the dock's stock picker, the stock panel, the Stock menu and the film settings set the open frame's own
-/// stock and grain; on the sheet they set the whole roll's.
 @MainActor @Suite(.serialized) struct FrameStockTests {
     @Test func aRollPreviewPreservesFrameOverridesAndEndsWhenOpeningAFrame() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
@@ -41,7 +39,6 @@ import Testing
             try #require(model.stockNames.count == 2)
             let roll = model.stockIndex, other = 1 - roll
 
-            // Open frame 2: the stock chosen is its own, and the roll and the other frames keep theirs.
             model.selection = frames[1].id
             model.openFrame()
             let open = try #require(model.shownFrame)
@@ -52,11 +49,9 @@ import Testing
             #expect(model.stockIndex(for: frames[0]) == roll && model.stockIndex(for: frames[2]) == roll)
             #expect(model.stockName(for: open) == model.stockNames[other])
 
-            // Choosing the roll's stock again makes the frame follow the roll.
             model.selectStock(roll)
             #expect(!model.hasOwnStock(open) && !model.isOverridden(open))
 
-            // Grain, from the film settings, is the frame's alone too.
             model.output.grain = .natural
             model.setGrain(.off, for: open)
             #expect(model.grain(for: open) == .off && model.grain(for: frames[0]) == .natural)
@@ -65,13 +60,11 @@ import Testing
             model.setGrain(.natural, for: open)
             #expect(model.frameControls(open).grain == nil)
 
-            // Same as roll clears the frame's stock with the rest.
             model.selectStock(other)
             model.setRatedAt(.oneStopUnder, for: open)
             model.clearOverrides(for: open)
             #expect(model.stockIndex(for: open) == roll && model.frameControls(open).isEmpty)
 
-            // On the sheet the picker sets the whole roll's stock, and a frame with its own keeps it.
             model.selectStock(other)
             model.showRoll()
             #expect(model.shownFrame == nil && model.shownStockIndex == roll)
@@ -82,8 +75,6 @@ import Testing
         }
     }
 
-    /// A frame given only its own stock or grain, with no recipe or edit yet, has them saved, and reopens with them; one given its
-    /// own stock and made to follow the roll again before that save lands reopens following it.
     @Test func aFreshFramesOwnStockAndGrainAreSavedAndReopen() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try AutoDecisionStateTests.writeToyStock("alternate", in: fixture.stocks)
@@ -111,7 +102,6 @@ import Testing
         }
     }
 
-    /// Gives the fixture's stock `id` halation, which `writeToyStock` leaves out.
     private static func giveHalation(_ id: String, in stocks: URL) throws {
         let url = stocks.appendingPathComponent(id).appendingPathComponent(Stock.manifestName)
         var manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
@@ -119,11 +109,7 @@ import Testing
         try JSONSerialization.data(withJSONObject: manifest).write(to: url)
     }
 
-    /// Halation, from the film settings, is the roll's or a frame's own, and the render takes it as a multiple of the stock's;
-    /// a stock without halation takes none of it. Its row's gesture goes to the frame view's print alone until it ends, when
-    /// the frame or the roll takes the value in one write.
     @Test func halationIsTheRollsOrAFramesOwnAndItsGestureIsWrittenOnce() async throws {
-        // The roll's is kept for every roll, in the process's defaults: put back as it was stored.
         let stored = UserDefaults.standard.data(forKey: "outputSettings")
         defer { UserDefaults.standard.set(stored, forKey: "outputSettings") }
         try await AutoDecisionStateTests.withRoll { fixture in
@@ -137,23 +123,19 @@ import Testing
             try #require(model.stockIndex == stock)
             model.output.halation = 100
 
-            // A frame's own is its alone.
             model.setHalation(150, for: frames[1])
             #expect(model.halation(for: frames[1]) == 150 && model.halation(for: frames[0]) == 100)
             #expect(model.frameControls(frames[1]) == FrameControls(halation: 150) && model.isOverridden(frames[1]))
             #expect(model.settings(for: frames[1], stock: stock).halationAmount == 1.5)
             #expect(model.settings(for: frames[0], stock: stock).halationAmount == 1)
-            // The roll's reaches the frames that follow it, and given to a frame makes it follow the roll again.
             model.output.halation = 60
             #expect(model.settings(for: frames[0], stock: stock).halationAmount == 0.6)
             #expect(model.settings(for: frames[1], stock: stock).halationAmount == 1.5)
             model.setHalation(60, for: frames[1])
             #expect(model.frameControls(frames[1]).isEmpty)
-            // A stock without halation takes none of the control.
             let plain = model.settings(for: frames[0], stock: without)
             #expect(!plain.halation && plain.halationAmount == 1)
 
-            // A frame's gesture: its steps to the frame view's print, and the last to the frame as it ends.
             model.beginHalationAdjusting(for: frames[2])
             model.moveHalation(120, for: frames[2])
             model.moveHalation(180, for: frames[2])
@@ -163,13 +145,11 @@ import Testing
             model.endHalationAdjusting()
             #expect(model.printedHalation == nil && model.halationAdjusting == nil)
             #expect(model.frameControls(frames[2]) == FrameControls(halation: 180))
-            // The roll's gesture: nothing takes it until it ends, and a frame with its own keeps it.
             model.beginHalationAdjusting(for: nil)
             model.moveHalation(90, for: nil)
             #expect(model.output.halation == 60 && model.printSettings(for: frames[0], stock: stock).halationAmount == 0.6)
             model.endHalationAdjusting()
             #expect(model.output.halation == 90 && model.halation(for: frames[0]) == 90 && model.halation(for: frames[2]) == 180)
-            // Past the range, the range's end; and a gesture back to the roll's value follows the roll.
             model.beginHalationAdjusting(for: frames[2])
             model.moveHalation(900, for: frames[2])
             #expect(model.printedHalation?.value == 200)
@@ -177,25 +157,19 @@ import Testing
             model.endHalationAdjusting()
             #expect(model.frameControls(frames[2]).isEmpty)
 
-            // A step outside a gesture is written at once and nothing is held: a drag's last write can come after its gesture
-            // has ended, and held then it would stay, on the print and for the next gesture to write.
             model.beginHalationAdjusting(for: frames[2])
             model.moveHalation(130, for: frames[2])
             model.endHalationAdjusting()
             model.moveHalation(140, for: frames[2])
             #expect(model.printedHalation == nil && model.frameControls(frames[2]) == FrameControls(halation: 140))
-            // So a gesture on another frame that moves nothing writes nothing, to it or to the first.
             model.beginHalationAdjusting(for: frames[3])
             model.endHalationAdjusting()
             #expect(model.frameControls(frames[3]).isEmpty && model.frameControls(frames[2]) == FrameControls(halation: 140))
-            // A step for another target than the open gesture's is written at once too.
             model.beginHalationAdjusting(for: frames[3])
             model.moveHalation(70, for: frames[2])
             #expect(model.printedHalation == nil && model.frameControls(frames[2]) == FrameControls(halation: 70))
             model.endHalationAdjusting()
 
-            // A frame's own at the roll's value, which it keeps when the roll comes to it, is cleared by a gesture that ends
-            // there, by the row's Same as roll, and by Same as roll for the whole frame under a gesture still open.
             model.setHalation(150, for: frames[2])
             model.output.halation = 150
             #expect(model.frameControls(frames[2]) == FrameControls(halation: 150))
@@ -208,7 +182,6 @@ import Testing
             let entry = HalationControl.sameAsRoll(frames[2], roll: 150, isOwn: true, model: model)
             #expect(entry.title == "Same as roll, 150" && entry.isEnabled)
             #expect(!HalationControl.sameAsRoll(frames[3], roll: 150, isOwn: false, model: model).isEnabled)
-            // On a stock without halation the row is disabled, and its menu leaves the frame's own alone.
             #expect(!HalationControl.sameAsRoll(frames[2], roll: 150, isOwn: true, isAvailable: false, model: model).isEnabled)
             let frameMenu = HalationControl.menuEntries(frame: frames[2], roll: 150, value: 180, isOwn: true,
                                                         isAvailable: true, isDragging: false, model: model) {}
@@ -230,14 +203,11 @@ import Testing
             model.clearOverrides(for: frames[2])
             model.endHalationAdjusting()
             #expect(model.frameControls(frames[2]).isEmpty && model.printedHalation == nil)
-            // A value past the range, as a recipe written by hand could hold, is held to it.
             model.setHalation(900, for: frames[2])
             #expect(model.frameControls(frames[2]) == FrameControls(halation: 200))
         }
     }
 
-    /// A frame given only its own Halation, with no recipe or edit yet, has it saved at the version an amount requires, and
-    /// reopens with it.
     @Test func aFreshFramesOwnHalationIsSavedAndReopens() async throws {
         let stored = UserDefaults.standard.data(forKey: "outputSettings")
         defer { UserDefaults.standard.set(stored, forKey: "outputSettings") }
@@ -248,7 +218,6 @@ import Testing
             let frames = try #require(model.roll?.frames)
             model.output.halation = 100
             #expect(frames.allSatisfy { model.manualRecipes[$0.url] == nil && model.manualEdits[$0.url] == nil })
-            // The gesture's steps save nothing; its end saves the frame, once.
             let revision = model.editRevision
             model.beginHalationAdjusting(for: frames[1])
             model.moveHalation(120, for: frames[1])
@@ -264,14 +233,11 @@ import Testing
             defer { AutoDecisionStateTests.close(reopened, again) }
             #expect(reopened.frameControls(frames[1]) == FrameControls(halation: 150) && reopened.frameControls(frames[0]).isEmpty)
             let recipe = try #require(reopened.manualRecipes[frames[1].url])
-            // A frame new to the app records the output gamut mapping (v27); its own halation alone requires v14.
             #expect(recipe.version == 27 && recipe.versionWithoutTheMapping == 14 && recipe.render.halationAmount == 1.5)
             #expect(reopened.settings(for: frames[1], stock: reopened.stockIndex).halationAmount == 1.5)
         }
     }
 
-    /// A frame whose own stock the library does not have shows through the roll's, but a develop fails it with that reason and
-    /// never develops it through the roll's; the other frames develop.
     @Test func aFrameWhoseOwnStockIsNotInstalledFailsItsDevelop() async throws {
         try await DevelopFrameStateTests.withModel { model, frames, fixture in
             let jobs = FlagStateTests.capture(model)
@@ -289,7 +255,6 @@ import Testing
         }
     }
 
-    /// With no stock installed, Reset to Original has nothing to pin a frame from Auto through: it is off, and does nothing.
     @Test func resetToOriginalNeedsAStock() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try FileManager.default.removeItem(at: fixture.stocks)
@@ -298,7 +263,6 @@ import Testing
             if let restoration = model.manualRestoreTask { await restoration.value }
             #expect(model.films == nil && model.stockDigests.isEmpty)
             let frame = try #require(model.roll?.frames.first)
-            // Its recipe read, its raw verified and a measurement from a recipe: ready for a first edit.
             let source = try #require(SourceStamp.of(frame.url))
             model.recordRestored(FrameMeasurement(analysis: AutoDecisionStateTests.analysis(0), source: source), for: frame)
             model.manualReadySources[frame.url] = try SourceDigests.shared.digest(of: frame.url)
@@ -309,8 +273,6 @@ import Testing
         }
     }
 
-    /// The quick develop dialog shows one frame's stock and controls, and its own grain in place of the roll's, which its Grain
-    /// row sets; several frames, the roll's, and how many keep their own grain.
     @Test func quickDevelopShowsTheStockAndGrainAFrameDevelopsWith() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try AutoDecisionStateTests.writeToyStock("alternate", in: fixture.stocks)
@@ -336,8 +298,6 @@ import Testing
         }
     }
 
-    /// A frame's own grain is what its develop's check on the Develop page is made from: the roll's grain moving to it keeps the
-    /// frame's check, and takes that of a frame following the roll.
     @Test func theRollsGrainLeavesTheCheckOfAFrameWithItsOwn() async throws {
         try await QuickDevelopStateTests.withModel { model, frames, _ in
             let folder = try #require(model.developDestination)
@@ -352,8 +312,6 @@ import Testing
         }
     }
 
-    /// So too a frame's own Halation: the roll's moving to it keeps the frame's check, and takes that of a frame following the
-    /// roll. A frame on a stock without halation keeps its check whatever the roll's does, since its file is the same.
     @Test func theRollsHalationLeavesTheCheckOfAFrameWithItsOwnOrWithoutHalation() async throws {
         let stored = UserDefaults.standard.data(forKey: "outputSettings")
         defer { UserDefaults.standard.set(stored, forKey: "outputSettings") }
@@ -384,8 +342,6 @@ import Testing
         }
     }
 
-    /// A saved manual edit pinned to an archived revision of the installed stock previews, saves, and reopens
-    /// against that archived revision's digest rather than overwriting the sidecar with the newer installed digest.
     @Test func archivedManualEditPreviewsSavesAndReopensWithArchivedDigest() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let installedFolder = fixture.stocks.appendingPathComponent("toy")
@@ -393,7 +349,6 @@ import Testing
             let legacy = try Stock.load(from: installedFolder)
             let legacyDigest = legacy.digest
             _ = try StockArchive.archive(stockAt: installedFolder, into: archivedRoot)
-            // Replace the installed stock with a newer revision of the same stock id.
             try Self.giveHalation("toy", in: fixture.stocks)
             let upgraded = try Stock.load(from: installedFolder)
             try #require(upgraded.digest != legacyDigest)
@@ -417,7 +372,6 @@ import Testing
             model.manualEdits[frame.url] = edit
             model.manualReadySources[frame.url] = verified
 
-            // Preview resolution and stock key match the archived revision, not the newer installed digest.
             #expect(model.adjustmentIssue(for: frame) == nil)
             #expect(model.previewStock(for: frame, stock: stockIndex)?.digest == legacyDigest)
             #expect(model.filmStockKey(for: frame, at: stockIndex)?.digest == legacyDigest)
@@ -431,7 +385,6 @@ import Testing
                 #expect(settings.manual.adjustments.contrast == (starting ? 0 : 25))
             }
 
-            // Saving an edit keeps the archived digest on both top-level stock and manual baseline, and reopens cleanly.
             model.saveManualFrame(frame)
             if let task = model.manualSaveTasks[frame.url] { await task.value }
             let saved = try Recipe.decodeStrict(Data(contentsOf: RecipeStore.besideRaw(frame.url)))
@@ -439,8 +392,6 @@ import Testing
             #expect(saved.manual?.baseline.stockDigest == legacyDigest)
             #expect(saved.manual?.adjustments.contrast == 25)
 
-            // Merge preview drops the archived stock pin when removal stripping empties an Auto edit,
-            // and retains the archived stock pin when non-removal adjustments remain.
             let patchID = try #require(PatchID(hex: String(repeating: "a", count: 64)))
             let removal = Removal(patch: try PatchRef(id: patchID, width: 16, height: 16))
             let removalOnly = ManualEdit(adjustments: try ManualAdjustments.identity.settingRemovals([removal]), baseline: baseline)
@@ -457,8 +408,6 @@ import Testing
             #expect(keptLook.settings.manual.adjustments.contrast == 25)
             #expect(keptLook.settings.manual.adjustments.lens.removals.isEmpty)
 
-            // Even when the pinned revision is unavailable and settings falls back to the saved render,
-            // a merge that discards removals strips them from the fallback render too.
             let missingBaseline = AutomaticBaseline(
                 sourceSHA256: verified.sha256, stockID: legacy.id, stockDigest: String(repeating: "f", count: 64),
                 controls: model.controls, aim: PrintAim(), analysisVersion: ExposureAnalysis.currentVersion,

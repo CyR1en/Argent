@@ -5,10 +5,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// Gate G2 of docs/bracket-merge-plan.md section 6 on `BracketSynth`'s brackets of the CC0 uncompressed sample,
-/// where `scripts/fetch-samples.sh` has fetched it, decoded by the app's default decoder at 2048 pixels as a
-/// merge fits them: a member shifted by whole Bayer periods is found within a quarter pixel, an unshifted one is
-/// exact identity, and two different pictures, or headers that lie by a stop, are refused.
 @Suite(.serialized, .syntheticRaws) struct BracketRegistrationTests {
     static var hasSample: Bool { FileManager.default.fileExists(atPath: SyntheticRaw.base.path) }
 
@@ -20,7 +16,6 @@ import Testing
         return try urls.map { try decoder.decode($0, options: options) }
     }
 
-    /// Where the fit sends a base pixel, in pixels at the fitted size.
     static func apply(_ fit: BracketRegistration.Fit, _ p: SIMD2<Double>, width: Int, height: Int) -> SIMD2<Double> {
         let m = fit.toMember, n = SIMD2((p.x + 0.5) / Double(width), (p.y + 0.5) / Double(height))
         let z = m[6] * n.x + m[7] * n.y + m[8]
@@ -32,7 +27,6 @@ import Testing
     func aBracketRegisters() throws {
         let folder = SyntheticRaw.folder.appendingPathComponent("registration")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        // Three periods right and two down on the sensor: six and four sensor pixels.
         let shift = SIMD2(3, 2)
         let members = [
             BracketSynth.Member(stops: -1),
@@ -64,7 +58,6 @@ import Testing
         #expect(moved.residual < 0.25, "residual \(moved.residual)")
         print("G2 at \(width) by \(height): shift \(expected) found \(Self.apply(moved, points[4], width: width, height: height) - points[4]), residual \(moved.residual), measured \(moved.measuredStops) and \(still.measuredStops)")
 
-        // Headers that say the darker member is the base's exposure.
         #expect {
             _ = try BracketRegistration.fit(member: frames[0], to: base, headerStops: 0)
         } throws: { error in
@@ -73,7 +66,6 @@ import Testing
         }
     }
 
-    /// The base against itself turned upside down: no one homography a hand-held bracket can make.
     @Test(.enabled(if: hasSample))
     func twoPicturesAreRefused() throws {
         let gpu = try GPU()
@@ -96,8 +88,6 @@ import Testing
         }
     }
 
-    /// `clipLevel(of:iso:model:)` matches `BodyProfile.clip(for:iso:)`: scaled down by 100/ISO below ISO 100 and
-    /// unscaled from ISO 100 upward, per mode and body profile.
     @Test func clipLevelScalesBelowISO100() throws {
         let gpu = try GPU()
         let texture = try gpu.makeTexture(width: 4, height: 4)

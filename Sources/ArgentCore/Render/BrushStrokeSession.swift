@@ -1,29 +1,8 @@
 import Foundation
 import Metal
 
-/// One stroke being painted on one brush component of one mask, from the press to the release: what the painting UI drives.
-///
-/// The UI feeds it `MaskSpace` points (`FrameGeometry.maskPoint`) as the pointer moves; each `add` lays the dabs the point makes certain
-/// on the component's canvas at once, a tick, and keeps a live canvas of the stroke as if it ended there, its last segment included. The
-/// overlay reads the mask's coverage from it (`overlay(into:bytesPerRow:)`, only what changed), and the print follows through
-/// `printSnapshot()`: the mask with the stroke so far, for the model's throttled flush, whose canvas a render then reads rather than
-/// laying the stroke again. `end()` gives the stroke for the recipe, one undo step, and hands its canvas to the field cache, so the bake
-/// after it lays nothing; `cancel()` leaves nothing. A stroke in progress never enters the recipe or the cache's kept canvases.
-///
-/// The live canvas equals a replay of the recipe's strokes with this one as if it ended now, bit for bit, at every tick: a stroke's
-/// shape is the largest of its dabs' values, rounded once, and the stroke is laid on the canvas from the same half floats either way.
-///
-/// With Follow edges (`BrushSettings.followEdges`) each dab's value is weighted by the colour test on the decode the frame view shows
-/// (`FollowEdgesModel`), so the overlay and the print follow the colour-tested stroke while it is painted. `end()` then measures it: that
-/// shape refined to the picture's edges, kept as the stroke's `MeasuredStroke` (`measurement` holds its raster for the store), and laid on
-/// the live canvas in place of the colour-tested one, which then equals a replay of the recipe's strokes with the measured one, bit for bit.
-///
-/// Not thread-safe: one thread, the UI's, drives it. Its GPU work goes on the cache's queue and is waited for, so what `add` returns is
-/// on the canvas.
 public final class BrushStrokeSession {
-    /// The field the canvas covers: 2048 texels on the picture's long side, as the slice's.
     public let size: MaskFieldSize
-    /// The mask as it was when the stroke began, and the brush component painted.
     public let mask: Mask
     public let component: Int
     public let version: String
@@ -34,52 +13,31 @@ public final class BrushStrokeSession {
     private let profile: BrushDabProfile
     private let committed: [BrushStroke]
     private let base: BrushCanvas
-    /// The shape of the dabs made certain so far: the largest dab value at each texel, in half float.
     let shape: MTLTexture
-    /// `base` with the stroke laid on it as if it ended now.
     let live: MTLTexture
-    /// Where the provisional tail last lay, to be redrawn when it moves.
     private var tailRegion: BrushRegion?
-    /// What changed since the overlay last read, from the picture's top.
     private var damage: BrushRegion?
     private var overlayTexture: MTLTexture?
-    /// The mask compiled with this component a raster that reads the live canvas: a marker stroke stands in for the one in progress,
-    /// so even a brush with no stroke yet compiles to a raster.
     private let overlayProgram: MaskProgram
     private let marker: BrushStroke
-    /// The decode's refinement, for a mask that holds a smart selection.
     private let refinement: MaskRefinementSession?
-    /// The textures of the program's rasters, this component's the live canvas and the others' from the cache, fetched at first use.
     private var overlayTextures: [MTLTexture]?
-    /// Canvases handed to the print, newest last; at most two stay registered.
     private var snapshots: [BrushCanvas] = []
     private var finished = false
 
-    /// What the last tick cost: from `add` called to its canvas written (wall), and the GPU's own time.
     public private(set) var lastTickSeconds: Double = 0
     public private(set) var lastTickGPUSeconds: Double = 0
 
-    /// Follow edges: the colour test's library, the decode's guide frame it reads, the refinement that measures as the stroke ends, and
-    /// the slice texel the first dab's colour is sampled at.
     public var followEdges: Bool { sampler.settings.followEdges }
     private let picture: MaskSpace
     private let follow: FollowEdgesPipelines?
     private let guide: MTLTexture?
     private let perDab: Bool
     private var firstSample: SIMD2<Int32>?
-    /// Every texel a tick has redrawn, from the picture's top.
     private var touched: BrushRegion?
-    /// What a Follow edges stroke measured as it ended: the raster to store before the edit names it, and what it cost.
     public private(set) var measurement: FollowEdgesMeasurement?
-    /// The release's measurement and laying, wall time.
     public private(set) var measureSeconds: Double = 0
 
-    /// Begins a stroke on `mask.components[component]`, which must be a brush (with no stroke yet, for a new brush). Its committed
-    /// strokes' canvas comes from the cache, laid now if nothing holds it. Refuses a component that is not a brush, settings out of
-    /// range, a mask whose other shapes cannot bake, and a mask at its point cap. A mask that holds a smart selection, as Sky with a
-    /// Subtract brush, needs `refinement`, the decode the frame view shows refined (`MaskRefiner.session`), for its overlay; without one
-    /// it refuses at the press. So does a Follow edges stroke, whose colour test and measurement read that decode, and a brush whose
-    /// Follow edges strokes' canvas must be laid reads their shapes through it. `perDab` is `FollowEdgesModel.perDab` but in a measurement.
     public init(cache: MaskFieldCache, picture: MaskSpace, mask: Mask, component: Int, settings: BrushSettings,
                 constraint: StrokeSampler.Constraint = .none, version: String = MaskSet.currentVersion,
                 refinement: MaskRefinementSession? = nil, perDab: Bool = FollowEdgesModel.perDab) throws {
@@ -122,16 +80,11 @@ public final class BrushStrokeSession {
             blit.copy(from: base.texture, to: live)
             blit.endEncoding()
             guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-            // The shape starts at 0: a replay with no stroke writes 0 everywhere.
             try BrushReplay.encode([], onto: nil, into: shape, size: size, encoder: encoder, pipelines: pipelines, device: cache.device)
             encoder.endEncoding()
         }
     }
 
-    /// Whether a stroke with `settings` on a brush of `mask` needs `init`'s `refinement`: a Follow edges stroke reads the decode; a
-    /// smart selection in the mask is refined for the overlay; and a brush of the mask that holds Follow edges strokes reads their
-    /// measured shapes through it, whenever its canvas must be laid. Whether the mask is on does not come into it: a mask turned off
-    /// is painted like any other, though no render reads it (`Mask.readsMeasuredStroke`), so its canvas is the likeliest to be gone.
     public static func needsRefinement(mask: Mask, settings: BrushSettings) -> Bool {
         settings.followEdges || mask.components.contains { component in
             switch component.shape {
@@ -142,7 +95,6 @@ public final class BrushStrokeSession {
         }
     }
 
-    /// Begins on the GPU's own field cache.
     public convenience init(gpu: GPU, picture: MaskSpace, mask: Mask, component: Int, settings: BrushSettings,
                             constraint: StrokeSampler.Constraint = .none, version: String = MaskSet.currentVersion,
                             refinement: MaskRefinementSession? = nil, perDab: Bool = FollowEdgesModel.perDab) throws {
@@ -154,14 +106,10 @@ public final class BrushStrokeSession {
         for snapshot in snapshots { cache.unregister(live: snapshot) }
     }
 
-    /// The settings the stroke paints with.
     public var settings: BrushSettings { sampler.settings }
-    /// Whether the mask's point cap stopped the stroke: past it no point is kept, so the UI should say the brush is full.
     public var isFull: Bool { sampler.isFull }
-    /// The stroke as the recipe would keep it if it ended now, or `nil` before the first point.
     public var stroke: BrushStroke? { sampler.stroke }
 
-    /// The mask with `stroke` added to its brush.
     public func mask(with stroke: BrushStroke) -> Mask {
         var mask = self.mask
         guard case .brush(var paint) = mask.components[component].shape else { return mask }
@@ -170,8 +118,6 @@ public final class BrushStrokeSession {
         return mask
     }
 
-    /// Takes the pointer's next point, the first being the press, and lays what it makes certain. Returns the texels it changed, from the
-    /// picture's top, or `nil` when it changed none (a point too near the last, or past the cap).
     @discardableResult
     public func add(_ point: MaskPoint) throws -> BrushRegion? {
         precondition(!finished, "a stroke that ended takes no point")
@@ -180,16 +126,11 @@ public final class BrushStrokeSession {
         return try tick(fresh: fresh, tail: sampler.tail, started: started)
     }
 
-    /// The mask with the stroke so far, for the model's throttled flush to the print (at most every 1/30 s, `manual-development.md`'s
-    /// flush rule). Its canvas is a copy of the live one, registered with the cache until two newer ones replace it, so a render of a
-    /// set holding this mask lays nothing. `nil` before the first point.
     public func printSnapshot() throws -> Mask? {
         precondition(!finished, "a stroke that ended has no snapshot")
         guard let stroke = sampler.stroke else { return nil }
         let key = BrushCanvasKey(size: size, version: version, strokes: committed + [stroke])
         if let newest = snapshots.last, newest.key == key { return mask(with: stroke) }
-        // Two stay registered, so a render asked for the one before still finds it. The third's texture is reused only when nothing
-        // else holds its canvas: no render is reading it.
         var texture: MTLTexture?
         if snapshots.count >= 2 {
             var oldest = snapshots.removeFirst()
@@ -208,28 +149,20 @@ public final class BrushStrokeSession {
         return mask(with: stroke)
     }
 
-    /// Ends the stroke: lays its last dabs, hands its canvas to the field cache, and returns the stroke for the recipe, one undo step
-    /// (`mask(with:)` is the mask with it). `nil`, and nothing kept, when the stroke has no point. A Follow edges stroke is measured here
-    /// (`FollowEdgesMeasurement`): the stroke returned keeps its `MeasuredStroke`, `measurement` holds the raster it names, which the
-    /// caller stores before the edit names it, and the live canvas is laid again from that shape.
     public func end() throws -> BrushStroke? {
         precondition(!finished, "a stroke ends once")
         defer { release() }
         let started = Date()
         guard let (dabs, painted) = sampler.end() else { return nil }
-        // The tail the last tick showed is what end lays, so this changes nothing, and leaves the live canvas the stroke's own.
         _ = try tick(fresh: dabs, tail: [], started: started)
         var stroke = painted
         if followEdges, let guide, let refinement {
             let measuring = Date()
-            // A stroke whose dabs all missed the slice has no texel: it measures one corner, which is 0.
             let region = touched ?? BrushRegion(x: 0, y: 0, width: 1, height: 1)
             let measured = try FollowEdgesMeasurement.measure(shape: shape, region: region, guideFrame: guide, picture: picture,
                                                               refiner: refinement.refiner)
             stroke.measured = measured.measured
             measurement = measured
-            // The measured shape in place of the colour-tested one, over every texel either reached, from the same base: what a replay's
-            // run of this one measured stroke lays there (`FollowEdgesReplay`), and outside it the live canvas is the base already.
             let inputs = try FollowEdgesReplay.inputs([stroke], size: size, shapes: MaskSeeds([measured.raster]))
             guard case .measured(let table, let bytes)? = inputs.segments.first else { preconditionFailure("one measured stroke") }
             let area = region.union(FollowEdgesReplay.region(of: measured.measured, size: size))
@@ -246,7 +179,6 @@ public final class BrushStrokeSession {
         return stroke
     }
 
-    /// Ends the stroke with nothing kept: Esc, or the frame changed under it.
     public func cancel() {
         guard !finished else { return }
         release()
@@ -258,11 +190,6 @@ public final class BrushStrokeSession {
         snapshots = []
     }
 
-    // MARK: the overlay
-
-    /// The mask's coverage with the stroke as it stands, 0 to 255, top row first, `size.width` by `size.height` texels: what the print
-    /// reads at the slice's texels. Writes into `bytes` the region that changed since the last call, everything on the first, and returns
-    /// it, or `nil` when nothing changed. An overlay bitmap of the canvas's size takes it as is.
     public func overlay(into bytes: UnsafeMutableRawPointer, bytesPerRow: Int) throws -> BrushRegion? {
         let region: BrushRegion
         if overlayTexture == nil {
@@ -318,9 +245,6 @@ public final class BrushStrokeSession {
         return (overlayProgram, textures)
     }
 
-    // MARK: the tick
-
-    /// Lays `fresh` on the stroke's shape and redraws the live canvas over every texel `fresh`, `tail` or the last tail touch.
     private func tick(fresh: [BrushDab], tail: [BrushDab], started: Date) throws -> BrushRegion? {
         let newTail = BrushRegion.touched(by: tail, radius: profile.outer, size: size)
         let reached = [BrushRegion.touched(by: fresh, radius: profile.outer, size: size), newTail, tailRegion].compactMap { $0 }
@@ -339,7 +263,6 @@ public final class BrushStrokeSession {
         let tailBins = BrushReplay.bin(tail.map { BrushRegion.touched(by: $0, radius: profile.outer, size: size) }, size: size)
         params.tilesX = UInt32(freshBins.tilesX)
         let device = cache.device
-        // Follow edges: each dab's colour first, sampled about the texel its centre lies in (or the first dab's, for every dab).
         var colours: MTLBuffer?
         if follow != nil {
             if firstSample == nil, let first = fresh.first ?? tail.first { firstSample = FollowEdges.sampleTexel(first, size: size) }
@@ -396,7 +319,6 @@ public final class BrushStrokeSession {
         dabs.map { BrushDabGPU(center: SIMD2($0.x, $0.y), outer: profile.outer, inner: profile.inner, stroke: 0) }
     }
 
-    /// Encodes with `body`, commits on the cache's queue and waits; returns the GPU's time.
     @discardableResult
     private func run(_ body: (MTLCommandBuffer) throws -> Void) throws -> Double {
         guard let commandBuffer = cache.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }

@@ -3,9 +3,6 @@ import CoreGraphics
 import Foundation
 @testable import ArgentRoll
 
-/// The preview calls in Display P3, for the tests about what a picture is made from and when, whose
-/// answers do not depend on its colour space. The app has to name a space at every call, so none can
-/// show a colour space other than the one a develop is to write; `PreviewSpaceTests` tests that one.
 extension FilmPreviews {
     func cachedFilm(_ frame: Frame, stock: Int, settings: DevelopSettings, maxPixelSize: Int) -> CGImage? {
         cachedFilm(frame, stock: stock, settings: settings, space: .displayP3, maxPixelSize: maxPixelSize)

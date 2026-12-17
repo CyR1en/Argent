@@ -4,8 +4,6 @@ import simd
 import Testing
 @testable import ArgentCore
 
-/// The merge law (docs/bracket-merge-plan.md section 3.3) on frames with known light.
-/// By default a frame is 192 by 128, under the movement grid's size, so each pixel is a cell.
 @Suite(.serialized) struct BracketMergeTests {
     static let width = 192, height = 128
     static let clip: Float = 2.26
@@ -18,7 +16,6 @@ import Testing
         merger = try BracketMerge(gpu: gpu)
     }
 
-    /// A smooth scene of mid-tones, warm, from 0.05 to 0.9.
     static func scene(_ x: Int, _ y: Int) -> SIMD3<Float> {
         let level = 0.05 + 0.85 * Float(x) / Float(width - 1) * (0.5 + 0.5 * Float(y) / Float(height - 1))
         return level * SIMD3(1, 0.9, 0.8)
@@ -63,16 +60,12 @@ import Testing
                             iso: 100, clip: clip)
     }
 
-    /// The scene as a member `stops` over the base sees it: its light times `2^stops`, clipped where its
-    /// nearest channel to clip passes the clip, as a recovered highlight would read: brighter and grayer.
     static func exposed(_ light: SIMD3<Float>, stops: Double) -> SIMD3<Float> {
         let v = light * Float(exp2(stops))
         guard BracketMerge.clipLevel(v) > clip else { return v }
         let y = min(simd_dot(v, Rec2020.luma), 5.5)
         return SIMD3(repeating: y)
     }
-
-    // MARK: Identity
 
     @Test func oneMemberIsTheBaseItself() throws {
         let base = try frame(Self.scene)
@@ -85,8 +78,6 @@ import Testing
         #expect(abs(result.ceilingStops - Double(log2(Self.clip / 0.18))) < 1e-6)
     }
 
-    /// A member that covers none of the base, and a brighter one clipped everywhere, have nothing to give: the
-    /// base's own decode comes back.
     @Test func membersWithNothingToGiveLeaveTheBase() throws {
         let base = try frame(Self.scene)
         let away = try frame { Self.scene($0, $1) * 0.5 }
@@ -97,11 +88,8 @@ import Testing
         #expect(result.frame.image === base.image)
     }
 
-    /// Where only the base gives a pixel, the merged pixel is the base's, bit for bit, even when other pixels
-    /// take a member's light.
     @Test func aPixelOnlyTheBaseGivesKeepsItsBits() throws {
         let base = try frame(Self.scene)
-        // Half the member lies off the base's right edge.
         let shifted = try frame { x, y in x < Self.width / 2 ? Self.scene(x + Self.width / 2, y) * 0.5 : SIMD3(repeating: 0.01) }
         let toMember = [1, 0, -0.5, 0, 1, 0, 0, 0, 1.0]
         let frames = [base, shifted]
@@ -116,9 +104,6 @@ import Testing
         }
     }
 
-    // MARK: Gain
-
-    /// Members a stop under and a stop over, brought to the base's exposure, merge to the base's light.
     @Test func membersMeetAtTheBasesExposure() throws {
         let frames = try [-1.0, 0, 1].map { stops in try frame { Self.exposed(Self.scene($0, $1), stops: stops) } }
         let members = [-1.0, 0, 1].map { Self.member($0) }
@@ -135,12 +120,9 @@ import Testing
         #expect(result.movedRegions == 0)
     }
 
-    /// A member read through its fit: shifted 3.25 pixels right and 1.5 down, it merges to the base's light,
-    /// resampled, and the strip it does not cover keeps the base's bits.
     @Test func aShiftedMemberIsReadThroughItsFit() throws {
         let dx = 3.25, dy = 1.5
         let base = try frame(Self.scene)
-        // The member's pixel (x, y) saw the scene at (x - dx, y - dy); a smooth scene, extended past its edges.
         let member = try frame { x, y in
             let sx = Float(x) - Float(dx), sy = Float(y) - Float(dy)
             let level = 0.05 + 0.85 * sx / Float(Self.width - 1) * (0.5 + 0.5 * sy / Float(Self.height - 1))
@@ -158,21 +140,16 @@ import Testing
             }
         }
         #expect(worst < 4e-3, "worst \(worst)")
-        // The member's picture ends 3.25 pixels inside the base's right edge.
         for y in 0..<Self.height {
             let i = (y * Self.width + Self.width - 1) * 4
             #expect(merged[i..<(i + 4)] == original[i..<(i + 4)])
         }
     }
 
-    // MARK: Detail
-
-    /// The long exposure caught four times the light but smeared the fine lines. Its mean is
-    /// right, as is the registration. The same member has useful clean shadow data beside them.
     @Test(arguments: [("test", 100.0, Float(0.08)), (AppleRawDecoder.learnedDecoderVersion, 100, 0.08),
                       (AppleRawDecoder.learnedDecoderVersion, 800, 0.035)])
     func aSoftLongExposureCleansShadowsWithoutWashingOutFineLines(_ decoder: String, _ iso: Double, _ amplitude: Float) throws {
-        let width = 1920 // Each four-pixel cell covers exactly one period of the lines.
+        let width = 1920
         func line(_ x: Int) -> Float { [amplitude, 0, -amplitude, 0][x % 4] }
         let base = try frame(width: width, decoder: decoder) { x, y in
             let shadow: Float = (x + y).isMultiple(of: 2) ? 0.0066 : 0.0054
@@ -201,8 +178,6 @@ import Testing
         }
     }
 
-    /// The silhouette shifted by a cell against a bright sky. The sky is on the trust
-    /// ramp, so the fully trusted pixels alone cannot reveal this disagreement.
     @Test func aMovingEdgeAgainstAnAlmostClippedSkyKeepsOneOutline() throws {
         let width = 1920
         let base = try frame(width: width) { x, _ in SIMD3(repeating: x < 700 ? 0.03 : 1.65) }
@@ -216,9 +191,6 @@ import Testing
         }
     }
 
-    /// A one-pixel registration error spans half a cell in the sheet and an eighth
-    /// on a larger decode. Test a dark edge and a midtone just below half the base's
-    /// clip, where capping both readings can make a displaced sky look like a match.
     @Test(arguments: [960, 3840], [Float(0.2), 1.1])
     func aThinEdgeKeepsItsPositionAndTheSkyStillRecovers(_ width: Int, _ foreground: Float) throws {
         let base = try frame(width: width) { x, _ in SIMD3(repeating: (480..<720).contains(x) ? 2.3 : foreground) }
@@ -229,7 +201,6 @@ import Testing
         #expect(result.movedRegions == 0)
         let merged = try Self.pixels(result.frame, width: width)
         let original = try Self.pixels(base, width: width)
-        // At either boundary the two exposures disagree. One pixel inside, both see sky.
         for x in [479, 719] {
             #expect(Self.rgb(merged, x, 64, width: width) == Self.rgb(original, x, 64, width: width), "at \(x)")
         }
@@ -238,9 +209,6 @@ import Testing
         }
     }
 
-    /// A pair of lines at a cell boundary differ only in hue. The member has the
-    /// right mean in every cell, and no red/green detail left. Agreement in the
-    /// neighboring flat cells must not wash out the lines.
     @Test func fineColorDetailSurvivesEvenAtConstantLuminance() throws {
         let width = 1920
         let line = SIMD3<Float>(0.1, -0.1 * Rec2020.luma.x / Rec2020.luma.y, 0)
@@ -257,8 +225,6 @@ import Testing
         #expect(abs(redContrast - 0.2) < 0.01)
     }
 
-    /// A faint stripe is within the noise of a single ISO 5000 pixel. Across a
-    /// full-size cell the difference has the same sign, unlike independent noise.
     @Test func faintDetailAtHighISOSurvivesASofterExposure() throws {
         let width = 7680
         let base = try frame(width: width, decoder: AppleRawDecoder.learnedDecoderVersion) { x, _ in
@@ -273,11 +239,6 @@ import Testing
         #expect(contrast >= 0.9 * 0.012)
     }
 
-    // MARK: Trust
-
-    /// A sky three times the base's clip: the base and a brighter member clip it, the member two stops under
-    /// holds it. The merge takes the darker member's light there, never the recovered guesses, and the base's
-    /// light elsewhere.
     @Test func clippedPixelsNeverReachTheResultWhereADarkerMemberHoldsThem() throws {
         let sky = SIMD3<Float>(3.3, 3.0, 2.6)
         func light(_ x: Int, _ y: Int) -> SIMD3<Float> { y >= 80 ? sky : Self.scene(x, y) }
@@ -300,11 +261,8 @@ import Testing
         #expect(abs(result.ceilingStops - (Double(log2(Self.clip / 0.18)) + 2)) < 1e-6)
     }
 
-    /// A base pixel whose highlight recovery rebuilt it under the clip, where the darker member's light says it
-    /// clipped: the darker member's light stands.
     @Test func aRecoveredPixelUnderTheClipIsNotTrusted() throws {
         let truth = SIMD3<Float>(3, 3, 3), recovered = SIMD3<Float>(1.4, 1.3, 1.2)
-        // Under the trust ramp, so the base's own light would trust it, and near enough the clip to be recovery.
         let level = BracketMerge.clipLevel(recovered)
         try #require(level > 0.5 * Self.clip && level < 0.6 * Self.clip, "\(level)")
         func inPatch(_ x: Int, _ y: Int) -> Bool { (60..<100).contains(x) && (40..<80).contains(y) }
@@ -316,8 +274,6 @@ import Testing
         #expect(simd_abs(got - truth).max() < 0.01, "\(got)")
     }
 
-    /// The same when the darkest member is the base: a brighter member's recovered pixel under its clip is not
-    /// trusted where the base's light says it clipped.
     @Test func aBrighterMembersRecoveredPixelIsNotTrustedWhenTheBaseIsDarkest() throws {
         let truth = SIMD3<Float>(0.75, 0.75, 0.75), recovered = SIMD3<Float>(1.4, 1.3, 1.2)
         let level = BracketMerge.clipLevel(recovered)
@@ -332,7 +288,6 @@ import Testing
         #expect(simd_abs(got - truth).max() < 0.01, "\(got)")
     }
 
-    /// Where every member clips, the darkest one's pixel stands, as it decodes, at the base's exposure.
     @Test func whereEveryMemberClipsTheDarkestStands() throws {
         let stops: [Double] = [0, -1, 1]
         let frames = try stops.map { s in
@@ -345,10 +300,6 @@ import Testing
         }
     }
 
-    // MARK: Movement
-
-    /// Gate G3 on a hand-filled bracket: a patch in the brighter member only is shown as the base has it, with
-    /// no seam, and is one moved region.
     @Test func aPatchInOneMemberShowsAsTheBaseHasIt() throws {
         func inPatch(_ x: Int, _ y: Int) -> Bool { (40..<64).contains(x) && (50..<74).contains(y) }
         let base = try frame(Self.scene)
@@ -372,9 +323,6 @@ import Testing
         #expect(mask[10 * Self.width + 150] == 0)
     }
 
-    /// A member the fit missed by a third of a pixel, over texture finer than the cells: its pixels differ
-    /// from the base's by far more than the noise, but by no more than that much misalignment can, so nothing
-    /// counts as moved.
     @Test func aMemberAFractionOfAPixelOffIsNotMoved() throws {
         func texture(_ x: Double, _ y: Double) -> SIMD3<Float> {
             let level = 0.3 + 0.2 * sin(2 * .pi * x / 6) * sin(2 * .pi * y / 5)
@@ -385,8 +333,6 @@ import Testing
         let frames = [base, bright]
         let result = try merger.merge(base: 0, members: [Self.member(0), Self.member(1)], wantsMoved: false) { frames[$0] }
         #expect(result.movedRegions == 0)
-        // This is within the movement detector's alignment allowance. It must still keep
-        // the texture at the base's position, including where the two patterns cross.
         let merged = try Self.pixels(result.frame), original = try Self.pixels(base)
         var squared: Float = 0
         let rows = 10..<110, columns = 12..<180
@@ -399,9 +345,6 @@ import Testing
         #expect((squared / Float(rows.count * columns.count)).squareRoot() < 0.006)
     }
 
-    /// One connected moving subject spans a shadow and a well exposed face. The longer
-    /// exposure sees more of the shadow, but the subject has turned during that exposure.
-    /// Test both a usable majority in the base and a small gain that crosses halfway.
     @Test(arguments: [(48, 192), (104, 108)])
     func aDarkPartOfAMovingSubjectDoesNotReplaceItsUsableBaseDetail(_ shadow: Int, _ clean: Int) throws {
         let base = try frame { x, _ in
@@ -418,8 +361,6 @@ import Testing
         }
     }
 
-    /// Where the base clips, a moved region goes whole to one member: a bird in the sky of the darkest member
-    /// only, which the middle member holds without it.
     @Test func aMovedRegionWhereTheBaseClipsGoesToOneMember() throws {
         let sky = SIMD3<Float>(2.6, 2.6, 2.6)
         func light(_ x: Int, _ y: Int) -> SIMD3<Float> { y >= 64 ? sky : Self.scene(x, y) }
@@ -437,8 +378,6 @@ import Testing
         }
     }
 
-    /// An excluded moved darker member never takes the all-clipped fallback over a clipped base pixel when the
-    /// base holds the moved region as a whole.
     @Test func aMovedDarkerMemberDoesNotOverwriteClippedBasePixels() throws {
         func inMoved(_ x: Int, _ y: Int) -> Bool { (40..<90).contains(x) && (40..<90).contains(y) }
         func inSpecular(_ x: Int, _ y: Int) -> Bool { (60..<62).contains(x) && (60..<62).contains(y) }
@@ -454,8 +393,6 @@ import Testing
         }
     }
 
-    /// A darker member moved everywhere contributes nothing even where the base has a clipped pixel, so the base's
-    /// own decode comes back untouched.
     @Test func aDarkerMemberMovedEverywhereLeavesTheBaseEvenWhereItClips() throws {
         func inSpecular(_ x: Int, _ y: Int) -> Bool { (60..<62).contains(x) && (60..<62).contains(y) }
         let base = try frame { x, y in inSpecular(x, y) ? SIMD3(repeating: 5.5) : SIMD3(repeating: 0.4) }
@@ -476,10 +413,6 @@ import Testing
         return bytes
     }
 
-    // MARK: Streaming
-
-    /// The base is asked for first and held, the darkest next; each other member is asked for once and let go
-    /// before the next, so a bracket of nine holds no more decodes at once than a bracket of three.
     @Test func membersStreamOneAtATime() throws {
         func run(_ count: Int) throws -> (allocations: Int, asked: [Int]) {
             let pool = TexturePool(device: gpu.device)

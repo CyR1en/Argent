@@ -602,12 +602,10 @@ import simd
     }
 
     @Test func reviewHardeningPaperGradesSilverTablesHalationBoundsAndGlareFallback() throws {
-        // Every PaperGrade including grade 00 (-1) maps safely to a unique non-empty title.
         let titles = PaperGrade.allCases.map(\.title)
         #expect(titles.count == 7 && Set(titles).count == 7 && titles.allSatisfy { !$0.isEmpty })
         #expect(PaperGrade.doubleZero.title.hasPrefix("00"))
 
-        // ManualToneTables follows BWPaper.light for silver paper variants instead of the fallback print LUT.
         let triX = MonochromeFilm.triX.stock()
         var gradeSettings = DevelopSettings(paperGrade: .extraHard)
         gradeSettings.printMediumID = BWPaper.fbClassic.rawValue
@@ -621,7 +619,6 @@ import simd
         let gpu = try GPU()
         let field = try HalationField(gpu: gpu)
 
-        // Full-res 6000x4000 Portra 400 (180 um) and 6000x4000 / 1024x1024 CineStill 800T (270 um) stay within bounds.
         let portraHalo = Stock.Halation(strength: 0.015, greenShare: 0.25, radiusMicrometres: 180, thresholdStops: 2.5)
         let cineHalo = Stock.Halation(strength: 0.14, greenShare: 0.06, radiusMicrometres: 270, thresholdStops: 2.5)
         for (w, h, halo) in [(6000, 4000, portraHalo), (6000, 4000, cineHalo), (1024, 1024, cineHalo)] {
@@ -632,7 +629,6 @@ import simd
             #expect(ret.allocatedBytes > 0)
         }
 
-        // Tiny positive radius clamps safely before Int conversion without trapping.
         let tinyHalo = Stock.Halation(strength: 0.015, greenShare: 0.25, radiusMicrometres: 1e-30, thresholdStops: 2.5)
         let tinyTex = try gpu.makeTexture(width: 128, height: 128)
         let tinyCB = try #require(gpu.queue.makeCommandBuffer())
@@ -640,7 +636,6 @@ import simd
         try complete(tinyCB)
         #expect(tinyRet.allocatedBytes > 0)
 
-        // HalationField rejects adversarial huge radii before allocating stencils.
         let f = try frame(gpu, 128, 128) { _, _ in SIMD3(repeating: 1.0) }
         let huge = Stock.Halation(strength: 0.2, greenShare: 0.3, radiusMicrometres: 50_000, thresholdStops: 2)
         let cb = try #require(gpu.queue.makeCommandBuffer())
@@ -648,7 +643,6 @@ import simd
             _ = try field.returnedExposure(from: f.texture, scale: 1, gate: 36_000, halation: huge, into: cb)
         }
 
-        // A print variant declaring enlargerGlare without split tables falls back cleanly instead of throwing.
         let variant = PrintMediumVariant(
             id: "optical", displayName: "Optical", medium: .reflection, print: .identity(size: 2),
             exposurePerUnit: .one, enlargerGlare: 0.003)

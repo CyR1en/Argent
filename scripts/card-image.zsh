@@ -1,13 +1,5 @@
 #!/bin/zsh
 # shellcheck disable=SC2034,SC2076,SC2086,SC2128,SC2206,SC2296
-# Camera-card disk images for live checks: an exFAT volume named Untitled with the listed raws in DCIM/100MSDCF,
-# the folder an a7 IV writes them to. Many lanes mount one image at once: each attach gets its own shadow
-# file, so the image itself is never written, and a lane's writes go when it detaches.
-#
-#   scripts/card-image.zsh make LIST IMAGE        LIST names one raw per line, copied from $ARGENT_CARD_SOURCE
-#                                                 (~/Documents/Photography/Titos by default); IMAGE ends .sparseimage
-#   scripts/card-image.zsh attach IMAGE LANE      prints the mount point, /Volumes/Untitled or /Volumes/Untitled N
-#   scripts/card-image.zsh detach MOUNT           ejects a mount that attach made and deletes its shadow
 set -euo pipefail
 
 shadows=${TMPDIR:-/tmp}/argent-card-shadows
@@ -25,7 +17,6 @@ mount_with_shadow() { shadow_mounts | awk -F'\t' -v s=$1 '$1 == s { print $2 }';
 
 is_mounted() { mount | grep -qF " on $1 ("; }
 
-# A volume that will not eject keeps its files and its image, because deleting them would write through the mount.
 clean_build() {
   [[ -n ${build_mount:-} ]] || return 0
   if is_mounted $build_mount && ! diskutil eject $build_mount >/dev/null 2>&1 \

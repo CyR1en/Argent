@@ -1,4 +1,3 @@
-"""python -I -m pytest -q scripts/lightroom-probe/test_fit_clarity_round2.py: the instruments of Clarity's round 2."""
 import json
 import sys
 from pathlib import Path
@@ -76,9 +75,6 @@ def test_r2_from_gram_matrices_matches_the_direct_computation():
     resid = y - A @ np.linalg.lstsq(A, y, rcond=None)[0]
     direct = 1 - np.sum(resid ** 2) / np.sum((y - y.mean()) ** 2)
     assert abs(c.r2("h", mask, "clarity+100", beta, ("scale", "intercept")) - direct) < 1e-6
-
-
-# MARK: The spike scorer under the explicit aim
 
 def aim_runs(slider, value, metric, score, parity=0.1):
     return [{"slider": slider, "job": j, "stock": s, "value": value, "protocol": R.AIM, metric: score,

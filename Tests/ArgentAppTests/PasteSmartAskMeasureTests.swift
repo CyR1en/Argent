@@ -5,14 +5,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// What a batch paste's Sky selections cost through the queue (docs/context-menus-plan.md, rule 4): one Sky ask on each raw of
-/// `ARGENT_PASTE_RAWS`, all asked at once as a paste asks them and run one after another on `MaskInference`'s queue, through the
-/// bundled models (`BundledSmartMasks`), with DA3 held for the batch as the paste holds it (`RollModel.holdingSkyModel`) and without,
-/// alternating, each round on a queue of its own so nothing is answered from what an earlier round kept. Each round's time, each
-/// selection's landing, the process's peak footprint over the round and its footprint two seconds after, and the models let go.
-/// Needs `build/models` (or `ARGENT_MASK_MODELS`). Off unless `ARGENT_MEASURE=1`.
-///
-///     ARGENT_MEASURE=1 ARGENT_MASK_MODELS=<models> ARGENT_PASTE_RAWS=<a folder of copies> swift test --filter PasteSmartAskMeasureTests
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1"
                               && ProcessInfo.processInfo.environment["ARGENT_PASTE_RAWS"] != nil))
 struct PasteSmartAskMeasureTests {
@@ -25,7 +17,6 @@ struct PasteSmartAskMeasureTests {
         return result == KERN_SUCCESS ? Int(info.phys_footprint) : 0
     }
 
-    /// The highest footprint seen every 10 ms while it runs.
     final class Sampler: @unchecked Sendable {
         private let lock = NSLock()
         private var most = 0, running = true
@@ -102,15 +93,8 @@ struct PasteSmartAskMeasureTests {
     }
 }
 
-/// What a batch paste's one turn costs the main thread on a large roll (docs/context-menus-plan.md, rule 7): a roll of
-/// `ARGENT_PASTE_FRAMES` synthetic frames (300 unless given) on the toy stock, settled, and Paste to All Frames from a frame with
-/// Light, a curve and two gradients, every other frame pinned anew. The whole paste from the ask to its report, and the longest the
-/// main actor went without a turn meanwhile, which is the write's one turn or a frame's preparation. Off unless `ARGENT_MEASURE=1`.
-///
-///     ARGENT_MEASURE=1 swift test --filter PasteBatchMeasureTests
 @MainActor @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1"))
 struct PasteBatchMeasureTests {
-    /// The longest gap between the main actor's turns, and whether to go on watching.
     @MainActor final class Watch {
         var longest = 0.0
         var running = true

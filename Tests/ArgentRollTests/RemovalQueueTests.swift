@@ -3,8 +3,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// The queue's rules (docs/remove-plan.md, section 4.5) on the fake engine and a clock moved by hand: the idle time and the
-/// silence limit pass when a test says so, and what waits on the engine waits on a condition, never on a length of time.
 @Suite struct RemovalQueueTests {
     private static func job(steps: Int = 4, seed: UInt64 = 7) throws -> RemovalJob {
         let side = 16
@@ -20,7 +18,6 @@ import Testing
         range.map { .step($0, of: count) }
     }
 
-    /// A queue on a fake engine and a clock at zero, with the engine's state read every millisecond.
     private static func make(_ engine: FakeRemovalEngine = FakeRemovalEngine(), silenceLimit: TimeInterval = RemovalQueue.silenceLimit)
         -> (queue: RemovalQueue, engine: FakeRemovalEngine, clock: RemovalHandClock) {
         let clock = RemovalHandClock()
@@ -28,13 +25,9 @@ import Testing
         return (queue, engine, clock)
     }
 
-    /// The fake engine reports `.loading` for a moment the suite cannot hold, so a run that began just after a load may or may not
-    /// have said so. Everything else a row hears is exact.
     private static func withoutLoading(_ heard: [RemovalQueue.Progress]) -> [RemovalQueue.Progress] {
         heard.filter { $0 != .waiting(.loading, forDevelop: false) }
     }
-
-    // MARK: loading and the idle time
 
     @Test func aUseLoadsTheEngineAndNothingDoesBeforeIt() async throws {
         let (queue, engine, _) = Self.make()
@@ -73,7 +66,6 @@ import Testing
     }
 
     @Test func theIdleTimeRunsFromTheLastRunAndNeverEndsOneInFlight() async throws {
-        // No silence limit here: the run is held at its first step while two minutes pass.
         let (queue, engine, clock) = Self.make(silenceLimit: 1_000_000)
         queue.noteUse()
         await RemovalProof.until("the engine is ready") { engine.state == .ready }
@@ -91,8 +83,6 @@ import Testing
         #expect(clock.advance(by: 1) == 1)
         await RemovalProof.until("the engine is unloaded") { engine.counts.unloads == 1 }
     }
-
-    // MARK: a develop
 
     @Test func aDevelopUnloadsAndAUseDuringItDoesNotLoad() async throws {
         let (queue, engine, _) = Self.make()
@@ -117,8 +107,6 @@ import Testing
         let run = Task {
             try await queue.run(job) { progress in
                 heard.add(progress)
-                // The first time round, the second step waits until the develop has stopped the engine's run, so the run is in
-                // flight when the develop begins whatever the machine is doing.
                 if progress == .step(2, of: 4), heard.count(of: progress) == 1 { gate.holdUntilCancelled() }
             }
         }
@@ -168,8 +156,6 @@ import Testing
         #expect(Self.withoutLoading(heard.all) == [.step(0, of: 4), .waiting(.idle, forDevelop: true)] + Self.steps(0...4, of: 4))
     }
 
-    // MARK: one at a time
-
     @Test func threeJobsRunOneAtATimeInTheOrderTheyCame() async throws {
         let (queue, engine, _) = Self.make()
         queue.noteUse()
@@ -193,7 +179,6 @@ import Testing
         _ = try await (first.value, second.value, third.value)
         await idle.value
         #expect(engine.counts.runs == 3)
-        // Each row's whole account, and across them no step of one run between two steps of another.
         #expect(events.heard(by: "first") == Self.steps(0...2, of: 2))
         #expect(events.heard(by: "second") == [.queued] + Self.steps(0...2, of: 2))
         #expect(events.heard(by: "third") == [.queued] + Self.steps(0...2, of: 2))
@@ -205,8 +190,6 @@ import Testing
         await queue.waitUntilIdle()
     }
 
-    // MARK: cancelling
-
     @Test func aQueuedJobIsTakenOutWhenItsTaskIsCancelled() async throws {
         let (queue, engine, _) = Self.make()
         let gate = RemovalGate(), heard = RemovalProgressLog()
@@ -215,7 +198,6 @@ import Testing
         let second = Task { try await queue.run(try Self.job()) { heard.add($0) } }
         await RemovalProof.until("the second is queued") { heard.all == [.queued] }
         second.cancel()
-        // The first is still held at its step: the second left the queue without waiting for anything.
         await #expect(throws: CancellationError.self) { try await second.value }
         gate.open()
         _ = try await first.value
@@ -238,7 +220,6 @@ import Testing
         await #expect(throws: CancellationError.self) { try await run.value }
         #expect(heard.all == Self.steps(0...2, of: 50), "it stops before the next step")
         #expect(engine.counts == .init(loads: 1, unloads: 0, runs: 1, cancelled: 1) && engine.state == .ready, "stopped, and still loaded")
-        // The queue goes on.
         _ = try await queue.run(try Self.job()) { _ in }
         #expect(engine.counts.runs == 2)
     }
@@ -254,10 +235,7 @@ import Testing
         #expect(engine.counts.runs == 0)
     }
 
-    // MARK: silence
-
     @Test func anEngineSilentForTheLimitIsPutDownAndTheRunSaysSo() async throws {
-        // A fake whose first step never comes.
         let (queue, engine, clock) = Self.make(FakeRemovalEngine(stepDelay: .seconds(86_400)))
         let heard = RemovalProgressLog()
         let run = Task { try await queue.run(try Self.job()) { heard.add($0) } }
@@ -274,7 +252,6 @@ import Testing
 
     @Test func eachStepStartsTheSilenceAgain() async throws {
         let (queue, engine, clock) = Self.make()
-        // Nine seconds pass at each step: 36 in all, and never ten with nothing said.
         let output = try await queue.run(try Self.job()) { progress in
             if case .step(let done, _) = progress, done > 0 { clock.advance(by: RemovalQueue.silenceLimit - 1) }
         }
@@ -357,10 +334,7 @@ import Testing
         #expect(watch.arm(limit) == nil)
     }
 
-    // MARK: before the engine is ready
-
     @Test func aRunBeforeTheEngineIsReadyWaitsAndSaysWhy() async throws {
-        // A fake left in its one-time preparation until the suite ends it.
         let (queue, engine, clock) = Self.make(FakeRemovalEngine(state: .preparing(0.25)))
         let heard = RemovalProgressLog()
         let run = Task { try await queue.run(try Self.job(steps: 3)) { heard.add($0) } }
@@ -386,10 +360,6 @@ import Testing
     }
 }
 
-// MARK: - What the suites of the queue and the folder share
-
-/// Waits for `condition`, looking every millisecond, for twenty seconds at the most: a wait on a state, bounded so a broken queue
-/// fails a test and does not hang the suite.
 enum RemovalProof {
     static func until(_ what: String, sourceLocation: SourceLocation = #_sourceLocation, _ condition: @Sendable () -> Bool) async {
         for _ in 0..<20_000 {
@@ -400,7 +370,6 @@ enum RemovalProof {
     }
 }
 
-/// A `RemovalClock` moved by hand. It stands at zero until `advance`, and a sleeper wakes when the time passes its deadline.
 final class RemovalHandClock: @unchecked Sendable {
     private let lock = NSLock()
     private var time: TimeInterval = 0
@@ -408,10 +377,8 @@ final class RemovalHandClock: @unchecked Sendable {
 
     var clock: RemovalClock { RemovalClock(now: { [self] in now }, sleep: { [self] in try await sleep(until: $0) }) }
     var now: TimeInterval { lock.withLock { time } }
-    /// The deadlines being waited for, the nearest first.
     var deadlines: [TimeInterval] { lock.withLock { sleepers.values.map(\.deadline).sorted() } }
 
-    /// Moves the time on and wakes whoever it passed: how many.
     @discardableResult func advance(by seconds: TimeInterval) -> Int {
         let woken = lock.withLock { () -> [CheckedContinuation<Void, any Error>] in
             time += seconds
@@ -423,8 +390,6 @@ final class RemovalHandClock: @unchecked Sendable {
         return woken.count
     }
 
-    /// Waits until exactly `count` sleepers wait: a timer is started on a task of its own, and a test that moves the clock first
-    /// would not know whether it woke it.
     func waitForSleepers(_ count: Int, sourceLocation: SourceLocation = #_sourceLocation) async {
         await RemovalProof.until("\(count) wait on the clock", sourceLocation: sourceLocation) { [self] in lock.withLock { sleepers.count } == count }
     }
@@ -447,7 +412,6 @@ final class RemovalHandClock: @unchecked Sendable {
     }
 }
 
-/// What a row heard, from whatever thread told it.
 final class RemovalProgressLog: @unchecked Sendable {
     private let lock = NSLock()
     private var heard: [RemovalQueue.Progress] = []
@@ -456,13 +420,11 @@ final class RemovalProgressLog: @unchecked Sendable {
     func count(of progress: RemovalQueue.Progress) -> Int { lock.withLock { heard.filter { $0 == progress }.count } }
 }
 
-/// What several rows heard, in the one order it happened.
 private final class RemovalEventLog: @unchecked Sendable {
     private let lock = NSLock()
     private var events: [(name: String, progress: RemovalQueue.Progress)] = []
     func add(_ name: String, _ progress: RemovalQueue.Progress) { lock.withLock { events.append((name, progress)) } }
     func heard(by name: String) -> [RemovalQueue.Progress] { lock.withLock { events.filter { $0.name == name }.map(\.progress) } }
-    /// Whose steps came when, runs of the same name joined: three names when no run's step fell inside another's.
     var namesInOrderOfSteps: [String] {
         lock.withLock {
             var names: [String] = []
@@ -475,7 +437,6 @@ private final class RemovalEventLog: @unchecked Sendable {
     }
 }
 
-/// Holds an engine's step where a test wants it. The step is told on the engine's own task, so holding it holds the run.
 final class RemovalGate: @unchecked Sendable {
     private let lock = NSLock()
     private var reached = false
@@ -483,16 +444,13 @@ final class RemovalGate: @unchecked Sendable {
 
     var isReached: Bool { lock.withLock { reached } }
 
-    /// Says the step was reached, and holds nothing.
     func note() { lock.withLock { reached = true } }
 
-    /// Holds the caller until `open`.
     func hold() {
         lock.withLock { reached = true }
         opened.wait()
     }
 
-    /// Holds the caller until the task it runs on, the engine's run, is cancelled, and for twenty seconds at the most.
     func holdUntilCancelled() {
         lock.withLock { reached = true }
         for _ in 0..<40_000 where !Task.isCancelled { usleep(500) }
@@ -501,8 +459,6 @@ final class RemovalGate: @unchecked Sendable {
     func open() { opened.signal() }
 }
 
-/// A fake that does not stop between two steps: its run ignores its task's cancellation until `relent`, and runs as the fake does
-/// after.
 private final class StubbornRemovalEngine: RemovalEngine, @unchecked Sendable {
     let fake = FakeRemovalEngine()
     private let lock = NSLock()
@@ -527,7 +483,6 @@ private final class StubbornRemovalEngine: RemovalEngine, @unchecked Sendable {
     }
 }
 
-/// A run's task, for a step of that run to cancel: the step may come before the test has the task in hand, and waits for it.
 final class RemovalTaskBox: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<RemovalOutput, any Error>?

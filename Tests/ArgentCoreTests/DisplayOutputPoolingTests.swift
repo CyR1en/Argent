@@ -4,14 +4,11 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// The memory the output conversion renders pictures into (`SharedDisplayBufferPool`, `DisplaySurfacePool`): handed to one
-/// picture at a time, holding nothing of an earlier picture, and kept idle only within the GPU's budget.
 @Suite(.serialized) struct DisplayOutputPoolingTests {
     private static func texture(_ gpu: GPU, width: Int, height: Int) throws -> MTLTexture {
         try GPU.makeTexture(device: gpu.device, width: width, height: height, usage: [.shaderRead, .shaderWrite])
     }
 
-    /// A picture that cannot be made over a buffer gives the buffer back once: twice, the pool would hand it to two pictures.
     @Test func aPictureThatCannotBeMadeGivesItsBufferBackOnce() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let pool = SharedDisplayBufferPool(device: device, maxIdleBytes: { 1 << 20 })
@@ -23,12 +20,9 @@ import Testing
         #expect(other !== buffer)
     }
 
-    /// A preview's and a TIFF's rows of a width that leaves padding hold zeros there, not what a buffer of the same length
-    /// held for an earlier picture.
     @Test func aReusedBufferKeepsNothingInItsRowPadding() throws {
         let gpu = try GPU(maxIdlePoolBytes: 64 << 20)
         let stage = try gpu.displayConvertStage(), resize = try AreaResize(gpu: gpu)
-        // 101 pixels: 404 bytes a preview row, laid out 448 apart; 808 a TIFF row, past a multiple of 16.
         let width = 101, height = 40
         let source = try Self.texture(gpu, width: width, height: height)
 
@@ -65,13 +59,10 @@ import Testing
         withExtendedLifetime((preview, tiff)) {}
     }
 
-    /// A JPEG's surface larger than the GPU keeps idle is not pooled, and the pools of several sizes keep no more than it
-    /// between them, the oldest size let go first.
     @Test func surfacePoolsKeepWithinTheIdleBudget() throws {
         do {
             let gpu = try GPU(maxIdlePoolBytes: 1 << 20)
             let stage = try gpu.displayConvertStage(), resize = try AreaResize(gpu: gpu)
-            // 1024 by 512 is 2 MiB of BGRA.
             let picture = try stage.surfacePicture(try Self.texture(gpu, width: 1024, height: 512), gpu: gpu, resize: resize,
                                                    space: .sRGB, longEdge: nil, gamut: .clip, consumingTexture: false)
             #expect(picture.width == 1024)
@@ -81,7 +72,6 @@ import Testing
             let gpu = try GPU(maxIdlePoolBytes: 3 << 20)
             let stage = try gpu.displayConvertStage(), resize = try AreaResize(gpu: gpu)
             var pooled: [Int] = []
-            // 1 MiB, 1.44 MB and 1.96 MB: the third fits only alone.
             for side in [512, 600, 700] {
                 let picture = try stage.surfacePicture(try Self.texture(gpu, width: side, height: side), gpu: gpu, resize: resize,
                                                        space: .sRGB, longEdge: nil, gamut: .clip, consumingTexture: false)

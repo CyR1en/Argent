@@ -7,7 +7,6 @@ public enum OffWindowPreviews {
     public static let maximumWaiting = 2
 
     public enum Picture: Sendable {
-        /// A saved frame can pin an archived revision of the stock at this index.
         case film(stock: Int, settings: DevelopSettings, stockOverride: (stock: Stock, digest: String)? = nil)
         case neutral(lens: LensSettings)
 
@@ -64,7 +63,6 @@ public enum OffWindowPreviews {
         public let work: Work
         public let printLimits: PrintLimits?
         public let cover: RegionCoverage?
-        // A retained preview can keep a window cache hit alive after eviction.
         let lease: Lane.Lease
     }
 
@@ -131,7 +129,6 @@ public enum OffWindowPreviews {
         func endWindowWork() { lock.withLock { windowWork -= 1 } }
         var hasWindowWork: Bool { lock.withLock { windowWork > 0 } }
 
-        // Window demand and a develop can both take precedence before a miss takes its turn.
         func begin(_ expected: UInt64, turns: DecodeTurns, queuesBusy: () -> Bool) throws -> Bool {
             try lock.withLock {
                 guard !developing, generation == expected else { throw Failure.developing }
@@ -149,7 +146,6 @@ extension OffWindowPreviews {
         case refined(width: Int, height: Int, tile: Int?)
     }
 
-    // The picture can outlive its decode. Keep the recipe for the scene without pinning its textures.
     final class Scene: @unchecked Sendable {
         private(set) weak var entry: FilmPreviews.LinearEntry?
         let id: UUID
@@ -241,12 +237,11 @@ extension OffWindowPreviews {
             decoded = scene
             try check()
             let texture: PooledTexture
-            // A film's colours come into the space by its frame's mapping, the neutral scene's by the clip.
             let gamut: OutputGamut
             let ownsTexture: Bool
             switch request.picture {
             case .film(_, let settings, _):
-                ownsTexture = true // This render is private to the preview.
+                ownsTexture = true
                 gamut = settings.outputGamut
                 guard let renderer else { throw Failure.invalidRequest }
                 let rendered = try renderer.render(scene, settings: settings, mayHoldGrainStrips: true).image
@@ -320,7 +315,6 @@ extension OffWindowPreviews {
         }
     }
 
-    /// The frame's decode through `FrameDecoder`: a raw's as before, a merged frame's members each so decoded and merged.
     private static func decode(_ frame: Frame, route: DecoderRoute, sampling: Sampling,
                                gpu: GPU, resize: AreaResize, check: () throws -> Void) throws -> LinearFrame {
         var options = DecodeOptions()

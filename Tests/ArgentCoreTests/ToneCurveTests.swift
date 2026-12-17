@@ -61,7 +61,6 @@ import Testing
         let legacy = try recorded.compiled().channels[0]
         #expect(legacy.samples.count == 1025)
         #expect(abs(legacy.value(at: Float(32) / 255) * 255 - 244.1247) < 0.001)
-        // Continuation uses the recorded table's length, too.
         let overWhite: Float = 1.1
         let recordedEndSlope = (legacy.samples[1024] - legacy.samples[1023]) * 1024
         #expect(legacy.value(at: overWhite) == legacy.samples.last! + (overWhite - 1) * recordedEndSlope)
@@ -106,7 +105,6 @@ import Testing
         #expect(shifted.compiled().samples.allSatisfy { $0.isFinite && (0...1).contains($0) })
         #expect(shifted.compiled().samples.first == points.compiled().samples.first)
         #expect(shifted.compiled().samples.last == points.compiled().samples.last)
-        // Opposing region extrema must not invert a neutral ramp.
         for mask in 0..<16 {
             var curve = ChannelCurve.identity
             for (i, region) in CurveRegion.allCases.enumerated() {

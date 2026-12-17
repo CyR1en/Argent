@@ -9,12 +9,8 @@ struct LosslessJPEGEncoder {
     var pointTransform = 0
     /// MCUs per restart interval, 0 for none; whole lines in a lossless scan.
     var restartInterval = 0
-    /// Code lengths by the frequency rank of the 17 difference categories, most frequent first.
-    /// The default leaves code space unused, so a run of 1 bits is no code.
     var lengths = [2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10]
 
-    /// Encodes `planes`, one per component, each `lines` by `samplesPerLine` samples, row by row.
-    /// Samples should be multiples of 2^pointTransform for an exact round trip.
     func encode(_ planes: [[Int]], lines: Int, samplesPerLine: Int) -> [UInt8] {
         let count = planes.count
         // Differences, in scan order, with the same prediction rules as the decoder (H.1.2.1).

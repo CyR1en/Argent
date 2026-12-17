@@ -2,11 +2,7 @@ import ArgentCore
 import Foundation
 import simd
 
-/// A roll's two controls besides the stock, in the spec's positions, and what they mean to the
-/// render graph for a given stock.
 public struct RollControls: Sendable, Equatable, Hashable, Codable {
-    /// Stops of exposure the negative gets relative to box speed. Rated at half the box speed
-    /// is one stop over: the photographer metered as if the film were slower.
     public enum RatedAt: Int, Sendable, CaseIterable, Codable {
         case boxSpeed = 0
         case oneStopOver = 1
@@ -15,7 +11,6 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
 
         public var stops: Int { rawValue }
 
-        /// The speed this position rates a stock of `boxSpeed` at.
         public func iso(boxSpeed: Float) -> Int { Int((boxSpeed * exp2(-Float(rawValue))).rounded()) }
 
         public var title: String {
@@ -29,10 +24,7 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
     }
 
     public enum LabBalance: String, Sendable, CaseIterable, Codable {
-        /// Auto lab balance: each cluster of the roll is filtered to take out a share of its
-        /// cast (`AutoBalance`).
         case auto
-        /// The daylight reference: a daylight gray prints gray, and other light keeps its cast.
         case neutral
         case warm
         case cool
@@ -54,13 +46,6 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
             rawValue.prefix(1).uppercased() + rawValue.dropFirst()
         }
 
-        /// Print exposure per channel in stops of paper exposure, red, green, blue.
-        ///
-        /// Warm and Cool move the print as a light 20 mired warmer or cooler would, one Wratten
-        /// 81A or 82A (spec): the M1 white-balance spike measured 1.24 stops of red against blue
-        /// for 130 mired through the D55 pin, and a negative's gamma of about 0.65 carries a scene
-        /// stop into 0.65 of a paper stop, so 20 mired is about 0.124 paper stops of red against
-        /// blue, split evenly (inference), to be judged on real rolls.
         public static let stepPaperStops: Float = 0.062
 
         public var printBalance: SIMD3<Float> {
@@ -77,17 +62,10 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
     public var labBalance: LabBalance
     public var monochromeFilter: MonochromeFilter?
     public var paperGrade: PaperGrade?
-    /// The roll's schema 3 film look, one choice for the whole roll ("one roll, one look"): a process variant of the
-    /// stock (`Stock.processVariants`), `nil` for its own development.
     public var processID: String? = nil
-    /// A print medium variant (`Stock.printVariants`), `nil` for the stock's own print.
     public var printMediumID: String? = nil
-    /// The film gate the roll is printed from, which sets the film-plane scale of structural grain, layer-space
-    /// halation and emulsion optics.
     public var filmFormat: FilmFormat = .mm35
-    /// A capture-light transform from the stock's `captureResponse`, `nil` for the stock's native light.
     public var captureIlluminantID: String? = nil
-    /// Datasheet emulsion optics, where the stock has them (`Stock.optics`).
     public var spatialOptics: Bool = false
 
     public init(ratedAt: RatedAt = .boxSpeed, labBalance: LabBalance = .auto,
@@ -110,8 +88,6 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         case processID, printMediumID, filmFormat, captureIlluminantID, spatialOptics
     }
 
-    /// Controls written before the film look existed read as the stock's own process and print, on 35 mm, at its native
-    /// light, without optics.
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         ratedAt = try values.decode(RatedAt.self, forKey: .ratedAt)
@@ -125,8 +101,6 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         spatialOptics = try values.decodeIfPresent(Bool.self, forKey: .spatialOptics) ?? false
     }
 
-    /// Each film look choice only where it is not the default, so controls without one keep the bytes they had before it
-    /// existed: in a recipe, a saved roll look and the agent's look revision.
     public func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(ratedAt, forKey: .ratedAt)
@@ -140,32 +114,10 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         if spatialOptics { try values.encode(spatialOptics, forKey: .spatialOptics) }
     }
 
-    /// The render settings for `stock`, for a frame whose light auto development measured as
-    /// `analysis` (`nil` before it is measured).
-    ///
-    /// Rated at moves the exposure the negative gets. A lab printing a roll rated off box
-    /// speed prints it back to a normal density, so the print exposure is set per channel to
-    /// put a metered mid-gray where it lands at box speed: the frame keeps its brightness and
-    /// colour, and what changes is the film's response around it, highlights compressing on
-    /// the shoulder when over and, when under, shadows flattening in the toe on a floor the print
-    /// lifts with them: L* 14 or so at two under against 5 at box speed
-    /// (docs/research/auto/balance-research.md, section 4). Auto print exposure
-    /// does the same for the frame's own level: the level it measured is printed as a metered
-    /// gray would be, within `AutoPrint`'s bounds, on top of the rating.
     public func settings(for stock: Stock, analysis: ExposureAnalysis?) -> DevelopSettings {
         settings(for: stock, aim: AutoPrint.aim(analysis))
     }
 
-    /// The render settings for `stock` with the print following `aim`: a frame's bounded
-    /// level and its cast, or both after roll smoothing.
-    ///
-    /// With Lab balance on Auto the print brings a gray carrying a corrected share of the
-    /// frame's cast (`AutoBalance.correction`) back to neutral density, as a lab's filtration
-    /// does; Neutral prints the stock's reference light, and Warm and Cool step from Auto's filtration.
-    ///
-    /// Every resolver reads the stock through the roll's film look: the choices `stock` offers (`filmLook(for:)`), with
-    /// the gray compensation and filtration measured on the process and print they resolve to (`resolvedStock(_:)`), at
-    /// the capture light they name. A schema 1 or 2 stock offers none, so it resolves exactly as it always did.
     public func settings(for stock: Stock, aim: PrintAim = PrintAim()) -> DevelopSettings {
         let look = filmLook(for: stock)
         let film = look.resolvedStock(stock)
@@ -227,7 +179,6 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         return look.resolveDevelopSettings(stock: film, ratedISO: ratedISO, aim: aim, filtration: filtration)
     }
 
-    /// A monochrome stock's settings: a neutral gray compensated through `film`, and the film look.
     private func monochromeSettings(film: Stock, ratedISO: Float, aim: PrintAim) -> DevelopSettings {
         let stops = SIMD3<Float>(repeating: Float(ratedAt.stops) + aim.level)
         var settings = DevelopSettings(ratedAt: ratedAt == .boxSpeed ? nil : ratedISO,
@@ -249,36 +200,20 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         return settings
     }
 
-    /// The render settings for `stock` with the print following `level` alone.
     public func settings(for stock: Stock, level: Float) -> DevelopSettings {
         settings(for: stock, aim: PrintAim(level: level))
     }
 
-    /// Print exposure per channel, in paper stops, that brings a gray whose red, green and blue
-    /// were each exposed `exposureStops` off a metered mid-gray back to a neutral mid-gray's dye
-    /// amounts at box speed.
     public static func grayCompensation(_ stock: Stock, exposureStops: SIMD3<Float>) -> SIMD3<Float> {
         grayCompensation(stock, exposureStops: exposureStops, captureIlluminantID: nil)
     }
 
-    /// `grayCompensation(_:exposureStops:)` at the capture light `captureIlluminantID` names (`nil` for the stock's
-    /// native light).
-    ///
-    /// A schema 1 or 2 (`sceneLog`) stock reads the gray through its legacy `[0, 1]` encoding, from the daylight
-    /// reference mid-gray, as it always did. A schema 3 `layerLog` stock reads it as the Negative pass does: the gray
-    /// through the stock's exposure transform and soft floor, addressed once at raw `log2(max(E, f0) / g)` on the LUT's
-    /// own domain, never through the legacy encoding; and its reference is the layer-neutral gray, `E = (g, g, g)`, at
-    /// box speed. A native-reference tungsten stock's 3200 K gray already exposes its layers there, so the D55-only offset
-    /// a `sceneLog` tungsten stock needs (`AutoBalance.stockReferenceCast`) is not added again (`referenceCast`).
     public static func grayCompensation(_ stock: Stock, exposureStops: SIMD3<Float>,
                                         captureIlluminantID: String?) -> SIMD3<Float> {
         let layer = LayerExposure(stock: stock, captureIlluminantID: captureIlluminantID)
         if layer == nil && exposureStops == .zero { return .zero }
         let atBox = boxDye(stock.negative, layer: layer)
         let shifted = negativeDye(stock.negative, exposureStops: exposureStops, layer: layer)
-        // The Print LUT reads dye amounts plus the offset the stops make through the stock's map (DevelopSettings.printOffset);
-        // more dye means a lighter print, so cancelling the extra dye is the negative of it, read back as stops through the
-        // same map, so the render's offset is that dye difference exactly.
         return stock.printExposureMap.stops(offset: -(shifted - atBox))
     }
 
@@ -290,9 +225,6 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         return negative.sample(encoded: SIMD3(repeating: encoding.encode(encoding.midGray)))
     }
 
-    /// The dye amounts `stock`'s Negative LUT gives a gray whose channels were exposed `exposureStops` off a metered
-    /// mid-gray: through the legacy encoding on a `sceneLog` stock, through the exposure transform at
-    /// `captureIlluminantID` on a `layerLog` one.
     static func negativeDye(_ stock: Stock, exposureStops: SIMD3<Float>, captureIlluminantID: String?) -> SIMD3<Float> {
         negativeDye(stock.negative, exposureStops: exposureStops,
                     layer: LayerExposure(stock: stock, captureIlluminantID: captureIlluminantID))
@@ -306,14 +238,6 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         return negative.sample(encoded: SIMD3(encoding.encode(channels.x), encoding.encode(channels.y), encoding.encode(channels.z)))
     }
 
-    /// The cast, red, green and blue stops summing to zero against the daylight-pinned decode, of the gray the stock is
-    /// timed to print neutral: Auto's filtration corrects a frame's cast around it, and Neutral prints it.
-    ///
-    /// A `sceneLog` stock's is `AutoBalance.stockReferenceCast`, from its capture Kelvin: none for daylight, the 3200 K
-    /// cast for tungsten. A `layerLog` stock's comes from its exposure transform alone, never from that Kelvin offset
-    /// too: the scene gray `g' * K^-1 (1 / h)` whose layer exposure is neutral, which at the stock's native light is its
-    /// `nativeReferenceGray` (none for daylight, the exact 3200 K camera gray for tungsten), and under a capture light
-    /// the gray that exposes the layers as the native one would, so that light keeps its cast on Neutral.
     public static func referenceCast(for stock: Stock, captureIlluminantID: String? = nil) -> SIMD3<Float> {
         guard let layer = LayerExposure(stock: stock, captureIlluminantID: captureIlluminantID) else {
             return AutoBalance.stockReferenceCast(for: stock)
@@ -337,8 +261,6 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         func scaled(_ scale: Float) -> SIMD3<Float> {
             AutoBalance.luminanceNormalized(AutoBalance.cast(redBlue: rb * scale, greenMagenta: locusShare * scale + duv))
         }
-        // Only the balancing gray changes during the search. The reference, shadow and orange
-        // exposures on the negative are fixed, even when all eight bisections are needed.
         let map = stock.printExposureMap
         let layer = LayerExposure(stock: stock, captureIlluminantID: captureIlluminantID)
         let atBox = boxDye(stock.negative, layer: layer)
@@ -380,29 +302,21 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
     }
 }
 
-// MARK: The roll's film look
-
 extension RollControls {
-    /// Whether the controls choose anything a schema 3 film look adds: a process, print medium, film format, capture
-    /// light or emulsion optics.
     public var choosesFilmLook: Bool {
         processID != nil || printMediumID != nil || filmFormat != .mm35 || captureIlluminantID != nil || spatialOptics
     }
 
-    /// The film gates whose scale `stock` renders: 35 mm always, and 120 where its structural grain, its emulsion
-    /// optics or its layer-space halation scale with the gate. A schema 1 or 2 stock renders the same from either.
     public static func filmFormats(for stock: Stock) -> [FilmFormat] {
         let scales = stock.structuralGrain != nil || offersOptics(stock)
             || (stock.negativeCoordinateSpace == .layerLog && stock.halation != nil)
         return scales ? FilmFormat.allCases : [.mm35]
     }
 
-    /// Whether `stock` has emulsion optics the render applies: datasheet optics on a layer-log negative.
     public static func offersOptics(_ stock: Stock) -> Bool {
         stock.optics != nil && stock.negativeCoordinateSpace == .layerLog
     }
 
-    /// The capture lights `stock` offers besides its native one, by id, in display order.
     public static func captureIlluminants(for stock: Stock) -> [(id: String, displayName: String)] {
         guard let response = stock.captureResponse else { return [] }
         return response.illuminants.filter { $0.key != response.nativeIlluminant }
@@ -410,18 +324,11 @@ extension RollControls {
             .sorted { ($0.displayName, $0.id) < ($1.displayName, $1.id) }
     }
 
-    /// Whether `stock` offers any film look choice beyond its own: a process, a print medium, a capture light, 120 or optics.
     public static func offersFilmLook(_ stock: Stock) -> Bool {
         !stock.processVariants.isEmpty || !stock.printVariants.isEmpty || stock.captureResponse != nil
             || filmFormats(for: stock).count > 1 || offersOptics(stock)
     }
 
-    /// The controls with each film look choice `stock` does not offer put back to the stock's own: an unknown process,
-    /// print medium or capture light to `nil`, a film format it does not scale to 35 mm, and optics off where it has none.
-    /// Every other control is kept, so switching stock keeps the roll's Rated at and Lab balance and drops only what the
-    /// new stock cannot render. A capture light the stock offers is kept by id, its native light too: the roll's light is
-    /// every frame's, and a frame on a stock of its own renders it through that stock (`filmLook(for:)`). This is what a
-    /// roll keeps when its stock changes.
     public func offeredFilmLook(for stock: Stock) -> RollControls {
         var look = self
         if let id = processID, stock.processVariant(id) == nil { look.processID = nil }
@@ -432,24 +339,17 @@ extension RollControls {
         return look
     }
 
-    /// The film look a frame renders through `stock`: the choices it offers (`offeredFilmLook(for:)`), with its native
-    /// capture light as `nil` where choosing it renders as choosing none (`Stock.captureIlluminant`), so that light
-    /// renders, digests and is recorded in the render exactly as none. It resolves the roll's choices against the stock
-    /// that renders the frame and is never saved as the roll's: a frame on another stock may need the light by id.
     public func filmLook(for stock: Stock) -> RollControls {
         var look = offeredFilmLook(for: stock)
         look.captureIlluminantID = stock.captureIlluminant(captureIlluminantID)
         return look
     }
 
-    /// `stock` resolved to the controls' process and print medium (`Stock.resolved`); the stock itself for a choice it
-    /// does not offer, which `filmLook(for:)` drops.
     public func resolvedStock(_ stock: Stock) -> Stock {
         guard processID != nil || printMediumID != nil else { return stock }
         return (try? stock.resolved(processID: processID, printMediumID: printMediumID)) ?? stock
     }
 
-    /// Writes the film look into `settings`, as the render graph and the recipe's render keep it.
     func applyFilmLook(to settings: inout DevelopSettings) {
         settings.processID = processID
         settings.printMediumID = printMediumID
@@ -459,11 +359,7 @@ extension RollControls {
     }
 }
 
-/// Schema 3's scene-to-layer exposure as the Negative pass applies it (`LayerExposureParameters` in the render graph), for
-/// the predictions made on the CPU: `E = h * K (v' / g')` after gamut compression, then the exact-reference `hypot` soft
-/// floor, in Float32 (docs/film-emulation-plan.md, section 2.1). `nil` for a `sceneLog` stock.
 struct LayerExposure {
-    /// `g`, the scene-linear mid-gray every layer-log domain is in stops of.
     static let midGray: Float = 0.18
 
     let matrix: simd_float3x3
@@ -481,7 +377,6 @@ struct LayerExposure {
         epsilon = native?.softFloorEpsilon ?? 0.02
     }
 
-    /// The layers' exposure, in scene units where the native mid-gray is `g`, of the compressed scene light `v`.
     func exposure(_ v: SIMD3<Float>) -> SIMD3<Float> {
         let e = targetGain * (matrix * (v / cameraGray))
         let b = targetGain * (max(0, simd_dot(v, Rec2020.luma)) / max(simd_dot(cameraGray, Rec2020.luma), 1e-12))
@@ -493,8 +388,6 @@ struct LayerExposure {
         return result
     }
 
-    /// The raw stops `log2(max(E, f0) / g)` that address `lut` on its own domain once, with the ray-preserving common
-    /// ceiling past its top.
     func address(_ e: SIMD3<Float>, lut: LUT3D) -> SIMD3<Float> {
         let g = Self.midGray
         var scale: Float = 1
@@ -505,31 +398,16 @@ struct LayerExposure {
     }
 }
 
-/// Auto print exposure: where the print aims a frame, in scene stops against mid-gray.
-///
-/// Since analysis `2026-10-18-1` the aim is `FittedPlacement`'s, fitted on FiveK's five experts
-/// (docs/M3-auto.md sections 42 and 43), within `bound` either way: the research's bound of one and
-/// a half scene stops at the Negative LUT's input, past which the negative is the problem and the
-/// look should show it. The metered rule it replaced (docs/M3-auto.md, "Exposure placement") is
-/// removed from the tree; the code is in `2a6e696`.
 public enum AutoPrint {
-    /// The fitted aim's bound either way, the spec's one and a half scene stops, for every frame.
     public static let bound: Float = 1.5
-    /// A bright frame is printed down by at most this many scene stops.
     public static let darkenLimit: Float = 1.5
-    /// The faces' skin share of the frame below which `SkinBalance` ignores it: the research's 1 to
-    /// 1.7 percent of skin.
     public static let minimumFaceArea: Float = 0.015
 
-    /// The level, in scene stops against mid-gray, that the print treats as the frame's
-    /// metered gray: `FittedPlacement`'s aim within `bound`; 0 before the frame is measured.
     public static func levelStops(_ analysis: ExposureAnalysis?) -> Float {
         guard let analysis else { return 0 }
         return FittedPlacement.aim(analysis)
     }
 
-    /// A frame's whole print aim, from its measurement alone: its level, its cast and its tone step;
-    /// the neutral aim before the frame is measured.
     public static func aim(_ analysis: ExposureAnalysis?) -> PrintAim {
         guard let analysis else { return PrintAim() }
         return aim(analysis, sceneEV100: nil)
@@ -544,34 +422,17 @@ public enum AutoPrint {
     }
 }
 
-/// Auto's aim since analysis `2026-11-05-1`: a linear function of what the analysis already
-/// measures, fitted with `FittedTone` to Lightroom's Auto on 154 a7 IV frames and 200 FiveK photos, with
-/// FiveK's own intercept, so its cameras stop setting the a7 IV's level (docs/research/auto/balance-research.md,
-/// section 7d). It reads the frame's level and how far its light reaches: Lightroom prints a frame with a very bright
-/// top a little down, and the burn holds the rest of the range. The face terms stay those fitted on FiveK's experts in
-/// `2026-10-19-1` (docs/research/auto/fivek-face-fit.md, candidate C). It has no branch, threshold or
-/// fallback, so the aim moves continuously with every input; only `AutoPrint.bound` clamps it.
 public enum FittedPlacement {
-    /// The faces' share of the frame at which their weight is full: 0.25 %.
     public static let fullFaceArea: Float = 0.0025
-    /// The reach of a measurement with no histogram: about the middle of the fit's frames.
     public static let noReach: Float = 2.75
 
-    /// What the aim reads of a frame's measurement.
     public struct Features: Sendable, Equatable {
-        /// `meanStops`.
         public var level: Float
-        /// How far the frame's light reaches: the histogram's smoothed 99th percentile, `noReach` without a histogram.
         public var reach: Float
-        /// The histogram's median less its 10th percentile, and its 90th percentile less its median.
         public var shadowSpread: Float
         public var highlightSpread: Float
-        /// The histogram's share at or above +2.5 stops, and at or below -3.
         public var bright: Float
         public var dark: Float
-        /// min(1, sqrt(face area / `fullFaceArea`)), 0 without faces; that weight times the faces'
-        /// area-weighted level less the frame's; and that weight times the frame's level, so a frame
-        /// with faces follows its own level by its own slope.
         public var faceWeight: Float
         public var faceOffset: Float
         public var faceFrameLevel: Float
@@ -580,11 +441,6 @@ public enum FittedPlacement {
             level = analysis.meanStops
             let histogram = analysis.histogram.count == ExposureAnalysis.histogramBins ? analysis.histogram : []
             let total = histogram.reduce(0, +)
-            // Each bin contributes one half-stop as its cumulative weight passes the
-            // requested percentile. A gap would contribute all its stops in a single
-            // step. Give sparse bins a minimum transition width of half a percent,
-            // centred on their actual mass. Denser bins keep their linear interpolation.
-            // All four quantiles share one walk and the same cumulative rounding.
             if total > 0, total.isFinite {
                 let targets = SIMD4<Float>(0.1, 0.5, 0.9, 0.99) * total
                 let minimum = 0.005 * total
@@ -619,11 +475,8 @@ public enum FittedPlacement {
         }
     }
 
-    /// The frozen coefficients, in `Features.vector`'s order (docs/research/auto/balance-research.md,
-    /// section 7d; the last three from docs/research/auto/fivek-face-fit.md, candidate C).
     public static let coefficients: [Float] = [-0.398, 0.356, 0.181, -0.089, 0.362, 0.148]
 
-    /// The frame's print aim in scene stops against mid-gray, within `AutoPrint.bound`.
     public static func aim(_ analysis: ExposureAnalysis) -> Float {
         aim(Features(analysis))
     }
@@ -637,19 +490,10 @@ public enum FittedPlacement {
     }
 }
 
-/// Auto's tone step for a frame (`PrintTone`): how much its print's highlights are burned and its
-/// shadows dodged, in paper stops, as linear functions of what the analysis already measures, fitted with
-/// `FittedPlacement` to Lightroom's Auto (docs/research/auto/balance-research.md, section 7d). Like the
-/// aim they have no branch, and a frame whose light reaches further gets more burn. Lightroom's Highlights and Shadows act on
-/// every one of the frames it was run on, so every frame gets a little.
 public enum FittedTone {
-    /// The most a frame's burn or dodge can be, where the fit's frames stop reaching. At the burn's limit, the curve's
-    /// steepest point keeps a fifth of the print's own contrast: it falls 0.4 paper stop for each scene stop, and a paper stop is two.
     public static let burnLimit: Float = 1.25
     public static let dodgeLimit: Float = 0.5
-    /// Constant, reach, bright share, level.
     public static let burnCoefficients: [Float] = [-0.080, 0.176, 0.787, -0.212]
-    /// Constant, highlight spread, level, shadow spread, dark share.
     public static let dodgeCoefficients: [Float] = [-0.046, 0.043, -0.023, 0.043, -0.115]
 
     public static func strengths(_ analysis: ExposureAnalysis) -> (burn: Float, dodge: Float) {
@@ -664,8 +508,6 @@ public enum FittedTone {
     }
 }
 
-/// Where auto development aims a frame's print: its level in scene stops against mid-gray, its
-/// cast as red, green and blue stops summing to zero, and its tone step's burn and dodge in paper stops.
 public struct PrintAim: Sendable, Equatable, Hashable {
     public var level: Float
     public var cast: SIMD3<Float>
@@ -682,21 +524,11 @@ public struct PrintAim: Sendable, Equatable, Hashable {
         self.indoorBalance = indoorBalance
     }
 
-    /// The tone step this aim prints with, counted from its own level; identity without a burn or a dodge.
     public var tone: PrintTone {
         burn == 0 && dodge == 0 ? .identity : PrintTone(burn: burn, dodge: dodge, referenceStops: level)
     }
 }
 
-/// Auto lab balance: the print filtration a careful lab would choose, which trims a cast and
-/// never removes it (spec, Auto development; docs/M3-research.md, section 2).
-///
-/// The cast is the colour of the frame's shades-of-gray estimate (`ExposureAnalysis
-/// .grayEstimate`), in scene stops at the Negative LUT's input. Through the D55 pin, 130 mired
-/// is 1.24 stops of red against blue (M1 white-balance spike), so the spec's bound of 60 mired
-/// either way is 0.57 stops of red against blue, and green against magenta gets half that.
-/// The lab corrects 0.7 of the cast within those bounds: a 3200 K scene on daylight film keeps
-/// about half its warmth.
 public enum AutoBalance {
     public static let correctionShare: Float = 0.7
     public static let indoorCorrectionShare: Float = 0.82
@@ -707,9 +539,6 @@ public enum AutoBalance {
     public static var redBlueLimit: Float { boundMired * stopsPerMired }
     public static var greenMagentaLimit: Float { redBlueLimit / 2 }
 
-    /// The frame's cast, red, green and blue stops summing to zero; zero when unmeasured. The
-    /// shades-of-gray estimate, its green against magenta moved by the faces' skin at `skinWeight`
-    /// where it would leave them greener or more magenta than skin (`SkinBalance`).
     public static func cast(_ analysis: ExposureAnalysis?, skinWeight: Float = SkinBalance.weight) -> SIMD3<Float> {
         guard let analysis, analysis.grayEstimate.count == 3, analysis.grayEstimate.allSatisfy(\.isFinite) else { return .zero }
         let gray = analysis.grayEstimate
@@ -766,17 +595,14 @@ public enum AutoBalance {
         return stops - SIMD3(repeating: log2(gain))
     }
 
-    /// Red against blue and green against magenta, in stops; positive is warm and green.
     public static func axes(_ cast: SIMD3<Float>) -> (redBlue: Float, greenMagenta: Float) {
         (cast.x - cast.z, cast.y - (cast.x + cast.z) / 2)
     }
 
-    /// The zero-sum cast with these two axes.
     public static func cast(redBlue: Float, greenMagenta: Float) -> SIMD3<Float> {
         SIMD3(redBlue / 2 - greenMagenta / 3, 2 * greenMagenta / 3, -redBlue / 2 - greenMagenta / 3)
     }
 
-    /// The share of `cast` the print takes out, bounded on each axis.
     public static func correction(for cast: SIMD3<Float>, indoor: Float = 0) -> SIMD3<Float> {
         let (redBlue, greenMagenta) = axes(cast)
         guard redBlue.isFinite, greenMagenta.isFinite else { return .zero }
@@ -817,7 +643,6 @@ public enum AutoBalance {
                          greenMagenta: min(max(correctionShare * greenMagenta, -greenMagentaLimit), greenMagentaLimit))
     }
 
-    /// A red-against-blue cast in mired against the daylight reference.
     public static func mired(_ cast: SIMD3<Float>) -> Float { axes(cast).redBlue / stopsPerMired }
 
     private static func smoothstep(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
@@ -826,34 +651,10 @@ public enum AutoBalance {
     }
 }
 
-/// Skin as auto lab balance's second estimate of the light (spec, Auto development: "a skin
-/// estimate at half weight when faces exist"; docs/M3-research.md section 2: weight 0.5 or less),
-/// on green against magenta only (docs/M3-auto.md section 16).
-///
-/// Skin varies from person to person along red against blue and hardly at all along green against
-/// magenta. Under the reference light, through the D55 pin, NIST's 100 forearm reflectances sit
-/// from +0.58 to +1.35 stops of red against blue, red rising about half a stop for each stop darker,
-/// but within -0.12 to +0.11 of green against magenta; the ColorChecker's light and dark skin sit at
-/// +1.00 and +1.18, and -0.07 and -0.06 (computed, `bake/tools/skin_locus.py`). So a face's red
-/// against blue cannot tell a warmer light from a darker person, and a single skin aim would mis-cast
-/// someone; its green against magenta can, for every tone. Nor is every face skin: Cube++'s faces
-/// over 1 percent of the frame are a poster, a mural, a bronze bust and a silver statue, and on red
-/// against blue the poster moved the estimate 2.2 degrees from the measured light (measured).
-///
-/// The estimate's green against magenta is moved by `weight` of the way toward the nearest light
-/// under which the faces' skin, metered over their insets, would sit inside `greenMagenta`, and not
-/// at all while it already does: a bound, not an aim.
 public enum SkinBalance {
-    /// Where skin sits on green against magenta under the reference light, in stops: NIST's
-    /// forearms (-0.12 to +0.11) and the faces of Cube++ under their measured light (-0.09 to +0.24,
-    /// 22 faces, some of them artworks; measured), with about 0.08 to spare either way.
     public static let greenMagenta: ClosedRange<Float> = -0.2...0.3
-    /// The spec's half weight, the research's upper bound.
     public static let weight: Float = 0.5
 
-    /// The faces' skin colour, red against blue and green against magenta in stops, over the faces
-    /// whose skin was metered, weighted by its area; `nil` when that skin covers less than
-    /// `AutoPrint.minimumFaceArea` of the frame.
     public static func skin(_ analysis: ExposureAnalysis) -> (redBlue: Float, greenMagenta: Float, area: Float)? {
         var sum = SIMD3<Float>(repeating: 0), area: Float = 0
         for face in analysis.faces {
@@ -867,33 +668,18 @@ public enum SkinBalance {
         return (redBlue, greenMagenta, area)
     }
 
-    /// How far the estimated `cast` would have to move on green against magenta for the faces'
-    /// skin to sit inside `greenMagenta` under the light it leaves; `nil` without faces whose skin
-    /// counts.
     public static func pull(_ analysis: ExposureAnalysis, cast: SIMD3<Float>) -> Float? {
         guard let skin = skin(analysis) else { return nil }
-        // The skin's green against magenta with the estimated light taken out.
         let u = skin.greenMagenta - AutoBalance.axes(cast).greenMagenta
         return u - min(max(u, greenMagenta.lowerBound), greenMagenta.upperBound)
     }
 }
 
-/// A frame's own stock, Rated at, Lab balance, grain and halation, set from the frame view.
-///
-/// Each control is overridden on its own: `nil` means the frame follows the roll, so a frame
-/// given its own Lab balance still moves with the roll's Rated at. Choosing the roll's value
-/// for a control clears that control's override. An override stays when the roll is later
-/// set to the same value, because it records a decision about the frame.
 public struct FrameControls: Sendable, Equatable, Hashable, Codable {
     public var ratedAt: RollControls.RatedAt?
     public var labBalance: RollControls.LabBalance?
-    /// The frame's own stock, by id; `nil` develops it through the roll's. Absent from recipes
-    /// written before a frame could have one.
     public var stock: String?
-    /// The frame's own grain; `nil` takes the roll's, the Develop page's choice.
     public var grain: OutputSettings.Grain?
-    /// The frame's own Halation, 0 to 200 (`OutputSettings.halation`); `nil` takes the roll's. Absent from recipes
-    /// written before a frame could have one.
     public var halation: Int?
     public var monochromeFilter: MonochromeFilter?
     public var paperGrade: PaperGrade?
@@ -912,7 +698,6 @@ public struct FrameControls: Sendable, Equatable, Hashable, Codable {
 
     package var sceneColorMatch: SceneColorSelection?
 
-    /// True when the frame follows the roll in every control.
     public var isEmpty: Bool {
         !hasCopyableControls && sceneColorMatch == nil
     }
@@ -922,27 +707,21 @@ public struct FrameControls: Sendable, Equatable, Hashable, Codable {
             || monochromeFilter != nil || paperGrade != nil
     }
 
-    /// Gives the frame its own stock, by id, or follows the roll for `nil` or the roll's stock.
     public mutating func setStock(_ id: String?, roll: String?) {
         stock = id == roll ? nil : id
         sceneColorMatch = nil
     }
 
-    /// Gives the frame its own grain, or follows the roll for `nil` or the roll's grain.
     public mutating func setGrain(_ value: OutputSettings.Grain?, roll: OutputSettings.Grain) {
         grain = value == roll ? nil : value
     }
 
-    /// Gives the frame its own Halation, held to `OutputSettings.halationRange`, or follows the roll for `nil` or the roll's value.
     public mutating func setHalation(_ value: Int?, roll: Int) {
         let range = OutputSettings.halationRange
         let held = value.map { min(max($0, range.lowerBound), range.upperBound) }
         halation = held == roll ? nil : held
     }
 
-    /// What the frame develops with on a roll set to `roll`: its own controls where it has them, and the roll's film
-    /// look, which is the roll's alone ("one roll, one look"); a frame on its own stock takes what of it that stock
-    /// offers (`RollControls.filmLook(for:)`).
     public func applied(to roll: RollControls) -> RollControls {
         var controls = roll
         controls.ratedAt = ratedAt ?? roll.ratedAt
@@ -952,13 +731,11 @@ public struct FrameControls: Sendable, Equatable, Hashable, Codable {
         return controls
     }
 
-    /// Gives the frame its own Rated at, or follows the roll for `nil` or the roll's value.
     public mutating func setRatedAt(_ value: RollControls.RatedAt?, roll: RollControls) {
         ratedAt = value == roll.ratedAt ? nil : value
         sceneColorMatch = nil
     }
 
-    /// Gives the frame its own Lab balance, or follows the roll for `nil` or the roll's value.
     public mutating func setLabBalance(_ value: RollControls.LabBalance?, roll: RollControls) {
         labBalance = value == roll.labBalance ? nil : value
         sceneColorMatch = nil

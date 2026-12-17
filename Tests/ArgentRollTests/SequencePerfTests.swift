@@ -52,7 +52,6 @@ import Testing
     private static func loadCorpusRoll(relative: String, stock: Stock, gpu: GPU) async throws -> SequenceAims.Input {
         let folder = repoRoot.appendingPathComponent(relative)
         let roll = await RollScanner.scan(folder)
-        // A folder without its raws (not fetched, or emptied) would time no work and print it as a result.
         try #require(!roll.frames.isEmpty, "no raw frames in \(folder.path)")
         let decoder = AppleRawDecoder(gpu: gpu)
         var options = DecodeOptions()
@@ -80,15 +79,12 @@ import Testing
         #expect(!stockDirs.isEmpty, "build/stocks must exist for benchmarks")
         let gpu = try GPU()
 
-        // 1. Stock.load (all 15 baked stocks)
-        // Each run's stocks are let go after its clock stops, so no run holds the last run's LUTs while it loads or
-        // counts their release; the last run's are kept for the benchmarks below.
         var stocks: [Stock] = []
         do {
             let clock = ContinuousClock()
             let runs = 5
             var times: [Double] = []
-            for run in 0...runs { // Run 0 is the warmup.
+            for run in 0...runs {
                 let start = clock.now
                 let loaded = try stockDirs.map { try Stock.load(from: $0) }
                 let end = withExtendedLifetime(loaded) { clock.now }
@@ -101,11 +97,6 @@ import Testing
                          (label as NSString).utf8String!, times[runs / 2], times[0], runs))
         }
 
-        // Every .lut3d of the stocks, read two ways, each file once: as `Stock.load` reads one, parsed from its
-        // descriptor with the SHA-256 taken in the same pass, and the same without the hash, so the difference is the
-        // hash's share; then apart, as separate steps `Stock.load` does not take: a `Data` read, a SHA-256 of it and
-        // a parse from memory. The two ways are not a split of the `Stock.load` time above, which also reads the
-        // manifests and loads the LUTs side by side.
         var totalLutBytes = 0
         var lutCount = 0
         var fdHashedMs = 0.0, fdPlainMs = 0.0
@@ -146,7 +137,6 @@ import Testing
                      + "without sha256=%.2f ms; as separate steps, Data read=%.2f ms, sha256=%.2f ms, parseBinary(Data)=%.2f ms",
                      lutCount, Double(totalLutBytes) / (1024 * 1024), fdHashedMs, fdPlainMs, totalReadMs, totalShaMs, totalParseMs))
 
-        // 2. LUT3D.makeTexture (all 15 stocks, 30 LUTs)
         _ = try Self.bench("LUT3D.makeTexture (\(stocks.count) stocks, \(stocks.count * 2) LUTs)", warmup: 1, runs: 5) {
             for stock in stocks {
                 _ = try stock.negative.makeTexture(device: gpu.device)
@@ -154,7 +144,6 @@ import Testing
             }
         }
 
-        // 3. LUT3D.sample & storedSample (100k tetrahedral calls)
         let portra = try #require(stocks.first { $0.id == "kodak-portra-400" })
         let sampleInputs: [SIMD3<Float>] = (0..<100_000).map { i in
             let fi = Float(i)
@@ -191,7 +180,6 @@ import Testing
             sampleSink += acc
         }
 
-        // 4. PrintTone.table (all 15 stocks)
         let toneSettings = DevelopSettings(labBalance: SIMD3(0.05, 0, -0.05), printExposure: 0.2,
                                            tone: PrintTone(burn: 0.8, dodge: 0.3, referenceStops: -0.2))
         var toneSink: Float = 0
@@ -202,7 +190,6 @@ import Testing
             }
         }
 
-        // 5. ManualToneTables (all 15 stocks)
         let manualAdj = try ManualAdjustments(exposureEV: 0.4, contrast: 35, highlights: -50, shadows: 45, whites: 20, blacks: -15)
         _ = Self.bench("ManualToneTables (all \(stocks.count) stocks)", warmup: 1, runs: 5) {
             for stock in stocks {
@@ -211,7 +198,6 @@ import Testing
             }
         }
 
-        // 6. LocalScene (all 15 stocks)
         _ = Self.bench("LocalScene (all \(stocks.count) stocks)", warmup: 1, runs: 5) {
             for stock in stocks {
                 let ls = LocalScene(referenceStops: 0.25, stock: stock, settings: toneSettings)
@@ -219,7 +205,6 @@ import Testing
             }
         }
 
-        // 7-9. Hybrid Auto on real corpus rolls
         let corpora: [(String, String)] = [
             ("photographyblog-a7iv", "references/corpus/photographyblog-a7iv"),
             ("imaging-resource-gallery", "references/corpus/imaging-resource-a7iv-gallery"),
@@ -233,7 +218,6 @@ import Testing
             }
             var input = try await Self.loadCorpusRoll(relative: rel, stock: portra, gpu: gpu)
             if name == "13-same-scene-wayback" {
-                // Force nearby timestamps on the 13 still-life ISO-ladder frames if needed so they form full links
                 let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
                 let origLinks = SequenceEvidence.consistentLinks(input, parameters: .frozenRender)
                 if origLinks.isEmpty {
@@ -254,9 +238,6 @@ import Testing
                 toneSink += res.aims.values.first?.level ?? 0
             }
 
-            // Stage breakdown, each stage given what `SequenceAims.hybrid` gives it in its first round: the usable links,
-            // the protected baseline with the links' shared colour and each frame's own level, edges built and solved
-            // against those own levels, `linkedPrior` only as the solver's prior.
             var links: [SequenceAims.Link] = []
             _ = Self.bench("  -> consistentLinks \(name) (\(lastLinks.count) links)", warmup: 1, runs: 5) {
                 links = SequenceEvidence.consistentLinks(input, parameters: params)
@@ -295,7 +276,6 @@ import Testing
             }
         }
 
-        // 10. SceneColorFeatures extraction + matching
         let rasters: [SequenceRaster] = (0..<8).compactMap { seed in
             let w = 240, h = 160
             var light = [Float](repeating: 0, count: w * h)
@@ -333,7 +313,6 @@ import Testing
         let clock = ContinuousClock()
         let params = SequenceAims.Parameters.frozenRender
 
-        // Profile 13-same-scene-wayback
         var input = try await Self.loadCorpusRoll(relative: "references/corpus/imaging-resource-a7iv-wayback", stock: portra, gpu: gpu)
         let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
         for i in input.frames.indices {
@@ -352,8 +331,6 @@ import Testing
             }
         }
 
-        // Breakdown of renderedLinks: FramePrint vs Response
-        // Prints for the frames the links join, as `renderedLinks` builds them, so the serial time is the same work.
         var framePrints: [Int: SequenceAims.FramePrint] = [:]
         let linked = Set(links.flatMap { [$0.earlier, $0.later] }).sorted()
         let t0 = clock.now
@@ -381,7 +358,6 @@ import Testing
         print(String(format: "PROFILE renderedLinks (wayback): seq FramePrint=%.2f ms (%d frames, %d levels/fr), seq Response=%.2f ms (%d resps), total seq=%.2f ms vs current parallel=%.2f ms",
                      Self.ms(t1 - t0), framePrints.count, linked.first.flatMap { framePrints[$0]?.levelCount } ?? 0, Self.ms(t2 - t1), respCount, Self.ms(t2 - t0), Self.ms(tPar1 - tPar0)))
 
-        // Profile photographyblog and gallery dense vs sparse
         for (name, rel) in [("photographyblog", "references/corpus/photographyblog-a7iv"),
                             ("gallery", "references/corpus/imaging-resource-a7iv-gallery")] {
             let roll = try await Self.loadCorpusRoll(relative: rel, stock: portra, gpu: gpu)

@@ -5,8 +5,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// A smart-mask engine that runs no model, for the session's tests (`MaskInferenceTests` has its twin): each kind answered from a
-/// table, finds held until a test lets them go, and the pins of the models it would use.
 final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
     let lock = NSLock()
     var answers: [SmartKind: SmartResult] = [:]
@@ -54,7 +52,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
                                 created: Date(timeIntervalSince1970: 0))
     }
 
-    /// A 32 × 32 seed whose left half is `value`; the kind's own number in its first pixel, so seeds of two kinds differ.
     static func seed(_ kind: SmartKind, value: UInt8 = 255, recipe: String = "da3-test-1") -> SmartSeed {
         var plane = [UInt8](repeating: 0, count: 32 * 32)
         for y in 0..<32 { for x in 0..<16 { plane[y * 32 + x] = value } }
@@ -64,11 +61,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
     }
 }
 
-/// Smart masks in the session (plan sections 2, 5 and 11): a click is one undo step at the click, its row there at once with its wait
-/// named, and the selection arrives with no step of its own; undo while it runs cancels it, redo asks again; an empty or failed
-/// selection is a quiet row state with what can be done; a seed from an earlier model offers Update and Keep and changes nothing by
-/// itself; a develop waits for a selection under way; and the previews leave out a selection not made yet. Each test has a library
-/// of its own and a fake engine.
 @MainActor @Suite(.serialized) struct SmartMaskStateTests {
     private func header(_ url: URL) throws {
         func u16(_ n: Int) -> [UInt8] { [UInt8(n & 255), UInt8(n >> 8 & 255)] }
@@ -79,7 +71,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         try Data(b).write(to: url, options: .atomic)
     }
 
-    /// A roll of two frames, both with an edit from Auto that can be adjusted, an undo manager of its own and the fake engine.
     private func fixture() async throws -> (RollModel, [Frame], URL, SessionSmartEngine) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-smart-masks-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -140,8 +131,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         mask?.components.lazy.compactMap { if case .smart(let s) = $0.shape { s } else { nil } }.first
     }
 
-    // MARK: The click
-
     @Test func aClickIsOneStepAtOnceAndItsSelectionArrivesWithNoneOfItsOwn() async throws {
         let (model, frames, folder, engine) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -151,13 +140,11 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         step(model) { model.addSmartMask(.sky, for: frame) }
         let mask = try #require(model.masks(for: frame).last)
         #expect(!model.maskEditor.isPickerOpen)
-        // The row is there at once, named, selected, and says what it waits for.
         #expect(mask.pendingSmart == [.sky] && model.maskName(mask.id, for: frame) == "Sky 1")
         #expect(model.maskEditor.selection?.mask == mask.id)
         #expect(model.smartStatus(of: mask, for: frame) == .working(.queued, kind: .sky, update: false))
         #expect(model.smartStatus(of: mask, for: frame)?.text == "Finding the sky…")
         #expect(model.manualUndoManager?.undoActionName == "Add Sky Mask")
-        // The previews leave it out while it runs.
         #expect(RollModel.printable(model.manualEdits[frame.url])?.adjustments.masks.masks.last?.isEnabled == false)
         try await waitFor { engine.heldCount == 1 }
         engine.release()
@@ -169,7 +156,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(model.manualEdits[frame.url]?.maskNotes.rasters[ref.id.hex] == SessionSmartEngine.provenance(.sky))
         #expect(model.smartStatus(of: try #require(model.mask(mask.id, for: frame)), for: frame) == nil)
         #expect(RollModel.printable(model.manualEdits[frame.url]) == model.manualEdits[frame.url])
-        // One step, the click's: undone, the mask goes; redone, it comes back with its selection and asks nothing.
         #expect(model.manualUndoManager?.undoActionName == "Add Sky Mask")
         undo(model)
         #expect(model.masks(for: frame).isEmpty && model.manualUndoManager?.canUndo == false)
@@ -201,8 +187,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(engine.finds == [.person, .person])
     }
 
-    /// A slider moved while a selection runs is its own step; undoing it after the selection arrived keeps the selection, since a
-    /// result belongs to its mask, not to a step.
     @Test func undoingASliderMovedWhileItRanKeepsTheSelection() async throws {
         let (model, frames, folder, engine) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -227,9 +211,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(model.smartMasks.runs.isEmpty && engine.finds == [.sky])
     }
 
-    /// A gesture abandoned after a selection arrived inside it (Escape in a stroke, a Shift press that never became one) goes back to
-    /// how it began and keeps the selection, as an Undo does: a result belongs to its mask, not to the gesture it arrived in. Without
-    /// it the mask went back to waiting with nothing running for it, and a develop refused the frame.
     @Test func abandoningAGestureASelectionArrivedInKeepsTheSelection() async throws {
         let (model, frames, folder, engine) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -238,7 +219,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         step(model) { model.addSmartMask(.sky, for: frame) }
         let id = try #require(model.masks(for: frame).last?.id)
         try await waitFor { engine.heldCount == 1 }
-        // A gesture opens and writes, as a stroke's press does, and the selection lands while it is open.
         model.beginManualGesture(for: frame)
         model.setMaskValue(.exposure, to: -1, mask: id, for: frame)
         engine.release()
@@ -252,7 +232,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(model.smartStatus(of: try #require(model.mask(id, for: frame)), for: frame) == nil)
         #expect(RollModel.printable(model.manualEdits[frame.url]) == model.manualEdits[frame.url])
         #expect(model.manualUndoManager?.undoActionName == "Add Sky Mask" && model.smartMasks.runs.isEmpty && engine.finds == [.sky])
-        // A gesture abandoned with nothing arrived in it is as it was: back to how it began.
         let before = model.manualEdits[frame.url]
         model.beginManualGesture(for: frame)
         model.setMaskValue(.exposure, to: -2, mask: id, for: frame)
@@ -260,9 +239,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(model.manualEdits[frame.url] == before)
     }
 
-    /// A copy of a mask made while its selection is being found waits for the same selection: it joins the run, so both fill when
-    /// it lands and the model runs once. Without it the copy stayed unmade, with nothing running for it. Undoing the copy lets its
-    /// hold on the run go and leaves the original's.
     @Test func aCopyMadeWhileASelectionRunsWaitsForItToo() async throws {
         let (model, frames, folder, engine) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -276,11 +252,9 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         let copy = try #require(model.masks(for: frame).last?.id)
         #expect(copy != original && model.maskEditor.selection?.mask == copy)
         #expect(model.mask(copy, for: frame)?.pendingSmart == [.subject])
-        // Its row says it is being found, with Cancel, as its original's does.
         let copied = try #require(model.mask(copy, for: frame))
         let status = model.smartStatus(of: copied, for: frame)
         #expect(status?.isBusy == true && status?.actions == [.cancel], "\(String(describing: status))")
-        // Undone while it runs, the copy goes and the original still waits; redone, it asks again and joins.
         undo(model)
         #expect(model.masks(for: frame).map(\.id) == [original] && model.smartMasks.run(.init(frame: frame.url, mask: original)) != nil)
         redo(model)
@@ -291,7 +265,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(selection(of: model.mask(copy, for: frame))?.raster == made)
         #expect(model.masks(for: frame).allSatisfy { $0.pendingSmart.isEmpty } && model.smartMasks.runs.isEmpty)
         #expect(engine.finds == [.subject], "one run for the two")
-        // A copy of a mask whose selection is made has it, and asks for nothing.
         step(model) { model.duplicateMask(original, for: frame) }
         #expect(model.masks(for: frame).count == 3 && model.masks(for: frame).allSatisfy { selection(of: $0)?.raster == made })
         #expect(model.smartMasks.runs.isEmpty && engine.finds == [.subject])
@@ -316,7 +289,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         let background = try #require(selection(of: model.mask(masks[1].id, for: frame)))
         #expect(subject.kind == .subject && background.kind == .background && subject.raster == background.raster)
         #expect(engine.finds == [.subject], "Background is Subject's run")
-        // The overlay: Background reads the same seed as 1 − v.
         let field = MaskSeedCoverage(store: model.maskSeedStore)
         let one = field.raster(of: model.mask(masks[0].id, for: frame)!.components, width: 32, height: 32)
         let other = field.raster(of: model.mask(masks[1].id, for: frame)!.components, width: 32, height: 32)
@@ -338,8 +310,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(model.masks(for: frames[1]).isEmpty)
     }
 
-    // MARK: Quiet states
-
     @Test func nothingFoundIsAQuietRowWithPaintItInsteadAndRemove() async throws {
         let (model, frames, folder, engine) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -357,11 +327,9 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(paint.strokes.isEmpty && paint.frame == SessionSmartEngine.maskFrame)
         #expect(model.manualUndoManager?.undoActionName == "Paint Mask Instead")
         #expect(model.maskEditor.tool == .brush && model.maskEditor.selection == .init(mask: mask.id, component: 0))
-        // The brush in hand paints that empty brush: its first stroke fills it, not a new mask (`MaskBrush.target`).
         #expect(model.maskEditor.brush.target(on: frame, model: model) == .init(mask: mask.id, component: 0))
         #expect(!model.brushIsPending(on: frame))
         #expect(model.smartStatus(of: painted, for: frame) == nil && model.maskName(mask.id, for: frame) == "Sky 1")
-        // Or Remove.
         undo(model)
         model.maskEditor.reset()
         #expect(model.mask(mask.id, for: frame)?.pendingSmart == [.sky])
@@ -385,7 +353,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         await model.waitForSelections(on: [frame.url])
         #expect(selection(of: model.mask(mask.id, for: frame))?.raster != nil && model.manualUndoManager?.undoActionName == steps)
 
-        // A selection asked in a session that ended before it came, as a relaunch finds it.
         let pending = Mask(components: [MaskComponent(shape: .smart(SmartSelection(kind: .person)))])
         let values = model.manualAdjustments(for: frame)
         model.manualEdits[frame.url]?.adjustments = values.settingMasks(try values.masks.appending(pending))
@@ -396,10 +363,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(selection(of: model.mask(pending.id, for: frame))?.raster != nil)
     }
 
-    // MARK: A newer model
-
-    /// Plan section 2, step 6: after a model change the mask stays as it was; the row says a newer model exists and offers Update and
-    /// Keep. The seed survives: nothing changes until Update, which is one step that Undo takes back to the old seed.
     @Test func aSeedFromAnEarlierModelSurvivesAndOffersUpdateAndKeep() async throws {
         let (model, frames, folder, engine) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -419,18 +382,15 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(model.smartStatus(of: mask, for: frame)?.actions == [.update, .keep])
         #expect(model.manualEdits[frame.url] == before && model.maskSeedStore.contains(ref.id), "nothing changes by itself")
 
-        // Keep: the note goes, for this model, and stays gone in the next session.
         model.perform(.keep, on: mask.id, for: frame)
         #expect(model.smartStatus(of: mask, for: frame) == nil && model.manualEdits[frame.url] == before)
         #expect(SmartMasks(defaults: defaults).kept[ref.id.hex] == engine.current.pin(for: .sky))
-        // A newer model still: the note comes back for it.
         engine.current.sky?.recipeID = "da3-test-3"
         let later = SmartMasks(defaults: defaults)
         later.inference = MaskInference(engine: engine, turns: DecodeTurns())
         #expect(later.pins.map { $0.pin(for: .sky) } != SmartMasks(defaults: defaults).kept[ref.id.hex])
         engine.current.sky?.recipeID = "da3-test-2"
 
-        // Update: made again; the new seed in one step, the adjustments kept; Undo puts the old seed back, whose file is still there.
         defaults.removeObject(forKey: SmartMasks.keptKey)
         model.smartMasks.defaults = defaults
         #expect(model.smartStatus(of: mask, for: frame) == .stale(.sky))
@@ -454,9 +414,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(selection(of: model.mask(mask.id, for: frame))?.raster == ref && model.maskSeedStore.contains(ref.id))
     }
 
-    /// An Update whose seed arrives while a gesture is open on its frame joins that gesture and leaves it open: the gesture ends as
-    /// its row ends it, in one step that Undo takes back to the old seed. Ended by the Update instead, a Light row's drag was cut in
-    /// two: what it moved after that stayed with the print, never reached the edit, and the film showed values the frame did not hold.
     @Test func anUpdateThatArrivesInAnOpenGestureJoinsIt() async throws {
         let (model, frames, folder, engine) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -476,7 +433,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         model.perform(.update, on: mask.id, for: frame)
         try await waitFor { engine.heldCount == 1 }
 
-        // A Light row's drag is under way as the new seed lands, and goes on after it.
         model.manualUndoManager?.beginUndoGrouping()
         model.beginLightAdjusting(for: frame)
         model.moveLight(.light(.exposure), to: 1, for: frame)
@@ -497,8 +453,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(model.smartStatus(of: try #require(model.mask(mask.id, for: frame)), for: frame) == .stale(.sky))
     }
 
-    // MARK: The develop and the print
-
     @Test func aDevelopWaitsForASelectionUnderWay() async throws {
         let (model, frames, folder, engine) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -512,7 +466,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
         try await waitFor { engine.heldCount == 1 }
         #expect(!waited)
-        // Another frame's develop does not wait for it.
         await model.waitForSelections(on: [frames[1].url])
         engine.release()
         await develop.value
@@ -534,14 +487,11 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(RollModel.printable(plain) == plain && RollModel.printable(nil) == nil)
     }
 
-    // MARK: Words and tiles
-
     @Test func theRowNamesEachWait() {
         #expect(SmartRowStatus.words(for: .queued, kind: .sky, update: false) == "Finding the sky…")
         #expect(SmartRowStatus.words(for: .finding, kind: .person, update: false) == "Finding people…")
         #expect(SmartRowStatus.words(for: .reading, kind: .subject, update: false) == "Finding the subject…")
         #expect(SmartRowStatus.words(for: .preparing(0.4), kind: .sky, update: false) == "Preparing masks… 40 %")
-        // Subject's preparing and finding are the same words, matting and all; a Vision fallback says so quietly, with a reason and no action.
         #expect(SmartRowStatus.words(for: .preparing(0.4), kind: .subject, update: false) == "Preparing masks… 40 %")
         #expect(SmartRowStatus.words(for: .finding, kind: .subject, update: false) == "Finding the subject…")
         let fallback = SmartRowStatus.visionFallback(.subject)
@@ -554,8 +504,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(SmartRowStatus.empty(.person).text == "No people found in this frame")
     }
 
-    /// The owner could not tell which tiles worked: one that cannot be used is dimmed and says why; the build's limits come first,
-    /// then the frame's.
     @Test func aTileThatCannotBeUsedSaysWhy() {
         #expect(MaskTileAvailability.of(.brush, frame: nil, smart: nil) == .live)
         #expect(MaskTileAvailability.of(.brush, frame: "Balancing roll…", smart: nil) == .waiting("Balancing roll…"))
@@ -566,11 +514,9 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(MaskTileAvailability.of(.sky, frame: "Balancing roll…", smart: noVision) == .unavailable(noVision.reason!))
         #expect(MaskTileAvailability.of(.person, frame: "Balancing roll…", smart: .available) == .waiting("Balancing roll…"))
         #expect(MaskTileAvailability.of(.subject, frame: nil, smart: nil).reason != nil)
-        // Without the mask models the tile offers them, whatever the frame, and a click on it opens their screen rather than making a mask.
         let needs = SmartAvailability.needsModels(BundledSmartMasks.needsModels(.subject))
         #expect(MaskTileAvailability.of(.subject, frame: "Balancing roll…", smart: needs) == .offersModels(needs.reason!))
         #expect(MaskTileAvailability.of(.background, frame: nil, smart: needs).isEnabled && !MaskTileAvailability.of(.background, frame: nil, smart: needs).isLive)
-        // Sky as well, since DA3 is in the download: a build without it offers it, and only a Mac that cannot run Sky dims the tile.
         let skyNeeds = SmartAvailability.needsModels(BundledSmartMasks.needsModels(.sky))
         #expect(skyNeeds.reason?.hasPrefix("Sky needs the mask models") == true)
         #expect(MaskTileAvailability.of(.sky, frame: "Balancing roll…", smart: skyNeeds) == .offersModels(skyNeeds.reason!))
@@ -581,7 +527,6 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
     @Test func aBuildWithoutTheModelsSaysWhySkyIsUnavailable() async throws {
         let (model, _, folder, _) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
-        // No film previews here (no stocks): the queue the app would make is not there either.
         model.smartMasks.inference = nil
         #expect(model.smartAvailability(.sky).reason != nil)
         let library = folder.appendingPathComponent("models-ledger.json")
@@ -590,10 +535,7 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
     }
 }
 
-/// A smart selection's Feather in the session (decision 19): a drag of its row is one undo step, as a gradient's numbers are; a Feather
-/// set while the selection is still being found stays when it lands; and Update keeps it.
 extension SmartMaskStateTests {
-    /// What the Feather row does through a drag: the gesture's begin, its steps, its end with the row's own name.
     private func drag(_ model: RollModel, _ mask: UUID, on frame: Frame, through values: [Float]) {
         // The fixture's undo manager does not group by event: the event's group, as the run loop opens it for a real drag.
         model.manualUndoManager?.beginUndoGrouping()
@@ -624,13 +566,11 @@ extension SmartMaskStateTests {
         let feathered = try #require(selection(of: model.mask(mask.id, for: frame)))
         #expect(feathered.feather == 42 && feathered.raster == made.raster && feathered.frame == made.frame)
         #expect(model.manualUndoManager?.undoActionName == "Feather Mask")
-        // The record that is saved holds it, at masks schema 2.
         #expect(MaskSet.schema(of: model.masks(for: frame)) == 2)
         undo(model)
         #expect(selection(of: model.mask(mask.id, for: frame)) == made && model.manualUndoManager?.undoActionName == "Add Sky Mask")
         redo(model)
         #expect(selection(of: model.mask(mask.id, for: frame))?.feather == 42)
-        // A typed value or a double-click to the default is one step too.
         drag(model, mask.id, on: frame, through: [MaskShapeField.selectionFeather.spec(default: nil, order: 10).defaultValue])
         #expect(selection(of: model.mask(mask.id, for: frame))?.feather == 0)
         undo(model)
@@ -655,7 +595,6 @@ extension SmartMaskStateTests {
         let landed = try #require(selection(of: model.mask(mask.id, for: frame)))
         #expect(landed.raster != nil && landed.feather == 25)
 
-        // Update, made again by a newer model: the new seed, the Feather kept.
         engine.holds = false
         engine.current = SmartModelPins(sky: ModelProvenance(recipeID: "da3-test-2", weightsSHA256: "w", canarySHA256: "c", fileSHA256: "f"))
         #expect(model.smartStatus(of: try #require(model.mask(mask.id, for: frame)), for: frame) == .stale(.sky))
@@ -669,8 +608,6 @@ extension SmartMaskStateTests {
         #expect(updated.raster == newer.raster.ref && updated.feather == 25)
     }
 
-    /// The overlay shows the feathered edge: before a decode is held it shows the seed, blurred over the same share of the long side
-    /// as the print's field; at Feather 0 it is the seed as it was.
     @Test func theOverlayShowsTheFeatheredSeed() async throws {
         let (model, frames, folder, _) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -680,7 +617,7 @@ extension SmartMaskStateTests {
         let mask = try #require(model.masks(for: frame).last)
         let made = try #require(selection(of: mask))
         let field = MaskSeedCoverage(store: model.maskSeedStore)
-        let (w, h) = (1200, 800)   // Feather 100 is σ 3 px here
+        let (w, h) = (1200, 800)
         var feathered = made
         feathered.feather = 100
         let sharp = field.raster(of: [MaskComponent(shape: .smart(made))], width: w, height: h)
@@ -690,7 +627,6 @@ extension SmartMaskStateTests {
         #expect(sharp == stretched.map { UInt8(min(255, max(0, $0 * 255 + 0.5))) })
         let expected = MaskFeather.blurred(stretched, width: w, height: h, feather: 100).map { UInt8(min(255, max(0, $0 * 255 + 0.5))) }
         #expect(soft == expected && soft != sharp)
-        // The seed's left half is sky, stretched into a ramp from x 581 to 619: the feathered overlay reaches a σ past both its ends.
         let row = 400 * w
         #expect(sharp[row + 578] == 255 && sharp[row + 622] == 0)
         #expect(soft[row + 578] < 255 && soft[row + 622] > 0 && soft[row + 540] == 255 && soft[row + 660] == 0)

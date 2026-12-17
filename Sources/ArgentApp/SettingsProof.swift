@@ -2,7 +2,6 @@ import ArgentCore
 import ImageIO
 import SwiftUI
 
-/// The miniature is laid out in window points before it is scaled to its proof.
 struct DevelopProof: View {
     static let size = CGSize(width: 760, height: 452)
 
@@ -228,8 +227,6 @@ struct DevelopProof: View {
         .padding(.horizontal, Graphite.Metric.inspectorPadding)
         .padding(.top, Graphite.Metric.edge)
         .padding(.bottom, Graphite.Metric.inspectorPadding)
-        // As the live panel's surface (`graphiteFloating`), in this palette: solid with Reduce Transparency, a firm
-        // edge with Increase Contrast, and a shadow kept off the workspace beside it.
         .background {
             shape.fill(colors.floatingOpaque.opacity(reduceTransparency
                 ? 1 : FloatingSurface.tintOpacity(isCard: false, isDark: colors.isDark)))
@@ -304,7 +301,6 @@ struct DevelopProof: View {
     }
 }
 
-/// The Settings specimen has its own controller so it cannot replace the open frame's sample or listener.
 struct FrameSurroundSpecimen: View {
     let palette: ThemePalette
     let ambient: Bool
@@ -317,7 +313,6 @@ struct FrameSurroundSpecimen: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // Most of the specimen's height, and no wider than leaves the surround showing at its sides where the pane is narrow.
             let height = min(geometry.size.height * 0.78, geometry.size.width * 0.70 * 3 / 2)
             let width = height * 2 / 3
             let image = ambient ? Self.standIn : nil
@@ -366,7 +361,6 @@ private struct ProofPhotograph: View {
     }
 }
 
-/// A photograph the app carries in its resources, for a proof or the About pane.
 func bundledProofPhotograph(_ name: String, subdirectory: String) -> CGImage? {
     guard let url = Bundle.module.url(forResource: name, withExtension: "jpg", subdirectory: subdirectory),
           let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }

@@ -1,10 +1,3 @@
-"""Shared reading and analysis for the Lightroom slider probe (docs/research/lightroom-sliders.md).
-
-Everything here is the measurement, not the renderer: reading Lightroom's and Argent's TIFFs,
-CIE L*, the tone base field (the same math as `ToneBaseField`, references/lightroom-probe/DESIGN.md),
-a monotone fit of a render's transfer from scene stops to output L*, the gain-on-base fit of a
-local control, and running argent-spike. numpy only.
-"""
 import os
 import struct
 import subprocess
@@ -19,34 +12,25 @@ GLOBAL = ["contrast", "whites", "blacks"]
 LOCAL = ["highlights", "shadows"]
 VALUES = [-100, -50, -25, 25, 50, 100]
 EXPOSURES = [-2.0, -1.0, -0.5, 0.5, 1.0, 2.0]
-# Luminance of linear ProPhoto RGB (D50, as Lightroom exports it) and of linear sRGB.
 PROPHOTO_Y = np.array([0.2880402, 0.7118741, 0.0000857])
 SRGB_Y = np.array([0.2126, 0.7152, 0.0722])
-# The analysis works on 4 x 4 blocks averaged in linear light: 1752 x 1168 for a 7008 x 4672 frame.
 BLOCK = 4
-# The output L* grid of the generated targets.
 LIGHTNESS = np.round(np.arange(0, 100.001, 2.5), 2)
 
 
 def variant_name(control, value):
-    """The probe's file stem for a control at a value: raw_NN_<control>_<value>."""
     return f"{control}_{value:+.2f}" if control == "exposure" else f"{control}_{value:+d}"
 
 
 def variants():
-    """(control, value) for every probe variant, the base first as (None, 0)."""
     out = [(None, 0)] + [("exposure", e) for e in EXPOSURES]
     out += [(c, v) for c in CONTROLS for v in VALUES]
     return out
-
-
-# MARK: Reading
 
 TYPES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 16: 8}
 
 
 def read_tiff(path):
-    """An uncompressed 8- or 16-bit TIFF's first three channels in 0...1, and its ICC profile."""
     b = Path(path).read_bytes()
     e = "<" if b[:2] == b"II" else ">"
     off = struct.unpack(e + "I", b[4:8])[0]
@@ -74,7 +58,6 @@ def read_tiff(path):
 
 
 def icc_gamma(icc):
-    """The pure gamma of an ICC profile's rTRC, or None when it is a table or parametric curve."""
     count = struct.unpack(">I", icc[128:132])[0]
     for i in range(count):
         sig, o, s = struct.unpack(">4sII", icc[132 + 12 * i:144 + 12 * i])
@@ -84,7 +67,6 @@ def icc_gamma(icc):
 
 
 def lightroom_luminance(path):
-    """Linear luminance of a Lightroom export: 16-bit ProPhoto RGB with its pure-gamma rTRC (461/256)."""
     img, icc = read_tiff(path)
     gamma = icc_gamma(icc) if icc else None
     if gamma is None:
@@ -93,7 +75,6 @@ def lightroom_luminance(path):
 
 
 def srgb_luminance(path):
-    """Linear luminance of argent-spike's `--tiff` output, 16-bit sRGB."""
     img, _ = read_tiff(path)
     lin = np.where(img <= 0.04045, img / 12.92, np.power((img + 0.055) / 1.055, 2.4))
     return lin @ SRGB_Y.astype(np.float32)
@@ -105,19 +86,16 @@ def block_mean(a, k=BLOCK):
 
 
 def lstar(Y):
-    """CIE L* of relative luminance, white Y = 1 at L* 100."""
     Y = np.maximum(Y, 0)
     return 116 * np.where(Y > (6 / 29) ** 3, np.cbrt(Y), Y / (3 * (6 / 29) ** 2) + 4 / 29) - 16
 
 
 def luminance(L):
-    """Relative luminance of CIE L*, the inverse of `lstar`."""
     f = (np.asarray(L, dtype=np.float64) + 16) / 116
     return np.where(f > 6 / 29, f ** 3, 3 * (6 / 29) ** 2 * (f - 4 / 29))
 
 
 def cached(path, make):
-    """`make()` saved beside the data as .npy, remade when `path` is newer than the cache."""
     cache = DATA / "cache" / f"{Path(path).parent.name}-{Path(path).stem}.b{BLOCK}.npy"
     if cache.exists() and cache.stat().st_mtime >= Path(path).stat().st_mtime:
         return np.load(cache)
@@ -128,16 +106,8 @@ def cached(path, make):
 
 
 def lightroom_lstar(path):
-    """A Lightroom export's L* at the analysis resolution."""
     return lstar(cached(path, lambda: block_mean(lightroom_luminance(path))).astype(np.float64))
 
-
-# MARK: The tone base field (DESIGN.md, ToneBaseField)
-
-# The gain-table compilers' constants, as ToneBaseParameters.compiler2026_10_29_1 (2026-11-06-1 reads
-# the same field, before Exposure where 2026-10-29-1 reads it after): the box radius as a
-# share of the field's long side, epsilon in stops squared, the field's long side, and the
-# coefficient boxes' radius as a share of the guide boxes'.
 RADIUS_FRACTION = 0.015
 EPSILON = 0.7
 FIELD_LONG_SIDE = 1024
@@ -150,7 +120,6 @@ def rounded(x):
 
 
 def area_matrix(n_in, n_out):
-    """Exact area averaging of `n_in` cells into `n_out`, as a matrix."""
     m = np.zeros((n_out, n_in))
     edges = np.arange(n_out + 1) * n_in / n_out
     for o in range(n_out):
@@ -162,7 +131,6 @@ def area_matrix(n_in, n_out):
 
 
 def box(x, r):
-    """Mean over a (2r+1)^2 box with clamped edges."""
     for axis in (0, 1):
         n = x.shape[axis]
         p = np.take(x, np.clip(np.arange(-r, n + r), 0, n - 1), axis=axis)
@@ -173,11 +141,6 @@ def box(x, r):
 
 
 class ToneBase:
-    """The guided-filter base of log2 luminance, as `ToneBaseField` makes it: the frame's linear
-    luminance before Exposure area-averaged into a field `long_side` pixels long, in linear light,
-    then its guide g = log2(sqrt(Y^2 + 1e-12)); the filter's coefficients there, and base =
-    a(uv) g + b(uv) at any resolution, g the pixel's own guide and (a, b) bilinear."""
-
     def __init__(self, Y_full, long_side=FIELD_LONG_SIDE):
         h, w = Y_full.shape
         self.F = min(long_side, max(h, w))
@@ -195,7 +158,6 @@ class ToneBase:
 
     @staticmethod
     def sample(c, shape):
-        """Bilinear at uv = (p + 0.5) / size, clamped to the edge texels."""
         fh, fw = c.shape
 
         def coords(n, fn):
@@ -210,15 +172,10 @@ class ToneBase:
         return top * (1 - fy)[:, None] + bottom * fy[:, None]
 
     def base(self, g, radius_fraction, epsilon, coefficient_share=COEFFICIENT_SHARE):
-        """The base log2 luminance for guide values `g` laid out over the whole frame."""
         a, b = self.coefficients(radius_fraction, epsilon, coefficient_share)
         return self.sample(a, g.shape) * g + self.sample(b, g.shape)
 
-
-# MARK: Curves
-
 def pava(y, w):
-    """Weighted isotonic (non-decreasing) regression."""
     blocks = []
     for v, wt in zip(y, w):
         blocks.append([v * wt, wt, 1])
@@ -231,14 +188,12 @@ def pava(y, w):
 
 
 def whittaker(y, w, lam):
-    """Smooth `y` with weights `w` under a second-difference penalty `lam`."""
     n = len(y)
     d = np.diff(np.eye(n), 2, axis=0)
     return np.linalg.solve(np.diag(w) + lam * d.T @ d, w * y)
 
 
 def binned_median(x, y, edges, minimum=50):
-    """Centres, medians and counts of `y` in bins of `x`, bins with fewer than `minimum` dropped."""
     j = np.digitize(x, edges) - 1
     ok = (j >= 0) & (j < len(edges) - 1)
     j, y = j[ok], y[ok]
@@ -256,10 +211,6 @@ def binned_median(x, y, edges, minimum=50):
 
 
 class Transfer:
-    """A render's transfer from scene stops (log2 of the guide's luminance) to output L*: binned
-    medians, made non-decreasing and smoothed, on a fine grid; outside the data it approaches
-    L* 0 and 100 smoothly. With its derivative, for the gain fit."""
-
     STEP = 0.02
 
     def __init__(self, x, L, low=-8.0, high=7.0):
@@ -270,7 +221,6 @@ class Transfer:
         self.grid = np.arange(-16, 12 + 1e-9, self.STEP)
         T = np.interp(self.grid, c, m)
         below, above = self.grid < c[0], self.grid > c[-1]
-        # Below the data luminance halves per stop; above it the distance to white halves.
         T[below] = lstar(luminance(m[0]) * 2.0 ** (self.grid[below] - c[0]))
         T[above] = 100 - (100 - m[-1]) * 2.0 ** (-(self.grid[above] - c[-1]))
         self.T = T
@@ -289,9 +239,6 @@ class Transfer:
 
 
 def fit_gain(transfer, x, xb, dL, knots, lam=0.03, iterations=8):
-    """The gain in stops, piecewise linear in the base `xb` over `knots`, that best explains each
-    pixel's output change `dL` as transfer(x + gain(xb)) - transfer(x). Returns the knot gains,
-    held constant outside the knots, and the predicted change."""
     k = len(knots)
     step = knots[1] - knots[0]
     t = np.clip((xb - knots[0]) / step, 0, k - 1 - 1e-9)
@@ -317,11 +264,7 @@ def fit_gain(transfer, x, xb, dL, knots, lam=0.03, iterations=8):
 def r_squared(observed, predicted):
     return 1 - np.var(observed - predicted) / np.var(observed)
 
-
-# MARK: argent-spike
-
 def spike(raw, out, stock, *flags, binary=None, env=None):
-    """Runs argent-spike on `raw` into `out`, returning its output; raises on failure."""
     binary = binary or ROOT / ".build" / "release" / "argent-spike"
     cmd = [str(binary), str(raw), "--stock", str(stock), "--out", str(out), "--no-warmup", *map(str, flags)]
     run = subprocess.run(cmd, capture_output=True, text=True, env=env or os.environ.copy())
@@ -331,9 +274,6 @@ def spike(raw, out, stock, *flags, binary=None, env=None):
 
 
 def guide(raw, stock, binary=None):
-    """The probe raw's linear luminance before Exposure at full size, as the base field's guide;
-    decoded without lens corrections, so it lies pixel for pixel on Lightroom's export
-    (registration residual 0.006 px over a 7 x 9 grid of tiles; with them it is off by up to 2 px)."""
     out = DATA / "cache" / "guide"
     path = out / (Path(raw).stem + ".luminance.npy")
     if not path.exists() or path.stat().st_mtime < Path(raw).stat().st_mtime:

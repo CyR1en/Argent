@@ -2,11 +2,7 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// What the performance pass must leave as it was: each a value main gave, held against the code that gave it.
 @Suite struct PerfPassParityTests {
-    /// `RecipeStore.byteCount` is what recipes record of their raw and what the library names them by, so it gives what
-    /// `URLResourceValues.fileSize` gave for every kind of item: a file's size, a link's own and not its target's, a broken
-    /// link's, nothing for a folder or for nothing there.
     @Test func aByteCountIsTheItemsOwnSizeAsResourceValuesGaveIt() throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

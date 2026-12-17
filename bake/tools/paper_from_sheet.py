@@ -55,10 +55,6 @@ JOIN = 0.05  # pt: a curve's pieces share their end points; neighbouring curves'
 LAYERS = ("red", "green", "blue")
 DYES = ("cyan", "magenta", "yellow")
 
-
-# The content stream: paths in page coordinates.
-
-
 def _mul(a, b):
     return [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2],
             a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]]
@@ -77,7 +73,6 @@ def _bezier(p0, p1, p2, p3, n=SAMPLES):
 
 
 def page_paths(pdf: Path, page_number: int) -> list[np.ndarray]:
-    """Every stroked subpath of a page (1-based), flattened, in page coordinates (y up), in stream order."""
     reader = pypdf.PdfReader(str(pdf))
     page = reader.pages[page_number - 1]
     stream = ContentStream(page.get_contents(), reader)
@@ -127,19 +122,15 @@ def page_paths(pdf: Path, page_number: int) -> list[np.ndarray]:
             path = []
     return out
 
-
-# Plots.
-
-
 @dataclass
 class Axis:
-    ticks: list  # (value, page coordinate) of labelled tick or grid lines, or of the frame where it carries a label
+    ticks: list
 
     def fit(self):
         values = np.array([t[0] for t in self.ticks], dtype=float)
         coords = np.array([t[1] for t in self.ticks], dtype=float)
         slope, offset = np.polyfit(coords, values, 1)
-        residual = np.abs(slope * coords + offset - values) / abs(slope)  # in page points
+        residual = np.abs(slope * coords + offset - values) / abs(slope)
         return slope, offset, float(residual.max())
 
 
@@ -147,21 +138,20 @@ class Axis:
 class Plot:
     name: str
     page: int
-    frame: tuple  # x0, y0, x1, y1 of the plot frame, page coordinates
+    frame: tuple
     x: Axis
     y: Axis
-    kind: str  # "char", "sens" or "dye"
-    order: tuple = ()  # for char: the channels from the highest D-max to the lowest, as the sheet's labels stand
+    kind: str
+    order: tuple = ()
     notes: list = field(default_factory=list)
 
 
 def _is_line(p: np.ndarray) -> bool:
     span = p.max(axis=0) - p.min(axis=0)
-    return len(np.unique(np.round(p, 2), axis=0)) <= 2 or min(span) < 0.2  # straight, or a hairline box
+    return len(np.unique(np.round(p, 2), axis=0)) <= 2 or min(span) < 0.2
 
 
 def _check_ticks(paths, axis: Axis, which: int, frame, label: str):
-    """Every configured tick must be a line the stream draws at that coordinate, or the frame's edge."""
     edges = (frame[0], frame[2]) if which == 0 else (frame[1], frame[3])
     for value, coord in axis.ticks:
         if any(abs(coord - e) < 0.02 for e in edges):
@@ -178,8 +168,6 @@ def read_plot(pdf: Path, plot: Plot):
               and p[:, 1].min() >= y0 - 1 and p[:, 1].max() <= y1 + 1]
     _check_ticks(paths, plot.x, 0, plot.frame, f"{pdf.name} {plot.name} x")
     _check_ticks(paths, plot.y, 1, plot.frame, f"{pdf.name} {plot.name} y")
-    # Everything stroked inside the frame but the frame itself; ticks and grid lines fall out below, as chains
-    # of one straight piece. A curve's own straight pieces (a flat toe) stay, chained to their neighbours.
     pieces = [p for p in inside if not (len(p) in (4, 5) and np.ptp(p[:, 0]) > 0.9 * (x1 - x0)
                                         and np.ptp(p[:, 1]) > 0.9 * (y1 - y0))]
     # Chain pieces end to start whatever order the stream draws them in (EDGE and ROYAL Digital draw one
@@ -196,7 +184,7 @@ def read_plot(pdf: Path, plot: Plot):
         else:
             chains.append([p])
     merged = True
-    while merged:  # two chains that meet end to start become one
+    while merged:
         merged = False
         for i in range(len(chains)):
             for j in range(len(chains)):
@@ -207,7 +195,7 @@ def read_plot(pdf: Path, plot: Plot):
                     break
             if merged:
                 break
-    chains = [c for c in chains if not all(_is_line(p) for p in c)]  # ticks, grid and frame lines, whole or in pieces
+    chains = [c for c in chains if not all(_is_line(p) for p in c)]
     curves = [np.vstack(c) for c in chains]
     curves = [c for c in curves if np.ptp(c[:, 0]) > 0.25 * (x1 - x0)]
     sx, ox, rx = plot.x.fit()
@@ -216,7 +204,7 @@ def read_plot(pdf: Path, plot: Plot):
     for c in curves:
         xv = sx * c[:, 0] + ox
         yv = sy * c[:, 1] + oy
-        keep = np.concatenate([[True], np.diff(xv) > 1e-9])  # the path runs left to right; drop doubled points
+        keep = np.concatenate([[True], np.diff(xv) > 1e-9])
         data.append((xv[keep], yv[keep]))
     return data, (rx, ry), curves
 
@@ -242,14 +230,11 @@ def name_curves(plot: Plot, data):
     if len(data) != 3:
         raise SystemExit(f"{plot.name}: {len(data)} curves, expected 3")
     peaks = [xv[np.argmax(yv)] for xv, yv in data]
-    order = np.argsort(peaks)  # shortest peak first
+    order = np.argsort(peaks)
     names = ("blue", "green", "red") if plot.kind == "sens" else ("yellow", "magenta", "cyan")
     named = {names[i]: data[j] for i, j in enumerate(order)}
     print(f"   {plot.name}: peaks " + ", ".join(f"{k} {named[k][0][np.argmax(named[k][1])]:.0f} nm" for k in names))
     return named
-
-
-# The sheets. Coordinates are page points (y up), read from the content stream (pdfpaths.py's dump).
 
 E4021_PORTRA = Plot(
     "PORTRA ENDURA characteristic curves", 7, (374.19, 521.08, 558.70, 705.59),
@@ -312,7 +297,6 @@ E4042_SENS = Plot(
 
 
 def _sens_axes(frame, grid):
-    """A sensitivity plot's axes: 250 to 750 nm on the frame and its grid lines, log S -2 to 2."""
     x0, y0, x1, y1 = frame
     xs, ys = grid
     return (Axis([(250.0, x0)] + [(300.0 + 50 * i, c) for i, c in enumerate(xs)] + [(750.0, x1)]),
@@ -324,10 +308,6 @@ def _dye_axes(frame, ticks, y_ticks):
     return (Axis([(400.0, x0)] + [(450.0 + 50 * i, c) for i, c in enumerate(ticks)] + [(700.0, x1)]),
             Axis([(0.0, y0)] + [(0.5 * (i + 1), c) for i, c in enumerate(y_ticks)]))
 
-
-# EDGE (E-7020, 2017-12) and ROYAL Digital (E-7021, 2019-04): characteristic and dye plots on page 3,
-# sensitivity on page 4. The characteristic curves are drawn in short pieces. G ends highest, then R, then B
-# (the labels at the curves' ends, looked at on the rendered pages).
 _x, _y = _sens_axes((73.60, 539.46, 274.13, 690.93),
                     ((93.70, 113.80, 133.89, 153.99, 174.08, 194.18, 214.28, 234.37, 254.47), (577.33, 615.20, 653.06)))
 _dx, _dy = _dye_axes((367.34, 277.02, 551.77, 461.36), (398.14, 428.86, 459.59, 490.32, 521.05),
@@ -355,7 +335,6 @@ E7021_PLOTS = {
 
 
 def located(pdf: Path, plot: Plot) -> Plot:
-    """The same plot in another edition of the sheet: moved to where that edition draws a frame of the same size."""
     x0, y0, x1, y1 = plot.frame
     best = None
     for p in page_paths(pdf, plot.page):
@@ -411,10 +390,6 @@ def spectral_table(named, keys, shared: bool):
         table[k] = v
     return x, table
 
-
-# Review against the reviewed ENDURA Premier profile.
-
-
 def review_e4070(pdf: Path):
     print(f"== review: {pdf.name} through this script against bake/papers/kodak-endura-premier.json")
     got = extract(pdf, {"char": E4070_CHAR, "sens": E4070_SENS, "dye": E4070_DYE})
@@ -443,15 +418,7 @@ def review_e4070(pdf: Path):
         print(f"   {k}: largest difference {v:.4f}")
     return worst
 
-
-# Raster check: an independent renderer.
-
-
 def raster_check(pdf: Path, plots: dict, extracted: dict, scale: float = 8.0):
-    """Render the page with sips (Quartz, a renderer independent of this script) and measure how far each
-    vector curve lies from the ink: for points every 2 pt along every curve, the distance in page points to the
-    nearest dark pixel within 3 pt. Overlapping curves share ink, so this checks placement, not naming.
-    """
     from PIL import Image
     results = {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -493,9 +460,6 @@ def raster_check(pdf: Path, plots: dict, extracted: dict, scale: float = 8.0):
             print(f"   raster {plot.name}: the vector curves lie a median {results[key][0]:.3f} pt (99th percentile "
                   f"{results[key][1]:.3f} pt) from the rendered ink, {results[key][2]} points")
     return results
-
-
-# Profiles.
 
 COMMON = {
     "manufacturer": "Kodak",

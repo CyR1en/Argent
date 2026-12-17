@@ -1,36 +1,4 @@
 #!/bin/zsh
-# The app-level M5 targets (docs/SPEC.md#performance-targets) on the measuring app of build-app.zsh,
-# driven through its hook: T1, T2, T3 and T7, each N times and serially, every run a fresh app in the
-# foreground with App Nap off (`-NSAppSleepDisabled YES`), under the shared app-run lock. Into
-# EVIDENCE/app: a folder a run (the hook's replies, the commands, the state before and after),
-# results.tsv with the reply of each run, and summary.txt (and summary-SESSION.txt) with one line a
-# target over this invocation's runs. A measurement only on an otherwise idle Mac.
-#
-#   scripts/measure/m5/app.zsh EVIDENCE [N] [TARGETS]
-#
-# EVIDENCE holds build/ (build-app.zsh); the rolls go into EVIDENCE/rolls. N is 3 by default, TARGETS
-# a subset of "t1 t2 t3 t7". FRAMES (500) sets the rolls' size, T2_SWITCHES (10) and T3_CHANGES (30)
-# the counts in a run. The window is left as the host gives it (a tiled window keeps its tile) and
-# its content size is added to each reply; WINDOW="W H" asks the hook for that size first. Rolls are
-# APFS clones of the 19 gate raws (samples/ and references/corpus/photographyblog-a7iv) in turn, or
-# with SOURCES=lossless of the CC0 lossless L sample alone, each given trailing bytes of its own so it
-# is a raw of its own to the caches, as make-rolls.py does. Of the gate raws RAW 9 takes the three CC0
-# samples in Bayer modes (photographyblog's frames read MODEL-NAME, so they go to RAW 8); `decoders`,
-# in each run's start.txt or end.txt, counts the roll's frames.
-#
-# T1  Contact sheet from embedded previews, cold: a fresh roll of clones (files never read, so none
-#     of their pages is in memory), the container's Caches/Argent (linear previews, source digests)
-#     removed, a fresh app on its empty state. sheet-measure is armed, then `open -a` hands the roll
-#     over; from its arrival to the first sheet cell's preview on screen, every visible cell's, and
-#     every frame's preview at the cells' size. The open command to the arrival is added.
-# T2  Stock switch on the sheet: a fresh app on the kept roll rolls/sheet-FRAMES, idle (every frame
-#     analysed, from the disk cache after its first run), stock-measure.
-# T3  Settings change to visible at the frame view's size: the same, the roll's first RAW 9 frame (its
-#     first in-house frame on M8's route) opened with the adjustments inspector shown (which prepares it, as for a slider drag), its
-#     film up and ready to adjust, then latency.
-# T7  Launch to empty state: `open -n -a` with no roll; launch-time gives the process's start to the
-#     window's first display frame. The open command to that frame is added. A warm launch: the app
-#     has run just before.
 set -uo pipefail
 evidence=${1:?usage: app.zsh EVIDENCE [N] [TARGETS]}
 repeats=${2:-3}
@@ -49,14 +17,12 @@ FRAMES=$frames
 WINDOW=${WINDOW:-}
 SOURCES=${SOURCES:-gate}
 OUT=$EVIDENCE/app
-# This invocation's rows of results.tsv (target, run, session, time, reply), which the summary covers.
 SESSION=$(date +%Y%m%d-%H%M%S)
 ROLLS=$EVIDENCE/rolls
 SHEET=$ROLLS/sheet-$SOURCES-$FRAMES
 [[ -x $APP/Contents/MacOS/Argent && -x $DRIVE ]] || { print "error: no $APP; run build-app.zsh $EVIDENCE first" >&2; exit 1 }
 mkdir -p $OUT $ROLLS
 
-# lib.zsh's, for this app.
 log_begin() {
   RUN=$1
   mkdir -p $RUN
@@ -72,7 +38,6 @@ collect() {
   for f in $CONTAINER_TMP/(stock-*.txt|film-*.png)(N); do mv $f $RUN/; done
 }
 
-# The 19 gate raws, checked against their recorded SHA-256 values.
 sources=($repo/samples/*.ARW(N) $repo/references/corpus/photographyblog-a7iv/*.arw(N))
 (( ${#sources} == 19 )) || { print "error: ${#sources} gate raws, not 19 (scripts/fetch-samples.sh, references/corpus)" >&2; exit 1 }
 {
@@ -81,7 +46,6 @@ sources=($repo/samples/*.ARW(N) $repo/references/corpus/photographyblog-a7iv/*.a
 } | shasum -a 256 -c --quiet - || { print "error: a gate raw is not the recorded file" >&2; exit 1 }
 [[ $SOURCES == lossless ]] && sources=($repo/samples/ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW)
 
-# make_roll DIR COUNT TAG: COUNT clones of the gate raws in turn, each with TAG and its number after it.
 make_roll() {
   local dir=$1 count=$2 tag=$3 i src dst
   mkdir -p $dir
@@ -92,8 +56,6 @@ make_roll() {
   done
 }
 
-# A fresh app, with ROLL if given, once its hook answers (with the roll open). The launch is posted
-# from here, so the app is in front.
 launch_app() {
   local roll=${1:-} start=$EPOCHREALTIME reply
   running && { print "error: the measuring app is already running"; return 1 }
@@ -110,9 +72,6 @@ launch_app() {
   return 1
 }
 
-# lib.zsh's wait_idle with a limit: every frame analysed or failed for good, the roll settled, and the
-# decodes and disk reads still for 2 s. The hook puts "0failed" and "0settled" first, beside the phase,
-# so the log never cuts them; a reply without them is not settled.
 wait_idle() {
   local count=$1 limit=${2:-900} start=$EPOCHREALTIME reply f=0 a=0 x s d h last="" stable=0
   while (( EPOCHREALTIME - start < limit )); do
@@ -136,7 +95,6 @@ wait_idle() {
   sleep 3
 }
 
-# run_end TARGET K REPLY: the reply into results.tsv, then the app quit and what it wrote collected.
 run_end() {
   local reply=${3//$'\t'/ }
   print -r -- "$1	$2	$SESSION	$(date '+%Y-%m-%d %H:%M:%S')	$reply" >> $OUT/results.tsv
@@ -149,14 +107,13 @@ run_end() {
   log_end
   collect
 }
-# WINDOW's size asked for, if set; the window's content size, for the reply.
 window_size() {
   [[ -n $WINDOW ]] && print "window $(drive window ${=WINDOW})" >> $RUN/start.txt
   local line=$(drive_all picture | head -1)
   print "picture $line" >> $RUN/start.txt
   [[ $line =~ 'content \(([0-9.]+), ([0-9.]+)\)' ]] && print "window ${match[1]%.0}x${match[2]%.0} pt"
 }
-run_start() {  # run_start TARGET K
+run_start() {
   log_begin $OUT/$1/run-$2-$(date +%H%M%S)
   print "$1 run $2, $(date '+%Y-%m-%d %H:%M:%S'), load $(sysctl -n vm.loadavg)" >> $RUN/start.txt
 }
@@ -208,7 +165,6 @@ t3_run() {
   index=$match[2] name=${match[3]% }
   print "frame $(drive frame $index)" >> $RUN/start.txt
   print "adjust $(drive adjust show)" >> $RUN/start.txt
-  # Its film up at the layout's size, then latency once the frame is ready to adjust.
   start=$EPOCHREALTIME reply="not ready to adjust within 60 s"
   while (( EPOCHREALTIME - start < 60 )); do
     if [[ $(drive shown) == *" film "*"is the last film"* ]]; then
@@ -229,7 +185,6 @@ t7_run() {
   opened=$EPOCHREALTIME
   print -r -- "$opened launch empty" >> $RUN/commands.txt
   open -n -a $APP --args -NSAppSleepDisabled YES
-  # Left alone while it starts: launch-time keeps what it saw.
   sleep 3
   start=$EPOCHREALTIME
   reply=""

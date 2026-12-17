@@ -1,4 +1,3 @@
-"""python -I -m pytest -q scripts/lightroom-probe/test_fit_dehaze.py: the Dehaze stage's invariants, on synthetic frames."""
 import sys
 from dataclasses import asdict
 from pathlib import Path

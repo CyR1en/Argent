@@ -2,9 +2,6 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The brush's options while it is in hand: Size, Feather and Flow as the Light tab's own rows (`ManualAdjustmentRow`), with their
-/// keys, scrubbing, typed values and double-click reset, in a group of their own so . and , stay among them; Erase; and Follow edges
-/// (A). None is a mask's or an undo step: they are how the next stroke paints, kept across launches but Erase (R7 6.1, 6.3).
 struct MaskBrushOptions: View {
     @Environment(RollModel.self) private var model
 
@@ -40,11 +37,8 @@ struct MaskBrushOptions: View {
     }
 }
 
-/// The row a brush waits in until its first stroke makes it: in the list for a new mask (K, the Brush tile), among the selected
-/// mask's components for ⇧K and ⌥K. Undoing that first stroke brings it back with the brush still in hand (plan section 5).
 struct MaskBrushPendingRow: View {
     enum Kind: Equatable {
-        /// A new mask and its name to be.
         case mask(String)
         case component(MaskOperation)
     }
@@ -103,7 +97,6 @@ struct MaskBrushPendingRow: View {
 }
 
 extension RollModel {
-    /// The pending row a brush in hand shows on `frame`, if it waits for its first stroke, or while that stroke is under way.
     func brushPendingRow(on frame: Frame) -> MaskBrushPendingRow.Kind? {
         if let making = maskEditor.brush.making, making.frame == frame.url, let index = making.target.component,
            let mask = mask(making.target.mask, for: frame), mask.components.indices.contains(index) {
@@ -114,7 +107,6 @@ extension RollModel {
         return .mask(nextBrushName(for: frame))
     }
 
-    /// "Brush 1", the lowest number no mask has: what the pending mask will be called.
     private func nextBrushName(for frame: Frame) -> String {
         let names = Set(masks(for: frame).map { maskName($0.id, for: frame) })
         var number = 1

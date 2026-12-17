@@ -2,12 +2,7 @@ import Foundation
 import Testing
 @testable import ArgentCore
 
-/// The decoder's shortcuts for four-component scans and the four-tile path of the lossless L
-/// files: each gives what the general decoder gives, or leaves the scan or tile to it.
 @Suite struct LosslessJPEGQuadPathTests {
-    /// Four components a sample apart in a one-sample MCU overlap: each writes over the sample the
-    /// next one predicts from. The decode reads every prediction back from the destination, as the
-    /// general decoder does, rather than keeping each component's last sample.
     @Test func overlappingComponentsPredictFromWhatIsWritten() throws {
         let lines = 3, samples = 9, precision = 14
         let planes = (0..<4).map { c in
@@ -24,14 +19,12 @@ import Testing
             }
         }
 
-        // The encoder's differences, each plane predicted from itself (H.1.2.1, predictor 1) ...
         let initial = 1 << (precision - 1)
         func difference(_ c: Int, _ x: Int, _ y: Int) -> Int {
             let at = { (xx: Int, yy: Int) in planes[c][yy * samples + xx] }
             let prediction = x > 0 ? at(x - 1, y) : (y > 0 ? at(x, y - 1) : initial)
             return at(x, y) - prediction
         }
-        // ... added to the predictions as read back from the destination, in scan order.
         var expected = [Int](repeating: 0, count: extent.width * extent.height)
         for y in 0..<lines {
             for x in 0..<samples {
@@ -45,9 +38,6 @@ import Testing
         #expect(decoded.map(Int.init) == expected)
     }
 
-    /// The four-tile path decodes four tiles on the table every tile of the file shares, the one
-    /// parsed from the first tile. A tile with other tables is left to the one-tile decoder without
-    /// building them, and still lands where it belongs.
     @Test func leavesATileWithItsOwnTablesToTheOneTileDecoder() throws {
         var tiles = (0..<8).map { syntheticTile($0 % 4, $0 / 4) }
         var other = LosslessJPEGEncoder(precision: 14, predictor: 1)
@@ -79,9 +69,6 @@ import Testing
         }
     }
 
-    /// A tile's byte count is the file's word. The four-tile path sizes its scratch by the largest
-    /// tile that lies inside the file and could be that long, so a count of gigabytes costs no
-    /// scratch, and the tile it names is refused as it always was.
     @Test func sizesTheScratchByTilesThatCanBeRead() throws {
         let tiles = (0..<8).map { syntheticTile($0 % 4, $0 / 4) }
         let data = syntheticLosslessFile(across: 4, down: 2, tiles: tiles)
@@ -104,8 +91,6 @@ import Testing
             #expect(error.underlying as? LosslessJPEG.DecodeError == .truncated)
         }
 
-        // Inside a file of any size, a count longer than an 8 by 4 tile's stream can be is not
-        // taken either: 32 samples of at most 8 bytes each, and 64 KB of header segments.
         raw.tileOffsets = [0, 0]
         raw.tileByteCounts = [300, 32 * 8 + 65536 + 1]
         #expect(raw.quadSlotTileBytes(fileCount: 1 << 40) == 300)

@@ -4,7 +4,6 @@ import Testing
 @testable import ArgentCore
 
 @Suite struct AreaResizeTests {
-    /// A texture holding `values`, four channels a pixel, rows as given.
     private func texture(_ gpu: GPU, width: Int, height: Int, _ values: [Float]) throws -> MTLTexture {
         let texture = try gpu.makeTexture(width: width, height: height)
         let half = values.map { Float16($0) }
@@ -13,7 +12,6 @@ import Testing
         return texture
     }
 
-    /// Values from a fixed generator, so a failure repeats.
     private func noise(_ count: Int, seed: UInt64 = 7) -> [Float] {
         var state = seed
         return (0..<count).map { _ in
@@ -22,9 +20,6 @@ import Testing
         }
     }
 
-    /// The area resize computed on the CPU in double precision: each output pixel's footprint
-    /// `[i * in / out, (i + 1) * in / out)` on both axes, partial pixels weighted by the share
-    /// inside.
     private func reference(_ values: [Float], width: Int, height: Int, outWidth: Int, outHeight: Int) -> [Double] {
         func weights(_ i: Int, _ n: Int, _ m: Int) -> [(Int, Double)] {
             let a = Double(i * n) / Double(m), b = Double((i + 1) * n) / Double(m)
@@ -48,7 +43,6 @@ import Testing
         return out
     }
 
-    /// Long-edge sizes come out exactly as before: each side rounded, the long one exact.
     @Test func theSizeIsEachSideRounded() {
         for (width, height, longEdge, expected) in [(7008, 4672, 2048, (2048, 1365)), (7008, 4672, 4096, (4096, 2731)),
                                                     (4672, 7008, 2048, (1365, 2048)), (701, 467, 409, (409, 272)),
@@ -72,7 +66,6 @@ import Testing
         }
     }
 
-    /// An edge, lines and noise: nothing comes out beyond the input's range, as Lanczos did.
     @Test func nothingOvershootsTheInput() throws {
         let gpu = try GPU()
         let resize = try AreaResize(gpu: gpu)
@@ -81,7 +74,6 @@ import Testing
         let jitter = noise(width * height)
         for y in 0..<height {
             for x in 0..<width {
-                // A step from near black to white, one-pixel white lines, and noise in the dark.
                 let v: Float = x < 400 ? 0.01 : x < 700 ? 1 : (x % 7 == 0 ? 1 : 0.02 * jitter[y * width + x])
                 values += [v, v, v, 1]
             }
@@ -90,14 +82,12 @@ import Testing
             let out = try resize.resized(try texture(gpu, width: width, height: height, values), scale: scale)
             let pixels = ExposureAnalyzer.pixels(of: out.texture).map(Float.init)
             #expect(pixels.min()! >= 0 && pixels.max()! <= 1, "scale \(scale): \(pixels.min()!)...\(pixels.max()!)")
-            // The dark side of the step stays at its value right up to the pixel the edge cuts.
             let edge = Int(400 * Double(out.width) / Double(width))
             let row = out.height / 2
             for x in 0..<edge { #expect(abs(pixels[(row * out.width + x) * 4] - Float(Float16(0.01))) < 1e-5) }
         }
     }
 
-    /// Every input pixel counts the same in total, so the mean is kept, at 7008 to 2048 too.
     @Test func theMeanIsKept() throws {
         let gpu = try GPU()
         let resize = try AreaResize(gpu: gpu)
@@ -114,10 +104,6 @@ import Testing
         }
     }
 
-    /// Fed a piece at a time, as the frame view's refinement feeds it Apple's tiles, the resize comes
-    /// out as the whole one: the same where a pixel's footprint lies in one piece, and at most a
-    /// step of a half float off where pieces share it. Pieces larger and smaller than a footprint,
-    /// the last in each row and column cut short.
     @Test(arguments: [(1000, 700, 0.2411, 128), (997, 331, 0.731, 200), (50, 40, 0.2, 3)])
     func piecesComeOutAsTheWholeResize(_ width: Int, _ height: Int, _ scale: Double, _ side: Int) throws {
         let gpu = try GPU()
@@ -138,7 +124,6 @@ import Testing
             }
         }
         try pieces.finish()
-        // The output columns and rows whose footprints a piece's edge cuts through.
         func shared(_ count: Int, _ length: Int) -> Set<Int> {
             Set(stride(from: side, to: length, by: side).filter { ($0 * count) % length != 0 }.map { $0 * count / length })
         }
@@ -154,9 +139,6 @@ import Testing
         print("MEASURE pieces of \(side) on \(width)x\(height) to \(whole.width)x\(whole.height): \(differing) of \(made.count) samples differ")
     }
 
-    /// 7008 to 2048 is 3.421875 input pixels an output pixel across, and the 4672 rows come to
-    /// 1365, 3.42271 each: every pixel, the last row and column with them, is the exact mean of
-    /// its footprint, fractional pixels and all.
     @Test func anOddScaleCoversEachFootprintExactly() throws {
         let gpu = try GPU()
         let resize = try AreaResize(gpu: gpu)
@@ -172,7 +154,6 @@ import Testing
             for i in expected.indices { worst = max(worst, abs(Double(pixels[i]) - expected[i])) }
             // Half-float output: 2^-11 of a value up to 1.
             #expect(worst < 6e-4, "\(width)x\(height): worst \(worst)")
-            // The last column and row in particular.
             let last = ((out.height - 1) * out.width + out.width - 1) * 4
             #expect(abs(Double(pixels[last]) - expected[last]) < 6e-4)
         }

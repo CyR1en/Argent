@@ -1,10 +1,7 @@
-"""ACES Reference Gamut Compression v1.0 with Argent's colorimetric limits.
-
+"""
 The curve is from Academy Software Foundation aces-dev,
 transforms/ctl/lmt/LMT.Academy.ReferenceGamutCompress.ctl (v1.0):
 https://github.com/ampas/aces-dev/blob/v1.3/transforms/ctl/lmt/LMT.Academy.ReferenceGamutCompress.ctl
-Argent uses a 0.90 threshold and limits derived from the CIE 1931 spectral
-boundary in scene-linear Rec.2020, not the ACES thresholds or camera limits.
 """
 
 import numpy as np
@@ -20,11 +17,6 @@ XYZ_TO_RGB = np.linalg.inv(RGB_TO_XYZ)
 
 
 def compress(rgb, threshold=THRESHOLD, limit=LIMITS, power=POWER):
-    """Compress distances from max(R,G,B), preserving nonpositive pixels.
-
-    RGB has a final axis of length three; thresholds and limits broadcast over
-    it. In-threshold components are returned without arithmetic changes.
-    """
     rgb = np.asarray(rgb)
     threshold, limit = np.asarray(threshold), np.asarray(limit)
     if rgb.ndim == 0 or rgb.shape[-1] != 3:
@@ -37,7 +29,6 @@ def compress(rgb, threshold=THRESHOLD, limit=LIMITS, power=POWER):
         raise ValueError("require finite 0 <= threshold < 1 < limit")
     ach = np.max(rgb, axis=-1, keepdims=True)
     magnitude = np.where(ach > 0, ach, 1)
-    # A negative channel can overflow the subtraction or the ratio in the input dtype.
     distance = np.subtract(ach, rgb, dtype=np.result_type(rgb, np.float64)) / magnitude
     scale = (limit - threshold) / (
         ((1 - threshold) / (limit - threshold)) ** (-power) - 1) ** (1 / power)
@@ -48,13 +39,6 @@ def compress(rgb, threshold=THRESHOLD, limit=LIMITS, power=POWER):
 
 
 def limits_for():
-    """Derive channel-distance maxima, including max-channel edge crossings.
-
-    A distance is linear-fractional wherever the maximum channel is fixed,
-    so extrema on an edge occur at its endpoints or channel crossings. The
-    final spectral edge is the line of purples. Values <= threshold are raised
-    to threshold + LIMIT_MARGIN; the scene limits do not need this guard.
-    """
     xyz = cie_1931()
     xyz = xyz / xyz.sum(axis=-1, keepdims=True)
     vertices = xyz @ XYZ_TO_RGB.T

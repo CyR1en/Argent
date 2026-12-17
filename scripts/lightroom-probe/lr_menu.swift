@@ -1,9 +1,3 @@
-// Presses Lightroom Classic's "Argent Probe: run pending jobs" through accessibility, on the one process it is given.
-// It presses that item and nothing else: no menu is opened, no key is sent, the pointer does not move.
-// `jobs.py run` compiles and calls it.
-//
-//   lr_menu PID items     every Plug-in Extras item under File and Library, and whether it is enabled
-//   lr_menu PID press     AXPress on the item: Library's if that menu is there, else File's
 //   lr_menu PID windows   each on-screen window from the window server: id, alpha, x,y, width x height and name, for
 //                         spotting a dialog. Not from accessibility: after a while Lightroom answers AXWindows with its
 //                         application element, once per window, so a dialog would not show there.
@@ -41,7 +35,6 @@ func children(_ e: AXUIElement) -> [AXUIElement] { (attr(e, kAXChildrenAttribute
 func title(_ e: AXUIElement) -> String { str(e, kAXTitleAttribute).trimmingCharacters(in: .whitespaces) }
 func enabled(_ e: AXUIElement) -> Bool { (attr(e, kAXEnabledAttribute) as? Bool) ?? false }
 
-/// The items of one top menu's Plug-in Extras submenu, read without opening anything.
 func extras(_ menuTitle: String) -> [AXUIElement]? {
     guard let bar = attr(app, kAXMenuBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID() else { return nil }
     guard let top = children(bar as! AXUIElement).first(where: { title($0) == menuTitle }),

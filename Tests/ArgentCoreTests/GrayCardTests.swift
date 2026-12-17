@@ -4,7 +4,6 @@ import Testing
 @testable import ArgentCore
 
 @Suite struct GrayCardTests {
-    /// A width by height RGBA16Float texture whose pixel (x, y) is `value(x, y)` in every channel.
     private func texture(_ gpu: GPU, width: Int, height: Int, _ value: (Int, Int) -> Float) throws -> MTLTexture {
         let texture = try gpu.makeTexture(width: width, height: height)
         var halves = [Float16](repeating: 1, count: width * height * 4)
@@ -35,7 +34,6 @@ import Testing
     @Test func aCardHalfAStopDarkMovesTheAnchorDown() throws {
         let gpu = try GPU()
         let dark = Float(0.18 * exp2(-0.5))
-        // Only the central fifth is read, so a bright surround does not count.
         let reading = GrayCard.read(try texture(gpu, width: 100, height: 100) { x, y in
             (40..<60).contains(x) && (40..<60).contains(y) ? dark : 0.9
         })

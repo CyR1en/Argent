@@ -4,14 +4,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// The new Subject's two edges on real frames (the build's task B2): the real path's coverage from the stored seeds and alphas against the research's
-/// candidates, the plan's per-surface table through the film, a develop's memory, and a slider's latency. Private frames are read where they
-/// lie and nothing of them enters Git. It runs only when asked, on a release build with testing on:
-///
-///     ARGENT_MEASURE=1 ARGENT_EDGE_OUT=<folder> ARGENT_EDGE_COVERAGE=<items.json> swift test -c release -Xswiftc -enable-testing --filter SubjectEdgeProofTests/theCoverage
-///     ARGENT_MEASURE=1 ARGENT_EDGE_OUT=<folder> ARGENT_EDGE_SURFACES=<manifest.json> ... --filter SubjectEdgeProofTests/theSurfaces
-///     ARGENT_MEASURE=1 ARGENT_EDGE_OUT=<folder> ARGENT_EDGE_ROLL=<folder of raws> ... --filter SubjectEdgeProofTests/theDevelop
-///     ARGENT_MEASURE=1 ARGENT_EDGE_OUT=<folder> ARGENT_EDGE_SLIDER=<raw> ... --filter SubjectEdgeProofTests/theSlider
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] != nil && ProcessInfo.processInfo.environment["ARGENT_EDGE_OUT"] != nil))
 struct SubjectEdgeProofTests {
     static var environment: [String: String] { ProcessInfo.processInfo.environment }
@@ -41,8 +33,6 @@ struct SubjectEdgeProofTests {
         return edged
     }
 
-    /// The real path's coverage from the stored seed or alpha, as V7's and Y2's candidates were written: Exposure −1.5 EV on the full-size decode, read
-    /// by the probe per pixel, area-averaged to the reference's size, top row first, `cov/<id>.f32`.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_EDGE_COVERAGE"] != nil))
     func theCoverage() throws {
         let items = try JSONDecoder().decode([CoverageItem].self, from: Data(contentsOf: URL(fileURLWithPath: Self.environment["ARGENT_EDGE_COVERAGE"]!)))
@@ -67,7 +57,6 @@ struct SubjectEdgeProofTests {
         }
     }
 
-    /// A develop with crisp and matte selections through the real developer, at each format: its peak footprint.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_EDGE_ROLL"] != nil))
     func theDevelop() async throws {
         let files = RollScanner.rawFiles(in: URL(fileURLWithPath: Self.environment["ARGENT_EDGE_ROLL"]!))
@@ -85,7 +74,6 @@ struct SubjectEdgeProofTests {
                                         Mask(components: [selection(.background, alpha, .matte)], adjustments: tone),
                                         Mask(components: [selection(.subject, seed, .crisp, feather: 30)], adjustments: try ManualAdjustments(exposureEV: 0.3))])
         let controls = RollControls()
-        // A roll and a library each: a develop's recipe is a first edit of its frame.
         for (index, format) in [OutputSettings.Format.jpeg, .heic, .tiff16].enumerated() {
             let folder = root.appendingPathComponent("roll-\(index)")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -113,8 +101,6 @@ struct SubjectEdgeProofTests {
         }
     }
 
-    /// A slider through the frame view's film on a crisp and a matte selection, from the second step on: each step asks the coverage for
-    /// nothing new. The film the previews make, as the app reads it.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_EDGE_SLIDER"] != nil))
     func theSlider() async throws {
         let raw = URL(fileURLWithPath: Self.environment["ARGENT_EDGE_SLIDER"]!)
@@ -128,7 +114,7 @@ struct SubjectEdgeProofTests {
             for pixels in [1201, 2190, 4912] {
                 var times: [Double] = []
                 for step in 0..<60 {
-                    let ev = Float(step + 1) * 0.0137 - 0.97   // a value of its own each step, so no film is found kept
+                    let ev = Float(step + 1) * 0.0137 - 0.97
                     let settings = try MaskFixtures.settings(MaskSet(masks: [Mask(components: [MaskComponent(shape: .smart(SmartSelection(kind: .subject, raster: raster.ref, frame: picture, edge: edge)))],
                                                                                  adjustments: try ManualAdjustments(exposureEV: ev))]))
                     let started = Date()
@@ -142,15 +128,11 @@ struct SubjectEdgeProofTests {
         }
     }
 
-    // MARK: V6's table
-
     struct V6Row: Codable {
         var id: String; var variant: String; var adjustment: String; var surface: String; var size: Int
         var filmP99: Float; var maskP99: Float; var excess: Float; var coverageP99: Float; var bandPixels: Int
         var limitExcess: Float; var limitCoverage: Float; var passes: Bool; var gain: Float
-        // The same p99s on today's develop band, so a variant's own narrower band does not move them: `fixed*`.
         var fixedFilmP99: Float; var fixedMaskP99: Float; var fixedExcess: Float; var fixedCoverageP99: Float; var fixedBandPixels: Int
-        // The same p99s within 6 surface px of the develop's 0.5 contour, a band that does not depend on the edge's width: `contour*`.
         var contourFilmP99: Float; var contourMaskP99: Float; var contourExcess: Float; var contourCoverageP99: Float; var contourBandPixels: Int
     }
     struct V6Step: Codable { var id: String; var variant: String; var adjustment: String; var size: Int; var step: Float; var settle: Float; var ratio: Float }
@@ -160,11 +142,9 @@ struct SubjectEdgeProofTests {
         var flipShare: Float; var flipLargest: Int
         var softShare: Float; var softLargest: Int
         var selectedShare: Float
-        // Per contour pixel of the develop's selection at this size: pixels where the coverages differ by more than 0.1 and 0.25 (the width of the disagreeing strip), the edge's partial-coverage width on the surface and on the develop, and the mean signed difference (shown − develop) over the same pixels.
         var strip010: Float; var strip025: Float; var shownEdgeWidth: Float; var developEdgeWidth: Float; var meanSigned: Float
     }
 
-    /// Two-pass chamfer distance (1, √2) to the nearest `true` of `source`.
     static func chamfer(_ source: [Bool], width w: Int, height h: Int) -> [Float] {
         let far = Float(w + h), diagonal = Float(2).squareRoot()
         var d = source.map { $0 ? Float(0) : far }
@@ -208,7 +188,6 @@ struct SubjectEdgeProofTests {
         return c
     }
 
-    /// The area of `mark`, and its largest 4-connected blob.
     static func blobs(_ mark: [Bool], width w: Int, height h: Int) -> (area: Int, largest: Int) {
         var seen = mark.map { !$0 }, largest = 0, area = 0, stack: [Int] = []
         for start in mark.indices where !seen[start] {
@@ -226,8 +205,6 @@ struct SubjectEdgeProofTests {
         return (area, largest)
     }
 
-    /// What differs between a surface's coverage and the develop's at the surface's size, beyond an edge's width: the 0.5 contour's shift, the pixels whose side of 0.5 flips more than 2 px away from both contours,
-    /// and the pixels whose coverage differs by more than 0.2 more than 3 px from both contours.
     static func selectionDifference(id: String, variant: String, surface: String, size: Int, gain: Float, shown: [Float], develop: [Float], width w: Int, height h: Int) -> V6Selection {
         let bs = shown.map { $0 >= 0.5 }, bd = develop.map { $0 >= 0.5 }
         let cs = contour(bs, width: w, height: h), cd = contour(bd, width: w, height: h)
@@ -267,8 +244,6 @@ struct SubjectEdgeProofTests {
                            meanSigned: signed / Float(max(signedCount, 1)))
     }
 
-
-    /// The plan's per-surface table on the real edges (V6's and Y2's harness): each surface's own decode against the develop, through the film, grain off.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_EDGE_SURFACES"] != nil))
         func theSurfaces() throws {
         let manifest = try JSONDecoder().decode(V6Manifest.self, from: Data(contentsOf: URL(fileURLWithPath: Self.environment["ARGENT_EDGE_SURFACES"]!)))
@@ -339,7 +314,6 @@ struct SubjectEdgeProofTests {
                         let mask = MaskRefinerSurfaceTests.p99(previewL, developL, in: edge)
                         let coverage = try #require(shown.coverage)
                         let cp99 = MaskRefinerSurfaceTests.p99(coverage, developC, in: edge)
-                        // Today's band is the first variant's develop band at this size: the first variant must be today's.
                         let bandName = "\(preview.surface)\(preview.size)"
                         if todayBand[bandName] == nil { todayBand[bandName] = edge }
                         let fixedEdge = try #require(todayBand[bandName])
@@ -385,7 +359,6 @@ struct SubjectEdgeProofTests {
         }
     }}
 
-/// A soft, structured raster the size of a seed or of a print's alpha, for the develop's and the slider's measures.
 enum SubjectEdgeProofFixtures {
     static func alpha(width: Int, height: Int) throws -> MaskRaster {
         var plane = [UInt8](repeating: 0, count: width * height)

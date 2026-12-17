@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-# Argent spike, decoder-costs. Measurement prototype, not shipped code.
-#
-# compare.py checks that the harness times a working demosaic, not a broken one: it
-# compares the Hamilton-Adams output (costs --dump) with Apple's decode of the same file,
-# pinned with lens correction and noise reduction off, written by the decoder probes as
-# float32 RGBA with an 8-byte width, height header. Colour pipelines differ (white balance,
-# matrix, output primaries), so a 3 by 3 matrix is fitted on block means first; what is
-# left is tone and detail.
-#
-#   ../../.venv/bin/python compare.py out/L.demosaic.rgba16f 7028 4688 12 8 apple-L.f32 out/compare.png
 
 import struct
 import sys
@@ -56,7 +46,6 @@ def main(ours_path, width, height, crop_x, crop_y, apple_path, png_path):
     h, w, _ = apple.shape
     print(f"ours {ours_full.shape[1]}x{ours_full.shape[0]}, finite {np.isfinite(ours_full).mean() * 100:.4f} percent; apple {w}x{h}")
 
-    # Find the crop offset that lines the two up, around the camera's crop origin.
     ya = luma(apple)[1000:1512, 2000:2512]
     best = None
     for dy in range(-6, 7):
@@ -70,7 +59,6 @@ def main(ours_path, width, height, crop_x, crop_y, apple_path, png_path):
     ours = ours_full[oy:oy + h, ox:ox + w]
     print(f"aligned at crop origin ({ox}, {oy}), camera says ({crop_x}, {crop_y})")
 
-    # Fit apple ~ ours @ M on 16 px block means of well-exposed blocks.
     bo, ba = blocks(ours, 16).reshape(-1, 3), blocks(apple, 16).reshape(-1, 3)
     keep = (ba.min(axis=1) > 0.01) & (ba.max(axis=1) < 0.9) & (bo.min(axis=1) > 0.0)
     m, *_ = np.linalg.lstsq(bo[keep], ba[keep], rcond=None)
@@ -79,13 +67,11 @@ def main(ours_path, width, height, crop_x, crop_y, apple_path, png_path):
     rel = np.abs(np.log2(np.maximum(fb[keep], 1e-6) / np.maximum(ba[keep], 1e-6)))
     print(f"after a 3x3 fit on {keep.sum()} blocks: block-mean error median {np.median(rel):.3f} stops, 95th percentile {np.percentile(rel, 95):.3f}")
 
-    # Detail: correlation of the luma high-pass in the centre, full resolution.
     yc = slice(h // 2 - 1024, h // 2 + 1024), slice(w // 2 - 1536, w // 2 + 1536)
     ha, ho = highpass(luma(apple[yc])), highpass(luma(fitted[yc]))
     c = np.corrcoef(ha.ravel(), ho.ravel())[0, 1]
     print(f"luma high-pass correlation, central 3072x2048: {c:.3f}; high-pass RMS ours / apple {ho.std() / ha.std():.2f}")
 
-    # A side-by-side crop for the eye: apple left, ours right, same exposure and gamma.
     y0, x0 = h // 2 - 150, w // 2 - 200
     pair = np.concatenate([apple[y0:y0 + 300, x0:x0 + 400], fitted[y0:y0 + 300, x0:x0 + 400]], axis=1)
     pair = np.clip(pair / np.percentile(pair, 99), 0, 1) ** (1 / 2.2)

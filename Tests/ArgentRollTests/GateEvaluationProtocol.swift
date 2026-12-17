@@ -1,8 +1,6 @@
 import ArgentCore
 import Foundation
 
-/// The evaluation cohort lives outside the repository with the restricted source images.
-/// Captured regions and orientations are scoring inputs, independent of the current detector.
 struct GateEvaluationProtocol: Codable {
     struct Region: Codable, Equatable {
         var x0: Int
@@ -31,7 +29,6 @@ struct GateEvaluationProtocol: Codable {
         var name: String
         var width: Int
         var height: Int
-        /// Zero is upright; one is the vertical flip used by the historical alignment.
         var orientations: [Int]
         var face: Face?
 
@@ -90,8 +87,6 @@ struct GateEvaluationProtocol: Codable {
         }
     }
 
-    /// A locked frame with no evaluation face stays faceless even if a new detector finds one.
-    /// A locked portrait keeps its region even if detection is now empty or chooses another face.
     static func evaluationFace(locked: Frame?, detected: FaceMeasure?, width: Int, height: Int) -> Face? {
         if let locked { return locked.face }
         return detected.map { Face($0, width: width, height: height) }

@@ -6,7 +6,6 @@ import Testing
 @Suite struct PrintPatchResponseTests {
     private typealias RGB = SIMD3<Float>
 
-    /// Independent scene-log reference. Both LUTs and both render attachments store half floats.
     private func storedDye(_ rgb: RGB, _ stock: Stock, _ settings: DevelopSettings) -> RGB {
         let encoding = stock.negative.encoding
         let floor = min(1e-6, encoding.decode(0))
@@ -39,8 +38,6 @@ import Testing
         }
     }
 
-    /// Metal uses the same half-float local base for the colour taken before the negative and the print's offset.
-    /// Exercise both sides of the table and bases between entries, including values that round onto an entry.
     @Test(arguments: PrintTone.versions)
     func samplesUseTheStoredBaseForBothPasses(version: String) throws {
         let stock = ToyStock.make(size: 9)
@@ -86,8 +83,6 @@ import Testing
         #expect(repeated.sumL[0] == single.sumL[0] * 256)
     }
 
-    /// A sequence can see the same patches in another order. Their weighted L* sums should round to the
-    /// same Float as a wider sum of independent prints at each level, including when the burn takes no colour.
     @Test func batchMatchesIndependentPrintsInEitherOrder() throws {
         let toy = ToyStock.make(size: 9)
         let gray = RGB(1.35, 1, 0.65)

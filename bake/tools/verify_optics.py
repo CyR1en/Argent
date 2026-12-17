@@ -9,7 +9,6 @@ import pymupdf
 
 from digitize_schema3 import trace
 
-# PDF page (one-based), axes path, record paths in red/green/blue order.
 CHARTS = {
     "portra160": ("160.pdf", 4, 120, [123, 122, 121]),
     "portra400": ("400.pdf", 4, 123, [126, 125, 124]),

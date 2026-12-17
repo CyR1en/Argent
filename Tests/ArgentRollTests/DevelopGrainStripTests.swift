@@ -4,10 +4,6 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// A develop's structural grain prints from the grain strips its lanes keep (`FilmGrainStrips`), and what they hold is what
-/// `DevelopBudget` plans for the frame's grain (`filmLookWorking`'s `grainBricks`), by the rule the render sizes them with
-/// (`FilmRenderer.grainStripBytes`): measured on a full develop of a 33 MP sample, and on decodes the in-house decoder scaled, whose
-/// pictures take the reduced strip kernels. A render with a grain window, a brick of a banded develop, holds none.
 @Suite(.serialized, .rawDecodes) struct DevelopGrainStripTests {
     private static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent()
@@ -18,9 +14,6 @@ import Testing
             && FileManager.default.fileExists(atPath: portra.appendingPathComponent(Stock.manifestName).path)
     }
 
-    /// A develop of a 33 MP frame on Portra 400 with grain: its render took the strips, its developer holds exactly the bytes the
-    /// budget planned for the frame's grain, 18,153,472 (17.3 MiB) as the GPU allocates the two half-float strips, and nothing
-    /// once trimmed.
     @Test(.enabled(if: Self.hasInputs)) func aDevelopsLaneHoldsTheGrainStripsTheBudgetPlans() async throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -51,9 +44,6 @@ import Testing
         #expect(developer.grainStripBytes == 0)
     }
 
-    /// Decodes the in-house decoder scaled to a half, three tenths and 8 percent, rendered through a lane's set in place on a
-    /// develop's GPU: each holds no more than the budget plans for that rendered frame of the full-size picture, the output tile's
-    /// float pair beside the half-float pair or the fine reduce's half-float pair alone; and a grain window's render, none.
     @Test(.enabled(if: Self.hasInputs)) func aScaledDecodesStripsAreWhatTheBudgetPlans() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
         let decoder = try InHouseDecoder(gpu: gpu)
@@ -80,9 +70,7 @@ import Testing
                                                                    height: rendered.height, picture: (picture.width, picture.height)))
             columns.append(lane.heldBytes / picture.width)
         }
-        // The output tile at a half and three tenths holds both pairs, the fine reduce at 8 percent the half-float pair alone.
         #expect(columns[0] == columns[1] && columns[2] < columns[0], "\(columns)")
-        // A brick of a banded develop: the per-tile kernels, no strips.
         let window = try FilmGrainWindow(x: 1024, y: 512, width: 512, height: 384, fullLongSide: 7008)
         let brick = LinearFrame(image: try gpu.texturePool.acquire(width: 512, height: 384), decoderVersion: "brick", scale: 1)
         _ = try renderer.render(brick, settings: settings, inPlace: true, grainWindow: window, grainStrips: lane)

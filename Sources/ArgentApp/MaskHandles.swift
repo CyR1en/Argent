@@ -2,44 +2,22 @@ import AppKit
 import ArgentCore
 import SwiftUI
 
-/// A place on a gradient that the pointer can take hold of.
 enum MaskHandle: Hashable, Sendable {
-    /// A linear gradient's Full and Zero points, and the point between them that moves it whole.
     case full, zero, middle
-    /// A radial gradient's centre, which moves it whole, the ends of its two axes, the handle that turns
-    /// it and the one on its inner edge that sets Feather.
     case center, axisA, axisB, rotation, feather
 
-    /// Whether a drag of it moves the whole gradient.
     var movesWhole: Bool { self == .middle || self == .center }
 }
 
-/// Everything about a gradient on the photograph that is arithmetic: where its handles are, which one a
-/// point lands on, what a drag makes of the shape and how a gesture draws one. Pure, in `MaskSpace` except
-/// for what is measured on screen, so `MaskHandleTests` holds it at fit, zoomed, portrait and at each
-/// display scale. The pointer's own rule is `MaskEditor.canvasTakesPress`, which asks `hit` here.
 enum MaskHandleModel {
-    /// How far from a handle's centre a press still takes it, in points: 24 across, whatever the zoom.
     static let hitRadius: CGFloat = 12
-    /// How far a press moves before it is a drag rather than a click, as `FrameView`'s own pan.
     static let dragThreshold: CGFloat = 3
-    /// How far past the outline the handle that turns a radial stands, in points.
     static let rotationReach: CGFloat = 24
-    /// How far from the picture a handle may be taken, in long sides. Past it the handle could be lost
-    /// off the area with nothing to bring it back but a typed value.
     static let positionRange: ClosedRange<Float> = -1...2
-    /// The narrowest gradient a gesture makes, in long sides, about 14 pixels at 7008.
     static let minimumExtent: Float = 0.002
-    /// The largest semi-axis a gesture makes, in long sides.
     static let maximumSemiAxis: Float = 2
-    /// How far in from the outline the Feather handle stands at Feather 100, as a share of the semi-axis.
-    /// A place to take hold of, not a measurement: the profile itself is plan section 6's.
     static let featherReach: Float = 0.8
 
-    // MARK: Handles
-
-    /// The handles of `shape` in the frame view's area, in hit order: those a press is most likely to mean
-    /// first, so where two overlap on a tiny gradient the one that changes it least wins.
     static func handles(of shape: MaskShape, in geometry: FrameGeometry) -> [(handle: MaskHandle, point: CGPoint)] {
         switch shape {
         case .linear(let g):
@@ -74,9 +52,6 @@ enum MaskHandleModel {
         }
     }
 
-    /// The handle a press at `point` takes: the nearest within `hitRadius`, and only what the area shows,
-    /// since a handle out past its edge is under the dock or off the workspace. Nothing else on the
-    /// gradient is a target, so a press between handles still pans a zoomed frame.
     static func hit(at point: CGPoint, of shape: MaskShape, in geometry: FrameGeometry) -> MaskHandle? {
         guard CGRect(origin: .zero, size: geometry.area).contains(point) else { return nil }
         var best: (handle: MaskHandle, distance: CGFloat)?
@@ -87,9 +62,6 @@ enum MaskHandleModel {
         return best?.handle
     }
 
-    /// What a drag of `handle` makes of `start`, the shape at the press, for a pointer moved from `from` to
-    /// `to`. Measured from the press rather than the handle, so a press beside the handle does not make it
-    /// jump. `constrain` is Shift: a linear's moving point stays level or plumb with the other.
     static func dragged(_ handle: MaskHandle, start: MaskShape, from: MaskPoint, to: MaskPoint, constrain: Bool = false) -> MaskShape {
         let delta = MaskPoint(x: to.x - from.x, y: to.y - from.y)
         switch start {
@@ -116,7 +88,6 @@ enum MaskHandleModel {
                 let was = atan2(from.y - g.center.y, from.x - g.center.x), now = atan2(to.y - g.center.y, to.x - g.center.x)
                 g.angle = normalizedAngle(g.angle + now - was)
             case .feather:
-                // The handle stands on the side opposite axis A, so moving outward along that side feathers less.
                 let along = -(delta.x * a.x + delta.y * a.y) / max(g.semiAxisA, MaskSpace.minimumExtent)
                 g.feather = featherValue(atPosition: featherPosition(g.feather) + along)
             default: break
@@ -127,9 +98,6 @@ enum MaskHandleModel {
         }
     }
 
-    /// The gradient a drag from `from` to `to` draws: Lightroom's gesture, a linear from Full to Zero and
-    /// a radial from the centre outward with the pointer at the corner of its two axes. `constrain` is
-    /// Shift: a linear level or plumb, a radial a circle. Nil while the drag is too short to mean anything.
     static func drawn(_ tool: MaskEditor.Tool, from: MaskPoint, to: MaskPoint, constrain: Bool = false) -> MaskShape? {
         let start = clampedPosition(from)
         switch tool {
@@ -147,8 +115,6 @@ enum MaskHandleModel {
         }
     }
 
-    /// A gradient where a keyboard's Return puts one, with no pointer to say where: a linear from the
-    /// picture's top edge to its middle, the usual sky, and a radial at the middle of the picture.
     static func placed(_ tool: MaskEditor.Tool, extent: MaskPoint) -> MaskShape? {
         switch tool {
         case .linear:
@@ -187,15 +153,11 @@ enum MaskHandleModel {
         }
     }
 
-    // MARK: Arithmetic
-
     static func axisA(_ g: MaskShape.RadialGradient) -> MaskPoint { MaskPoint(x: cos(g.angle), y: sin(g.angle)) }
     static func axisB(_ g: MaskShape.RadialGradient) -> MaskPoint { MaskPoint(x: -sin(g.angle), y: cos(g.angle)) }
 
-    /// Where the Feather handle stands at `feather`, as a share of the semi-axis in from the centre.
     static func featherPosition(_ feather: Float) -> Float { 1 - featherReach * feather / 100 }
 
-    /// The whole-number Feather a handle at `position` means.
     static func featherValue(atPosition position: Float) -> Float {
         let feather = (1 - position) / featherReach * 100
         return min(MaskShape.RadialGradient.featherRange.upperBound, max(MaskShape.RadialGradient.featherRange.lowerBound, feather.rounded()))
@@ -215,8 +177,6 @@ enum MaskHandleModel {
                   y: min(positionRange.upperBound, max(positionRange.lowerBound, point.y)))
     }
 
-    /// `points` moved by `delta`, as far as keeps all of them in `positionRange`, so a gradient moved
-    /// whole keeps its shape at the limit instead of folding up.
     private static func movedKeepingInRange(_ points: [MaskPoint], by delta: MaskPoint) -> [MaskPoint] {
         func limit(_ value: Float, _ coordinates: [Float]) -> Float {
             let low = positionRange.lowerBound - (coordinates.min() ?? 0), high = positionRange.upperBound - (coordinates.max() ?? 0)
@@ -226,7 +186,6 @@ enum MaskHandleModel {
         return points.map { MaskPoint(x: $0.x + dx, y: $0.y + dy) }
     }
 
-    /// `point` kept in range and at least `minimumExtent` from `other`, level or plumb with it under Shift.
     private static func placed(_ point: MaskPoint, from other: MaskPoint, constrain: Bool) -> MaskPoint {
         var result = clampedPosition(point)
         if constrain {
@@ -234,19 +193,11 @@ enum MaskHandleModel {
         }
         let distance = hypot(result.x - other.x, result.y - other.y)
         guard distance < minimumExtent else { return result }
-        // Too close: held on the same side at the shortest span there is.
         guard distance > 0 else { return clampedPosition(MaskPoint(x: other.x, y: other.y + minimumExtent)) }
         return MaskPoint(x: other.x + (result.x - other.x) / distance * minimumExtent, y: other.y + (result.y - other.y) / distance * minimumExtent)
     }
 }
 
-// MARK: - The panel's fields
-
-/// One number of a gradient in the selected mask's panel, so a gradient can be placed and changed with no
-/// pointer: SPEC's keyboard-complete, with painting the one exception (plan section 5). Each is a row like
-/// the Light rows, with its slider, field and keys. Positions and sizes read in hundredths of the long
-/// side, `MaskSpace` times 100, which a picture of any shape shares. A smart selection's one number is its
-/// Feather (decision 19), in the same place and the same kind of row.
 enum MaskShapeField: String, CaseIterable, Hashable, Sendable {
     case fullX, fullY, zeroX, zeroY
     case centerX, centerY, width, height, angle, feather
@@ -263,7 +214,6 @@ enum MaskShapeField: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    /// What the rows of `shape` are headed with: "Radial gradient", or a selection's kind, "Sky".
     static func heading(of shape: MaskShape) -> String {
         switch shape {
         case .smart: MaskSummary.title(of: shape)
@@ -271,13 +221,11 @@ enum MaskShapeField: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    /// The undo step a drag or entry of `shape`'s rows makes.
     static func actionName(of shape: MaskShape) -> String {
         if case .smart = shape { return "Feather Mask" }
         return "Adjust Gradient"
     }
 
-    /// The tool whose gradient has this number; `nil` for a selection's, which no tool places.
     var tool: MaskEditor.Tool? {
         switch self {
         case .fullX, .fullY, .zeroX, .zeroY: .linear
@@ -301,7 +249,6 @@ enum MaskShapeField: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    /// What it does, which its help tags and VoiceOver's hint begin with.
     var help: String {
         switch self {
         case .fullX: "How far across the picture the gradient is at its full effect, in hundredths of the long side."
@@ -318,9 +265,6 @@ enum MaskShapeField: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    /// The row's slider, resetting to the placed gradient's value (`MaskHandleModel.placed`), since a
-    /// position has no zero that means no change. In the mask's group, after its seven, so `.` and `,`
-    /// reach it.
     func spec(default shape: MaskShape?, order: Int) -> AdjustmentSliderSpec {
         let start = shape.flatMap { value(in: $0) } ?? 0
         switch self {
@@ -340,13 +284,11 @@ enum MaskShapeField: String, CaseIterable, Hashable, Sendable {
             return AdjustmentSliderSpec(title: title, range: MaskShape.RadialGradient.featherRange, step: 1, defaultValue: 50, polarity: .unipolar,
                                         arrowStep: 1, smallKeyStep: 5, largeKeyStep: 20, group: .mask, order: order)
         case .selectionFeather:
-            // At 0 a selection is its refined edge, so 0 is what a double-click goes back to, as a Light row's 0.
             return AdjustmentSliderSpec(title: title, range: SmartSelection.featherRange, step: 1, defaultValue: 0, polarity: .unipolar,
                                         arrowStep: 1, smallKeyStep: 5, largeKeyStep: 20, group: .mask, order: order)
         }
     }
 
-    /// The number this field shows for `shape`; nil if the shape has no such number.
     func value(in shape: MaskShape) -> Float? {
         switch (self, shape) {
         case (.fullX, .linear(let g)): g.full.x * Self.perUnit
@@ -364,7 +306,6 @@ enum MaskShapeField: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    /// `shape` with this field at `number`, or nil where that is no gradient, as Full on top of Zero.
     func setting(_ number: Float, in shape: MaskShape) -> MaskShape? {
         guard number.isFinite else { return nil }
         let unit = number / Self.perUnit
@@ -391,17 +332,10 @@ enum MaskShapeField: String, CaseIterable, Hashable, Sendable {
     }
 }
 
-// MARK: - On the photograph
-
-/// What every mark on the photograph shares: white over a black hairline, in fixed colours, so it reads on any picture in any theme. Increase
-/// Contrast makes the hairline firm, on the handles, the pins and the brush's ring alike.
 enum MaskOnPicture {
     static func hairline(increased: Bool) -> Double { increased ? 0.9 : 0.55 }
 }
 
-/// The selected gradient on the photograph: its lines and handles, drawn at the picture's rectangle so they
-/// keep with it through a zoom, in white over a black hairline, which reads on any photograph. They are tools
-/// as the split divider is, and take no event: the canvas has the pointer. Fixed colours, for that reason.
 struct MaskHandlesView: View, Equatable {
     let shape: MaskShape
     let geometry: FrameGeometry
@@ -415,7 +349,6 @@ struct MaskHandlesView: View, Equatable {
         let lines = HandleLines(shape: shape, resolvedGeometry: resolvedGeometry)
         let stems = HandleStems(shape: shape, resolvedGeometry: resolvedGeometry)
         ZStack {
-            // The lines stop at the picture; a handle may stand off it, and stays in reach there.
             lines
                 .stroke(dark, style: StrokeStyle(lineWidth: 2.25, lineCap: .round))
                 .overlay { lines.stroke(Color.white, style: StrokeStyle(lineWidth: 1, lineCap: .round)) }
@@ -432,14 +365,10 @@ struct MaskHandlesView: View, Equatable {
         .accessibilityHidden(true)
     }
 
-    /// A rectangle a shape is drawn in as the picture: the handle model's arithmetic in its own points. Plain arithmetic on its
-    /// argument, for the shapes' `path(in:)`, which SwiftUI calls off the main actor.
     nonisolated fileprivate static func geometry(in rect: CGRect, resolvedGeometry: ResolvedGeometry? = nil) -> FrameGeometry {
         FrameGeometry(area: rect.size, picture: CGRect(origin: .zero, size: rect.size), displayScale: 1, resolvedGeometry: resolvedGeometry)
     }
 
-    /// A linear's lines: where it is full and where it reaches zero, across the picture, and the line it
-    /// is moved by between them. A radial's: its outline and its inner edge.
     private struct HandleLines: Shape {
         let shape: MaskShape
         let resolvedGeometry: ResolvedGeometry?
@@ -452,7 +381,6 @@ struct MaskHandlesView: View, Equatable {
             case .linear(let g):
                 let full = geometry.point(for: g.full), zero = geometry.point(for: g.zero)
                 let dx = zero.x - full.x, dy = zero.y - full.y, length = max(hypot(dx, dy), 0.001)
-                // Across the gradient, far enough to leave the picture both ways; the clip stops it there.
                 let reach = (rect.width + rect.height) * 2, ux = -dy / length * reach, uy = dx / length * reach
                 for center in [full, CGPoint(x: (full.x + zero.x) / 2, y: (full.y + zero.y) / 2), zero] {
                     path.move(to: CGPoint(x: center.x - ux, y: center.y - uy))
@@ -519,8 +447,6 @@ struct MaskHandlesView: View, Equatable {
         }
     }
 
-    /// What ties a handle standing clear of its gradient to it: the stem up to the handle that turns a
-    /// radial, and a linear's Full to its Zero.
     private struct HandleStems: Shape {
         let shape: MaskShape
         let resolvedGeometry: ResolvedGeometry?
@@ -551,8 +477,6 @@ struct MaskHandlesView: View, Equatable {
         }
     }
 
-    /// The handles' dots: a little larger under the white for the hairline. Full is solid and Zero an open
-    /// ring, so which way a linear falls reads at a glance; the handle that moves the whole is larger.
     private struct HandleDots: Shape {
         let shape: MaskShape
         let filled: Bool
@@ -567,7 +491,6 @@ struct MaskHandlesView: View, Equatable {
                 let outer = radius + (filled ? 0 : 1)
                 path.addEllipse(in: CGRect(x: point.x - outer, y: point.y - outer, width: 2 * outer, height: 2 * outer))
                 if filled, handle == .zero || handle == .feather || handle == .rotation {
-                    // A ring: the view fills this shape even-odd, so a circle inside the dot leaves it open.
                     let inner = radius - 1.5
                     path.addEllipse(in: CGRect(x: point.x - inner, y: point.y - inner, width: 2 * inner, height: 2 * inner))
                 }

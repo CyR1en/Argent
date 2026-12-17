@@ -85,7 +85,6 @@ import Testing
         let turns = DecodeTurns()
         let inference = MaskInference(engine: engine, turns: turns)
         turns.isDevelopRunning = true
-        // Both asks are pending while the develop holds its frame's turn.
         try #require(turns.admitFrame(fits: { _ in true }, stopped: { false }) == false)
         let original = inference.ask(.subject, on: frame, sourceSHA256: "abc", lens: .default)
         let changed = inference.ask(.subject, on: frame, sourceSHA256: "abc", lens: corrected)
@@ -111,7 +110,6 @@ import Testing
         return Frame(id: 0, url: url, info: ARWFrameInfo())
     }
 
-    /// Uses the preview's scene identity, with a selection that makes the input scene observable without a model or real RAW.
     private final class SceneSmartEngine: SmartMaskEngine {
         let films: FilmPreviews
         let checkKeyThread: @Sendable () -> Void

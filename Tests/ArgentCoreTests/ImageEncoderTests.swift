@@ -6,7 +6,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Runs only where the CC0 sample raws are present.
 @Suite struct ImageEncoderSampleTests {
     private static let sample = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -91,7 +90,6 @@ import Testing
         let rawLens = try #require(rawOnDisk[0xA434])
         #expect(!rawLens.isEmpty)
 
-        // Confirm ImageIO's own reading of the raw drops the offsets and rewrites `aux:Lens`.
         let rawImageSource = try #require(CGImageSourceCreateWithURL(Self.sample as CFURL, nil))
         let rawProps = try #require(CGImageSourceCopyPropertiesAtIndex(rawImageSource, 0, nil) as? [CFString: Any])
         let rawExifProps = try #require(rawProps[kCGImagePropertyExifDictionary] as? [CFString: Any])
@@ -177,7 +175,6 @@ import Testing
 }
 
 @Suite struct ImageEncoderEdgeTests {
-    /// A flat mid-gray texture, so every pixel of a resize should come out the same.
     private func gray(_ gpu: GPU, width: Int, height: Int) throws -> MTLTexture {
         let texture = try gpu.makeTexture(width: width, height: height)
         let pixels = [Float16](repeating: 0.18, count: width * height * 4).enumerated().map { $0.offset % 4 == 3 ? 1 : $0.element }
@@ -192,7 +189,6 @@ import Testing
         return (data[x * 4], data[y * row + x * 4], data[(image.height - 1) * row + x * 4], data[y * row + (image.width - 1) * 4])
     }
 
-    /// A long-edge resize rarely lands on whole pixels; the edge rows must not come out dark.
     @Test func aResizeKeepsItsEdgeRowsAndColumns() throws {
         let gpu = try GPU()
         let encoder = try ImageEncoder(gpu: gpu)
@@ -206,9 +202,6 @@ import Testing
         #expect(abs(Int(values.first) - Int(values.middle)) <= 1)
     }
 
-    /// A JPEG's and a HEIC's picture go through an IOSurface (docs/M3-auto.md section 15,
-    /// docs/M2-shell.md section 10): the same pixels, the same way up, as the 16-bit picture made
-    /// in memory for TIFF, in every output space.
     @Test(arguments: OutputSpace.allCases)
     func theJPEGPictureIsThePicture(space: OutputSpace) throws {
         let gpu = try GPU()
@@ -238,11 +231,9 @@ import Testing
         let worst = zip(a, b).map { abs(Int($0) - Int($1)) }.max() ?? 0
         #expect(worst <= 1, "largest difference \(worst)")
         #expect(drawn(heic) == a)
-        // The red ramp runs left to right and the green one down the texture's rows.
         #expect(a[(width - 1) * 4] > a[0] + 100)
     }
 
-    /// 16-bit TIFF is written uncompressed (docs/M2-shell.md section 5).
     @Test func sixteenBitTIFFIsUncompressed() throws {
         let gpu = try GPU()
         let encoder = try ImageEncoder(gpu: gpu)
@@ -258,9 +249,6 @@ import Testing
         #expect(tiff[kCGImagePropertyTIFFCompression] as? Int == 1)
     }
 
-    /// 16-bit TIFF is red, green and blue at 16 bits, 48 bits a pixel, with no alpha: the render's is always opaque, and a fourth
-    /// sample made the file a third larger (colour audit 2026-12-08, finding A3). Its samples are Core Image's RGBA16 render's, and
-    /// its profile the output space's, in every space, uncompressed and the right way up.
     @Test(arguments: OutputSpace.allCases)
     func sixteenBitTIFFHasNoAlpha(space: OutputSpace) throws {
         let gpu = try GPU()
@@ -276,7 +264,6 @@ import Testing
                                                  withBytes: $0.baseAddress!, bytesPerRow: width * 8) }
         let picture = try encoder.picture(texture, colorSpace: gpu.workingColorSpace, format: .tiff16, space: space)
         #expect(picture.alphaInfo == .noneSkipLast && picture.bitsPerComponent == 16)
-        // The RGBA16 render a 16-bit picture was before, red, green and blue of it.
         let image = try #require(CIImage(mtlTexture: texture, options: [.colorSpace: gpu.workingColorSpace]))
         let rgba = try #require(gpu.ciContext.createCGImage(image, from: image.extent, format: .RGBA16, colorSpace: space.colorSpace,
                                                             deferred: false))
@@ -307,7 +294,6 @@ import Testing
         #expect(written.bitsPerPixel == 48 && written.alphaInfo == .none, "\(written.bitsPerPixel) bits, alpha \(written.alphaInfo.rawValue)")
         #expect(written.colorSpace?.copyICCData() as Data? == space.colorSpace.copyICCData() as Data?)
         #expect(try samples(written) == expected)
-        // Three samples a pixel and the header: no fourth.
         let size = try #require(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
         #expect(size >= width * height * 6 && size < width * height * 7, "\(size) bytes")
     }
@@ -408,8 +394,6 @@ import Testing
         }
     }
 
-    /// Only offsets present and well formed in the raw's Exif IFD are written; absent or malformed
-    /// offsets are never invented.
     @Test(arguments: ImageEncoderMetadataTests.allFormats)
     func onlyPresentWellFormedOffsetsAreCarried(format: OutputFormat) throws {
         var builder = TIFFBuilder()
@@ -460,8 +444,6 @@ import Testing
         }
     }
 
-    /// An offset the raw padded with spaces is the offset it says: read without the padding, as every TIFF string is, and
-    /// carried so. `validOffset` itself takes only the six characters, so nothing padded is ever written.
     @Test func aPaddedOffsetIsCarriedWithoutItsPadding() throws {
         var builder = TIFFBuilder()
         builder.chain = [0]
@@ -477,7 +459,6 @@ import Testing
             offsetTime: "+02:00", offsetTimeOriginal: "-07:00", offsetTimeDigitized: nil, lensModel: nil))
     }
 
-    /// Each of the three offset tags maps to its own EXIF tag without crossing wires.
     @Test(arguments: ImageEncoderMetadataTests.allFormats)
     func threeDistinctOffsetsMapToTheirOwnExifTags(format: OutputFormat) throws {
         var builder = TIFFBuilder()
@@ -515,8 +496,6 @@ import Testing
         }
     }
 
-    /// None of the sample raws carry GPS, so verify latitude and longitude survive through a
-    /// synthetic GPS-tagged source in all three output formats.
     @Test(arguments: ImageEncoderMetadataTests.allFormats)
     func gpsSurvivesInEachFormat(format: OutputFormat) throws {
         let sourceURL = temporaryURL(prefix: "argent-gps-src", ext: "jpg")
@@ -556,8 +535,6 @@ import Testing
         #expect(gps[kCGImagePropertyGPSAltitudeRef] as? Int == 0)
     }
 
-    /// A nil, missing, unreadable, non-ARW, tag-less or malformed source never fails an encode and
-    /// produces the baseline metadata without inventing offsets or a lens name.
     @Test(arguments: ImageEncoderMetadataTests.allFormats)
     func fallbacksSucceedWithoutInventingOffsetsOrLens(format: OutputFormat) throws {
         let missingURL = temporaryURL(prefix: "argent-missing", ext: "arw")
@@ -646,8 +623,6 @@ import Testing
         }
     }
 
-    /// A malformed tag (wrong type, oversized count or out-of-bounds offset) is skipped without
-    /// hiding valid sibling tags in the same Exif IFD.
     @Test func malformedTagsInExifIFDDoNotHideValidSiblings() throws {
         var builder = TIFFBuilder()
         builder.chain = [0]
@@ -656,7 +631,6 @@ import Testing
             [(0x9010, .short([42])), (0x9011, .ascii("+05:30")), (0x9012, .ascii("+05:30")), (0xA434, .ascii("Sigma 35mm F1.4"))],
         ]
         var data = builder.build()
-        // Corrupt tag 0x9012's ASCII count to an absurd value past EOF.
         let ifd0Offset = 8
         let exifOffset = (0..<4).reduce(0) { $0 | Int(data[ifd0Offset + 2 + 8 + $1]) << (8 * $1) }
         let exifCount = Int(data[exifOffset]) | Int(data[exifOffset + 1]) << 8
@@ -677,7 +651,6 @@ import Testing
 }
 
 private enum ExifBytes {
-    /// Extracts the standalone TIFF byte stream inside a JPEG's APP1 `Exif\0\0` segment.
     static func jpegExifTIFF(_ url: URL) throws -> Data? {
         let data = try Data(contentsOf: url)
         guard data.count >= 4, data[0] == 0xFF, data[1] == 0xD8 else { return nil }
@@ -702,8 +675,6 @@ private enum ExifBytes {
         return nil
     }
 
-    /// Reads ASCII tags from a TIFF file's Exif IFD (0x8769) using `TIFFReader`, together with
-    /// IFD0's next-IFD pointer (0 when there is only one top-level image).
     static func readTIFF(_ url: URL, tags: [UInt16]) throws -> (tags: [UInt16: String], nextIFDOffset: Int) {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -723,7 +694,6 @@ private enum ExifBytes {
         return (values, nextIFD)
     }
 
-    /// Reads ASCII tags from a JPEG's APP1 Exif IFD using `TIFFReader`.
     static func readJPEG(_ url: URL, tags: [UInt16]) throws -> (tags: [UInt16: String], nextIFDOffset: Int) {
         let tiffBytes = try #require(try jpegExifTIFF(url), "JPEG has no APP1 Exif segment")
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("argent-exif-\(UUID().uuidString).tif")

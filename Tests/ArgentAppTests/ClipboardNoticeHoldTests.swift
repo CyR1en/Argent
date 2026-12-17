@@ -3,7 +3,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// The clipboard's line as it is reached for and as a waiting paste is stopped (docs/context-menus-plan.md, section 5).
 @MainActor @Suite(.serialized) struct ClipboardNoticeHoldTests {
     private func model() throws -> (RollModel, URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-clipboard-notice-\(UUID().uuidString)")
@@ -15,8 +14,6 @@ import Testing
         return (model, folder)
     }
 
-    /// Whether the line goes, waited for rather than looked for at a fixed moment: every app suite runs on the main actor, and one
-    /// that holds it past that moment made these fail though the line went as it should. The bound is for a line that never goes.
     private func goes(_ model: RollModel, within limit: Duration = .seconds(10)) async -> Bool {
         let end = ContinuousClock.now + limit
         while model.clipboardNotice != nil, ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
@@ -45,7 +42,6 @@ import Testing
         }
         model.pasteTask = waiting
         model.showClipboardNotice(ClipboardNotice(kind: .pasting(done: 1, of: 3), text: "Pasting adjustments… 1 of 3"))
-        // A waiting paste keeps its line whether or not it is reached for.
         model.holdClipboardNotice(false, lettingGoAfter: .milliseconds(1))
         try await Task.sleep(for: .milliseconds(40))
         #expect(model.clipboardNotice?.isWaiting == true)
@@ -62,7 +58,6 @@ import Testing
         model.dismissClipboardNotice()
     }
 
-    /// Stopping the newest paste also stops every paste it is waiting behind and closes the line.
     @Test func stoppingAPasteStopsTheOnesItWaitsBehind() async throws {
         let (model, folder) = try model()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -80,7 +75,6 @@ import Testing
         #expect(model.clipboardNotice == nil)
     }
 
-    /// A line that takes a waiting paste's place while held stays until it is let go.
     @Test func aLineThatTakesAnothersPlaceWhileHeldStays() async throws {
         let (model, folder) = try model()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -94,7 +88,6 @@ import Testing
         #expect(await goes(model))
     }
 
-    /// Closing a held line lets the next line go after its usual moment.
     @Test func closingTheLineForgetsTheHold() async throws {
         let (model, folder) = try model()
         defer { try? FileManager.default.removeItem(at: folder) }

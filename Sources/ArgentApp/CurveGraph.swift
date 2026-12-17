@@ -5,8 +5,6 @@ import SwiftUI
 struct CurveHistogram: Sendable {
     let channels: [[Float]]
 
-    /// A small, display-tone distribution of the automatic image; no RAW decode or
-    /// full-size readback. The working primaries and transfer match the curve domain.
     static func measure(_ image: CGImage) -> Self? {
         let width = 256, height = max(1, Int(Double(image.height) / Double(image.width) * Double(width)))
         guard let color = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020) else { return nil }
@@ -53,18 +51,14 @@ struct CurveGraph: NSViewRepresentable {
     var version: String
     var pointMode: Bool
     var histogram: [Float]
-    /// The region whose slider the pointer is over, in Regions mode.
     var litRegion: CurveRegion? = nil
-    /// Takes the pending keyboard focus request if it still belongs to this graph.
     var takeFocusRequest: (() -> Bool)?
     var onEditingChanged: (Bool) -> Void
-    /// The Curve tab's part of the graph's context menu, the presets and Reset Curves (`InspectorMenus.curveShape`), made as it opens.
     var shapeMenu: (@MainActor () -> [MenuEntry])? = nil
     @Environment(\.isEnabled) private var isEnabled
 
     func makeNSView(context: Context) -> CurveGraphView { CurveGraphView() }
     func updateNSView(_ view: CurveGraphView, context: Context) {
-        // The graph is drawn in the theme's colours: a change of theme asks for this update.
         _ = Graphite.palette
         view.curve = curve; view.selectedPoint = selectedPoint; view.channel = channel; view.version = version
         view.pointMode = pointMode; view.histogram = histogram; view.litRegion = litRegion; view.isEnabled = isEnabled
@@ -73,8 +67,6 @@ struct CurveGraph: NSViewRepresentable {
         view.onEditingChanged = onEditingChanged
         view.shapeEntries = shapeMenu
         view.refresh()
-        // Waits while the frame is not ready to adjust; the update that enables the graph takes
-        // it. Regions mode has no points to focus, so the request lapses there.
         if let takeFocusRequest, isEnabled {
             // After this update, once the view is in its window.
             DispatchQueue.main.async { [weak view] in
@@ -89,17 +81,6 @@ struct CurveGraph: NSViewRepresentable {
     }
 }
 
-/// A native two-dimensional control, with per-point accessibility sliders and one edit
-/// transaction per drag. View geometry owns both drawing and pointer hit testing.
-///
-/// With the graph focused the keyboard does everything the pointer does: + and − step
-/// through the points (Photoshop's Curves keys), Return adds one on the curve after the
-/// selected point and Shift-Return before it, arrows move it, Delete removes it, Escape
-/// clears the selection, and 1–4 choose the Tone, Red, Green and Blue curves. F, Frame > Flag
-/// elsewhere, does nothing here, as in a text field: a key meant for the graph never flags the frame.
-///
-/// A right-click or a Control-click opens its menu (`contextEntries(at:)`): on a point, which it selects first, Delete Point; anywhere,
-/// the Curve shape menu's presets and Reset Curves. It moves no keyboard focus, so the keys go where they went before.
 final class CurveGraphView: NSView {
     var curve: ChannelCurve = .identity
     var selectedPoint = -1
@@ -107,7 +88,6 @@ final class CurveGraphView: NSView {
     var version = ToneCurves.currentVersion
     var pointMode = true
     var histogram: [Float] = []
-    /// The region whose slider the pointer is over, in Regions mode: its band is lit.
     var litRegion: CurveRegion?
     var isEnabled = true
     var readCurve: (() -> ChannelCurve)?
@@ -115,7 +95,6 @@ final class CurveGraphView: NSView {
     var onSelection: ((Int) -> Void)?
     var onChannel: ((ToneCurves.Channel) -> Void)?
     var onEditingChanged: ((Bool) -> Void)?
-    /// The Curve tab's part of the context menu, past Delete Point.
     var shapeEntries: (@MainActor () -> [MenuEntry])?
     private var accessibilityPoints: [CurvePointAccessibility] = []
     private lazy var graphActions = [
@@ -129,7 +108,6 @@ final class CurveGraphView: NSView {
     private var graphRect: NSRect { bounds.insetBy(dx: 5, dy: 5) }
     private var curveColor: NSColor { Self.color(of: channel) }
 
-    /// The colour a channel's curve is drawn in, and its dot over the graph (`CurveChannelDot`).
     static func color(of channel: ToneCurves.Channel) -> NSColor {
         switch channel {
         case .tone: NSColor(Graphite.text)
@@ -182,18 +160,12 @@ final class CurveGraphView: NSView {
             addCursorRect(NSRect(x: center.x - 10, y: center.y - 10, width: 20, height: 20), cursor: .openHand)
         }
     }
-    /// Graphite's graph: the histogram's well, with a fine quarter grid, the faint distribution, the dashed unchanged
-    /// diagonal, and the curve and its points in the theme's text colour (or the channel's colour): the chosen point filled,
-    /// the others rings on the well. Keyboard focus draws nothing of its own; the panel's controls show no focus indicator.
     override func draw(_ dirtyRect: NSRect) {
-        // The well the histogram over the Light pages sits in (`FrameHistogram`).
         let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: Self.radius, yRadius: Self.radius)
         NSColor(Graphite.well).setFill(); box.fill()
         NSColor(Graphite.border).setStroke(); box.lineWidth = 1; box.stroke()
         let r = graphRect
         if !pointMode {
-            // The four regions the sliders under the graph shape, each a quarter of the tones about its centre
-            // (`CurveRegion.center`): every other one a shade lighter, the one whose slider the pointer is over lighter still.
             for (index, region) in CurveRegion.allCases.enumerated() {
                 let band = NSRect(x: r.minX + CGFloat(index) / 4 * r.width, y: r.minY, width: r.width / 4, height: r.height)
                 let ink: CGFloat = region == litRegion ? 0.1 : index.isMultiple(of: 2) ? 0 : 0.035
@@ -201,8 +173,6 @@ final class CurveGraphView: NSView {
                 let name = NSAttributedString(string: region.title, attributes: [
                     .font: NSFont.systemFont(ofSize: 11),
                     .foregroundColor: NSColor(region == litRegion ? Graphite.text : Graphite.tertiaryText)])
-                // Clear of the curve, which runs from the lower left to the upper right: the two dark regions' names at the
-                // graph's head, the two light ones' at its foot.
                 let size = name.size()
                 name.draw(at: NSPoint(x: band.midX - size.width / 2, y: index < 2 ? band.minY + 3 : band.maxY - size.height - 3))
             }
@@ -248,13 +218,10 @@ final class CurveGraphView: NSView {
                 let center = position(point), chosen = i == selectedPoint
                 let radius: CGFloat = chosen ? 5 : 4
                 let dot = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-                // The chosen point filled in the curve's colour; the others rings of it on the well.
                 (chosen ? ink : well).setFill(); dot.fill()
                 ink.setStroke(); dot.lineWidth = 1.5; dot.stroke()
             }
         }
-        // Which curve this is, in the corner the curve leaves last. In Regions mode that corner is a region's name, and the
-        // chosen dot over the graph and the line's colour say it.
         if pointMode {
             NSAttributedString(string: channel.title, attributes: [
                 .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor(Graphite.secondaryText),
@@ -263,11 +230,8 @@ final class CurveGraphView: NSView {
         if pointMode, curve.points.indices.contains(selectedPoint) { drawTag(for: curve.points[selectedPoint]) }
     }
 
-    /// The well's corners.
     static let radius: CGFloat = 8
 
-    /// The selected point's numbers beside it, the tone it takes and the tone it gives, so a drag is read where the eye is.
-    /// Over the point, or under it where the point is near the graph's top; kept inside the graph at either side.
     private func drawTag(for point: CurvePoint) {
         let text = NSAttributedString(string: "\(point.input) → \(point.output)", attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular), .foregroundColor: NSColor(Graphite.text)])
@@ -286,7 +250,6 @@ final class CurveGraphView: NSView {
         if result, NSApp.currentEvent?.type == .keyDown { focusedByKeyboard() }
         needsDisplay = true; return result
     }
-    /// Tabbing in lands on a point, so the next arrow already edits one.
     func focusedByKeyboard() {
         guard isEnabled, pointMode, !curve.points.indices.contains(selectedPoint) else { return }
         select(0)
@@ -303,7 +266,6 @@ final class CurveGraphView: NSView {
         }
     }
 
-    /// The point a press at `location` takes: the nearest within 12 points.
     private func point(near location: NSPoint) -> Int? {
         let hit = curve.points.indices.min { distance(position(curve.points[$0]), location) < distance(position(curve.points[$1]), location) }
         return hit.flatMap { distance(position(curve.points[$0]), location) <= 12 ? $0 : nil }
@@ -350,14 +312,12 @@ final class CurveGraphView: NSView {
             if let index = curve.points.firstIndex(where: { $0.input == trackedPoint.input }) {
                 let point = curve.points[index]
                 if point != trackedPoint {
-                    // History moved the point. Apply the next pointer delta from its restored position.
                     let previous = convert(lastLocation, from: nil)
                     let restored = position(point)
                     offset = NSPoint(x: previous.x - restored.x, y: previous.y - restored.y)
                     trackedPoint = point
                 }
                 if selectedPoint != index { select(index) }
-                // A stationary release selects the current point without writing its pre-Undo value.
                 if location != lastLocation {
                     let p = convert(location, from: nil)
                     let value = coordinates(NSPoint(x: p.x - offset.x, y: p.y - offset.y))
@@ -377,10 +337,6 @@ final class CurveGraphView: NSView {
         NSMenu(entries: contextEntries(at: convert(event.locationInWindow, from: nil)))
     }
 
-    /// The context menu for a right-click at `location`, in the graph's coordinates. On a point it selects the point first, as a click
-    /// does and inside the same edit bracket, so a number being typed for the point that was selected is committed there and not on
-    /// this one; then Delete Point, an endpoint's disabled. Anywhere, the Curve tab's presets and Reset Curves. Unlike a click it does
-    /// not focus the graph: the keyboard stays where it was, but for a number field, which the commit closes.
     func contextEntries(at location: NSPoint) -> [MenuEntry] {
         var deletePoint: MenuEntry?
         if pointMode, let index = point(near: location) {
@@ -393,7 +349,6 @@ final class CurveGraphView: NSView {
         return InspectorMenus.curveGraph(deletePoint: deletePoint, shape: shapeEntries?() ?? [])
     }
 
-    /// Delete Point from the menu: what Delete does on the point, and what it says.
     private func deletePoint(_ index: Int) {
         guard isEnabled, pointMode, index > 0, index < curve.points.count - 1 else { return }
         select(index)
@@ -405,8 +360,6 @@ final class CurveGraphView: NSView {
         guard curve.points.indices.contains(index) else { return }
         selectedPoint = index; onSelection?(index); needsDisplay = true
     }
-    /// The next point in `step`'s direction, wrapping round; with none selected, + starts
-    /// at the black end and − at the white end.
     @discardableResult func selectAdjacent(_ step: Int, announcing: Bool = false) -> Bool {
         guard isEnabled, pointMode, !curve.points.isEmpty else { return false }
         let count = curve.points.count
@@ -418,9 +371,6 @@ final class CurveGraphView: NSView {
     func deselect() {
         selectedPoint = -1; onSelection?(-1); needsDisplay = true
     }
-    /// Adds a handle where the point curve already runs, so adding alone does not change the
-    /// picture: after the selected point, before it with `before` or at the white end, and
-    /// otherwise in the widest interval. Fails at 32 points or with no interval two units wide.
     @discardableResult func addPoint(before: Bool = false, announcing: Bool = false) -> Bool {
         guard isEnabled, pointMode else { return false }
         let points = curve.points
@@ -485,7 +435,6 @@ final class CurveGraphView: NSView {
             if deleted { announce("Deleted. \(selection)") }
             return
         }
-        // Menu shortcuts keep their modifiers; these keys are the graph's own.
         if event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
             switch event.charactersIgnoringModifiers {
             case "+", "=": selectAdjacent(1, announcing: true); return
@@ -494,8 +443,6 @@ final class CurveGraphView: NSView {
                 let chosen = ToneCurves.Channel.allCases[Int(event.charactersIgnoringModifiers!)! - 1]
                 if chosen != channel { onChannel?(chosen); announce("\(chosen.title) curve") }
                 return
-            // Kept from the menu bar, which would otherwise take them for Flag and the Stock keys once the
-            // graph passed them on: with 1 to 4 the graph's channels, 5 to 9 switching the stock surprised.
             case "f", "F", "5", "6", "7", "8", "9": return
             default: break
             }
@@ -525,8 +472,6 @@ final class CurveGraphView: NSView {
     }
 }
 
-// Virtual NSView children use AppKit's main-actor accessibility interface. Their frames
-// come from the graph; they don't add separately drawn controls or retain their owner.
 private final class CurvePointAccessibility: NSView {
     weak var owner: CurveGraphView?
     let index: Int
@@ -564,8 +509,6 @@ private final class CurvePointAccessibility: NSView {
         guard let owner, owner.isEnabled, owner.curve.points.indices.contains(index) else { return false }
         owner.changePoint(index, output: owner.curve.points[index].output + 1); return true
     }
-    /// VoiceOver's add and delete: a point is added after this one (before the white end),
-    /// and only interior points can be deleted.
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
         guard let owner, owner.isEnabled, owner.pointMode, owner.curve.points.indices.contains(index) else { return nil }
         let index = index

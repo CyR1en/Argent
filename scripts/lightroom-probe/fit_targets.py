@@ -26,17 +26,13 @@ import probe  # noqa: E402
 
 RADII = [0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.03, 0.05, 0.08]
 EPSILONS = [0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0]
-# Before this measurement (DESIGN.md), for comparison.
 PROVISIONAL = (0.03, 0.25)
-# Gain knots in stops against 0.18, a quarter stop apart.
 KNOTS = np.arange(-8.0, 7.0001, 0.25)
 SWEEP_VALUES = [-100, -50, 50, 100]
 SWEEP_PIXELS = 400_000
 
 
 class Scene:
-    """The probe's Lightroom renders and Argent's guide, at the analysis resolution."""
-
     def __init__(self, exports, raw, stock, prefix="raw"):
         self.exports = Path(exports)
         self.prefix = prefix
@@ -45,10 +41,8 @@ class Scene:
         if Y.shape[0] // probe.BLOCK != self.L0.shape[0] or Y.shape[1] // probe.BLOCK != self.L0.shape[1]:
             raise SystemExit(f"guide {Y.shape} does not match the exports {self.L0.shape} x {probe.BLOCK}")
         self.base_field = probe.ToneBase(Y)
-        # Scene stops against 0.18 of each analysis pixel's own light.
         self.offset = np.log2(0.18)
         self.x = np.log2(np.sqrt(probe.block_mean(Y).astype(np.float64) ** 2 + 1e-12)) - self.offset
-        # Lightroom's transfer of this frame, away from clipped white and the black floor.
         self.valid = (self.L0 > 0.3) & (self.L0 < 99.0)
         self.transfer = probe.Transfer(self.x[self.valid], self.L0[self.valid])
 
@@ -63,13 +57,10 @@ class Scene:
         return probe.lightroom_lstar(self.path(control, value)) - self.L0
 
     def base(self, radius_fraction, epsilon, coefficient_share=probe.COEFFICIENT_SHARE):
-        """Each analysis pixel's base, in stops against 0.18."""
         return self.base_field.base(self.x + self.offset, radius_fraction, epsilon, coefficient_share) - self.offset
 
 
 def upper_bound(x, xb, dL):
-    """R^2 of the mean change in 0.1 by 0.1 stop cells of (pixel, base): what any function of
-    the two could explain."""
     i = np.clip(((x + 8) / 0.1).astype(int), 0, 159)
     j = np.clip(((xb + 8) / 0.1).astype(int), 0, 159)
     k = i * 160 + j
@@ -79,8 +70,6 @@ def upper_bound(x, xb, dL):
 
 
 def sweep(scene, share):
-    """R^2 of the gain-on-base model for each radius and epsilon, on a fixed subsample, the
-    coefficient boxes `share` of the guide boxes' radius."""
     rng = np.random.default_rng(20261029)
     pick = rng.choice(np.flatnonzero(scene.valid.ravel()), SWEEP_PIXELS, replace=False)
     x = scene.x.ravel()[pick]
@@ -118,9 +107,6 @@ def sweep(scene, share):
 
 
 def global_target(L0, dL):
-    """A global control's change on the lightness grid: medians in 1-L* bins of the unadjusted
-    L*, lightly smoothed, black and white held where Lightroom holds them, and the mapping kept
-    increasing."""
     centres, medians, counts = probe.binned_median(L0.ravel(), dL.ravel(), np.arange(0, 100.001, 1.0), minimum=30)
     smooth = probe.whittaker(medians, np.minimum(counts, 2000).astype(float), 20.0)
     fine = np.arange(0, 100.0001, 0.25)
@@ -137,8 +123,6 @@ def global_target(L0, dL):
 
 
 def local_target(scene, dL, xb, value):
-    """A local control's change at the base's own L* on the lightness grid, from the gain in stops
-    fitted by base level: transfer(xb + gain(xb)) - transfer(xb) at xb = transfer^-1(L*)."""
     valid = scene.valid
     x, b = scene.x[valid], xb[valid]
     lo, hi = np.percentile(b, [0.05, 99.95])
@@ -152,8 +136,6 @@ def local_target(scene, dL, xb, value):
     change = scene.transfer(at + np.interp(at, knots, gains)) - fine
     counts = np.bincount(np.clip((scene.transfer(b) / 0.5).astype(int), 0, len(fine) - 1), minlength=len(fine))
     weights = np.minimum(counts, 2000) + 20.0
-    # White: the change of clipped pixels whose base is clipped too, the sky's, within 0...100;
-    # it anchors the curve's top, where few bases lie.
     sky = (scene.L0 >= 99.8) & (scene.transfer(xb) >= 98.5)
     white = float(np.clip(np.median(dL[sky]), -100, 0)) if sky.sum() >= 200 else 0.0
     change[-1], weights[-1] = white, 2000.0
@@ -174,8 +156,6 @@ def peak(row):
 
 
 def linearity(rows):
-    """Each value's peak change as a share of the same-signed 100's, and the exponent p with
-    peak(v) = peak(100) (|v|/100)^p fitted over 25 and 50."""
     out = {}
     for sign in (-1, 1):
         full = np.abs(rows[sign * 100]).max()

@@ -1,9 +1,4 @@
 #!/bin/zsh
-# P, the frame view open (docs/manual-development-validation.md, "Develops started with the frame view
-# open"): three rounds of JPEG, HEIC and 16-bit TIFF, mixed-a and mixed-b alternated with mixed-a first
-# in odd rounds, the round's shown frame 11, 14 and then 15. 18 develops; see p_run in lib.zsh.
-#
-#   scripts/measure/develop-memory/fv-runs.zsh EVIDENCE
 set -uo pipefail
 EVIDENCE=${1:?usage: fv-runs.zsh EVIDENCE}
 here=${0:A:h}

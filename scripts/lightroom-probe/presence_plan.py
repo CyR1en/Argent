@@ -45,12 +45,11 @@ Q_CHARTS = DATA / "q-charts"
 CORPUS = DATA.parent / "corpus"
 PROBE_RAW = DATA / "raw" / "raw_00_base.ARW"
 RAW_SIZE = (7008, 4672)
-# The checkout whose references the plug-in reads. Its built spike decodes the candidate photographs, read only.
 MAIN = DATA.parents[1]
 SPIKE = MAIN / ".build" / "release" / "argent-spike"
 STOCK = MAIN / "build" / "stocks" / "kodak-portra-400"
 SAMPLES = MAIN / "samples"
-PROBE_SOURCE = SAMPLES / "ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW"  # PROBE_RAW is its clone
+PROBE_SOURCE = SAMPLES / "ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW"
 
 RAW_VALUES = [-100, -75, -50, -25, -10, 10, 25, 50, 75, 100]
 CHART_VALUES = [-100, -50, -25, 25, 50, 100]
@@ -59,13 +58,10 @@ SHORT = {"texture": "tex", "clarity": "cla", "dehaze": "deh", "vibrance": "vib",
 
 
 def combo(*parts):
-    """('tex', 50), ('ex', -1) ... -> ('tex+50_ex-1', {crs key: value})."""
     keys = {**{v: jobs.KEYS[k] for k, v in SHORT.items()}, "ex": "Exposure2012", "co": "Contrast2012",
             "hl": "Highlights2012", "sh": "Shadows2012"}
     return "_".join(f"{k}{v:+g}" for k, v in parts), {keys[k]: f"{v:g}" for k, v in parts}
 
-
-# The order of operations: each pair against its singles. Presence controls at 50, so neither clips.
 COMBOS = [combo(*c) for c in [
     (("tex", 50), ("cla", 50)), (("cla", 50), ("co", 50)),
     (("tex", 50), ("ex", -1)), (("tex", 50), ("ex", 1)), (("cla", 50), ("ex", -1)), (("cla", 50), ("ex", 1)),
@@ -77,7 +73,6 @@ TONE_SINGLES = [combo(c) for c in [("ex", -1), ("ex", 1), ("co", 50), ("hl", -10
 PRESENCE_SINGLES = [combo(c) for c in [("tex", 50), ("cla", 50), ("deh", 50), ("vib", 50), ("vib", -50), ("sat", 50),
                                        ("sat", -50)]]
 
-# Chosen by eye from contact sheets of the 74 raws in references/corpus and samples/ (all Sony a7 IV).
 PHOTOS = {
     "hazy": ("imaging-resource-a7iv-gallery/Y-JG-A7-IV-FE-24-105-4854.ARW",
              "hazy landscape: fog over a rocky shore and the sea behind lupines; the haziest frame in the corpus, whose "
@@ -102,7 +97,6 @@ PHOTOS = {
                  "high contrast: a sunset sky over black tree silhouettes (a scene of the Light controls probe too)"),
 }
 
-# Which controls each chart answers for (presence_charts' layouts say the same).
 CHART_CONTROLS = {
     **{f"p-grating-{k}": ["texture", "clarity"] for k in ("m4", "m2", "0", "p1.5", "0-half")},
     "p-steps": ["texture", "clarity", "dehaze"], "p-steps-half": ["texture", "clarity", "dehaze"],
@@ -117,13 +111,13 @@ CHART_CONTROLS = {
 class Job:
     name: str
     source: Path
-    kind: str  # probe raw, chart or photo
-    items: tuple  # (label, {crs key: value}), the base first
+    kind: str
+    items: tuple
     why: str
-    layout: str = None  # the chart's name, for its layout file
+    layout: str = None
     size: tuple = RAW_SIZE
     controls: tuple = field(default=())
-    twin: str = None  # an earlier job of the same source, whose base this job's base should equal bit for bit
+    twin: str = None
 
     def stem(self, label):
         return f"{self.name}_{label}"
@@ -164,22 +158,14 @@ def plan():
                    "the composite chart with every single and every pair", "p-combo", chart_size("p-combo")))
     return out
 
-
-# MARK: Round 2
-
 TONE_VALUES = [-100, -50, 50, 100]
 PAIR = combo(("tex", 100), ("cla", 100))
-# F1 asks for the pair at +100 on p-combo and the probe raw, whose 0.2-stop gratings and photograph reach the knee only
-# after the first slider; p-grating-0's 0.8-stop bands are in it from the start, so the pair is rendered there too.
 # q-raw's base came out 0.70 codes from p-raw's on average (12 % of codes differ, most in the darks; measured), so the
 # singles are rendered again beside each pair, and q-raw-repeat renders the probe raw's base twice in one run.
 TWINS = {"q-combo": "p-combo", "q-raw": "p-raw", "q-grating-0": "p-grating-0", "q-raw-repeat": "q-raw"}
 PHOTO_CLARITY = [-100, -50, 50, 100]
 PHOTO_TEXTURE = [-100, 100]
 
-# The first 20 of `frames`' order (frame-candidates.md): 4901 on purpose, then each frame farthest from round 1's
-# photographs and from the frames before it in median, spread and detail, one frame a scene. Described by eye from the
-# quick decode. Paths under references/corpus.
 GALLERY, BLOG = "imaging-resource-a7iv-gallery/", "photographyblog-a7iv/"
 PHOTOS_Q = {
     "horizon": (GALLERY + "Y-JG-A7-IV-FE-24-105-4901.ARW",
@@ -254,9 +240,6 @@ def plan_q():
         out.append(Job(f"q-photo-{key}", CORPUS / path, "photo", photo_items, why, controls=("texture", "clarity")))
     return out
 
-
-# MARK: Round 3
-
 R_CHARTS = DATA / "r-charts"
 # F2's request 2 as Lightroom's crop keys: each edge a fraction of the width or the height.
 LEFT_THIRD = {"CropLeft": "0", "CropRight": "0.333333", "CropTop": "0", "CropBottom": "1"}
@@ -267,7 +250,6 @@ BOTTOM_HALF = {"CropLeft": "0", "CropRight": "1", "CropTop": "0.5", "CropBottom"
 CROP_FLAGS = {"true": {"HasCrop": "true"}, "1": {"HasCrop": "1"}, "none": {}}
 HOLDOUT = singles(["dehaze"], [-100, 50, 100]) + singles(["vibrance"], [-100, 50, 100])[1:] + \
           singles(["saturation"], [-100, 100])[1:]
-# F3's requests 1 and 2: Exposure beside Saturation and beside Vibrance of both signs, with every single in the same job.
 GRID_ITEMS = singles(["saturation"], [50]) + singles(["vibrance"], [100, -100])[1:] + \
              tuple(combo(("ex", e)) for e in (1, -1)) + \
              tuple(combo(("ex", e), c) for c in (("sat", 50), ("vib", 100), ("vib", -100)) for e in (1, -1))
@@ -389,15 +371,8 @@ def listing(number):
         print(f"{job.name:22s} {len(job.items):3d} renders {job.bytes() / 1e9:6.2f} GB  {job.source.name}")
     print(f"{sum(len(j.items) for j in PLANS[number]())} renders, {total / 1e9:.1f} GB of exports")
 
-
-# MARK: Choosing round 2's photographs
-
-# The quick decode the frames are measured on: quarter size, no lens correction and no noise reduction, as Lightroom's
-# renders here have none. Without `--nr 0 --luma-nr 0` the spike's noise reduction, keyed to ISO, hides most of the
-# noise: on the still life's ISO series `fine` then reads 0.128 at ISO 50 and 0.167 at 204800, against 0.300 without.
 DECODE = ("--scale", 0.25, "--no-lens", "--nr", 0, "--luma-nr", 0)
-FLOOR = 2.0 ** -12  # of middle grey: the darkest level a measure takes, so noise around black does not dominate it
-# Frames of one scene (by eye from a contact sheet of the quick decodes); every other frame is a scene of its own.
+FLOOR = 2.0 ** -12
 SCENES = {
     "lupines in sea fog": ["Y-JG-A7-IV-FE-24-105-4830", "Y-JG-A7-IV-FE-24-105-4834", "Y-JG-A7-IV-FE-24-105-4854"],
     "chickadee": ["Y-JG-SONY-A7-IV-0216", "Y-JG-SONY-A7-IV-0217"],
@@ -420,20 +395,12 @@ SCENES = {
                                        (7, "Raw-Compressed"))],
 }
 SCENE_OF = {stem: scene for scene, stems in SCENES.items() for stem in stems}
-# Taken whatever their measures, for what they show: the brief asks for a portrait (the corpus has none) and for distant
-# atmospheric haze, which only this frame shows, on a strip of islands and far shore at the horizon.
 FORCED = ["Y-JG-A7-IV-FE-24-105-4901"]
 MEASURES = ["median", "spread", "fine", "coarse"]
-# Median and spread count once each, and detail once, shared between its fine and coarse parts.
 WEIGHTS = np.array([1.0, 1.0, 0.5 ** 0.5, 0.5 ** 0.5])
 
 
 def scene_measures(scene):
-    """Measures of a scene-linear Rec. 2020 array (middle grey 0.18) on its luminance, in log2 stops over middle grey:
-    the median, the 10th and 90th percentiles and the spread between them; `fine`, the rms of the log luminance less
-    its 3-pixel box mean; and `coarse`, the rms of its 5-pixel box mean less its 65-pixel box mean. On a quarter-size
-    decode of a 7008-pixel frame the fine band is periods of about 4 to 12 full-size pixels (Texture's) and the coarse
-    band about 20 to 260 (Clarity's)."""
     y = np.asarray(scene, np.float64) @ presence_charts.REC2020_Y
     log = np.log2(np.maximum(y / presence_charts.MID, FLOOR))
     p10, median, p90 = np.percentile(log, [10, 50, 90])
@@ -449,10 +416,6 @@ def frame_measures(raw):
 
 
 def choose(rows, seeds, n, forced=()):
-    """Farthest-point choice: the rows whose path stem is in `forced` first, then `rows` (dicts of MEASURES, a `scene`
-    and a `path`) one at a time, each the row farthest from every seed and every row already taken, in the measures
-    scaled by their spread over all rows and weighted by WEIGHTS. A scene that is taken, or that a seed holds, gives
-    no other row. A forced row's `distance` is None."""
     everything = rows + seeds
     values = np.array([[r[m] for m in MEASURES] for r in everything], np.float64)
     scale = values.std(axis=0)
@@ -484,8 +447,6 @@ def choose(rows, seeds, n, forced=()):
 
 
 def candidates():
-    """Every raw of the corpus and the samples, each a dict of its path and its scene, split into the pool and the
-    seeds (round 1's photographs and the probe raw's source)."""
     used = {(CORPUS / path).resolve() for path, _ in PHOTOS.values()} | {PROBE_SOURCE.resolve()}
     files = sorted(p for d in CORPUS.iterdir() if d.is_dir() for p in d.iterdir() if p.suffix.lower() == ".arw")
     files += sorted(SAMPLES.glob("*.ARW"))
@@ -529,15 +490,9 @@ def frames(out):
               f"fine {r['fine']:.3f}, coarse {r['coarse']:.3f}" for r in result["left"]] or ["None."]
     (out / "frame-candidates.md").write_text("\n".join(lines) + "\n")
 
-
-# MARK: The manifest
-
-# The statistic each control should move (presence_stats), and the way it should go at a positive value.
 EXPECT = {name: (presence_stats.STATISTIC[name], -1 if name == "dehaze" else 1) for name in jobs.PRESENCE}
 
-
 def requested(job):
-    """What the job file asked for, item by item, as the plug-in read it."""
     folder = jobs.jobs_dir()
     path = next((folder / f"{job.name}{s}" for s in (".processed", ".job") if (folder / f"{job.name}{s}").exists()), None)
     if path is None:
@@ -575,7 +530,6 @@ APPLIED = ("ProcessVersion", "CameraProfile", "Texture", "Clarity2012", "Dehaze"
 
 
 def read_export(job, label, asked, base=None):
-    """One export's entry for the manifest, and its CIELAB blocks (None when it could not be read)."""
     path = job.export(label)
     entry = {"path": str(path), "job": job.name, "label": label, "source": str(job.source), "sourceKind": job.kind,
              "layout": f"chart-layouts/{job.layout}.json" if job.layout else None}
@@ -612,9 +566,6 @@ def read_export(job, label, asked, base=None):
 
 
 def sanity(job, entries):
-    """For each control on this source: its statistic's change from the base at every value, and a verdict: each value
-    moves it the way the control implies, and each value moves it more than the smaller ones of its sign. Where a sign
-    has one value, only its direction is checked, and the verdict says so."""
     base = entries.get("00_base")
     rows = []
     if not base or "stats" not in base:
@@ -622,7 +573,7 @@ def sanity(job, entries):
     for control in job.controls:
         statistic, sign = EXPECT[control]
         if job.layout == "p-flat-grey":
-            sign = None  # a flat field has no haze to remove: only how far it moves is checked
+            sign = None
         changes = {}
         for label, e in entries.items():
             if label.startswith(control + "_") and "stats" in e:
@@ -645,9 +596,6 @@ def sanity(job, entries):
 
 
 def pairs(job, entries):
-    """Each render that sets a Presence control beside another setting: every Presence control's statistic against the
-    render that differs from it by its Presence controls alone (the base, or the same Exposure alone), which it should
-    move the way the control moves it alone."""
     base = entries.get("00_base")
     if not base or "stats" not in base:
         return []
@@ -677,8 +625,6 @@ def pairs(job, entries):
 
 
 def difference(a, b, rows=512):
-    """How two exports' pixels differ in 16-bit codes: whether they are identical, the fraction of codes that differ,
-    the largest difference and the mean. None when either is missing or their sizes differ."""
     if not (a.exists() and b.exists()):
         return None
     x, y = probe.read_tiff(a)[0], probe.read_tiff(b)[0]
@@ -695,7 +641,6 @@ def difference(a, b, rows=512):
 
 
 def frame_row(job, base_stats, decode=True):
-    """A photograph's measures on the quick decode (scene_measures), and Lightroom's statistics of its base export."""
     row = {"job": job.name, "source": str(job.source), "scene": SCENE_OF.get(job.source.stem, job.source.stem),
            "why": job.why, "twin": job.twin}
     if decode:
@@ -710,8 +655,6 @@ IDENTICAL = {"identical": True, "codesDiffer": 0.0, "max": 0, "mean": 0.0}
 
 
 def twin_check(job, twin, entries, same_round):
-    """Every render of `job` against the render of `twin` (the same source in another job) that asked for the same
-    settings, code by code; the base's comparison also at the top level."""
     theirs = {}
     for label, settings in twin.items:
         theirs.setdefault(tuple(sorted(settings.items())), label)
@@ -730,7 +673,6 @@ def flag(entry, problem):
 
 
 def manifest(out, number=1):
-    """Round `number`'s manifest in `out`, and the layout of every chart its jobs render in out/chart-layouts/."""
     out.mkdir(parents=True, exist_ok=True)
     result = {"made": time.strftime("%Y-%m-%d %H:%M:%S"), "round": number, "data": str(DATA), "jobs": [], "exports": [],
               "sanity": [], "pairs": [], "frames": [], "wrong": []}
@@ -777,11 +719,9 @@ def manifest(out, number=1):
         result["exports"].extend(entries.values())
         result["sanity"].extend(sanity(job, entries))
         result["pairs"].extend(pairs(job, entries))
-        # Round 3 renders round 2's frames again: their quick-decode measures are in round 2's manifest.
         if job.kind == "photo" and job.controls:
             result["frames"].append(frame_row(job, entries["00_base"].get("stats"), decode=number < 3))
     if number == 2:
-        # The earlier rounds' photographs, measured the same way, so a frame statistic can be fitted on all of them.
         earlier = [job for k in range(1, number) for job in PLANS[k]() if job.kind == "photo"]
         result["earlierFrames"] = [frame_row(job, presence_stats.measure(job.export("00_base"))[0]
                                              if job.export("00_base").exists() else None) for job in earlier]
@@ -792,8 +732,6 @@ def manifest(out, number=1):
     (out / "manifest.md").write_text(markdown(result))
     print(f"{result['totals']['exports']} exports, {result['totals']['bytes'] / 1e9:.2f} GB, {len(result['wrong'])} wrong")
 
-
-# What a fit agent should know before reading a pixel, by round. Each line says how it is known.
 NOTES = {1: [
     "**Base.** Every raw render (the probe raw and the photographs) is Adobe Standard with no look, process version 15.4, "
     "white balance As Shot, sharpening, noise reduction, lens corrections, vignette and grain off, and a linear point curve "
@@ -963,7 +901,6 @@ NOTES = {1: [
 
 
 def holdout_table(rows, jobs_by_name):
-    """Round 3's photographs: Lightroom's statistics of each base, and whether it is the earlier round's base again."""
     lines = ["| Job | Frame | Scene | L* | Spread | Dark | Chroma | Fine | Local | Base against the earlier round's |",
              "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"]
     for r in rows:

@@ -6,27 +6,6 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// M3's preview/output checks (docs/manual-development-validation.md, "Preview, output and develop
-/// budget, 2026-10-15"): pictures the running app wrote through its debug hook, compared under the
-/// tolerances declared there before they were made. Runs only with ARGENT_MEASURE=1 and
-/// PREVIEW_OUTPUT naming the folder of pictures:
-///
-///     ARGENT_MEASURE=1 PREVIEW_OUTPUT=/path swift test -c release -Xswiftc -enable-testing --filter PreviewOutputMeasureTests
-///
-/// For each frame NAME the folder holds NAME-on.tif and NAME-off.tif, full-size 16-bit Display P3
-/// develops with grain Natural and Off; NAME-full.png, the frame view's path asked for the develop's
-/// long side with grain Natural; and NAME-on.png and NAME-off.png, the frame view's picture at the
-/// window's pixels. Side-by-side crops for looking at go to NAME-crop-N.png in the same folder. The hook
-/// writes previews in the output colour space, so send it `space displayP3` before writing these.
-///
-/// `matchingSize` and `normalSize` hold the declared rules, and on the 2026-10-16 pictures they fail:
-/// the matching-size rule sat below 8-bit rounding, and Apple-decoded frames exceed the normal-size
-/// ones. The diagnostics after them (`quantization`, `registration`, `registrationExhaustive`,
-/// `differenceMap`) were added to explain those results; the validation doc records both.
-///
-/// "Apple-decoded previews, 2026-10-16" uses two folders of the same develops: one with the frame
-/// view's refined pictures, held to `normalSize`, and one with its scaled decode's pictures, taken
-/// with refinement off, held to `textureAware` (route (a)), declared there before measuring.
 @Suite(.serialized) struct PreviewOutputMeasureTests {
     typealias A = AutoMeasureTests
 
@@ -39,7 +18,6 @@ import Testing
         return files.filter { $0.hasSuffix("-on.tif") }.map { String($0.dropLast("-on.tif".count)) }.sorted()
     }
 
-    /// A picture file read through its profile into linear Rec. 2020, the app's working space.
     static func linear(_ url: URL, gpu: GPU) throws -> PooledTexture {
         guard let image = CIImage(contentsOf: url) else { throw CocoaError(.fileReadCorruptFile) }
         let texture = try gpu.texturePool.acquire(width: Int(image.extent.width), height: Int(image.extent.height),
@@ -52,7 +30,6 @@ import Testing
         return texture
     }
 
-    /// A picture as RGB rows, `width` by `height`, cropped from the texture's first rows and columns.
     struct Picture {
         var rgb: [SIMD3<Float>]
         let width: Int, height: Int
@@ -70,7 +47,6 @@ import Testing
             }
         }
 
-        /// Each channel blurred by a sampled Gaussian of `sigma` pixels, edges repeated.
         func blurred(sigma: Float) -> Picture {
             let radius = Int((3 * sigma).rounded(.up))
             let raw = (-radius...radius).map { exp(-Float($0 * $0) / (2 * sigma * sigma)) }
@@ -91,7 +67,6 @@ import Testing
             return picture
         }
 
-        /// `height` rows of `width` pixels from `pixel(y, x)`, the rows in parallel.
         static func rows(_ height: Int, width: Int, _ pixel: @Sendable (Int, Int) -> SIMD3<Float>) -> [SIMD3<Float>] {
             var out = [SIMD3<Float>](repeating: .zero, count: width * height)
             out.withUnsafeMutableBufferPointer { buffer in
@@ -103,7 +78,6 @@ import Testing
             return out
         }
 
-        /// L* of each pixel, from Rec. 2020 luminance with white at 1.
         var lightness: [Float] {
             rgb.map { p in
                 let y = 0.2627 * p.x + 0.6780 * p.y + 0.0593 * p.z
@@ -119,8 +93,6 @@ import Testing
         }
     }
 
-    /// CIEDE2000 pixel by pixel, `border` pixels in from each edge, with the mean signed
-    /// L*, a* and b* differences of `p` from `q`.
     static func differences(_ p: Picture, _ q: Picture, border: Int) -> Differences {
         let w = p.width, rows = Array(border..<(p.height - border))
         var parts = [(values: [Float], sums: SIMD3<Double>)](repeating: ([], .zero), count: rows.count)
@@ -147,7 +119,6 @@ import Testing
                            max: Double(all.last ?? 0), l: sums.x / n, a: sums.y / n, b: sums.z / n)
     }
 
-    /// The RMS of `p` minus `q` over the pixels `border` in from each edge.
     static func rms(_ p: [Float], _ q: [Float], width: Int, height: Int, border: Int) -> Double {
         var squares = 0.0, n = 0
         for y in border..<(height - border) {
@@ -160,13 +131,8 @@ import Testing
         return (squares / Double(n)).squareRoot()
     }
 
-    /// One just-noticeable difference in graininess as an RMS ratio: four Print Grain Index units at
-    /// 10^(ΔPGI/100.8) ("Grain tolerance, 2026-10-16").
     static let grainJND = pow(10, 4.0 / 100.8)
 
-    /// "Grain tolerance, 2026-10-16", as amended before V1 and V2: the standard deviation of `on` minus `off`
-    /// about its mean at each lightness of `off`, in bins of 1 L* holding at least 100 pixels, over the
-    /// pixels `border` in from each edge; and the mean of `on` minus `off` over them all.
     static func grainSpread(_ on: [Float], _ off: [Float], width: Int, height: Int, border: Int) -> (sd: Double, mean: Double) {
         var bins = [(n: Int, sum: Double, squares: Double)](repeating: (0, 0, 0), count: 101)
         var total = 0.0, count = 0
@@ -189,9 +155,6 @@ import Testing
         return ((squares / Double(n)).squareRoot(), total / Double(count))
     }
 
-    /// A picture in linear light rounded to 8-bit Display P3 as the frame view rounds its own
-    /// (`FilmPreviews.displayImage`), read back through its profile into linear Rec. 2020, as a picture
-    /// file is read.
     static func roundedAsFrameView(_ texture: MTLTexture, gpu: GPU) throws -> PooledTexture {
         guard let image = CIImage(mtlTexture: texture, options: [.colorSpace: gpu.workingColorSpace]),
               let space = CGColorSpace(name: CGColorSpace.displayP3),
@@ -206,7 +169,6 @@ import Testing
         return out
     }
 
-    /// The preview and the develop side by side at the preview's pixels, 8-bit Display P3.
     static func writeCrops(_ preview: MTLTexture, _ develop: MTLTexture, gpu: GPU, name: String, in folder: URL) {
         let options: [CIImageOption: Any] = [.colorSpace: gpu.workingColorSpace]
         guard let p = CIImage(mtlTexture: preview, options: options), let d = CIImage(mtlTexture: develop, options: options),
@@ -229,9 +191,6 @@ import Testing
         }
     }
 
-    /// The frame view's own path at the develop's size against the develop: the same decode size,
-    /// grain pitch and seed, so only the picture's 8 bits and Apple's tiled decode may differ.
-    /// Declared pass: CIEDE2000 mean at most 0.10 and maximum at most 1.0.
     @Test(.enabled(if: enabled))
     func matchingSize() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -249,13 +208,6 @@ import Testing
         }
     }
 
-    /// The frame view's picture at the window's pixels against the full-size develop area-resized
-    /// to them in linear light, with grain Off and Natural. Declared pass: after a σ = 2 px blur,
-    /// CIEDE2000 mean at most 1.0 and 95th percentile at most 2.0; grain Off, finest band 0.85 to
-    /// 1.10 and the others 0.95 to 1.05. The grain rule is "Grain tolerance, 2026-10-16"'s, as amended
-    /// before it was measured: the grain's standard deviation about its mean at each lightness, preview
-    /// over the develop rounded to the preview's 8 bits, within one JND (0.913 to 1.096). It replaced
-    /// the RMS, preview over the unrounded develop, within 0.80 to 1.25, which is still printed.
     @Test(.enabled(if: enabled))
     func normalSize() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -315,12 +267,6 @@ import Testing
         }
     }
 
-    /// "Apple-decoded previews, 2026-10-16", route (a), declared before measuring: the picture against
-    /// the resized develop, grain Off, on 32 by 32-pixel block means in linear light, whole blocks
-    /// inside the 8-pixel border, so the decoders' pixel texture averages out. Pass: CIEDE2000 between
-    /// the block means, mean at most 1.0 and p95 at most 2.0; and in every tenth of L* (the develop's
-    /// block's) holding at least 1 percent of the blocks, the mean signed ΔL*, Δa* and Δb* within
-    /// ±1.0. The tone curve is read on the blocks too, so a pixel's own texture cannot choose its tenth.
     @Test(.enabled(if: enabled))
     func textureAware() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -367,11 +313,6 @@ import Testing
         }
     }
 
-    // Diagnostics added after the declared checks failed (docs/manual-development-validation.md):
-    // they explain those results and are not part of the declared protocol.
-
-    /// A picture file's own channel values, drawn into a bitmap of its own colour space and depth,
-    /// so nothing is converted: 8 or 16 bits per channel, RGBA.
     static func codes(_ url: URL) throws -> (values: [UInt16], width: Int, height: Int, bits: Int) {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil), let space = image.colorSpace
@@ -398,8 +339,6 @@ import Testing
         return (values, w, h, bits)
     }
 
-    /// The full-size preview's 8-bit codes against the develop's 16-bit codes rounded to 8 bits,
-    /// channel by channel, both in Display P3 as written.
     @Test(.enabled(if: enabled))
     func quantization() throws {
         let folder = try #require(Self.folder)
@@ -419,8 +358,6 @@ import Testing
         }
     }
 
-    /// Where 96-pixel patches of the normal-size preview sit in the resized develop, grain Off, on
-    /// a 3 by 3 grid, and the shift and scale that fit them; green channel, high-passed.
     @Test(.enabled(if: enabled))
     func registration() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -441,7 +378,6 @@ import Testing
                     if shift.correlation > 0.5 { points.append((Double(cx), Double(cy), shift.x, shift.y)) }
                 }
             }
-            // dx = tx + sx (x - centre), dy = ty + sy (y - centre), by least squares.
             func fit(_ u: [Double], _ v: [Double]) -> (offset: Double, slope: Double) {
                 let mu = u.reduce(0, +) / Double(u.count), mv = v.reduce(0, +) / Double(v.count)
                 let suu = zip(u, u).map { ($0 - mu) * ($1 - mu) }.reduce(0, +)
@@ -458,9 +394,6 @@ import Testing
         }
     }
 
-    /// Where the blurred preview and develop differ, grain Off: CIEDE2000 after the σ = 2 px blur
-    /// as a gray PNG, black 0 to white 10 or more, NAME-difference.png, rows as the texture holds
-    /// them; and the mean over each tenth of the frame's luminance range of the develop.
     @Test(.enabled(if: enabled))
     func differenceMap() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -498,10 +431,6 @@ import Testing
         }
     }
 
-    /// `registration` again with an exhaustive search: L* blurred by σ = 1 px, 128-pixel patches on
-    /// a 4 by 3 grid, every integer shift within 16 px, then a parabola through the best's
-    /// neighbours (`PatchRegistration`). Sparse sharp edges, the S frame's wall and gate, can fall
-    /// between a coarse search's steps.
     @Test(.enabled(if: enabled))
     func registrationExhaustive() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -518,7 +447,6 @@ import Testing
             print("MEASURE exhaustive registration \(name) (develop patch found at preview + shift; texture rows bottom up): " + lines.joined(separator: "; "))
             print(String(format: "MEASURE   fit over %d patches with r > 0.8: shift at centre %+.2f, %+.2f px; scale %+.2f, %+.2f px per 1000 px",
                          result.matched.count, x.offset, y.offset, 1000 * x.slope, 1000 * y.slope))
-            // The develop moved onto the preview by the fit, bilinear, then the declared blurred comparison.
             let pp = Picture(preview.texture, width: w, height: h)
             var moved = Picture(develop.texture, width: w, height: h)
             let source = moved.rgb

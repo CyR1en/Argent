@@ -1,37 +1,21 @@
 import Darwin
 import Foundation
 
-/// The file mechanics of a store whose files are named by the hash of what they hold: the masks' seeds (`MaskRasterStore`) and the
-/// removals' patches (`PatchStore`). What a file holds, how it is checked and what its failures are called stay each store's own;
-/// what is here is what the two would otherwise each write: the write that a crash cannot leave half done, the pack that travels
-/// beside a raw, and the sweep (docs/remove-plan.md, section 4.7).
-///
-/// A file is `<folder>/<first two hex digits>/<64 hex digits>.<extension>`, so no folder holds thousands. A pack is one file: the
-/// kind's magic line, a little-endian count, then for each entry its 32-byte id and the offset and length of its file (8 bytes
-/// each), then the files as the library holds them.
 struct ContentStore: Sendable {
-    /// What tells one store's files from another's.
     struct Kind: Sendable {
-        /// Below the library. A new layout is a new folder beside it, never a change to this one.
         let folderName: String
         let fileExtension: String
-        /// A pack's first line.
         let packMagic: Data
     }
 
     enum Failure: Error, Equatable {
         case unwritable(String)
-        /// A file with the pack's extension that is not a pack this build reads, by its name.
         case notAPack(String)
     }
 
-    /// More entries than any record can name, so a damaged count is refused.
     static let packMaximumEntries = 1024
     static let packEntryBytes = 48
 
-    /// One file at a time between a sweep, which deletes, and a store or an import, which keep a file they find by refreshing its
-    /// date: a file found present is then never deleted under them. Every library's and both stores', since one lock costs nothing
-    /// here.
     static let files = NSLock()
 
     let library: URL
@@ -48,20 +32,16 @@ struct ContentStore: Sendable {
         folder.appendingPathComponent(String(hex.prefix(2)), isDirectory: true).appendingPathComponent(hex).appendingPathExtension(kind.fileExtension)
     }
 
-    /// Whether the library has a non-empty file for `hex`. It does not read it.
     func contains(_ hex: String) -> Bool {
         ((try? url(for: hex).resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) > 0
     }
 
-    /// Refreshes the date of each file `hexes` names that the library has, so the sweep counts it young.
     func keepAlive(_ hexes: [String]) {
         Self.files.withLock {
             for hex in hexes where contains(hex) { touch(hex) }
         }
     }
 
-    /// Whether the library already holds a sound file for `hex`, as `isSound` judges it; if so its date is refreshed, under the
-    /// lock the sweep takes.
     func keepIfSound(_ hex: String, isSound: () -> Bool) -> Bool {
         Self.files.withLock {
             guard contains(hex), isSound() else { return false }
@@ -74,11 +54,6 @@ struct ContentStore: Sendable {
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url(for: hex).path)
     }
 
-    // MARK: packs
-
-    /// Writes the files `hexes` names, each once, into one pack at `url`, flushed and renamed into place. `check` is called for
-    /// each before it is read, and throws for a file that is not sound. Leaves a pack that already holds exactly these files as it
-    /// is, so a slider's save does not rewrite megabytes.
     func writePack(_ hexes: [String], to url: URL, fault: MaskWriteFault?, check: (String) throws -> Void) throws {
         if packHolds(hexes, at: url) { return }
         var lengths: [Int] = []
@@ -115,8 +90,6 @@ struct ContentStore: Sendable {
         }
     }
 
-    /// The ids a pack at `url` lists and each one's length, read from its header alone; `nil` when there is no such file, and
-    /// `notAPack` when there is one this build cannot read.
     static func packEntries(at url: URL, magic: Data) throws -> [(hex: String, length: Int)]? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let handle = try FileHandle(forReadingFrom: url)
@@ -143,7 +116,6 @@ struct ContentStore: Sendable {
         return entries
     }
 
-    /// Whether the pack at `url` holds exactly `hexes`' files, with the same bytes as the library's files.
     private func packHolds(_ hexes: [String], at url: URL) -> Bool {
         guard let entries = (try? Self.packEntries(at: url, magic: kind.packMagic)) ?? nil, entries.count == hexes.count,
               Set(entries.map(\.hex)) == Set(hexes),
@@ -158,9 +130,6 @@ struct ContentStore: Sendable {
         }
     }
 
-    /// Calls `take` with the id and the bytes of each entry of the pack at `url`, `wanted` ones only when given, in the pack's
-    /// order. An entry past the file's end is left out: the file may have changed since its header was read. `false` when there is
-    /// no such file.
     @discardableResult
     func readPack(at url: URL, wanted: Set<String>?, take: (String, Data) throws -> Void) throws -> Bool {
         guard let entries = try Self.packEntries(at: url, magic: kind.packMagic) else { return false }
@@ -174,10 +143,6 @@ struct ContentStore: Sendable {
         return true
     }
 
-    // MARK: garbage
-
-    /// Removes this store's files that `live` does not name once they are `orphanAge` old, and temporary files once they are
-    /// `temporaryAge` old, and returns their names. Files that are not this store's are left alone.
     func collectGarbage(keeping live: Set<String>, orphanAge: TimeInterval, temporaryAge: TimeInterval, now: Date) -> [String] {
         guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey])
         else { return [] }
@@ -190,7 +155,6 @@ struct ContentStore: Sendable {
             guard isTemporary || hex != nil else { continue }
             if let hex, live.contains(hex) { continue }
             Self.files.withLock {
-                // Read again under the lock: a store or an import may have just found it and refreshed it.
                 guard let written = (try? URL(fileURLWithPath: file.path).resourceValues(forKeys: [.contentModificationDateKey]))?
                     .contentModificationDate else { return }
                 let age = now.timeIntervalSince(written)
@@ -201,12 +165,9 @@ struct ContentStore: Sendable {
         return removed
     }
 
-    /// `name` if it is a content name, 64 lowercase hex digits.
     private static func contentName(_ name: String) -> String? {
         name.count == 64 && name.allSatisfy({ $0.isASCII && ($0.isNumber || ("a"..."f").contains($0)) }) ? name : nil
     }
-
-    // MARK: files
 
     /// Written beside `url` under a hidden temporary name, flushed to the disk, then renamed over it: a crash leaves the whole file or
     /// a `.tmp-*`, never a part. `F_FULLFSYNC` asks the drive to empty its own cache too, which plain `fsync` does not on macOS; a
@@ -236,7 +197,6 @@ struct ContentStore: Sendable {
             try? FileManager.default.removeItem(at: temporary)
             throw Failure.unwritable(failed)
         }
-        // A test's crash here leaves the temporary file, as a crash would.
         if let fault { try MaskWriteFaults.shared.check(fault, library: library) }
         guard rename(temporary.path, url.path) == 0 else {
             let why = String(cString: strerror(errno))

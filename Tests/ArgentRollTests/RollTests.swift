@@ -5,8 +5,6 @@ import ImageIO
 import Testing
 @testable import ArgentRoll
 
-/// Writes a minimal ARW-shaped file: IFD0 with an embedded JPEG, an orientation and an Exif
-/// IFD holding the capture time.
 private func writeARW(to url: URL, captured: String, subseconds: String, orientation: UInt16 = 1,
                       width: Int = 48, height: Int = 32) throws {
     let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -24,7 +22,6 @@ private func writeARW(to url: URL, captured: String, subseconds: String, orienta
     func entry(_ tag: Int, _ type: Int, _ count: Int, _ value: [UInt8]) -> [UInt8] {
         u16(tag) + u16(type) + u32(count) + value + [UInt8](repeating: 0, count: 4 - value.count)
     }
-    // Layout: header 8 | IFD0 (4 entries) at 8 | Exif IFD (2 entries) | strings | JPEG.
     let ifd0 = 8, ifd0Size = 2 + 4 * 12 + 4
     let exif = ifd0 + ifd0Size, exifSize = 2 + 2 * 12 + 4
     let dateText = Array(captured.utf8) + [0]
@@ -46,8 +43,6 @@ private func writeARW(to url: URL, captured: String, subseconds: String, orienta
         defer { try? FileManager.default.removeItem(at: card) }
         let dcim = card.appendingPathComponent("DCIM/100MSDCF")
         try FileManager.default.createDirectory(at: dcim, withIntermediateDirectories: true)
-        // File names out of capture order, two frames in the same second told apart by
-        // sub-seconds, a lower-case extension, and things that are not frames.
         try writeARW(to: dcim.appendingPathComponent("DSC00003.ARW"), captured: "2026:10:06 10:00:01", subseconds: "500")
         try writeARW(to: dcim.appendingPathComponent("DSC00001.ARW"), captured: "2026:10:06 10:00:01", subseconds: "900")
         try writeARW(to: dcim.appendingPathComponent("DSC00002.arw"), captured: "2026:10:06 09:59:59", subseconds: "0",
@@ -88,7 +83,6 @@ private func writeARW(to url: URL, captured: String, subseconds: String, orienta
         let times = roll.frames.compactMap(\.info.captureDate)
         #expect(times.count == 12)
         for (a, b) in zip(times, times.dropFirst()) { #expect(abs(b.timeIntervalSince(a) - 0.1) < 1e-3) }
-        // One cluster for roll smoothing.
         #expect(RollSmoothing.clusters(roll.frames, analyses: [:]).map(\.count) == [12])
     }
 
@@ -117,17 +111,16 @@ private func writeARW(to url: URL, captured: String, subseconds: String, orienta
         #expect(roll.frames.map(\.name) == ["Z", "A", "B"])
     }
 
-    /// The order `scan` gives a roll's frames and `RollCoverStore.read` its covers, case by case.
     @Test(arguments: [
-        ("DSC00009.ARW", 0.0, "DSC00001.ARW", 1.0, true),      // the earlier capture first, whatever the name
+        ("DSC00009.ARW", 0.0, "DSC00001.ARW", 1.0, true),
         ("DSC00001.ARW", 1.0, "DSC00009.ARW", 0.0, false),
-        ("DSC10.ARW", 0.0, "DSC2.ARW", nil, true),             // a time before none
+        ("DSC10.ARW", 0.0, "DSC2.ARW", nil, true),
         ("DSC2.ARW", nil, "DSC10.ARW", 0.0, false),
-        ("DSC2.ARW", 0.0, "DSC10.ARW", 0.0, true),             // one instant: the numbers in the names as numbers
+        ("DSC2.ARW", 0.0, "DSC10.ARW", 0.0, true),
         ("DSC10.ARW", 0.0, "DSC2.ARW", 0.0, false),
-        ("DSC2.ARW", nil, "DSC10.ARW", nil, true),             // no times: as one instant
+        ("DSC2.ARW", nil, "DSC10.ARW", nil, true),
         ("DSC10.ARW", nil, "DSC2.ARW", nil, false),
-        ("100MSDCF/DSC09999.ARW", 0.0, "101MSDCF/DSC00001.ARW", 0.0, true), // the folder before the name
+        ("100MSDCF/DSC09999.ARW", 0.0, "101MSDCF/DSC00001.ARW", 0.0, true),
         ("DSC2.ARW", 0.0, "DSC2.ARW", 0.0, false),
     ] as [(String, Double?, String, Double?, Bool)])
     func captureOrder(_ a: String, _ aTime: Double?, _ b: String, _ bTime: Double?, _ before: Bool) {
@@ -137,8 +130,6 @@ private func writeARW(to url: URL, captured: String, subseconds: String, orienta
                                            card.appendingPathComponent(b), at: date(bTime)) == before)
     }
 
-    /// A roll folder that is itself a symbolic link scans as its target does; a link to a raw
-    /// inside the roll is still skipped.
     @Test func followsASymlinkedRollFolderButNotLinksInside() async throws {
         let base = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -186,8 +177,6 @@ private func writeARW(to url: URL, captured: String, subseconds: String, orienta
             .filter { FileManager.default.fileExists(atPath: $0.path) }
     }()
 
-    /// The spec wants a 500-frame sheet's first paint under a second; this measures the header
-    /// scan and a full set of thumbnails on whatever a7 IV files are present.
     @Test(.enabled(if: !RollTests.corpus.isEmpty))
     func measuresTheSheetOnRealFiles() async throws {
         let clock = ContinuousClock()

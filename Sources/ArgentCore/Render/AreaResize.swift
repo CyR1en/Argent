@@ -1,13 +1,6 @@
 import Foundation
 import Metal
 
-/// Resizes a picture down by area: the source mapped exactly onto the output, each output
-/// pixel the mean of the source area it covers, with the pixels its edges cut through
-/// weighted by the share of them inside. In linear light that is what a smaller sensor would
-/// have collected, so it never rings beside an edge, keeps a flat field and the picture's mean,
-/// and keeps grain's statistics: a long-edge develop and a full-size one match at the same
-/// print size (docs/SPEC.md). Core Image's Lanczos, which it replaces, dipped the chart's dark
-/// frame from L* 20 to 1 beside a white patch at 2048 pixels (docs/M3-auto.md, section 9).
 public final class AreaResize {
     private struct PrivatePipelines {
         let columns: MTLComputePipelineState
@@ -167,7 +160,6 @@ public final class AreaResize {
     private let addPipeline: MTLComputePipelineState
     private let finishPipeline: MTLComputePipelineState
 
-    /// Builds the pipelines; call it on one thread, as the shader library is not thread-safe.
     public init(gpu: GPU) throws {
         self.gpu = gpu
         let library = try gpu.shaderLibrary()
@@ -198,16 +190,12 @@ public final class AreaResize {
         passVPipeline = priv.passV
     }
 
-    /// The size a `width` by `height` picture comes to at `scale`: each side rounded, at least
-    /// a pixel, so a long edge scaled to `n` pixels is exactly `n`.
     public static func size(width: Int, height: Int, scale: Double) -> (width: Int, height: Int) {
         (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
     }
 
-    /// Resizes `input` onto all of `output`, which should be no larger on either side.
     public func encode(_ input: MTLTexture, to output: MTLTexture, into commandBuffer: MTLCommandBuffer) throws {
         let sw = input.width, sh = input.height, ow = output.width, oh = output.height
-        // Use 2-pass separable when the per-output-pixel area footprint is large enough to beat intermediate bandwidth.
         let useSeparable = sw > ow && sh > oh && (sw * sh) >= 16 * (ow * oh)
         if useSeparable {
             let mid = try gpu.texturePool.acquire(width: ow, height: sh, pixelFormat: .rgba32Float)
@@ -228,8 +216,6 @@ public final class AreaResize {
                                     threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
             encoder.endEncoding()
         } else if sw < 4 * ow, sh < 4 * oh, input.pixelFormat == .rgba16Float {
-            // A thread a column of 8 output pixels (`area_resize_columns`): 2.5 ms down to 0.8 to 1.1 on an M5 Pro, 7008 by 4672
-            // to 2190 by 1460 (measured).
             var rows = UInt32(8)
             guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
             encoder.setComputePipelineState(columnsPipeline)
@@ -250,8 +236,6 @@ public final class AreaResize {
         }
     }
 
-    /// `texture` resized by `scale` (below 1) into a texture from the pool, `size(...)` pixels,
-    /// run now. Keep `texture` alive until this returns.
     public func resized(_ texture: MTLTexture, scale: Double) throws -> PooledTexture {
         let size = Self.size(width: texture.width, height: texture.height, scale: scale)
         let output = try gpu.texturePool.acquire(width: size.width, height: size.height)
@@ -263,25 +247,17 @@ public final class AreaResize {
         return output
     }
 
-    /// A resize of a `sourceWidth` by `sourceHeight` source onto all of `output`, which should be
-    /// no larger on either side, fed a piece of the source at a time (`Pieces`).
     public func pieces(sourceWidth: Int, sourceHeight: Int, onto output: MTLTexture) throws -> Pieces {
         try Pieces(gpu: gpu, add: addPipeline, finish: finishPipeline,
                    source: SIMD2(UInt32(sourceWidth), UInt32(sourceHeight)), output: output)
     }
 
-    /// An area resize of a source that is never held whole: `add` each piece of it once, where it
-    /// sits in the source, then `finish` writes the output. It holds 16 bytes an output pixel, where
-    /// the source would take 8 bytes a source pixel. An output pixel inside one piece comes out as
-    /// `encode` makes it; one that pieces share is summed in parts, so it can differ by a step of a
-    /// half float (tested). Each call runs now; use it from one thread.
     public final class Pieces {
         private let gpu: GPU
         private let addPipeline: MTLComputePipelineState
         private let finishPipeline: MTLComputePipelineState
         private let source: SIMD2<UInt32>
         private let output: MTLTexture
-        /// A float4 an output pixel, in rows.
         private let sums: MTLBuffer
 
         private struct Piece {
@@ -311,10 +287,8 @@ public final class AreaResize {
             if let error = commandBuffer.error { throw error }
         }
 
-        /// Adds `piece`, whose first pixel is the source's (`x`, `y`).
         public func add(_ piece: MTLTexture, x: Int, y: Int) throws {
             let (sw, sh, ow, oh) = (Int(source.x), Int(source.y), output.width, output.height)
-            // The output pixels whose footprints the piece reaches, first to last.
             let first = (x: x * ow / sw, y: y * oh / sh)
             let end = (x: min(ow, ((x + piece.width) * ow + sw - 1) / sw), y: min(oh, ((y + piece.height) * oh + sh - 1) / sh))
             guard end.x > first.x, end.y > first.y else { return }
@@ -329,7 +303,6 @@ public final class AreaResize {
             }
         }
 
-        /// Writes the output from the pieces added.
         public func finish() throws {
             var source = source
             try run { encoder in

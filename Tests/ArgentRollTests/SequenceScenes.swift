@@ -1,11 +1,7 @@
 import ArgentCore
 import Foundation
 
-/// Synthetic textured scenes and the `SequenceDescriptor`s of frames that view them, for the sequence
-/// evidence's tests (`SequenceEvidenceTests`) and for counting chance links between unrelated scenes
-/// (`SequenceEvidenceMeasureTests`).
 enum SequenceScenes {
-    /// A pseudo-random value in -1…1 for a lattice point, the same on every run.
     static func lattice(_ i: Int, _ j: Int, _ seed: UInt64) -> Float {
         var h = UInt64(bitPattern: Int64(i)) &* 0x9E37_79B9_7F4A_7C15 ^ UInt64(bitPattern: Int64(j)) &* 0xC2B2_AE3D_27D4_EB4F
             ^ (seed &+ 1) &* 0x1656_67B1_9E37_79F9
@@ -13,7 +9,6 @@ enum SequenceScenes {
         return Float(h >> 40) / Float(1 << 24) * 2 - 1
     }
 
-    /// Smooth value noise over the plane, lattice points one unit apart.
     static func noise(_ p: SIMD2<Float>, _ seed: UInt64) -> Float {
         let x0 = p.x.rounded(.down), y0 = p.y.rounded(.down)
         let fx = p.x - x0, fy = p.y - y0
@@ -24,8 +19,6 @@ enum SequenceScenes {
         return bottom * (1 - sy) + top * sy
     }
 
-    /// A textured scene's light in stops about mid-gray at a point, in cells of a 64 by 43 frame
-    /// of it: shapes from a third of the frame down to under a cell, about a stop either way.
     static func texture(_ seed: UInt64) -> @Sendable (SIMD2<Float>) -> Float {
         { p in
             1.0 * noise(p / 12, seed) + 0.7 * noise(p / 5, seed &+ 1) + 0.45 * noise(p / 2, seed &+ 2)
@@ -33,13 +26,8 @@ enum SequenceScenes {
         }
     }
 
-    /// A sky with no detail: two stops brighter at the top than at the bottom.
     static let sky: @Sendable (SIMD2<Float>) -> Float = { p in 0.5 + p.y / 21.5 }
 
-    /// The descriptor of a frame `width` by `height` cells whose cell point p shows the scene at
-    /// `view(p)`, its light `stops(view(p))` about mid-gray times `tint`, made as
-    /// `SequenceDescriptor` makes it: each cell the mean of four by four samples, its detail their
-    /// log2 luminance's spread. `masked` cells are zero, as Cube++'s cube is.
     static func descriptor(width: Int = 64, height: Int = 43, view: (SIMD2<Float>) -> SIMD2<Float> = { $0 },
                             stops: (SIMD2<Float>) -> Float, brighter: Float = 0,
                             tint: (SIMD2<Float>) -> SIMD3<Float> = { _ in SIMD3(repeating: 1) },
@@ -69,7 +57,6 @@ enum SequenceScenes {
         return d
     }
 
-    /// `count` pairs of frames of unrelated textured scenes, each pair two scenes no other pair shows.
     static func unrelated(_ count: Int) -> [(SequenceDescriptor, SequenceDescriptor)] {
         (0..<count).map { k in
             (descriptor(stops: texture(1000 + 2 * UInt64(k))), descriptor(stops: texture(1001 + 2 * UInt64(k))))

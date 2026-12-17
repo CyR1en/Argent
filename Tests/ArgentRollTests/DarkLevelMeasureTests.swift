@@ -5,18 +5,9 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// Why a dark frame's level rises with noise (docs/provenance.md section 8), on permitted data: the
-/// CC0 scene darkened in the raw and given the a7 IV's noise at ISO 250 to 102400
-/// (`SyntheticRaw.simulated`), decoded as the sheet decodes it. Gated like the other measurement
-/// suites:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --skip-build --filter DarkLevelMeasureTests
 @Suite(.serialized, .syntheticRaws) struct DarkLevelMeasureTests {
     static let luma = SIMD3<Float>(0.2627, 0.6780, 0.0593)
 
-    /// The frame's analysis grid with each sample the mean light of a `side` by `side` block centred
-    /// on it (1 is the point itself), as RGBA half floats; the grid is `ExposureAnalyzer`'s, so the
-    /// analyzer reads it one sample per pixel.
     static func blockGrid(_ pixels: [Float16], width: Int, height: Int, side: Int) -> (pixels: [Float16], width: Int, height: Int) {
         let step = max(1, max(width, height) / ExposureAnalyzer.samplesOnLongSide)
         var out: [Float16] = []
@@ -42,8 +33,6 @@ import Testing
         return (out, gw, gh)
     }
 
-    /// The analysis grid of a full-size decode, each sample the mean of every pixel in its cell: the
-    /// least noisy reading of the same light.
     static func cellGrid(_ pixels: [Float16], width: Int, height: Int, gridWidth: Int, gridHeight: Int) -> [Float16] {
         var out = [Float16](repeating: 0, count: gridWidth * gridHeight * 4)
         for gy in 0..<gridHeight {
@@ -65,8 +54,6 @@ import Testing
         return out
     }
 
-    /// The centre-weighted mean of luminance over every pixel, in stops against mid-gray, and the
-    /// share of pixels at or under zero and under the level's floor.
     static func linear(_ pixels: [Float16], width: Int, height: Int) -> (stops: Float, nonPositive: Float, underFloor: Float) {
         var sum: Double = 0, weight: Double = 0, nonPositive = 0, under = 0
         let floor = 0.18 * exp2(ExposureAnalyzer.floorStops)
@@ -92,10 +79,6 @@ import Testing
         return String(format: "%+.2f (rb %+.0f mired, gm %+.3f)", a.meanStops, AutoBalance.mired(cast), AutoBalance.axes(cast).greenMagenta)
     }
 
-    /// The level and the cast on the darkened ladder, by how the samples read the decode: the point
-    /// the analyzer reads now, blocks of 2 to 16 pixels around it, the same with Apple's luminance
-    /// noise reduction off, and cells of a full-size decode. ARGENT_STOPS sets the darkening,
-    /// ARGENT_FULL=1 adds the full-size decode.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func causes() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -136,8 +119,6 @@ import Testing
         }
     }
 
-    /// The green samples of a raw written by `SyntheticRaw`, inside the crop: their mean above
-    /// black, the mean with every sample under black raised to it, and the share under black.
     static func rawGreen(_ url: URL) throws -> (mean: Double, rectifiedMean: Double, underBlack: Double) {
         let data = try Data(contentsOf: url)
         let l = try SyntheticRaw.layout(data)
@@ -155,9 +136,6 @@ import Testing
         return (sum / n, rectified / n, under / n)
     }
 
-    /// Whether Apple's decoder clips its input at black: the darkened ladder decoded as written and
-    /// with every sample under black raised to black first. If the two decode alike, the decoder
-    /// clips, and noise at black becomes light. Also the same frames at their metered exposure.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func rectification() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -183,9 +161,6 @@ import Testing
         }
     }
 
-    /// Which stage of Apple's decode turns noise into light: the darkened frame at ISO 250 and
-    /// 102400 decoded with one setting changed at a time from the pins, its linear mean, the share
-    /// of pixels with a channel at or under zero and the lowest channel value.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func decoderStages() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -236,8 +211,6 @@ import Testing
         }
     }
 
-    /// Writes the darkened ladder's 4 by 4 block means at the analysis grid, RGB float32, to
-    /// ARGENT_DUMP/cells-<stops>-<iso>.f32, for fitting the decoder's lift offline.
     @Test(.enabled(if: FrameViewMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_DUMP"] != nil))
     func cellDump() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -261,9 +234,6 @@ import Testing
         }
     }
 
-    /// Decoded units per raw digital number, per channel, for a neutral: flat neutral patches written
-    /// into the CC0 sample with no noise, decoded as the sheet decodes. With two greens a quad and the
-    /// clip after white balance, this predicts the decoder's lift (`DecodedNoise`).
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func decodedGain() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -279,7 +249,6 @@ import Testing
             let range = Double(l.white - l.black)
             var gains: [SIMD3<Double>] = []
             for (index, p) in patches.enumerated() where (index / (l.cropWidth / 384)) % 4 == 0 {
-                // The middle half of the patch, rows from the bottom of the texture.
                 let x0 = Int((Double(p.x - l.cropX) + Double(p.side) * 0.25) * sx), x1 = Int((Double(p.x - l.cropX) + Double(p.side) * 0.75) * sx)
                 let y0 = Int((Double(p.y - l.cropY) + Double(p.side) * 0.25) * sy), y1 = Int((Double(p.y - l.cropY) + Double(p.side) * 0.75) * sy)
                 var sum = SIMD3<Double>(repeating: 0), n = 0.0
@@ -303,9 +272,6 @@ import Testing
         }
     }
 
-    /// The a7 IV corpus as the analysis read it before 2026-10-07 (one pixel a sample, no noise
-    /// taken out) and as shipped: each frame's level, print level and cast, then each folder as a
-    /// roll, its clusters, smoothed levels and the drop-one check. Faces as the app finds them.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func corpusBeforeAndAfter() async throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -367,9 +333,6 @@ import Testing
         }
     }
 
-    /// The app measures a frame from whichever decode comes first: Apple's own 960-pixel decode, or
-    /// the frame view's larger decode area-resized to 960 (`FilmPreviews`). The two should measure
-    /// alike. Each CC0 frame both ways, one pixel a sample and cells.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func pathsAgree() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -400,9 +363,6 @@ import Testing
             }
         }
     }
-    /// What the analysis costs as the app makes it, faces and the decoder's noise included, on the
-    /// CC0 frames and on the darkened scene at ISO 102400, where the most cells need their lift
-    /// taken out: the median of five runs a frame.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func analysisCost() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -432,8 +392,6 @@ import Testing
 
 
 extension ExposureAnalyzer {
-    /// The analysis as it was made before 2026-10-07, for measuring the change: one pixel a sample,
-    /// no noise taken out, and each face metered over every pixel of its inset.
     static func analyzeAsBefore(_ frame: LinearFrame, workingSpace: CGColorSpace?) -> ExposureAnalysis {
         let pixels = pixels(of: frame.texture)
         var analysis = analyze(pixels: pixels, width: frame.width, height: frame.height, sampling: .points)

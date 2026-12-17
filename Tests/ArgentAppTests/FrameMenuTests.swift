@@ -5,14 +5,9 @@ import SwiftUI
 import Testing
 @testable import ArgentApp
 
-/// A frame's menu (`FrameMenu`) on the sheet, the filmstrip and the photograph, and the sheet's ground (`SheetMenu`):
-/// their rows and order, what each row's enabled state follows, and that a row does what the menu bar's item does.
-/// Then the sheet's own: a right-click or a Control-click on a cell selects it before its menu is made, the ground
-/// opens its own, and nothing of either is read as a cell is drawn. No menu is shown (`ContextMenuTests.ShownMenus`).
 @MainActor @Suite(.serialized) struct FrameMenuTests {
     typealias Fixture = AutoDecisionStateTests.Fixture
 
-    /// The Auto suite's roll of eight frames, opened in a model with its own library.
     static func withModel(_ body: (RollModel, [Frame], Fixture) async throws -> Void) async throws {
         try await FlagStateTests.withRoll { fixture in
             let model = FlagStateTests.model(fixture), gate = MeasurementGate()
@@ -22,7 +17,6 @@ import Testing
         }
     }
 
-    /// An edit of `adjustments` on an Auto pin, as a first change by hand leaves one.
     static func edit(_ adjustments: ManualAdjustments) -> ManualEdit {
         let pin = AutomaticBaseline(sourceSHA256: "test", stockID: "toy", stockDigest: "digest", controls: .init(),
                                     aim: PrintAim(level: -0.65, cast: SIMD3(0.2, -0.1, 0.15)), analysisVersion: ExposureAnalysis.currentVersion,
@@ -30,7 +24,6 @@ import Testing
         return ManualEdit(adjustments: adjustments, baseline: pin)
     }
 
-    /// Each row's enabled state by its id, submenus' rows included.
     static func enabled(_ entries: [MenuEntry]) -> [String: Bool] {
         var states: [String: Bool] = [:]
         func walk(_ entries: [MenuEntry]) {
@@ -46,7 +39,6 @@ import Testing
     static let sheetRows = ["Open Frame", "Flag", "—", "Copy Adjustments", "Paste Adjustments", "Paste Only",
                             "Save Look as Preset…", "Bake Frame as Stock…", "Look Presets…", "Paste to All Frames", "—",
                             "Reset", "—", "Develop This Frame…", "Show RAW in Finder", "Show Developed File in Finder"]
-    /// The sheet's own last section: the frame leaves the roll (`FrameMenu.roll`).
     static let rollRows = ["—", "Move to Roll", "Remove from Roll…"]
 
     @Test func aFramesMenuHasItsRowsInOrderOnEachSurface() async throws {
@@ -59,23 +51,17 @@ import Testing
             #expect(sheet.entry("frame.pasteOnly")?.children.titles == ["Light", "Balance", "Presence", "Curve", "Masks", "Lens", "Crop & Transform", "Rated At and Lab Balance",
                                                                           "Film Stock, Grain and Halation"])
             #expect(sheet.entry("frame.reset")?.children.titles == ["Reset to Current Auto", "Reset to Original", "Same as Roll"])
-            // The menu bar's keys, shown beside its words.
             #expect(sheet.compactMap { $0.chord?.symbols } == ["⌘\u{F701}", "F", "⌥⌘C", "⌥⌘V", "⌥⇧⌘V", FrameKeys.remove.symbols])
             #expect(sheet.allSatisfy { $0.isOn == nil })
         }
     }
 
-    /// Each row is enabled as what it does can be done: Copy for a frame with an edit or its own Rated at or Lab balance,
-    /// Paste and its parts for what the clipboard holds, the batch for frames shown other than the source, the resets for
-    /// what there is to reset, Develop This Frame as Develop, the developed file while there is one; nothing while a roll
-    /// opens. A disabled row stays, so the menu keeps its shape.
     #if DEBUG
     @Test func eachRowIsEnabledAsTheFramesStateAllows() async throws {
         try await Self.withModel { model, frames, _ in
             @MainActor func states(_ frame: Frame, _ surface: FrameMenu.Surface = .sheet) -> [String: Bool] {
                 Self.enabled(FrameMenu.entries(for: frame, on: surface, model: model))
             }
-            // A frame as Auto left it, nothing copied.
             var fresh = states(frames[1])
             #expect(fresh.removeValue(forKey: "frame.reset.original") == model.canStartFromOriginal(frames[1]))
             #expect(fresh == ["frame.open": true, "frame.flag": true, "frame.copy": false, "frame.paste": false,
@@ -89,44 +75,36 @@ import Testing
                               "frame.develop": true, "frame.showRAW": true, "frame.showDeveloped": false,
                               "frames.move": true, "frames.move.new": true, "frames.remove": true])
 
-            // Its own Rated at: there is something to copy, and to make the same as the roll.
             model.setRatedAt(.oneStopUnder, for: frames[0])
             #expect(states(frames[0])["frame.copy"] == true && states(frames[0])["frame.reset.roll"] == true)
             #expect(states(frames[0])["frame.reset.auto"] == false)
-            // An edit: to copy, and to reset to Auto.
             model.manualEdits[frames[2].url] = Self.edit(try ManualAdjustments(exposureEV: 0.5))
             #expect(states(frames[2])["frame.copy"] == true && states(frames[2])["frame.reset.auto"] == true)
             #expect(states(frames[2])["frame.reset.roll"] == false)
 
-            // Light copied: Paste and Paste Only's Light, and the batch, on the other frames.
             model.copyAdjustments(from: frames[2])
             let pasting = states(frames[1])
             #expect(pasting["frame.paste"] == true && pasting["frame.pasteOnly"] == true && pasting["frame.pasteToShown"] == true)
             #expect(pasting["frame.pasteOnly.light"] == true && pasting["frame.pasteOnly.curve"] == false)
             #expect(pasting["frame.pasteOnly.presence"] == false)
             #expect(pasting["frame.pasteOnly.masks"] == false && pasting["frame.pasteOnly.frameControls"] == false)
-            // Rated at copied: its part alone.
             model.copyAdjustments(from: frames[0])
             let controls = states(frames[1])
             #expect(controls["frame.pasteOnly.frameControls"] == true && controls["frame.pasteOnly.light"] == false)
             #expect(controls["frame.pasteOnly.film"] == false)
 
-            // The batch pastes on the frames shown, never on the source: with the source the only one shown, nothing.
             model.setFlag(true, for: frames[0])
             model.showFrames(.flagged)
             #expect(states(frames[0])["frame.pasteToShown"] == false && states(frames[0], .filmstrip)["frame.pasteToShown"] == false)
             model.showFrames(.all)
 
-            // A flagged frame's row reads Unflag.
             #expect(FrameMenu.entries(for: frames[0], on: .sheet, model: model).entry("frame.flag")?.title == "Unflag")
             #expect(FrameMenu.entries(for: frames[1], on: .sheet, model: model).entry("frame.flag")?.title == "Flag")
 
-            // While a develop runs, another cannot start.
             model.developPhase = .developing(DevelopProgress(total: 1))
             #expect(states(frames[1])["frame.develop"] == false)
             model.developPhase = .idle
 
-            // While a roll opens, nothing that changes a frame.
             model.holdReadingForDebug()
             let opening = states(frames[2])
             for id in ["frame.flag", "frame.copy", "frame.paste", "frame.pasteOnly", "frame.pasteOnly.light", "frame.pasteToShown",
@@ -138,24 +116,20 @@ import Testing
     }
     #endif
 
-    /// Each row calls what the menu bar's item calls, on the menu's frame rather than the selected one.
     @Test func choosingARowDoesWhatTheMenuBarsItemDoes() async throws {
         try await Self.withModel { model, frames, _ in
             @MainActor func choose(_ id: String, _ frame: Frame, _ surface: FrameMenu.Surface = .sheet) throws {
                 try #require(FrameMenu.entries(for: frame, on: surface, model: model).entry(id)).choose()
             }
             model.selection = frames[0].id
-            // Flag, as Frame > Flag: this frame's, not the selected one's.
             try choose("frame.flag", frames[4], .filmstrip)
             #expect(model.isFlagged(frames[4]) && !model.isFlagged(frames[0]))
             try choose("frame.flag", frames[4])
             #expect(!model.isFlagged(frames[4]))
 
-            // Copy Adjustments, as Edit > Copy Adjustments.
             model.setRatedAt(.oneStopUnder, for: frames[3])
             try choose("frame.copy", frames[3], .filmstrip)
             #expect(model.adjustmentsClipboard?.source == frames[3].url)
-            // Paste Adjustments and the batch, as Edit's: each says what it did.
             model.dismissClipboardNotice()
             try choose("frame.paste", frames[5])
             #expect(model.clipboardNotice != nil)
@@ -164,15 +138,12 @@ import Testing
             #expect(model.clipboardNotice != nil)
             model.dismissClipboardNotice()
 
-            // Frame > Same as Roll and Reset to Current Auto, for this frame.
             try choose("frame.reset.roll", frames[3])
             #expect(!model.isOverridden(frames[3]))
             model.manualEdits[frames[6].url] = Self.edit(try ManualAdjustments(exposureEV: -0.3))
             try choose("frame.reset.auto", frames[6], .filmstrip)
             #expect(!model.hasManualAdjustments(frames[6]))
 
-            // Develop This Frame…: the quick develop dialog for this frame alone, and from its Develop the frame into the
-            // roll's folder, without the Develop page.
             let jobs = FlagStateTests.capture(model)
             model.chooseDestination(model.roll!.folder.appendingPathComponent("Export"))
             try choose("frame.develop", frames[2], .filmstrip)
@@ -181,14 +152,12 @@ import Testing
             #expect(jobs.runs.last?.map(\.frame.url) == [frames[2].url] && model.workspacePage == .roll && model.quickDevelop == nil)
             model.observeDevelopJobs = nil
 
-            // Open Frame, as Frame > Open Frame: on the sheet only, and this frame.
             #expect(FrameMenu.entries(for: frames[7], on: .filmstrip, model: model).entry("frame.open") == nil)
             try choose("frame.open", frames[7])
             #expect(model.selection == frames[7].id && model.isFrameOpen)
         }
     }
 
-    /// The batch's title follows the filter, as Develop's count does, on a frame's menu and the sheet's ground alike.
     @Test func theBatchRowsTitleFollowsTheFilter() async throws {
         try await Self.withModel { model, frames, _ in
             model.setFlag(true, for: frames[1])
@@ -216,11 +185,8 @@ import Testing
                                              "sheet.show.unflagged": true, "sheet.larger": true, "sheet.smaller": true,
                                              "sheet.graySurround": true, "sheet.pasteToShown": false, "sheet.mergeBrackets": false,
                                              "sheet.develop": true, "sheet.showRoll": true])
-            // The roll has no brackets, and its row says so.
             #expect(ground.entry("sheet.mergeBrackets")?.help == "No brackets were found in this roll")
 
-            // View > Show: the filter, the one in force checked. On the sheet Develop… opens the Develop page whatever
-            // shows; on that page's grid Develop counts the frames it shows, as the page's button does.
             model.setFlag(true, for: frames[2])
             model.setFlag(true, for: frames[5])
             try #require(ground.entry("sheet.show.flagged")).choose()
@@ -229,7 +195,6 @@ import Testing
             #expect(ground.entry("sheet.show.all")?.isOn == false && ground.entry("sheet.develop")?.title == "Develop…")
             model.showDevelopPage()
             #expect(SheetMenu.ground(model: model).entry("sheet.develop")?.title == "Develop 2")
-            // None shown: Develop as the button has it, and disabled; on the sheet the page still opens.
             model.setFlag(false, for: frames[2])
             model.setFlag(false, for: frames[5])
             ground = SheetMenu.ground(model: model)
@@ -240,7 +205,6 @@ import Testing
             try #require(ground.entry("sheet.show.all")).choose()
             #expect(model.flagFilter == .all)
 
-            // The thumbnails' size, to its ends.
             let step = model.sizeStep
             try #require(SheetMenu.ground(model: model).entry("sheet.larger")).choose()
             #expect(model.sizeStep == step + 1)
@@ -251,25 +215,21 @@ import Testing
             while model.canChangeSize(by: -1) { model.changeSize(by: -1) }
             #expect(SheetMenu.ground(model: model).entry("sheet.smaller")?.isEnabled == false)
 
-            // Gray Surround, a switch.
             let gray = model.graySurround
             try #require(SheetMenu.ground(model: model).entry("sheet.graySurround")).choose()
             #expect(model.graySurround == !gray && SheetMenu.ground(model: model).entry("sheet.graySurround")?.isOn == !gray)
             model.graySurround = gray
 
-            // The batch, with something copied to paste.
             model.setRatedAt(.oneStopUnder, for: frames[0])
             model.copyAdjustments(from: frames[0])
             #expect(SheetMenu.ground(model: model).entry("sheet.pasteToShown")?.isEnabled == true)
 
-            // Roll > Develop: the Develop page, where the filter still chooses the frames; nothing develops yet.
             try #require(SheetMenu.ground(model: model).entry("sheet.develop")).choose()
             #expect(model.workspacePage == .develop && model.developTask == nil)
             #expect(SheetMenu.ground(model: model).entry("sheet.show.flagged")?.isEnabled == true)
             model.closeDevelopPage()
             #expect(model.workspacePage == .roll)
 
-            // While a roll opens, Develop cannot start.
             model.holdReadingForDebug()
             #expect(SheetMenu.ground(model: model).entry("sheet.develop")?.isEnabled == false)
             #expect(SheetMenu.ground(model: model).entry("sheet.pasteToShown")?.isEnabled == false)
@@ -277,8 +237,6 @@ import Testing
     }
     #endif
 
-    /// The sheet's arithmetic finds the cell under a point, its picture or its name, and none on the ground between and
-    /// round the cells, where the ground's menu opens.
     @Test func aPointFindsTheCellUnderItAndTheGroundElsewhere() {
         let geometry = SheetGeometry(width: 1000, targetCell: 168)
         let count = geometry.columns * 3 - 1
@@ -292,13 +250,11 @@ import Testing
         let first = geometry.frame(ofItem: 0), last = geometry.frame(ofItem: count - 1)
         #expect(geometry.item(at: CGPoint(x: first.minX - 2, y: first.midY), count: count) == nil)
         #expect(geometry.item(at: CGPoint(x: first.midX, y: first.minY - 2), count: count) == nil)
-        // Where a whole last row would have its last cell, and under the last row.
         #expect(geometry.item(at: CGPoint(x: last.maxX + ContactSheet.Spacing.gutter + 10, y: last.midY), count: count) == nil)
         #expect(geometry.item(at: CGPoint(x: last.midX, y: last.maxY + 40), count: count) == nil)
         #expect(geometry.item(at: CGPoint(x: geometry.width - 1, y: first.midY), count: count) == nil)
     }
 
-    /// The roll's sheet in a window: its collection view, once it has laid out every cell it shows.
     static func sheet(_ model: RollModel, size: NSSize) throws -> (NSWindow, NSView, NSCollectionView) {
         let roll = try #require(model.roll)
         let (window, host) = ContextMenuTests.window(ContactSheet(roll: roll).environment(model), size: size)
@@ -316,7 +272,6 @@ import Testing
         return (window, host, try #require(collection, "the sheet laid out no cells"))
     }
 
-    /// Where cell `index` is in the window: the middle of its picture.
     static func point(ofCell index: Int, in collection: NSCollectionView) -> NSPoint {
         let cell = frame(ofCell: index, in: collection)
         return collection.convert(NSPoint(x: cell.midX, y: cell.minY + cell.width / 3), to: nil)
@@ -326,12 +281,9 @@ import Testing
         collection.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame ?? .zero
     }
 
-    /// A right-click or a Control-click on a cell selects it first, as Finder does, so the ring shows what the menu is
-    /// for, then makes its frame's menu; on the ground, the sheet's own, the selection left. A row chosen acts on that frame.
     @Test func aClickForAMenuOnTheSheetSelectsItsCellFirstAndTheGroundHasItsOwn() async throws {
         try await Self.withModel { model, frames, _ in
             model.selection = frames[0].id
-            // Taller than the roll's rows, so there is sheet under the last of them.
             let (window, _, collection) = try Self.sheet(model, size: NSSize(width: 700, height: 900))
             defer { window.close() }
             let shown = ContextMenuTests.ShownMenus()
@@ -345,17 +297,14 @@ import Testing
                                          "—", "Reset", "—", "Develop This Frame…",
                                          "Show RAW in Finder", "Show Developed File in Finder", "—", "Move to Roll",
                                          "Remove from Roll… ⌘\(String(FrameKeys.remove.key).uppercased())"])
-            // Its Flag is that frame's.
             let menu = try #require(shown.menus.first)
             menu.performActionForItem(at: menu.indexOfItem(withTitle: "Flag"))
             #expect(model.isFlagged(frames[3]))
 
-            // A Control-click, on another cell.
             try ContextMenuTests.click(.leftMouseDown, at: Self.point(ofCell: 5, in: collection), flags: .control, in: window)
             #expect(shown.noted == ["selection 3", "selection 5"] && shown.rows.count == 2)
             #expect(shown.rows.last?.first == "Open Frame ⌘\u{F701}")
 
-            // The ground between two cells, and under the last row: the sheet's menu; the selection stays.
             let first = Self.frame(ofCell: 0, in: collection)
             let gutter = collection.convert(NSPoint(x: first.maxX + ContactSheet.Spacing.gutter / 2, y: first.midY), to: nil)
             try ContextMenuTests.click(.rightMouseDown, at: gutter, in: window)
@@ -369,8 +318,6 @@ import Testing
         }
     }
 
-    /// The sheet's scrolling reads nothing a menu asks (docs/M2-shell.md, The contact sheet's scrolling): no menu is made
-    /// as cells are drawn or recycled, and a change to the clipboard draws no cell again, where a flag draws its own.
     #if DEBUG
     @Test func noCellIsDrawnAgainWhenTheClipboardChangesAndNoMenuIsMadeAsTheSheetScrolls() async throws {
         try await Self.withModel { model, frames, _ in
@@ -394,12 +341,10 @@ import Testing
             ContextMenuTests.settle(host)
             #expect(drawn() == settled)
 
-            // What makes this a test of anything: a flag draws its own cell again.
             model.setFlag(true, for: frames[0])
             ContextMenuTests.settle(host)
             #expect(drawn()[frames[0].url] ?? 0 > settled[frames[0].url] ?? 0)
 
-            // Scrolled to the foot and back: cells are drawn for other frames; no menu is made.
             let scroller = try #require(collection.enclosingScrollView)
             let before = drawn().values.reduce(0, +)
             for y in [collection.bounds.height, 0] {

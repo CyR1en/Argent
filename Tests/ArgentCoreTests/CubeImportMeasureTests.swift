@@ -4,17 +4,6 @@ import QuartzCore
 import Testing
 @testable import ArgentCore
 
-/// What an imported look costs on the grid it is baked on: 65 points a side, as every import before 2026-12-08, and
-/// `CubeImporter.gridSize` since. Runs only with ARGENT_MEASURE=1, best in release:
-///
-///     ARGENT_MEASURE=1 swift test -c release --filter CubeImportMeasureTests
-///
-/// `importCosts` times the bake (as the import sheet's preview and its Import button make it) and each later use of the
-/// stock (hashing its tables as its digest does, a load from its folder, its texture, a renderer and a render of a 6-megapixel frame), and reports
-/// the bytes its Print LUT holds in memory, on disk and on the GPU. ARGENT_CUBES names a folder of `.cube` files to import
-/// (default: the identity); with ARGENT_OUT each stock is also written there, as `<cube name>-<size>`, as the app installs
-/// it. `renderCosts` renders a 12-megapixel frame through each cube's two grids in turn, so clocks and caches treat both
-/// alike. `builderCosts` times the Stock Builder's save of a stock derived from such an import.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1"))
 struct CubeImportMeasureTests {
     private static let sizes = [65, CubeImporter.gridSize]
@@ -25,7 +14,6 @@ struct CubeImportMeasureTests {
         return (CACurrentMediaTime() - start) * 1000
     }
 
-    /// The median of `count` runs after one to warm up.
     private static func median(_ count: Int = 7, _ body: () throws -> Void) rethrows -> Double {
         try body()
         let runs = try (0..<count).map { _ in try milliseconds(body) }.sorted()
@@ -39,7 +27,6 @@ struct CubeImportMeasureTests {
             .map { ($0.deletingPathExtension().lastPathComponent, try LUT3D.parseCube(String(contentsOf: $0, encoding: .utf8))) }
     }
 
-    /// Scene light from eight stops under mid-gray to four over, a different colour at every pixel.
     private static func frame(gpu: GPU, width: Int, height: Int) throws -> LinearFrame {
         let texture = try gpu.makeTexture(width: width, height: height)
         var halves = [Float16](repeating: 1, count: width * height * 4)
@@ -74,7 +61,6 @@ struct CubeImportMeasureTests {
                 defer { if out == nil { try? FileManager.default.removeItem(at: folder) } }
                 let file = try Data(contentsOf: folder.appendingPathComponent("print.lut3d")).count
                 let load = try Self.median { _ = try Stock.load(from: folder, origin: .userImported) }
-                // What `Stock.digest` (ArgentRoll) hashes: both tables' bytes, the print's 11 MB at 97 points.
                 var digest = ""
                 let digesting = Self.median { digest = Stock.sha256Hex(stock.negative.binaryData() + stock.print.binaryData()) }
                 var texture = try stock.print.makeTexture(device: gpu.device)

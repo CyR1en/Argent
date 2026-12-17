@@ -46,8 +46,6 @@ import Testing
         #expect(review.summary == "3 to import, 3 left on the card")
     }
 
-    /// Several frames selected in the review: a Command-click and a Shift-click select without changing where a frame
-    /// goes; a click on one of several, and Space, send them all the way that frame goes; an arrow leaves one selected.
     @Test func severalFramesAreSelectedAndSentTogether() {
         var review = Self.review()
         let ids = review.frames.map(\.id)
@@ -61,22 +59,18 @@ import Testing
         #expect(review.selectedFrames == [ids[0], ids[1], ids[3], ids[4]])
         #expect(review.summary == "3 to import, 3 left on the card", "selecting sends no frame anywhere")
 
-        // A click on one of them: DSC2 was to import, so all four are left; again, and all four are to import.
         review.click(ids[1], .alone)
         #expect([ids[0], ids[1], ids[3], ids[4]].allSatisfy { !review.isKept($0) } && review.selected.count == 4)
         #expect(review.summary == "1 to import, 5 left on the card")
         review.click(ids[1], .alone)
         #expect(review.summary == "5 to import, 1 left on the card" && review.selection == ids[1])
-        // Space: the way the lead goes.
         review.toggleSelected()
         #expect(review.summary == "1 to import, 5 left on the card")
-        // A click on a frame that is not one of them: it alone, sent the other way.
         review.click(ids[5], .alone)
         #expect(review.selected == [ids[5]] && !review.isKept(ids[5]))
         review.toggleSelected()
         #expect(review.isKept(ids[5]))
 
-        // Shift with an arrow extends from where it started; an arrow alone leaves one frame.
         review.selection = ids[2]
         review.moveSelection(by: 2, extending: true)
         #expect(review.selectedFrames == Array(ids[2...4]) && review.selection == ids[4])
@@ -93,8 +87,6 @@ import Testing
         #expect(review.framesActedOn(from: ids[3]) == [ids[3]])
     }
 
-    /// The frames selected that a filter leaves out leave the selection, and the review's menu sends the frames it is
-    /// opened on, selecting a frame that is not one of several first.
     @Test func theFilterKeepsShownFramesSelectedAndTheMenuSendsThem() async throws {
         try await Self.withCard(frames: 4) { model, card in
             model.startImport(card)
@@ -108,7 +100,6 @@ import Testing
                 if case .reviewing(let review) = model.importSession { return review }
                 return first
             }
-            // Every frame to import but the second, whatever the cull made of them.
             model.reviewImport { $0.setKept(true, for: ids) }
             model.reviewImport { $0.setKept(false, for: [ids[1]]) }
             model.reviewImport { $0.selection = ids[0] }
@@ -116,7 +107,6 @@ import Testing
             model.reviewImport { $0.show(.toImport) }
             #expect(review().selectedFrames == [ids[0], ids[2], ids[3]] && review().selection == ids[0])
 
-            // The menu on one of the three: theirs.
             let several = ImportMenu.entries(on: ids[2], model: model)
             #expect(several.titles == ["Import 3 Frames", "Leave 3 Frames on the Card", "—", "Select All"])
             #expect(several.entry("import.take")?.isEnabled == false && several.entry("import.leave")?.isEnabled == true)
@@ -124,7 +114,6 @@ import Testing
             #expect(review().importCount == 0 && review().selected.count == 3)
             #expect(ImportMenu.entries(on: ids[2], model: model).entry("import.take")?.isEnabled == true)
 
-            // On a frame that is not one of several: it is selected, and nothing of where it goes changes.
             model.reviewImport { $0.show(.all) }
             model.reviewImport { $0.selection = ids[0] }
             let one = ImportMenu.entries(on: ids[3], model: model)
@@ -132,7 +121,6 @@ import Testing
             #expect(review().selection == ids[3] && review().selected == [ids[3]] && review().importCount == 0)
             one.entry("import.take")?.choose()
             #expect(review().isKept(ids[3]) && review().importCount == 1)
-            // The ground: Select All alone.
             let ground = ImportMenu.entries(on: nil, model: model)
             #expect(ground.titles == ["Select All"])
             ground.entry("import.selectAll")?.choose()
@@ -413,7 +401,6 @@ import Testing
             let counts = states.compactMap { state -> Int? in if case .copying(_, _, let done, _) = state { done } else { nil } }
             #expect(counts == counts.sorted())
 
-            // The copy went on behind the Rolls page; the roll joins the library as imported, and is not opened over it.
             #expect(model.workspacePage == .rolls)
             #expect(model.roll == nil)
             let entry = try #require(model.library.first)
@@ -424,7 +411,6 @@ import Testing
             #expect(notice.copied == 4 && notice.left == 0 && !notice.isFolder && notice.ejectable == nil)
             #expect(notice.text == "4 frames imported into 2026-11-11")
 
-            // Open roll on the notice opens it.
             model.importNotice = nil
             model.openLibraryRoll(id: entry.id)
             for _ in 0..<500 where model.roll == nil || model.isScanning { try await Task.sleep(for: .milliseconds(10)) }
@@ -645,7 +631,6 @@ import Testing
         }
     }
 
-    /// An import leaves the roll open now as it was: its copy goes on behind the Rolls page, and the roll is one click back.
     @Test func anImportLeavesTheRollOpenNowAsItWas() async throws {
         try await Self.withCopy(frames: 2) { model, card, folder in
             let other = card.volume.deletingLastPathComponent().appendingPathComponent("Other")
@@ -659,7 +644,6 @@ import Testing
             #expect(model.workspacePage == .importReview)
             model.startCopy()
             #expect(model.workspacePage == .rolls)
-            // The roll open now can be shown while the copy goes on; Close on a copy does nothing.
             model.showRoll()
             #expect(model.workspacePage == .roll)
             model.closeImport()
@@ -672,7 +656,6 @@ import Testing
         }
     }
 
-    /// A folder without raws gives no import, as it gives no roll.
     @Test func aFolderWithoutRawsGivesNoReview() async throws {
         try await Self.withCard(frames: 1) { model, card in
             let empty = card.volume.deletingLastPathComponent().appendingPathComponent("Empty")
@@ -686,7 +669,6 @@ import Testing
         }
     }
 
-    /// An import into the roll open now leaves it as it was: the frame open and its selection stay, and the roll is not read again.
     @Test func anImportIntoTheRollOpenNowLeavesItAsItWas() async throws {
         try await Self.withCopy(frames: 2) { model, card, folder in
             try await Self.reviewKeepingEveryFrame(card, on: model)
@@ -707,7 +689,6 @@ import Testing
         }
     }
 
-    /// A roll is dated by the first of the frames imported, not the first on the card.
     @Test func anImportedRollIsDatedByTheFramesImported() async throws {
         try await Self.withCopy(frames: 3) { model, card, _ in
             let review = try await Self.reviewKeepingEveryFrame(card, on: model)
@@ -719,8 +700,6 @@ import Testing
         }
     }
 
-    /// Cull off: every frame is to import and none has a reason; on again, the frames are judged as before, and the
-    /// photographer's own changes stay throughout. Kept for the next import.
     @Test func cullOffImportsEveryFrameAndOnAgainJudgesThemAsBefore() throws {
         let saved = UserDefaults.standard.data(forKey: ImportSettings.key)
         defer { UserDefaults.standard.set(saved, forKey: ImportSettings.key) }
@@ -797,7 +776,6 @@ import Testing
             case .reportedUnmount:
                 model.importCardRemoved(card.volume)
                 #expect(model.importNotice?.ejectable == nil)
-                // Even if the same disk has already come back, its old action is gone.
             }
             let work = model.ejectImportSource()
             if mount == .unmountedDuringEject {
@@ -825,8 +803,6 @@ import Testing
         }
     }
 
-    /// A folder chosen in the panel is imported as a card is: its frames are "left in the folder", its roll may be on its
-    /// own disk, and the notice offers no eject for a folder on the startup disk.
     @Test func aFolderIsImportedAsACardIsIntoANewRoll() async throws {
         let saved = UserDefaults.standard.data(forKey: ImportSettings.key)
         defer { UserDefaults.standard.set(saved, forKey: ImportSettings.key) }
@@ -854,12 +830,10 @@ import Testing
             let notice = try #require(model.importNotice)
             #expect(notice.isFolder && notice.ejectable == nil)
             #expect(notice.text == "2 frames imported into Market · 1 left in the folder")
-            // A folder is not a card: nothing is offered for it, and the card's offer is as it was.
             #expect(!model.importsFolder && model.importedCards.isEmpty)
         }
     }
 
-    /// The roll's folder may not be the folder the frames are in.
     @Test func aRollIsNeverMadeInTheFolderItsFramesAreIn() async throws {
         try await Self.withCard(frames: 1) { model, card in
             let source = card.volume.appendingPathComponent("DCIM/100MSDCF")
@@ -1140,8 +1114,8 @@ import Testing
     }
 
     @Test func theDefaultNamePrefersNewFramesAndFollowsClicksUntilTyped() {
-        let older = Date(timeIntervalSince1970: 1_800_000_000) // 2027-01-15
-        let newer = older.addingTimeInterval(3 * 86_400)      // 2027-01-18
+        let older = Date(timeIntervalSince1970: 1_800_000_000)
+        let newer = older.addingTimeInterval(3 * 86_400)
         let match = AlreadyImportedMatch(rollID: UUID(), rollName: "Kyoto")
         var review = Self.review(dates: [older, newer], alreadyImported: ["DSC0.ARW": match])
 
@@ -1282,14 +1256,12 @@ import Testing
             #expect(model.importHistory.count == 3)
             let entry = try #require(model.library.first)
 
-            // Re-scanning the same card flags all 3 frames as already imported.
             model.startImport(card)
             await model.importTask?.value
             let second = try #require(model.importSession.review)
             #expect(second.count(.alreadyInRoll) == 3 && second.importCount == 0 && !second.canCopy)
             model.closeImport()
 
-            // Removing the roll from the library clears its history and lets the card import again.
             model.removeLibraryRoll(id: entry.id)
             #expect(model.importHistory.count == 0)
             model.startImport(card)
@@ -1314,12 +1286,10 @@ import Testing
         let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: inputs.count)
         let review = ImportReview(card: card, frames: inputs, settings: CullSettings(), culling: false)
 
-        // In one-roll mode, two DSC00001.ARW files from different folders clash.
         #expect(review.clash(organization: .oneRoll) == "DSC00001")
         #expect(!review.canCopy(organization: .oneRoll))
         #expect(ImportTopBar.subtitle(.reviewing(review), organization: .oneRoll) == "Two frames to import are named DSC00001: leave one out")
 
-        // In by-day mode, they land in different dated folders so there is no clash.
         #expect(review.clash(organization: .byDay) == nil)
         #expect(review.canCopy(organization: .byDay))
         let batches = review.batches(organization: .byDay)
@@ -1330,7 +1300,6 @@ import Testing
         #expect(ImportTopBar.importHelp(review, destination: .pictures, organization: .byDay)
                 == "Copy the frames to import into 2 dated rolls in ~/Pictures/Argent. Return.")
 
-        // Two frames with the same name on the same day still clash in by-day mode.
         let sameDayClash = [
             CullInput(path: "DCIM/100MSDCF/DSC00001.ARW", captureDate: day2Early, scores: nil),
             CullInput(path: "DCIM/101MSDCF/DSC00001.ARW", captureDate: day2Later, scores: nil),
@@ -1339,7 +1308,6 @@ import Testing
         #expect(clashingReview.clash(organization: .byDay) == "DSC00001")
         #expect(!clashingReview.canCopy(organization: .byDay))
 
-        // Frames without an EXIF capture date fall back to today's local day.
         let undated = [
             CullInput(path: "DCIM/100MSDCF/DSC00001.ARW", captureDate: day1Late, scores: nil),
             CullInput(path: "DCIM/100MSDCF/DSC00002.ARW", captureDate: nil, scores: nil),
@@ -1406,7 +1374,6 @@ import Testing
             #expect(notice.text == "5 frames imported into 3 rolls")
             #expect(model.importPendingRolls.isEmpty)
 
-            // Re-scanning marks every frame as already in its respective dated roll.
             model.startImport(card)
             await model.importTask?.value
             let rescan = try #require(model.importSession.review)
@@ -1431,7 +1398,6 @@ import Testing
         try await Self.withMultiDayCopy(captures: captures) { model, card, parent in
             model.importSettings.organization = .byDay
             model.importSettings.isCulling = false
-            // Place a conflicting file in the second day's folder so day 1 finishes, one frame of day 2 lands, and day 2 stops.
             let day3 = parent.appendingPathComponent("2026-12-03", isDirectory: true)
             try FileManager.default.createDirectory(at: day3, withIntermediateDirectories: true)
             let conflict = day3.appendingPathComponent("DSC00004.ARW")
@@ -1453,7 +1419,6 @@ import Testing
                     == "3 frames in 2 rolls")
             #expect(Set(model.library.map(\.name)) == ["2026-12-02", "2026-12-03"])
 
-            // Clear the conflict and resume: day 1 and the landed frame of day 2 converge, day 2 finishes, day 3 copies.
             try FileManager.default.removeItem(at: conflict)
             model.startCopy()
             _ = await Self.follow(model)
@@ -1477,7 +1442,6 @@ import Testing
             model.importSettings.organization = .byDay
             model.importSettings.isCulling = false
             let copy = model.keeperCopy
-            // Pause right as day 2 begins so cancelling leaves day 1 completely landed and day 2 uncopied.
             model.keeperCopy = { raws, folder, progress in
                 if folder.lastPathComponent == "2026-12-03" {
                     try await Task.sleep(for: .seconds(60))
@@ -1497,7 +1461,6 @@ import Testing
             #expect(try FileManager.default.contentsOfDirectory(atPath: day2.path).sorted() == ["DSC00001.ARW", "DSC00002.ARW"])
             #expect(model.importSession.review?.stop?.imported == ImportedFrames(count: 2, folder: day2, folderCount: 1))
 
-            // Switch to One roll named "Trip": day 1's landed frames are skipped so only day 2's frames copy into Trip.
             model.keeperCopy = copy
             model.importSettings.organization = .oneRoll
             model.reviewImport { $0.name = "Trip" }
@@ -1535,7 +1498,6 @@ import Testing
             for _ in 0..<500 where model.roll == nil || model.isScanning { try await Task.sleep(for: .milliseconds(10)) }
             #expect(model.roll?.frames.map(\.url.lastPathComponent) == ["DSC00001.ARW"])
 
-            // Add another frame on Dec 2 and one on Dec 3 to the card, then import both days.
             let dcim = card.volume.appendingPathComponent("DCIM/100MSDCF", isDirectory: true)
             try Data(Self.previewARW(captured: "2026:12:02 11:00:00", shade: 0.4))
                 .write(to: dcim.appendingPathComponent("DSC00002.ARW"))
@@ -1548,7 +1510,6 @@ import Testing
             model.startCopy()
             _ = await Self.follow(model)
 
-            // The open roll stays untouched until Reload roll is invoked, while the aggregate notice keeps Reload roll available.
             #expect(model.roll?.frames.map(\.url.lastPathComponent) == ["DSC00001.ARW"])
             let notice = try #require(model.importNotice)
             #expect(notice.rollCount == 2 && notice.roll == day2Entry.id)
@@ -1556,7 +1517,6 @@ import Testing
             #expect(model.importNoticeIsOpenRoll)
             #expect(FileManager.default.fileExists(atPath: parent.appendingPathComponent("2026-12-03/DSC00003.ARW").path))
 
-            // Reload roll rescans the open roll so the newly imported Dec 2 frame appears.
             model.openImportedRoll()
             for _ in 0..<500 where model.roll?.frames.count != 2 || model.isScanning { try await Task.sleep(for: .milliseconds(10)) }
             #expect(model.importNotice == nil)
@@ -1585,7 +1545,6 @@ import Testing
         let saved = UserDefaults.standard.data(forKey: ImportSettings.key)
         defer { UserDefaults.standard.set(saved, forKey: ImportSettings.key) }
         try await withCard(frames: frames) { model, card in
-            // Import makes the roll's folder, named for its first frame's day, in the folder chosen.
             let parent = card.volume.deletingLastPathComponent().appendingPathComponent("Imported", isDirectory: true)
             model.importSettings.destination = .folder(parent)
             model.importSettings.organization = .oneRoll

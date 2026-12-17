@@ -4,16 +4,6 @@ import ImageIO
 import Testing
 @testable import ArgentCore
 
-/// Vision's cost and its gate's agreement with S4's, for the docs; not regressions. Run with ARGENT_MEASURE=1, one test at a
-/// time, in a release build:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --filter AppleSegmentationMeasureTests/warmTimesAndMemory
-///
-/// `warmTimesAndMemory` reads the prints named by ARGENT_SEGMENTATION_PRINTS (paths, comma-separated), or the CC0 sample's
-/// neutral print, and runs every request, or only ARGENT_SEGMENTATION_REQUEST (`subject`, `person` or `water`), since R6
-/// measured each alone. `gateAgainstS4` reads S4's neutral prints (ARGENT_GATE_PRINTS, a folder of `<stem>.jpg`) and S4's classifier
-/// logs (ARGENT_GATE_LOG, comma-separated: `vprobe-neutral2560.jsonl`, `vprobe-syn.jsonl`, `vprobe-mir.jsonl`); both are
-/// private frames under the masking research folder, never in Git.
 @Suite(.serialized) struct AppleSegmentationMeasureTests {
     static var enabled: Bool { ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1" }
     static let source = SeedSource(sourceSHA256: String(repeating: "0", count: 64), app: "AppleSegmentationMeasureTests")
@@ -45,9 +35,6 @@ import Testing
         return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
     }
 
-    /// The plan's warm times (Subject 14 ms, Person 35 ms at 2560 px, R2; the water score 7.7 ms, S5) and R6's resident memory
-    /// (+106 to 144 MiB, settling to 27 to 62 MiB after 20 s idle), in this process: the first call of each request, 30 warm
-    /// calls each, and the footprint before, after, and 5, 10 and 20 s later.
     @Test(.enabled(if: AppleSegmentationMeasureTests.enabled))
     func warmTimesAndMemory() async throws {
         let paths = ProcessInfo.processInfo.environment["ARGENT_SEGMENTATION_PRINTS"]?.split(separator: ",").map(String.init) ?? []
@@ -83,8 +70,6 @@ import Testing
         }
     }
 
-    /// The gate on S4's 157 neutral prints against S4's own scores: decisions at 0.03, and the largest difference. S5 found
-    /// none differing over 539 prints, scores within 0.043. Also what Subject and Person return on each, as a census of shapes.
     @Test(.enabled(if: AppleSegmentationMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_GATE_PRINTS"] != nil))
     func gateAgainstS4() throws {
         let environment = ProcessInfo.processInfo.environment

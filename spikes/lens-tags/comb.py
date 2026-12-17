@@ -1,4 +1,3 @@
-"""Smoothness of the raw code histogram by ring: a digital gain applied to integer samples would leave a comb."""
 import os
 import sys
 import numpy as np

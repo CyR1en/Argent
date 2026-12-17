@@ -5,13 +5,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// A roll on a network share, behind docs/M2-shell.md section 6. Runs only with ARGENT_SHARE_ROLL
-/// naming a folder on a mounted share that holds copies of the CC0 samples:
-///
-///     ARGENT_SHARE_ROLL="/Volumes/Shared/Argent NAS test" swift test --filter NetworkShareTests
-///
-/// With ARGENT_SHARE_DIGESTS naming a file as well, the first run keeps the roll's digests in it, and
-/// a run after the share is mounted again checks that no raw would be read whole again.
 @Suite(.serialized, .rawDecodes) struct NetworkShareTests {
     static let roll = ProcessInfo.processInfo.environment["ARGENT_SHARE_ROLL"].map { URL(fileURLWithPath: $0, isDirectory: true) }
     static let digestsFile = ProcessInfo.processInfo.environment["ARGENT_SHARE_DIGESTS"].map { URL(fileURLWithPath: $0) }
@@ -26,13 +19,11 @@ import Testing
         return raws
     }
 
-    /// The local sample `raw` is a copy of, if there is one.
     static func sample(_ raw: URL) -> URL? {
         let url = samples.appendingPathComponent(raw.lastPathComponent)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// The file `data`'s bytes are mapped from, if they are.
     static func mappedFile(of data: Data) -> String? {
         data.withUnsafeBytes { bytes -> String? in
             guard let base = bytes.baseAddress else { return nil }
@@ -42,8 +33,6 @@ import Testing
         }
     }
 
-    /// The roll is on a network volume, which digests name by its address without the user, and the
-    /// in-house decoder reads its raws whole where it maps the same raw on the Mac's disk.
     @Test(.enabled(if: NetworkShareTests.enabled))
     func theShareIsReadWholeAndNamedByItsAddress() throws {
         for url in try Self.raws() {
@@ -60,8 +49,6 @@ import Testing
         }
     }
 
-    /// Each raw decodes from the share to the pixels it decodes to from the Mac's disk, by the decoder
-    /// the app gives it, at the sheet's size and at full size.
     @Test(.enabled(if: NetworkShareTests.enabled))
     func decodesAsFromTheMacsDisk() throws {
         let gpu = try GPU()
@@ -82,8 +69,6 @@ import Testing
         try #require(compared > 0, "no raw in the share's roll is a copy of a sample")
     }
 
-    /// The roll develops from the share, every frame, and a develop of it again with the same recipes
-    /// finds every frame developed: Argent's own reads leave each raw the file it was.
     @Test(.enabled(if: NetworkShareTests.enabled))
     func theRollDevelopsAndIsSkippedAgain() async throws {
         let root = try temporaryFolder()
@@ -114,10 +99,6 @@ import Testing
         #expect(second == first.compactMap(\.file).map { .alreadyDeveloped($0) }, "\(second)")
     }
 
-    /// The digests kept for the roll come back after the share is mounted again, under another device
-    /// number: the first run keeps them in ARGENT_SHARE_DIGESTS, as the app keeps its own, with the
-    /// share's device number beside them; the run after the share is mounted again finds every raw
-    /// known, by the SHA-256 it has, and reads none whole.
     @Test(.enabled(if: NetworkShareTests.remounting))
     func digestsOutliveMountingTheShareAgain() throws {
         let file = try #require(Self.digestsFile), devices = file.appendingPathExtension("device")

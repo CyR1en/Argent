@@ -2,15 +2,11 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-/// What a contact sheet needs from an ARW without touching the raw data: where its embedded
-/// JPEGs are, how the frame is oriented, and when and how it was taken.
-///
 /// An a7 IV ARW chains three IFDs at the top level: IFD0 holds a 1616 by 1080 preview JPEG and
 /// the Exif pointer, IFD1 a 160 by 120 thumbnail, and IFD2 a JPEG at the full crop size, 7008
 /// by 4672 on a full-frame file. Every JPEG is stored unrotated; IFD0's Orientation says how to
 /// show it. Reading all of this takes a handful of small reads.
 public struct ARWFrameInfo: Sendable, Equatable {
-    /// A JPEG's bytes inside the file.
     public struct ByteRange: Sendable, Equatable {
         public var offset: Int
         public var length: Int
@@ -27,18 +23,14 @@ public struct ARWFrameInfo: Sendable, Equatable {
     /// time without a zone unless OffsetTimeOriginal is set. Right for ordering a roll; shift by
     /// `captureOffset` for the true instant.
     public var captureDate: Date?
-    /// OffsetTimeOriginal, for example "+02:00", when the camera wrote one.
     public var captureOffset: String?
     public var exposureTime: Double?
     public var fNumber: Double?
     public var exposureBias: Double?
     public var lensMetadata: LensMetadata
     public var iso: Int?
-    /// Exif Flash's fired bit, when the camera wrote the tag.
     public var flashFired: Bool?
-    /// IFD0's preview JPEG, the contact sheet's source.
     public var preview: ByteRange?
-    /// The largest JPEG in the file, at the full crop size on the a7 IV.
     public var fullSizePreview: ByteRange?
 
     public init(model: String = "", orientation: CGImagePropertyOrientation = .up, captureDate: Date? = nil,
@@ -59,7 +51,6 @@ public struct ARWFrameInfo: Sendable, Equatable {
         self.fullSizePreview = fullSizePreview
     }
 
-    /// True when the frame shows taller than wide.
     public var isPortrait: Bool { [.left, .leftMirrored, .right, .rightMirrored].contains(orientation) }
 
     public static func read(from url: URL) throws -> ARWFrameInfo {
@@ -67,8 +58,6 @@ public struct ARWFrameInfo: Sendable, Equatable {
         return try parse(reader)
     }
 
-    /// The frame's information from `reader`; `ifd0`, IFD0 and the offset after it as `readIFDWithNext` gives them, when
-    /// the caller has read it already.
     static func parse(_ reader: TIFFReader,
                       ifd0: (entries: [UInt16: TIFFReader.Entry], nextOffset: Int?)? = nil) throws -> ARWFrameInfo {
         var info = ARWFrameInfo()
@@ -93,15 +82,11 @@ public struct ARWFrameInfo: Sendable, Equatable {
             if index == 0 {
                 info.model = try ifd[0x0110].map { try reader.string($0) } ?? ""
                 let raw = try ifd[0x0112].flatMap { try reader.firstInteger($0) } ?? 1
-                // TIFFReader hands signed types through as negative Ints, and UInt32(raw)
-                // traps on them — a trap no caller can catch. Convert losslessly and fall
-                // back to .up for anything unrepresentable or not an Exif orientation.
                 info.orientation = UInt32(exactly: raw).flatMap { CGImagePropertyOrientation(rawValue: $0) } ?? .up
                 if let exifEntry = ifd[0x8769], let exifOffset = try reader.firstInteger(exifEntry) {
                     try readExif(reader, at: exifOffset, into: &info)
                 }
             }
-            // A chain whose next offset lies past the file's end is truncated.
             guard let next else { throw ARWLayout.ReadError.truncated }
             offset = next
             index += 1
@@ -129,15 +114,11 @@ public struct ARWFrameInfo: Sendable, Equatable {
         info.flashFired = try exif[0x9209].flatMap { try reader.firstInteger($0) }.map { $0 & 1 == 1 }
     }
 
-    /// The light the exposure was set for, in EV at ISO 100: log2(N^2 / t) - log2(ISO / 100).
-    /// `nil` without a shutter, an aperture and an ISO.
     public var sceneEV100: Double? {
         guard let t = exposureTime, t > 0, let n = fNumber, n > 0, let iso, iso > 0 else { return nil }
         return log2(n * n / t) - log2(Double(iso) / 100)
     }
 
-    /// "2023:10:19 16:13:48" and "776" as an instant, read in UTC. An invalid fraction
-    /// leaves the whole-second time intact.
     static func captureDate(_ text: String, subseconds: String?) -> Date? {
         guard let date = wholeSeconds(text) else { return nil }
         guard let digits = subseconds?.trimmingCharacters(in: .whitespaces), !digits.isEmpty,
@@ -146,14 +127,12 @@ public struct ARWFrameInfo: Sendable, Equatable {
         return date.addingTimeInterval(fraction)
     }
 
-    /// The whole seconds of `text`: an Exif date of six unsigned fields, each a valid one, counted from the epoch
-    /// in integers, which is what the Gregorian calendar gives from 1600 on; anything else through the calendar.
     private static func wholeSeconds(_ text: String) -> Date? {
         var fields = (0, 0, 0, 0, 0, 0)
         var count = 0, value = 0, digits = 0
         var plain = true
         for byte in text.utf8 {
-            if byte == 0x3A || byte == 0x20 {  // ':' or ' '
+            if byte == 0x3A || byte == 0x20 {
                 guard digits > 0 else { plain = false; break }
                 switch count {
                 case 0: fields.0 = value
@@ -185,7 +164,6 @@ public struct ARWFrameInfo: Sendable, Equatable {
             default: days = 0
             }
             if (1600...9999).contains(year), day >= 1, day <= days, hour < 24, minute < 60, second < 60 {
-                // Days from the epoch in the proleptic Gregorian calendar (H. Hinnant's days_from_civil).
                 let y = month <= 2 ? year - 1 : year
                 let era = y / 400, yearOfEra = y - era * 400
                 let dayOfYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
@@ -205,7 +183,6 @@ public struct ARWFrameInfo: Sendable, Equatable {
     }
 }
 
-/// Decoding an ARW's embedded JPEGs, upright and at the size asked for.
 public enum EmbeddedJPEG {
     public enum DecodeError: Error, CustomStringConvertible {
         case unreadable(URL)
@@ -240,7 +217,6 @@ public enum EmbeddedJPEG {
         return oriented(image, orientation)
     }
 
-    /// `image` turned upright for an Exif `orientation`, the way Core Image's `oriented(_:)` does.
     public static func oriented(_ image: CGImage, _ orientation: CGImagePropertyOrientation) -> CGImage {
         guard orientation != .up else { return image }
         let width = CGFloat(image.width), height = CGFloat(image.height)

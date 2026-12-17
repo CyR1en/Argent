@@ -6,12 +6,6 @@ import QuartzCore
 import Testing
 @testable import ArgentRoll
 
-/// Interactive Crop-tab drag latency at 2560 px and full-resolution 33 MP (7008 × 4672) develop peak memory
-/// verification for `GeometryStage`, `FilmPreviews`, and `RollDeveloper` (Phase 6 verification).
-///
-/// Run in release mode with testing enabled:
-///
-///     ARGENT_MEASURE=1 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test -c release -Xswiftc -enable-testing --filter GeometryMeasureTests
 @Suite(.serialized) struct GeometryMeasureTests {
     static var enabled: Bool { FrameViewMeasureTests.enabled }
 
@@ -98,13 +92,11 @@ import Testing
         let digests = SourceDigests(settle: 0)
         let clock = ContinuousClock()
 
-        // 1. Direct GeometryStage.apply latency (warp vs exact-copy fast path) at 2560 x 1708.
         let gpu = try GPU(maxIdlePoolBytes: 300 << 20)
         let stage = try GeometryStage(gpu: gpu)
         let input = try gpu.texturePool.acquire(width: width, height: height)
         var warpTimes: [Double] = []
         var copyTimes: [Double] = []
-        // Warmup pipelines
         let warmWarp = try ResolvedGeometry(try GeometrySettings(straighten: 3.0, perspective: .init(vertical: -12)),
                                             sourceWidth: width, sourceHeight: height, applyCrop: false)
         _ = try stage.apply(input, resolved: warmWarp)
@@ -140,14 +132,12 @@ import Testing
         print(String(format: "MEASURE GeometryStage warp 2560x1708: %@, p95 %.2f ms", FrameViewMeasureTests.summary(warpTimes), Self.p95(warpTimes)))
         print(String(format: "MEASURE GeometryStage copy 2560x1708: %@, p95 %.2f ms", FrameViewMeasureTests.summary(copyTimes), Self.p95(copyTimes)))
 
-        // 2. End-to-end FilmPreviews Crop-tab drag frames (cropSessionFilm hit + GeometryStage + displayImage -> CGImage).
         let films = try FilmPreviews(stocks: [stock], frameImageBytes: 64 << 20, decoderChoices: DecoderChoices(route: .apple), digests: digests)
         let baseEdit = DevelopSettings(grain: 0.5, grainSeed: 7, halation: true, sharpen: true,
                                        manual: try ManualRenderSettings(adjustments: .identity.settingGeometry(try GeometrySettings(straighten: 0.5)), referenceStops: 0))
         let warmed = try #require(await films.frameFilm(frame, stock: 0, settings: baseEdit, space: .sRGB, pixels: 2560, cropped: false))
         #expect(warmed.width == width && warmed.height == height)
         #expect(films.hasCropSessionFilm)
-        // Warm second pass so CIContext + Metal texture pool are fully warm
         let warm2 = DevelopSettings(grain: 0.5, grainSeed: 7, halation: true, sharpen: true,
                                     manual: try ManualRenderSettings(adjustments: .identity.settingGeometry(try GeometrySettings(straighten: 1.0, perspective: .init(vertical: -8))), referenceStops: 0))
         _ = try #require(await films.frameFilm(frame, stock: 0, settings: warm2, space: .sRGB, pixels: 2560, cropped: false))
@@ -200,7 +190,6 @@ import Testing
         )
         let resolved = try ResolvedGeometry(geometry, sourceWidth: width, sourceHeight: height, applyCrop: true)
 
-        // 1. Stage-by-stage peak physical footprint matching RollDeveloper's renderLock sequence (inPlace FilmRenderer + decoded=nil + GeometryStage + ImageEncoder).
         let gpu = try GPU(maxIdlePoolBytes: 300 << 20)
         let decoder = AppleRawDecoder(gpu: gpu, contextPerDecode: true)
         let lensStage = try LensStage(gpu: gpu)
@@ -276,7 +265,6 @@ import Testing
             }
         }
 
-        // 2. End-to-end RollDeveloper.develop on the 33 MP frame with warp + straighten + crop across JPEG, HEIC, TIFF-16.
         let developer = try RollDeveloper(stocks: [stock], software: "Argent measure", library: library, digests: digests,
                                           decoderChoices: DecoderChoices(route: .apple), recipeWriter: writer)
         let digest = try RecipeStore.sha256(of: rawURL)

@@ -1,13 +1,4 @@
 extension ShaderSource {
-    /// Follow edges' kernels (task L): the colour test a stroke in progress paints with, and the replay of strokes that kept a measured
-    /// shape. Compiled after `maskCoverage`'s and `brushCanvas`'s text, whose `brush_dab`, `brush_half` and `brush_compose` it shares, in a
-    /// library of its own the first time a Follow edges stroke is painted or laid (`MaskFieldCache`), so the brush library a plain stroke
-    /// uses keeps its text and its bits.
-    ///
-    /// The colour test is R8's (section 7.6): a texel's light, as the guide frame holds it (the untouched decode area-averaged to the
-    /// slice), taken to Oklab, against the colour of a dab, the mean light of the 7 × 7 slice texels about its centre taken to Oklab; the
-    /// dab's value there is multiplied by `1 − smoothstep((Δ − near)/(far − near))`. A stroke's shape is then the largest of its weighted
-    /// dabs, as a plain stroke's is of its dabs.
     static let followEdges = """
     struct FollowParams {
         float near;             // the colour test's distances in Oklab: weight 1 below near, 0 beyond far

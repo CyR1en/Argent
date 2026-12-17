@@ -3,8 +3,6 @@ import Testing
 
 @Suite struct ExposureAnalysisCellTests {
     @Test func completeAndPartialCellRowsAccumulateInReferenceOrder() {
-        // Six-wide cells with four- and five-wide tails, transposed thin crops,
-        // and odd cell widths exercise both the fixed loops and the pair loop.
         for (width, height) in [(1440, 23), (1444, 16), (1445, 17), (1, 1445), (11, 1445), (1204, 13), (1685, 11)] {
             for kind in [0, 2] {
                 let pixels = ExposureAnalysisParityTests.frame(width, height, kind: kind, seed: UInt64(width))
@@ -20,8 +18,6 @@ import Testing
         let width = 960, height = 4
         let base: [Float16] = [0.125, 0.25, 0.5, .nan]
         var pixels = Array(repeating: base, count: width * height).flatMap { $0 }
-        // The first 4×4 cell has 12 ordinary pixels, three invalid ones with a very
-        // bright finite channel, and one clipped pixel. Alpha is never metered.
         pixels[0..<16] = [.nan, 65504, 0, 1, 65504, .infinity, 0, 1, 0, 65504, -.infinity, 1, 0, 8, 0, 1]
         for y in 0..<height {
             for x in 4..<8 { pixels[(y * width + x) * 4] = .nan }
@@ -38,8 +34,6 @@ import Testing
     }
 
     @Test func aPeakOutsideTheGridControlsClippingAcrossBands() {
-        // The last column is three pixels wide. The last two rows set the frame peak
-        // but have no cell centre, so they contribute no light to the grid.
         let width = 963, height = 138
         var pixels = [Float16](repeating: 1, count: width * height * 4)
         for i in 0..<(width * height) {
@@ -62,8 +56,6 @@ import Testing
     }
 
     @Test func equalLevelsKeepTheirCellOrderWhenOnlySomeBitsVary() {
-        // Change one, two or all three digits of the level. A unique weight identifies
-        // each cell even where levels tie, including the two signs of zero.
         for mask: UInt32 in [1, 1 << 12, 1 << 23, 0x0080_0001, 0x0080_1001, 0] {
             let a: Float = mask == 0 ? -0.0 : 1
             let b = mask == 0 ? Float.zero : Float(bitPattern: a.bitPattern ^ mask)

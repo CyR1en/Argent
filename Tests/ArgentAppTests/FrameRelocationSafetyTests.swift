@@ -91,7 +91,6 @@ import Testing
             let target = frames[1]
             let paste = try #require(model.paste(try clipboard(from: frames[0]), parts: .light, to: [target], batch: false))
             try await preparation.waitUntilWaiting(for: 1)
-            // The RAW is still at its source, as it can be while an earlier frame in the transfer is copying.
             model.frameMove = "Moving frames…"
             model.movingFrames = [target.url]
             preparation.release(target.url)

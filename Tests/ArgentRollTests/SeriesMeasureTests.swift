@@ -3,24 +3,9 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// Roll smoothing on real capture sequences with a gray in every frame, behind
-/// docs/research/rolls.md. Runs only with ARGENT_MEASURE=1:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --filter SeriesMeasureTests
-///
-/// The data is Cube++ (Ershov et al., IEEE Access 2020; Zenodo record 4153431; CC BY 4.0), as
-/// `LabBalanceMeasureTests.prepare` cached it under references/corpus/cubepp: each frame's
-/// analysis grid with the SpyderCube masked out and the light on the cube's two 18 percent gray
-/// faces, plus the archive's per-frame EXIF (`markup/Cube++/auxiliary/extra/exif`). Cube++ was shot
-/// on three Canon bodies (one 550D, two 600D), nearly all in aperture priority or program, so its
-/// frames form real sequences, seconds to minutes apart, and every frame carries a gray: under one
-/// light the same gray should print the same, which is what a roll printed by one lab means.
-/// "One exposure per scene" re-exposes each run of frames at its median EV, as a photographer in
-/// manual would have shot it. `measure` and `gates` print what docs/research/rolls.md reports.
 @Suite(.serialized) struct SeriesMeasureTests {
     typealias L = LabBalanceMeasureTests
 
-    /// One Cube++ frame with what roll smoothing reads from its header.
     struct Shot {
         var frame: L.Frame
         var camera: String
@@ -29,23 +14,16 @@ import Testing
         var fNumber: Double
         var iso: Int
         var flash: Bool
-        /// EXIF ExposureProgram: 1 manual, 2 program, 3 aperture priority, 4 shutter priority.
         var program: Int
         var bias: Double
-        /// The cube's gray in the decode, stops against mid-gray: the two gray faces' mean
-        /// luminance, so a face turned from the sun and one toward it average out.
         var gray: Double
 
         var id: String { frame.prepared.id }
         var ev: Double { log2(fNumber * fNumber / exposureTime) - log2(Double(iso) / 100) }
-        /// The cube's gray in absolute terms, its decoded level plus the light the camera
-        /// exposed for: the same under the same light whatever the exposure.
         var absoluteGray: Double { gray + ev }
-        /// The measured light, red, green and blue stops summing to zero.
         var light: SIMD3<Float> { L.zeroSum(frame.truth) }
     }
 
-    /// Every cached frame with its EXIF, in capture order per camera.
     static func loadShots() throws -> [[Shot]] {
         let exif = L.corpus.appendingPathComponent("markup/Cube++/auxiliary/extra/exif")
         let format = DateFormatter()
@@ -74,9 +52,6 @@ import Testing
         return Dictionary(grouping: shots, by: \.camera).sorted { $0.key < $1.key }.map { $0.value.sorted { $0.date < $1.date } }
     }
 
-    /// The shipped analysis of `shot`'s grid with its light scaled by `shift` stops, as if the
-    /// camera had given it that much more exposure, and the masked cube left out rather than read
-    /// as black.
     static func analysis(_ shot: Shot, shift: Double = 0) -> ExposureAnalysis {
         var grid = shot.frame.analysisGrid
         let scale = Float(exp2(shift))
@@ -86,14 +61,10 @@ import Testing
             grid.all[index] *= scale
         }
         var analysis = ExposureAnalyzer.analyze(grid: grid)
-        // Preserve the historical face-free sequence protocol. Prepared face boxes are not
-        // attached here, so this suite does not establish consistency for portrait sequences.
         analysis.asShotTemperature = shot.frame.prepared.asShotTemperature
         return analysis
     }
 
-    /// A roll of `shots` for `RollSmoothing`: each shot's header with its exposure time
-    /// replaced by `exposureTimes` when given.
     static func roll(_ shots: [Shot], exposureTimes: [Double]? = nil) -> [Frame] {
         shots.enumerated().map { index, shot in
             Frame(id: index, url: URL(fileURLWithPath: "/cubepp/\(shot.id).CR2"),
@@ -102,9 +73,6 @@ import Testing
         }
     }
 
-    /// Runs of a camera's frames no more than two minutes apart whose exposed light moves by
-    /// at most one EV from frame to frame: what a photographer shooting in manual would most
-    /// likely meet with one exposure.
     static func scenes(_ shots: [Shot]) -> [[Int]] {
         var scenes: [[Int]] = []
         for index in shots.indices {
@@ -118,19 +86,14 @@ import Testing
         return scenes
     }
 
-    /// One way of shooting a camera's sequence: the shots, each one's exposure shift against
-    /// the frame as shot, its analysis, and the roll smoothing sees.
     struct Scenario {
         var shots: [Shot]
         var shifts: [Double]
         var analyses: [ExposureAnalysis]
         var frames: [Frame]
-        /// Argent's clusters, as indices into `shots`.
         var clusters: [[Int]]
 
-        /// Each shot's exposed light, scene EV100.
         var evs: [Double] { frames.map { $0.info.sceneEV100 ?? 0 } }
-        /// The cube's gray in each frame as this scenario exposed it.
         var grays: [Double] { zip(shots, shifts).map { $0.gray + $1 } }
 
         init(_ shots: [Shot], oneExposurePerScene: Bool, gates: Gates? = nil) {
@@ -141,7 +104,6 @@ import Testing
                 for scene in SeriesMeasureTests.scenes(shots) {
                     let ev = GateMeasureTests.median(scene.map { shots[$0].ev })
                     for index in scene {
-                        // The same aperture and ISO, the shutter that gives the scene's EV.
                         shifts[index] = shots[index].ev - ev
                         times[index] = shots[index].fNumber * shots[index].fNumber / exp2(ev + log2(Double(shots[index].iso) / 100))
                     }
@@ -163,8 +125,6 @@ import Testing
         var analysesByURL: [URL: ExposureAnalysis] { Dictionary(uniqueKeysWithValues: zip(frames.map(\.url), analyses)) }
     }
 
-    /// The splits with their thresholds opened up: `RollSmoothing.splits` with these in place of
-    /// its constants, `nil` leaving a split out.
     struct Gates {
         var name: String
         var time: TimeInterval = RollSmoothing.timeGap
@@ -196,9 +156,6 @@ import Testing
         return clusters
     }
 
-    /// Print levels for a scenario: each frame's bounded level pulled toward its cluster's median,
-    /// keeping `keep` of its departure and at most `cap` stops of it, in the frame's own level
-    /// (as `RollSmoothing` does) or in absolute light, its level plus the EV it was exposed for.
     static func levels(_ s: Scenario, keep: Float, cap: Float, absolute: Bool = false) -> [Float] {
         var levels = [Float](repeating: 0, count: s.shots.count)
         let evs = s.evs
@@ -215,8 +172,6 @@ import Testing
         return levels
     }
 
-    /// The print rules compared: none, each frame on its own, the shipped smoothing (through
-    /// `RollSmoothing` itself), and variants of its two constants and of the light it smooths.
     static func rules(_ s: Scenario) -> [(String, [Float])] {
         let aims = RollSmoothing.aims(s.frames, analyses: s.analysesByURL)
         let shipped = s.frames.map { aims[$0.url]!.level }
@@ -236,7 +191,6 @@ import Testing
         return rules
     }
 
-    /// The pooled standard deviation of `values` within `groups`, and the groups counted.
     static func pooledSD(_ values: [Double], _ groups: [[Int]]) -> Double {
         var sum = 0.0, degrees = 0
         for group in groups where group.count > 1 {
@@ -247,7 +201,6 @@ import Testing
         return degrees > 0 ? (sum / Double(degrees)).squareRoot() : 0
     }
 
-    /// The share of the frames in `groups` lying more than `limit` from their group's median.
     static func shareAway(_ values: [Double], _ groups: [[Int]], _ limit: Double) -> (Int, Int) {
         var away = 0, count = 0
         for group in groups where group.count > 1 {
@@ -258,8 +211,6 @@ import Testing
         return (away, count)
     }
 
-    /// Each frame's print level against its cluster's median, pooled over clusters of two or more:
-    /// the per-frame departures a roll keeps, in the units of an editor's exposure setting.
     static func departures(_ levels: [Float], _ clusters: [[Int]]) -> [Double] {
         var out: [Double] = []
         for cluster in clusters where cluster.count > 1 {
@@ -269,8 +220,6 @@ import Testing
         return out
     }
 
-    /// The size of departures: median, 90th percentile and largest, and the shares within a sixth
-    /// and a third of a stop.
     static func spread(_ values: [Double]) -> String {
         let a = values.map(abs).sorted()
         guard let last = a.last else { return "n 0" }
@@ -282,7 +231,6 @@ import Testing
             + exact
     }
 
-    /// CIE L*, a*, b* of a display-linear Rec. 2020 colour against white at 1 (D65).
     static func lab(_ rgb: SIMD3<Float>) -> SIMD3<Double> {
         let c = SIMD3<Double>(rgb)
         let x = 0.6369580 * c.x + 0.1446169 * c.y + 0.1688810 * c.z
@@ -293,8 +241,6 @@ import Testing
         return SIMD3(116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz))
     }
 
-    /// A gray exposed `stops` against a metered mid-gray, its channels carrying `light`, printed
-    /// through `stock` with `settings`, display-linear.
     static func printedGray(_ stops: Double, light: SIMD3<Float> = .zero, _ settings: DevelopSettings, stock: Stock) -> SIMD3<Float> {
         L.printed(SIMD3(repeating: Float(stops)) + light, settings, stock: stock)
     }
@@ -312,7 +258,6 @@ import Testing
         print("SERIES exposure programs (1 manual, 2 program, 3 aperture, 4 shutter): \(programs)")
         print("SERIES frames with exposure compensation: \(cameras.flatMap { $0 }.filter { $0.bias != 0 }.count)")
 
-        // 1. The splits against the measured light, on neighbouring frames up to two minutes apart.
         var pairs: [(same: Bool?, ev: Double, mired: Double, histogram: Double, light: Double, redBlue: Double, green: Double)] = []
         var levelGaps: [(gap: Double, histogram: Double)] = []
         for shots in cameras {
@@ -333,15 +278,11 @@ import Testing
                 }
             }
         }
-        // The histogram split and the level: two frames whose bounded levels differ by more than
-        // two thirds of a stop are the only ones the cap can hold (half of the gap past a third).
         for gap in [1.0 / 3, 2.0 / 3] {
             let wide = levelGaps.filter { $0.gap > gap }
             print(String(format: "SERIES neighbours within two minutes and one EV: %d; bounded levels over %.2f stops apart %d, of which the histogram splits %d",
                          levelGaps.count, gap, wide.count, wide.filter { $0.histogram > Double(RollSmoothing.histogramDistance) }.count))
         }
-        // The same neighbours with one exposure per scene, as a photographer in manual would give
-        // them: a change of light now moves the histogram, a change of framing still does.
         var manual: [(same: Bool?, histogram: Double)] = []
         for shots in cameras {
             let s = Scenario(shots, oneExposurePerScene: true)
@@ -393,8 +334,6 @@ import Testing
                          threshold, same.filter { $0.mired > threshold }.count, same.count, changed.filter { $0.mired > threshold }.count, changed.count))
         }
 
-        // 2. Exposure: the cube's gray printed through Portra 400 within Argent's clusters, as shot
-        // and with one exposure per scene.
         for oneExposure in [false, true] {
             let scenarios = cameras.map { Scenario($0, oneExposurePerScene: oneExposure) }
             let name = oneExposure ? "one exposure per scene" : "as shot"
@@ -402,7 +341,6 @@ import Testing
             for s in scenarios { sizes += s.clusters.map(\.count) }
             let multi = sizes.filter { $0 > 1 }
             print("SERIES \(name): \(sizes.count) clusters, \(multi.count) of two or more frames holding \(multi.reduce(0, +)) frames, largest \(sizes.max() ?? 0)")
-            // The light's own spread within the clusters: no print can do better without a gray card.
             var floorValues: [Double] = [], groups: [[Int]] = [], offset = 0
             for s in scenarios {
                 floorValues += s.shots.map(\.absoluteGray)
@@ -428,8 +366,6 @@ import Testing
                              name, ruleName as NSString, Self.pooledSD(stops, groups), Self.pooledSD(lightness, groups),
                              Double(jnd) / Double(n) * 100, Double(third) / Double(n) * 100, n))
             }
-            // The per-frame departures a print keeps against its cluster's median, the quantity an
-            // editor's exposure setting departs by within a sequence (docs/research/rolls.md).
             for r in [1, 2] {
                 var all: [Double] = []
                 for s in scenarios { all += Self.departures(Self.rules(s)[r].1, s.clusters) }
@@ -437,9 +373,6 @@ import Testing
             }
         }
 
-        // 3. Colour: the cube's gray after the print's filtration, each frame alone or as its
-        // cluster, against the measured light (off design, as in M3-auto section 12) and within
-        // the cluster (a* and b* through Portra 400, PPR10K's group-level consistency on a gray).
         let scenarios = cameras.map { Scenario($0, oneExposurePerScene: false) }
         let auto = RollControls(labBalance: .auto)
         var offAlone: [Double] = [], offCluster: [Double] = [], groups: [[Int]] = [], offset = 0
@@ -479,15 +412,12 @@ import Testing
                          rule as NSString, sa, sb, GateMeasureTests.mean(glc), GateMeasureTests.median(glc)))
         }
 
-        // 4. Brackets made from every frame, -2 to +2 stops: the level must follow the exposure,
-        // so the print lands where the design puts it.
         var worst = 0.0, within = 0, count = 0
         for shot in cameras.flatMap({ $0 }) {
             let base = Self.analysis(shot).meanStops
             for shift in [-2.0, -1, 1, 2] {
                 let level = Self.analysis(shot, shift: shift).meanStops
                 let error = abs(Double(level - base) - shift)
-                // Inside the floor and the clip, where the level should follow exactly.
                 guard Double(base) + shift > -4, Double(base) + shift < 3 else { continue }
                 worst = max(worst, error)
                 within += error <= 0.05 ? 1 : 0
@@ -497,8 +427,6 @@ import Testing
         print(String(format: "SERIES brackets: the level follows -2 to +2 stops within 0.05 on %d of %d (%.1f%%), worst %.3f", within, count,
                      Double(within) / Double(max(count, 1)) * 100, worst))
 
-        // 5. Truth-free: dropping one frame from a cluster of three or more moves the others' print
-        // by under 0.1 stop (M3-research section 5).
         for oneExposure in [false, true] {
             var drops = 0, over = 0, worstDrop: Float = 0
             for shots in cameras {
@@ -522,10 +450,6 @@ import Testing
         }
     }
 
-    /// The splits and the smoothing judged on neighbouring frames up to ten minutes apart, whose
-    /// light the cube measured, so that every way of clustering is judged on the same pairs:
-    /// under the same light the gray should print the same, and the colour Auto leaves should be
-    /// where its design puts it for each frame's light.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func gates() throws {
         let cameras = try Self.loadShots()
@@ -551,7 +475,6 @@ import Testing
                                                            ("absolute, keep 0, cap 0", 0, 0, true)]
         for oneExposure in [false, true] {
             let name = oneExposure ? "one exposure per scene" : "as shot"
-            // The pairs, by the measured light.
             var pairs: [(camera: Int, i: Int, same: Bool?)] = []
             for (c, shots) in cameras.enumerated() {
                 for i in shots.indices.dropFirst() where shots[i].date.timeIntervalSince(shots[i - 1].date) <= 600 {
@@ -567,7 +490,6 @@ import Testing
             for gates in variants {
                 let scenarios = cameras.map { Scenario($0, oneExposurePerScene: oneExposure, gates: gates) }
                 let multi = scenarios.flatMap(\.clusters).filter { $0.count > 1 }
-                // Colour: each frame filtered by its cluster's median cast.
                 var off: [Double] = [], ab: [[SIMD2<Double>]] = [], perCamera: [String] = []
                 for s in scenarios {
                     var casts = [SIMD3<Float>](repeating: .zero, count: s.shots.count)
@@ -594,8 +516,6 @@ import Testing
                                   name, gates.name as NSString, multi.count, multi.map(\.count).reduce(0, +),
                                   GateMeasureTests.median(off), L.percentWithin(off, 3), GateMeasureTests.mean(sameColour))
                 print(line + " (by camera " + perCamera.joined(separator: ", ") + ")")
-                // What the shipped smoothing does inside these clusters: how far it moves frames from
-                // their own level, how often the cap holds a frame, and the departures it keeps.
                 var moved: [Double] = [], capped = 0, count = 0, kept: [Double] = []
                 for s in scenarios {
                     let levels = Self.levels(s, keep: RollSmoothing.pull, cap: RollSmoothing.maximumDeviation)
@@ -613,7 +533,6 @@ import Testing
                 print(String(format: "GATES %@ | %-40@ shipped smoothing moves frames by mean %.3f stops, p90 %.3f; the cap holds %d of %d frames; departures kept: %@",
                              name, gates.name as NSString, GateMeasureTests.mean(moved), moved.sorted()[Int(0.9 * Double(moved.count))],
                              capped, count, Self.spread(kept)))
-                // Truth-free: drop each frame of a cluster of three or more and re-cluster the rest.
                 var drops = 0, over = 0, worstDrop: Float = 0
                 for s in scenarios {
                     let before = Self.levels(s, keep: RollSmoothing.pull, cap: RollSmoothing.maximumDeviation)

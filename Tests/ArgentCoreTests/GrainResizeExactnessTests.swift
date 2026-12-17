@@ -2,8 +2,6 @@ import Testing
 @testable import ArgentCore
 
 @Suite struct GrainResizeExactnessTests {
-    /// Form every output pixel's weights on the original white noise directly, without folding
-    /// periods or limiting the tap pairs. Powers of two keep every term exact until the final mean.
     @Test(arguments: [1, 7, 8, 12, 31])
     func resizedGrainMatchesDirectAreaAveraging(to: Int) {
         let from = 32

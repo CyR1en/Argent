@@ -1,27 +1,4 @@
 #!/usr/bin/env python3
-"""Print each stock against its sheet's "Judging negative exposures" table.
-
-Every sheet prints the Status M red density a normally exposed and processed negative should
-have for three subjects: a KODAK Gray Card (gray side), the lightest step of a KODAK Paper Gray
-Scale (nominal density 0.1, so 10^-0.1 reflectance; Kodak's product page), and the highest
-diffuse density on a normally lit forehead of light and of dark complexion, which the sheets
-call a guide only. They are the only published densities of processed patches for these
-stocks (docs/research/film.md, section 3). The gray card and the white step are bake gates
-(`negative.check_gates`); the forehead rows are compared here with NIST's 100 forearms, which
-are not foreheads and not their highest diffuse density, so they are a sanity check only.
-
-For each stock it prints the red density at the bake's mid-gray and at the white step, the
-exposure shift in stops that would put both on their windows' centres (least squares on the
-red curve), and the NIST forearms' red densities, computed spectrally: each reflectance under
-the bake's D55 through the stock's red sensitivity, relative to an 18 percent gray, placed by
-the bake's mid-gray and read off the red curve.
-
-NIST's Reference Data Set of Human Skin Reflectance is a work of NIST employees, not subject to
-copyright in the United States (https://www.nist.gov/open/license); `tools/skin_locus.py` says
-how it is read.
-
-    cd bake && PYTHONPATH=. ../.venv/bin/python tools/judging_windows.py [path to skinrefl_v3.txt]
-"""
 
 import math
 import sys
@@ -40,11 +17,10 @@ STOCKS = ["portra400", "portra160", "portra800", "ektar100", "gold200", "ultrama
 
 
 def centring_shift(profile) -> float:
-    """Stops of exposure that put the gray card and the white step nearest their windows' centres."""
     mid = mid_gray_log_exposure(profile.box_speed)
     targets = [sum(profile.gray_card) / 2, sum(profile.white_step) / 2]
     offsets = [0.0, math.log10(WHITE_STEP_REFLECTANCE / MID_GRAY)]
-    shifts = np.linspace(-1.0, 1.0, 2001)  # log H
+    shifts = np.linspace(-1.0, 1.0, 2001)
     errors = [sum((float(np.interp(mid + s + o, profile.log_exposure, profile.curves[:, 0])) - t) ** 2
                   for o, t in zip(offsets, targets)) for s in shifts]
     return float(shifts[int(np.argmin(errors))] / math.log10(2.0))

@@ -1,4 +1,3 @@
-"""Monotone development curves and integrated slope-modulated interimage inhibition."""
 import numpy as np
 
 from .densitometry import status_density
@@ -10,7 +9,6 @@ EPSILON = .02
 
 
 def isotonic(values):
-    """Equal-weight least-squares projection onto nondecreasing samples (PAVA)."""
     if np.all(np.diff(values) >= 0):
         return values
     means, sizes = [], []
@@ -26,7 +24,6 @@ def isotonic(values):
 
 
 def monotone_fit(initial, targets, base, dyes, weights):
-    """Joint projected least squares in measured Status density, with nonnegative amounts."""
     def project(a):
         return np.maximum(np.column_stack([isotonic(col) for col in a.T]), 0.)
 
@@ -50,7 +47,6 @@ def monotone_fit(initial, targets, base, dyes, weights):
 
 
 def soft_floor(raw, reference):
-    """Positive homogeneous exposure, evaluated stably on either side of zero."""
     width = EPSILON * reference
     root = np.hypot(raw, width)
     denominator = 1 + np.hypot(1., EPSILON)
@@ -70,7 +66,6 @@ class DIRTable:
             x = np.linspace(bottom, top, int(np.ceil((top - bottom) / (.008 * LOG2))) + 1)
             amounts = np.column_stack([_amount(profile, k, x) for k in range(3)])
             if weights.shape[1] == 4:
-                # Inhibitor development is a bounded sigmoid prior in native exposure stops.
                 amounts = np.column_stack((amounts, 1. / (1 + np.exp(-(x - mid) / LOG2))))
             gamma = np.array([(np.interp(mid+.3, x, a)-np.interp(mid-.3, x, a))/.6 for a in amounts.T])
             slopes = np.diff(amounts, axis=0) / np.diff(x)[:, None]

@@ -4,7 +4,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Random numbers that repeat from run to run.
 private struct SplitMix: RandomNumberGenerator {
     var state: UInt64
     mutating func next() -> UInt64 {
@@ -16,7 +15,6 @@ private struct SplitMix: RandomNumberGenerator {
     }
 }
 
-/// Decodes `stream` with `layout` into a buffer of exactly the frame's extent.
 private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) throws -> (samples: [UInt16], width: Int, height: Int) {
     try stream.withUnsafeBytes { bytes in
         let header = try LosslessJPEG.header(bytes)
@@ -30,7 +28,6 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
 }
 
 @Suite struct LosslessJPEGTests {
-    /// Smooth gradients with noise, like a raw tile, and pure noise, which reaches every category.
     private func planes(count: Int, lines: Int, samples: Int, precision: Int, seed: UInt64, noise: Bool = false,
                         pointTransform: Int = 0) -> [[Int]] {
         var rng = SplitMix(state: seed)
@@ -61,7 +58,6 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
         }
     }
 
-    /// Four interleaved components land at the corners of 2 by 2 quads, as in a Sony L tile.
     @Test func fourComponentsFillBayerQuads() throws {
         let lines = 6, samples = 9
         let input = planes(count: 4, lines: lines, samples: samples, precision: 14, seed: 7)
@@ -76,8 +72,6 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
         }
     }
 
-    /// Two components side by side, the other interleaving a raw stream can use, through a
-    /// two-dimensional predictor, which reads each component's own neighbours two samples away.
     @Test func twoComponentsSideBySide() throws {
         let layout = LosslessJPEG.Layout(columnStep: 2, rowStep: 1, columnOffsets: [0, 1], rowOffsets: [0, 0])
         let input = planes(count: 2, lines: 5, samples: 8, precision: 12, seed: 3)
@@ -94,7 +88,6 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
             var encoder = LosslessJPEGEncoder(precision: 14, predictor: predictor)
             encoder.restartInterval = interval * samples
             let stream = encoder.encode(input, lines: lines, samplesPerLine: samples)
-            // The stream really carries RST markers, cycling through RST0 to RST7.
             let markers = zip(stream, stream.dropFirst()).filter { $0.0 == 0xFF && (0xD0...0xD7).contains($0.1) }.count
             #expect(markers == (lines - 1) / interval)
             let out = try decode(stream, layout: .bayerQuad)
@@ -106,7 +99,6 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
         }
     }
 
-    /// A point transform codes the samples shifted down; the decoder shifts them back.
     @Test func pointTransformShiftsBack() throws {
         let input = planes(count: 1, lines: 8, samples: 8, precision: 14, seed: 5, pointTransform: 2)
         var encoder = LosslessJPEGEncoder(precision: 14, predictor: 7)
@@ -115,8 +107,6 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
         #expect(out.samples.map(Int.init) == input[0])
     }
 
-    /// 16-bit samples need the 16th category, a difference of exactly 32768 with no extra bits,
-    /// and differences that wrap modulo 2^16. Long codes with 15 extra bits need 31 bits at once.
     @Test func sixteenBitSamplesAndLongCodes() throws {
         let row = [0, 32768, 0, 32768, 65535, 0, 1, 65535, 40000, 7]
         let input = [Array((0..<4).map { _ in row }.joined())]
@@ -138,8 +128,6 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
         #expect(header.components.count == 4 && header.components.allSatisfy { $0.horizontalSampling == 1 && $0.table == 0 })
         #expect(header.predictor == 6 && header.pointTransform == 0 && header.restartInterval == 20)
     }
-
-    // MARK: Damaged and unsupported streams
 
     private func stream() -> [UInt8] {
         LosslessJPEGEncoder(precision: 14, predictor: 1).encode(planes(count: 1, lines: 16, samples: 16, precision: 14, seed: 2),
@@ -165,8 +153,6 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
         #expect(error(baseline) == .unsupported("SOF0"))
     }
 
-    /// A scan header with no body at the very end of the stream (review 4): refused, where it
-    /// read a byte past the buffer.
     @Test func refusesAnEmptyScanHeaderAtTheEnd() {
         let bytes: [UInt8] = [0xFF, 0xD8, 0xFF, 0xC3, 0x00, 0x0B, 0x0E, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
                               0xFF, 0xDA, 0x00, 0x02]
@@ -198,7 +184,6 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
     @Test func refusesBitsThatAreNoCode() {
         var bytes = stream()
         let scan = bytes.indices.first { bytes[$0] == 0xFF && bytes[$0 + 1] == 0xDA }! + 10
-        // A run of 1 bits: the encoder's lengths leave that code space unused.
         for i in (scan + 4)..<min(scan + 40, bytes.count - 2) where (i - scan) % 2 == 0 {
             bytes[i] = 0xFF
             bytes[i + 1] = 0x00
@@ -215,10 +200,6 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
         #expect(error(bytes) == .malformed("RST3 where RST1 was due"))
     }
 
-    /// Bytes between the end of a restart interval and its RST marker: the reader steps over those it has already
-    /// buffered and refuses the rest, so how many it takes is set by when it refills. Four interleaved components
-    /// refill as one component does, as they always did: these are the most bytes each stream took before the
-    /// unrolled four-component loop, which reads further ahead, was kept to scans without restart intervals.
     @Test(arguments: [(8, [5, 3, 3, 6, 6, 3]), (11, [4, 6, 4, 3, 6, 4]), (64, [5, 4, 6, 5, 4, 5])])
     func takesAsManyBytesBeforeAnRSTMarkerAsItAlwaysDid(samples: Int, most: [Int]) throws {
         let lines = 4
@@ -247,7 +228,7 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
     @Test func refusesAMissingTableAndADestinationTooNarrow() throws {
         var bytes = stream()
         let dht = bytes.indices.first { bytes[$0] == 0xFF && bytes[$0 + 1] == 0xC4 }!
-        bytes[dht + 1] = 0xFE  // the DHT becomes an APP14 segment
+        bytes[dht + 1] = 0xFE
         #expect(error(bytes) == .malformed("component 0 has no Huffman table"))
 
         let whole = stream()
@@ -261,10 +242,6 @@ private func decode(_ stream: [UInt8], layout: LosslessJPEG.Layout = .single) th
     }
 }
 
-// MARK: The raw IFD and the tiles
-
-/// The raw IFD of a small synthetic lossless L file: `across` by `down` tiles of 8 by 4, each
-/// tile's stream a blob.
 func syntheticLosslessFile(across: Int, down: Int, tiles: [[UInt8]], overrides: [(UInt16, TIFFBuilder.Value)] = [],
                           model: String = "ILCE-7M4") -> Data {
     var raw: [(UInt16, TIFFBuilder.Value)] = [
@@ -280,15 +257,12 @@ func syntheticLosslessFile(across: Int, down: Int, tiles: [[UInt8]], overrides: 
         raw.removeAll { $0.0 == tag }
         raw.append((tag, value))
     }
-    // Tile offsets and counts point at the blobs; TIFFBuilder writes one blob offset a tag, so
-    // the tables are laid out with placeholders of the same size, then written as plain longs.
     var builder = TIFFBuilder()
     builder.blobs = tiles.map { Data($0) }
     let placeholder = [UInt32](repeating: 0, count: tiles.count)
     builder.ifds = [[(0x0110, .ascii(model)), (0x014A, .ifdOffset(1))], raw + [(0x0144, .long(placeholder)), (0x0145, .long(placeholder))]]
     builder.chain = [0]
     let first = builder.build()
-    // Blobs sit after the IFDs, so they start where the blobs' padded sizes say.
     var offsets: [UInt32] = []
     var cursor = first.count - tiles.reduce(0) { $0 + $1.count + $1.count % 2 }
     for tile in tiles {
@@ -306,10 +280,8 @@ func temporaryRaw(_ data: Data, _ name: String = "argent-inhouse") throws -> URL
     return url
 }
 
-/// The sample value at stored position (x, y) in the synthetic files.
 func syntheticSample(_ x: Int, _ y: Int) -> Int { 600 + x * 17 + y * 101 + (x ^ y) % 7 }
 
-/// One 8 by 4 tile at tile position (tx, ty) as a lossless JPEG of four interleaved quad corners.
 func syntheticTile(_ tx: Int, _ ty: Int) -> [UInt8] {
     let planes = (0..<4).map { c in
         (0..<(2 * 4)).map { i in syntheticSample(tx * 8 + (i % 4) * 2 + (c & 1), ty * 4 + (i / 4) * 2 + (c >> 1)) }
@@ -320,7 +292,6 @@ func syntheticTile(_ tx: Int, _ ty: Int) -> [UInt8] {
 @Suite struct SonyLosslessRawTests {
     static let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples/ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW")
-    /// The CC0 sample from `scripts/fetch-samples.sh`, required by `scripts/regression.sh`.
     static var hasSample: Bool { FileManager.default.fileExists(atPath: sample.path) }
 
     @Test func readsTheRawIFD() throws {
@@ -336,7 +307,6 @@ func syntheticTile(_ tx: Int, _ ty: Int) -> [UInt8] {
         #expect(raw.validSize == .init(width: 23, height: 8))
     }
 
-    /// Every tile lands at its own place in the mosaic, left to right and top to bottom.
     @Test func assemblesTheTiles() throws {
         let tiles = (0..<6).map { syntheticTile($0 % 3, $0 / 3) }
         let data = syntheticLosslessFile(across: 3, down: 2, tiles: tiles)
@@ -368,15 +338,12 @@ func syntheticTile(_ tx: Int, _ ty: Int) -> [UInt8] {
         }
     }
 
-    /// A frame that gives two components one ID cannot be scanned in its order, as `LosslessJPEG.header` finds:
-    /// the tile is refused, by the four-tile path and the one-tile path alike, never decoded.
     @Test(arguments: [[0, 1, 2, 3, 4, 5], [5], [2]])
     func refusesATileWhoseComponentsShareAnID(damaged: [Int]) throws {
         var tiles = (0..<6).map { syntheticTile($0 % 3, $0 / 3) }
         for t in damaged {
             let sof = tiles[t].indices.first { tiles[t][$0] == 0xFF && tiles[t][$0 + 1] == 0xC3 }!
             let sos = tiles[t].indices.first { tiles[t][$0] == 0xFF && tiles[t][$0 + 1] == 0xDA }!
-            // The second component takes the first one's ID, in the frame and in the scan.
             tiles[t][sof + 13] = tiles[t][sof + 10]
             tiles[t][sos + 7] = tiles[t][sos + 5]
         }
@@ -399,8 +366,6 @@ func syntheticTile(_ tx: Int, _ ty: Int) -> [UInt8] {
         }
     }
 
-    /// A tile with more than one fault is refused for the first the decoder has always met, header first, in the
-    /// order of its markers and components, and the tile's size after it, whichever path decodes the other tiles.
     @Test func refusesATileForItsFirstFault() throws {
         func refusal(_ damage: (inout [UInt8], _ sof: Int, _ sos: Int) -> Void) throws -> LosslessJPEG.DecodeError? {
             var tiles = (0..<6).map { syntheticTile($0 % 3, $0 / 3) }
@@ -422,12 +387,10 @@ func syntheticTile(_ tx: Int, _ ty: Int) -> [UInt8] {
                 return error.underlying as? LosslessJPEG.DecodeError
             }
         }
-        // The second component's table is not there, the third component is not the frame's: the second comes first.
         #expect(try refusal { tile, _, sos in
             tile[sos + 8] = 0x30
             tile[sos + 9] = 0x09
         } == .malformed("component 1 has no Huffman table"))
-        // A predictor that is none, in a tile of the wrong size: the predictor is in the header, read first.
         #expect(try refusal { tile, sof, sos in
             tile[sof + 8] += 1
             tile[sos + 13] = 9
@@ -435,8 +398,6 @@ func syntheticTile(_ tx: Int, _ ty: Int) -> [UInt8] {
         #expect(try refusal { tile, sof, _ in tile[sof + 8] += 1 } == .unsupported("a tile of 4 components, 5 by 2, in 8 by 4"))
     }
 
-    /// A tile whose stream covers a different area than the IFD's tile size could write outside
-    /// its place, so it is refused.
     @Test func refusesATileOfTheWrongSize() throws {
         let wrong = LosslessJPEGEncoder(precision: 14, predictor: 1).encode([[Int]](repeating: [Int](repeating: 600, count: 6), count: 4),
                                                                              lines: 2, samplesPerLine: 3)
@@ -453,8 +414,6 @@ func syntheticTile(_ tx: Int, _ ty: Int) -> [UInt8] {
         }
     }
 
-    /// A stored frame larger than a texture, in one tile (review 4): refused, where the decoder's
-    /// mosaic length overflowed for a side of 2^31.
     @Test func refusesAStoredFrameLargerThanATexture() throws {
         let side = UInt32(SonyLosslessRaw.largestSide * 2)
         let overrides: [(UInt16, TIFFBuilder.Value)] = [
@@ -486,10 +445,6 @@ func syntheticTile(_ tx: Int, _ ty: Int) -> [UInt8] {
         }
     }
 
-    /// The sample's raw IFD and its tiles: 140 tiles of 512, the mosaic within black and white,
-    /// and the same samples the spike's decoder produced (its FNV-1a hash over the stored area;
-    /// the spike was bit-exact with LibRaw, and `InHouseDecoderMeasureTests/tilesMatchTheSpike`
-    /// compares sample by sample).
     @Test(.enabled(if: SonyLosslessRawTests.hasSample))
     func decodesTheSampleTiles() throws {
         let raw = try SonyLosslessRaw.read(from: Self.sample)

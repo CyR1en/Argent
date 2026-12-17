@@ -2,23 +2,13 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// What a removal's row can be asked for (docs/remove-plan.md, section 4.8). One table for the row's controls, its menu and its
-/// VoiceOver actions: which of them a row shows, what each is called, when it can be used and which of the model's commands it
-/// is. Pure but for the call, so `RemoveInspectorTests` holds it for every kind of row.
 enum RemoveRowAction: String, CaseIterable, Sendable {
-    /// The row's eye.
     case toggle
-    /// Include Shadow and Reflections.
     case effects
     case tryAgain, better, delete
-    /// Stops the row's run.
     case cancel
-    /// The face note's click: the frame glides to the face at 100 %.
     case face
 
-    /// What a row offers, in the menu's order. A run with no patch yet has its caption and Cancel and nothing else; a removal
-    /// has its eye, its shadow switch, Try Again, Better and Delete whatever its state, each enabled by the row's own rule, with
-    /// Cancel while it is made again and the way to the face where its caption is the face note.
     static func shown(for row: RemovalRowState) -> [RemoveRowAction] {
         if row.isPending { return row.canCancel ? [.cancel] : [] }
         var actions: [RemoveRowAction] = [.toggle, .effects, .tryAgain, .better]
@@ -51,8 +41,6 @@ enum RemoveRowAction: String, CaseIterable, Sendable {
         }
     }
 
-    /// Whether the row lets it be used: the row's own rule for each (`RemovalRowState`), on a frame that can be adjusted. A run
-    /// can be stopped, and a face looked at, on any frame.
     func isEnabled(for row: RemovalRowState, canAdjust: Bool = true) -> Bool {
         switch self {
         case .toggle, .effects: canAdjust && row.canToggle
@@ -63,7 +51,6 @@ enum RemoveRowAction: String, CaseIterable, Sendable {
         }
     }
 
-    /// Asks the model for it, if the row lets it be used.
     @MainActor func perform(on row: RemovalRowState, frame: Frame, canAdjust: Bool = true, with commands: any RemoveCommands) {
         guard isEnabled(for: row, canAdjust: canAdjust) else { return }
         switch self {
@@ -78,8 +65,6 @@ enum RemoveRowAction: String, CaseIterable, Sendable {
     }
 }
 
-/// What VoiceOver says of a row after its name: whether it is on, then its caption with the caption's longer sentence, so the
-/// face note is read with the row and nowhere else.
 enum RemoveRowSpeech {
     static func value(_ row: RemovalRowState) -> String {
         let caption = row.caption.map { [$0.text, $0.help].compactMap { $0 }.joined(separator: ". ") }
@@ -89,29 +74,20 @@ enum RemoveRowSpeech {
     }
 }
 
-/// One row of the Remove tab: a removal, or a run that has no patch yet. Its head is the eye, its name and its menu, with the
-/// row's one caption under the name; a click opens its options under it, the shadow switch, Try Again, Better and Delete. The
-/// pointer resting on it shows its outline on the photograph. The head is one element for VoiceOver, with its actions named.
 struct RemoveRow: View {
     let frame: Frame
     let row: RemovalRowState
-    /// Its options show under its head.
     let isOpen: Bool
     let canAdjust: Bool
-    /// A click on its head.
     let onOpen: () -> Void
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
-    /// The head's height, whether or not the row has a caption: without one its name stands in the middle.
     static let height: CGFloat = 44
-    /// From the row's leading edge to its name, past the eye.
     static let inset: CGFloat = 18 + Graphite.Metric.s
-    /// A made row's options under its head: the switch, a gap, the buttons and the row's foot.
     static let optionsHeight: CGFloat = 24 + 6 + Graphite.Metric.controlHeight + 8
 
-    /// The row's height as it is drawn.
     static func height(of row: RemovalRowState, isOpen: Bool) -> CGFloat {
         height + (isOpen && !row.isPending ? optionsHeight : 0)
     }
@@ -143,12 +119,9 @@ struct RemoveRow: View {
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
     }
 
-    // MARK: The head
-
     private var head: some View {
         HStack(spacing: Graphite.Metric.s) {
             if row.isPending {
-                // A run has no eye yet; its name stands where the others' do.
                 Color.clear.frame(width: 18, height: 28)
             } else {
                 eye
@@ -169,7 +142,6 @@ struct RemoveRow: View {
                         .transition(.opacity)
                 }
             }
-            // The name rises as a caption comes under it and settles back as it goes; the row keeps its height.
             .animation(reduceMotion ? nil : Graphite.Motion.quick, value: row.caption != nil)
         }
         .frame(height: Self.height)
@@ -185,7 +157,6 @@ struct RemoveRow: View {
         .modifier(RemoveRowActions(row: row, canAdjust: canAdjust, perform: perform))
     }
 
-    /// The row's master switch: off, the object is back and the removal keeps everything. An eye, as a mask's is.
     private var eye: some View {
         Button { perform(.toggle) } label: {
             Image(systemName: row.isOn ? "eye" : "eye.slash")
@@ -214,8 +185,6 @@ struct RemoveRow: View {
         .accessibilityLabel("\(row.title) actions")
     }
 
-    // MARK: The options
-
     private var options: some View {
         VStack(alignment: .leading, spacing: 6) {
             MaskCheck(title: RemoveRowAction.effects.title(for: row), isOn: row.includesEffects, help: RemoveRowAction.effects.help(for: row)) {
@@ -241,23 +210,17 @@ struct RemoveRow: View {
             .help(action.help(for: row))
     }
 
-    // MARK: What it does
-
     private func enabled(_ action: RemoveRowAction) -> Bool { action.isEnabled(for: row, canAdjust: canAdjust) }
 
     private func perform(_ action: RemoveRowAction) {
         action.perform(on: row, frame: frame, canAdjust: canAdjust, with: model)
     }
 
-    /// What the ⋯ and a right-click on the row offer, made as either opens.
     private func menuEntries() -> [MenuEntry] {
         InspectorMenus.removalRow(row, frame: frame, canAdjust: canAdjust, commands: model)
     }
 }
 
-/// The one line under a row's name: a wait's spinner, or its bar where it can say how far it is, then the caption's words, with
-/// Cancel at its end while the run can be stopped. The face note is a quiet link: its symbol and its words, which a click
-/// follows to the face. Nothing else here takes the pointer, and nothing takes the keyboard.
 private struct RemoveCaptionLine: View {
     let caption: RemovalRowState.Caption
     let canCancel: Bool
@@ -268,11 +231,9 @@ private struct RemoveCaptionLine: View {
     @State private var isLinkHovered = false
 
     static let height: CGFloat = 14
-    /// The bar's size: a step's worth is a few points, enough to see it move.
     static let barWidth: CGFloat = 24, barHeight: CGFloat = 3
 
     var body: some View {
-        // Cancel's own frame is its room: the words run up to it.
         HStack(spacing: 0) {
             if caption.opensFace {
                 Button(action: showFace) { words }
@@ -335,7 +296,6 @@ private struct RemoveCaptionLine: View {
     }
 }
 
-/// A row's actions for VoiceOver, named as its controls are.
 private struct RemoveRowActions: ViewModifier {
     let row: RemovalRowState
     let canAdjust: Bool

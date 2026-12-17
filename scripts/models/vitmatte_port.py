@@ -1,5 +1,3 @@
-"""Y2: ViTMatte-S as a plain torch graph for one fixed tile, modelled on V4's s3od_port.py: torch only, no transformers.
-Fixed 1 x 4 x T x T input (3 normalised RGB channels, mean .5, std .5; the trimap in [0, 1]), output "alpha" 1 x 1 x T x T. Position and relative-position tables and BatchNorm are constants made at load from the checkpoint, in fp32."""
 import math
 import torch
 import torch.nn as nn
@@ -63,10 +61,9 @@ class Attention(nn.Module):
         self.register_buffer('rel_h', None, persistent=False); self.register_buffer('rel_w', None, persistent=False)
 
     def set_rel(self, rel_h, rel_w, n):
-        # q, k arange 0..n-1: relative index = q - k + n - 1, a fixed table of shape (n, n, head_dim).
         rh, rw = resized_rel(rel_h, n), resized_rel(rel_w, n)
         idx = (torch.arange(n)[:, None] - torch.arange(n)[None, :]) + (n - 1)
-        self.rel_h = rh[idx].permute(0, 2, 1); self.rel_w = rw[idx].permute(0, 2, 1)  # (n, head_dim, n)
+        self.rel_h = rh[idx].permute(0, 2, 1); self.rel_w = rw[idx].permute(0, 2, 1)
 
     def forward(self, x):
         B, H, W, C = x.shape; n = H * W; H2 = self.heads
@@ -74,8 +71,8 @@ class Attention(nn.Module):
         q, k, v = qkv[0], qkv[1], qkv[2]
         a = (q * self.scale) @ k.transpose(-2, -1)
         rq = q.reshape(B * H2, H, W, -1)
-        rh = rq @ self.rel_h                                   # (BH, H, W, K_h)
-        rw = (rq.permute(0, 2, 1, 3) @ self.rel_w).permute(0, 2, 1, 3)   # (BH, H, W, K_w)
+        rh = rq @ self.rel_h
+        rw = (rq.permute(0, 2, 1, 3) @ self.rel_w).permute(0, 2, 1, 3)
         a = (a.reshape(B * H2, H, W, H, W) + rh.reshape(B * H2, H, W, H, 1) + rw.reshape(B * H2, H, W, 1, W)).reshape(B * H2, n, n)
         a = a.softmax(-1)
         y = (a @ v).reshape(B, H2, H, W, -1).permute(0, 2, 3, 1, 4).reshape(B, H, W, -1)

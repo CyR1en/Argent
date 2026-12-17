@@ -5,8 +5,6 @@ import simd
 @testable import ArgentCore
 
 @Suite struct OutputColorAccuracyTests {
-    /// At the green primary's lightness the focal gray has that same lightness. The primary itself gives
-    /// the profile's chroma limit, so we can straddle the 95% threshold without computing a focal point.
     @Test(arguments: OutputSpace.allCases)
     func greenCompressesFromTheThresholdToTheWorkingBoundary(space: OutputSpace) {
         let green = GamutTestColour.oklab(GamutTestColour.toSpace(space).inverse * SIMD3(0, 1, 0))
@@ -25,7 +23,6 @@ import simd
         let after = hypot(shoulder.y, shoulder.z)
         #expect(after > 0.95 * chroma && after < hypot(before.y, before.z))
 
-        // Equal steps beyond the profile should get progressively smaller, with no plateau before Rec. 2020.
         let limit = GamutTestColour.rec2020Chroma(lightness: green.x, hue: atan2(green.z, green.y)) / chroma
         var previous = mapped(1)
         var lastStep = Double.infinity
@@ -40,7 +37,6 @@ import simd
         #expect(simd_distance(previous, green) < 2e-5)
     }
 
-    /// Derive the shader's plane independently from the first zero of linear sRGB red at 264°.
     @Test func blueLimitIsTangentToTheRedBoundary() {
         let hue = 264.0 * .pi / 180
         let roots = OutputGamut.Parameters.m2.inverse
@@ -61,15 +57,11 @@ import simd
         #expect(simd_distance(SIMD2<Double>(OutputGamut.blueNormal), normal) < 2e-6)
     }
 
-    /// Near blue a constant-hue line can leave sRGB through red = 0 and re-enter it. At L = 0.452,
-    /// C = 0.29, 264.14° passed through unchanged with negative red. At C = 0.32 the jump was at 264.20°.
     @Test(arguments: [false, true])
     func saturatedBlueSweepsStaySmoothAndInsideSRGB(metal: Bool) throws {
         let gpu = metal ? try GPU() : nil
         let toSRGB = GamutTestColour.toSpace(.sRGB)
         for (lightness, chroma) in [(0.30, 0.195), (0.452, 0.29), (0.452, 0.32), (0.45, 0.2925), (0.45, 0.3285)] {
-            // Cross the tangent's junction with green = 0 as well, except on the last ramp,
-            // which leaves the working space at 264.68°.
             let end = chroma == 0.3285 ? 26_460 : 26_520
             let ramp = (26_350...end).map { hundredths in
                 let hue = Double(hundredths) * .pi / 18_000
@@ -93,7 +85,6 @@ import simd
                 #expect(light.min() >= -2e-5 && light.max() <= 1 + 2e-5, "\(source) mapped to \(light) in sRGB")
                 #expect(GamutTestColour.hueDifference(source, lab) < 0.05)
                 if let previous {
-                    // Input steps are below 0.00006 in Oklab. The old mapping jumped by 0.017 to 0.037.
                     #expect(simd_distance(previous, lab) < 0.005, "Oklab jump at \(source) from \(previous) to \(lab)")
                 }
                 previous = lab

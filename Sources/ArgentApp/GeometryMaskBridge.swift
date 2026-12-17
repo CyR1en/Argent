@@ -4,7 +4,6 @@ import Foundation
 import simd
 
 extension FrameGeometry {
-    /// An area point in the source photograph's `MaskSpace`, in long-side units from its top left.
     func maskPoint(_ point: CGPoint) -> MaskPoint {
         if let resolved = resolvedGeometry, !resolved.isIdentity {
             guard picture.width > 0, picture.height > 0 else { return MaskPoint(x: 0, y: 0) }
@@ -14,7 +13,6 @@ extension FrameGeometry {
         return MaskPoint(x: Float((point.x - picture.minX) / longSide), y: Float((point.y - picture.minY) / longSide))
     }
 
-    /// The area point of a source `MaskSpace` position, on or off the displayed picture.
     func point(for position: MaskPoint) -> CGPoint {
         if let resolved = resolvedGeometry, !resolved.isIdentity {
             return point(forNormalized: resolved.sourceToOutput(position))
@@ -22,7 +20,6 @@ extension FrameGeometry {
         return CGPoint(x: picture.minX + CGFloat(position.x) * longSide, y: picture.minY + CGFloat(position.y) * longSide)
     }
 
-    /// The source photograph's bottom-right corner in `MaskSpace`.
     var maskExtent: MaskPoint {
         if let resolved = resolvedGeometry, !resolved.isIdentity {
             let long = Float(max(resolved.sourceWidth, resolved.sourceHeight))
@@ -58,7 +55,6 @@ extension FrameGeometry {
         return point(forNormalized: fractions)
     }
 
-    /// Screen points per unit of source `MaskSpace`, using the local area scale of the transform.
     func sourceLongSideScale(at areaPoint: CGPoint? = nil) -> CGFloat {
         guard let resolved = resolvedGeometry, !resolved.isIdentity else { return longSide }
         let origin = areaPoint ?? center
@@ -117,7 +113,6 @@ enum GeometryCoverageWarp {
                        y: Double(mp.y) * long / Double(resolved.sourceHeight))
     }
 
-    /// Bounds the visible source region, including a small margin for the coverage samples.
     nonisolated static func sourceFractions(for outputFractions: CGRect, resolved: ResolvedGeometry) -> CGRect? {
         let inverse = promoted(resolved.inverseHomography)
         let outputWidth = Double(resolved.outputWidth), outputHeight = Double(resolved.outputHeight)
@@ -147,7 +142,6 @@ enum GeometryCoverageWarp {
         return clamped
     }
 
-    /// Samples top-down 8-bit coverage through the inverse geometry at output pixel centers.
     nonisolated static func warp(_ source: [UInt8], sourceWidth: Int, sourceHeight: Int,
                                  sourceFrame: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
                                  resolved: ResolvedGeometry, outputWidth: Int, outputHeight: Int,
@@ -160,7 +154,6 @@ enum GeometryCoverageWarp {
         guard sourceWidth > 0, sourceHeight > 0, !sourceOverflow, source.count == sourceCount,
               sourceFrame.width > 0, sourceFrame.height > 0, outputFrame.width > 0, outputFrame.height > 0 else { return output }
 
-        // Compose the pixel-center offset and both row flips with the bottom-up texture homography.
         let outputTextureWidth = Double(resolved.outputWidth), outputTextureHeight = Double(resolved.outputHeight)
         let outputStepX = Double(outputFrame.width) / Double(outputWidth)
         let outputStepY = Double(outputFrame.height) / Double(outputHeight)

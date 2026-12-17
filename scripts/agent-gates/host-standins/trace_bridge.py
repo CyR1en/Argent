@@ -1,5 +1,3 @@
-"""Relay a fixture host's stdio to the bundled bridge and record the MCP exchange."""
-
 import json
 import os
 import selectors

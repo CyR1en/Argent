@@ -4,16 +4,6 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// What the current Light compiler costs on a full-size frame, and renders of its controls to look
-/// at beside Lightroom's. Runs only with ARGENT_MEASURE=1:
-///
-///     ARGENT_MEASURE=1 ARGENT_RAW=samples/ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW \
-///     ARGENT_STOCK=build/stocks/kodak-portra-400 ARGENT_OUT=/tmp/light \
-///         swift test --skip-build --filter LightToneMeasureTests
-///
-/// The frame is decoded whole with RAW 8 and printed at its Auto aim, as the app would with the
-/// default roll controls. Table builds are timed on the CPU; the Negative and Print passes by the GPU's
-/// timestamps; the local base field by the wall clock of its own synchronous command buffer.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1"))
 struct LightToneMeasureTests {
     private static let environment = ProcessInfo.processInfo.environment
@@ -52,7 +42,6 @@ struct LightToneMeasureTests {
             return (Self.median(gpuTimes) * 1000, Self.median(wall) * 1000)
         }
 
-        // Tables, built afresh each time: what a drag of a tone control costs per render.
         var builds: [Double] = []
         for i in 0..<41 {
             let values = try ManualAdjustments(contrast: Float(i % 7) * 10, highlights: -Float(i), shadows: Float(i) / 2,
@@ -96,7 +85,6 @@ struct LightToneMeasureTests {
             report.append("\(name): negative+print GPU \(without.gpu) ms, render wall \(without.wall) ms; with halation wall \(with.wall) ms")
         }
 
-        // Renders to compare with Lightroom's exports of the same raw.
         let looks: [(String, ManualAdjustments)] = [
             ("auto", .identity),
             ("highlights-100", try ManualAdjustments(highlights: -100)), ("highlights+100", try ManualAdjustments(highlights: 100)),

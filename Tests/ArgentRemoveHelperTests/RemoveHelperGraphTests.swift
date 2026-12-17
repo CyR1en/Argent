@@ -6,9 +6,7 @@ import Testing
 @testable import ArgentRemoveHelper
 
 extension WithTheGraphs {
-    /// The helper's process with the four graphs, driven through `FolderEngine`'s launched mode on a temporary folder.
     @Suite(.serialized) struct Server {
-        /// A 512 square: a soft gradient with a dark disc on it, the object, and the disc's offset shadow.
         static func job(width: Int = 512, height: Int = 512, steps: Int = 8, guidance: Float = 1) throws -> RemovalJob {
             var image = [UInt8](repeating: 0, count: width * height * 3), mask = [UInt8](repeating: 0, count: width * height)
             let cx = width / 2, cy = height / 2, r = min(width, height) / 8
@@ -44,7 +42,6 @@ extension WithTheGraphs {
             let served = try #require(Helper.engineFile(root))
             #expect(served.engine == "objectclear-coreai" && served.weights == ObjectClearFolder.weightsSHA256)
 
-            // The size announced while the selection is made: compiled for while idle.
             let states = StateLog(engine)
             engine.prepare(width: 512, height: 512)
             await Helper.until("it has compiled for 512 x 512", seconds: 120) {
@@ -57,7 +54,6 @@ extension WithTheGraphs {
             let output = try await engine.run(job) { steps.add($0, $1) }
             #expect(steps.all == (1...8).map { [$0, 8] })
             #expect(output.engine == "objectclear-coreai" && output.weights == ObjectClearFolder.weightsSHA256)
-            // The object is in the attention map, and outside the map the picture is the input's.
             let inside = job.mask.indices.filter { job.mask[$0] == 255 }
             #expect(inside.filter { output.attention[$0] > 128 }.count > inside.count * 9 / 10)
             let far = job.mask.indices.filter { p in
@@ -66,11 +62,9 @@ extension WithTheGraphs {
             }
             let outside = psnr(far.flatMap { p in (0..<3).map { output.image[p * 3 + $0] } }, far.flatMap { p in (0..<3).map { job.image[p * 3 + $0] } })
             #expect(outside > 30, "\(outside) dB away from the object")
-            // Where the disc was, it is gone: the fill is near the background's brightness, not the disc's.
             let fill = inside.reduce(0) { $0 + Int(output.image[$1 * 3]) } / inside.count
             #expect(fill > 90, "the fill's red is \(fill); the disc's was 40")
 
-            // Cancelled after two steps: stopped between two steps, the process still serving.
             let cancelled = StepPairs()
             let run = Task { try await engine.run(try Self.job(steps: 20)) { cancelled.add($0, $1) } }
             await Helper.until("two steps are done", seconds: 120) { cancelled.all.count >= 2 }

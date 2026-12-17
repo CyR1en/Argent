@@ -1,30 +1,3 @@
-"""Saturation and Vibrance against Lightroom's renders: the measurements, the candidates, the fit and the scores.
-
-    python -I fit_colour.py tables        read the colour grids' and p-combo's exports into patch tables (data/)
-    python -I fit_colour.py saturation    Lightroom's Saturation on the grids, the candidates, their fit and scores
-    python -I fit_colour.py vibrance      the same for Vibrance
-    python -I fit_colour.py compose       Vibrance with Saturation, Contrast, Exposure and Dehaze
-    python -I fit_colour.py film [--quick] through Argent's film: placement, stocks, photographs, scale
-    python -I fit_colour.py all           every step, then constants.json
-
-The validation (V3), written under OUT (validate/colour):
-
-    python -I fit_colour.py reproduce       F3's Vibrance film headline from an empty scratch, run by run
-    python -I fit_colour.py lightroom-terms round 3's grids: Vibrance between its knots, both sliders beside Exposure
-    python -I fit_colour.py fit-pass        round 1's frames on six stocks over the strength grid ([--part=i/n])
-    python -I fit_colour.py strength        each stock's Vibrance strength and the stock property that predicts it
-    python -I fit_colour.py insample-pass   round 1's frames at the fitted strengths
-    python -I fit_colour.py heldout-pass    the twenty held-out frames on six stocks
-    python -I fit_colour.py port-pass       half-float outputs against the prototype's, for the bars' margin
-    python -I fit_colour.py level           where V-A's lightness weight falls on the print against Lightroom's level
-    python -I fit_colour.py heldout [--fresh]  the held-out scores (from the kept runs, or rendered again)
-    python -I fit_colour.py bars            bars.json
-    python -I fit_colour.py spike-bars --binary PATH [--slider S]  a Swift build against the bars
-    python -I fit_colour.py validate        every step above but spike-bars, in order
-
-F3's steps read F3's results from FIT (fit/colour) and write under OUT. Patch tables are small and kept;
-full-size arrays live only in OUT/scratch while a step runs.
-"""
 import json
 import subprocess
 import sys
@@ -41,7 +14,6 @@ import scene_io  # noqa: E402
 MAIN = Path("/Users/cyr1en/Developer/Argent")
 REFS = MAIN / "references" / "lightroom-probe"
 EVIDENCE = Path("/Users/cyr1en/Documents/ArgentResearch/presence-20261111.noindex")
-# F3's fit is read from FIT and never written; the validation (V3) writes under OUT.
 FIT = EVIDENCE / "fit" / "colour"
 OUT = EVIDENCE / "validate" / "colour"
 DATA = OUT / "data"
@@ -50,8 +22,6 @@ LAYOUTS = EVIDENCE / "probe" / "chart-layouts"
 SPIKE = MAIN / ".build" / "release" / "argent-spike"
 STOCKS = MAIN / "build" / "stocks"
 PROBE_RAW = MAIN / "samples" / "ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW"
-
-# MARK: Colour spaces
 
 PROPHOTO_TO_XYZ = np.array([[0.7976749, 0.1351917, 0.0313534],
                             [0.2880402, 0.7118741, 0.0000857],
@@ -76,8 +46,6 @@ REC2020_TO_PROPHOTO = np.linalg.inv(PROPHOTO_TO_REC2020)
 REC2020_Y = REC2020_TO_XYZ65[1]
 PROPHOTO_Y = PROPHOTO_TO_XYZ[1]
 
-# Oklab (Ottosson). M1 takes XYZ D65 to LMS; its rows are scaled so that the D65 white maps to (1, 1, 1) exactly,
-# as the literature note's normalised matrix does, so a grey has a and b of exactly zero.
 OK_M1 = np.array([[0.8189330101, 0.3618667424, -0.1288597137],
                   [0.0329845436, 0.9293118715, 0.0361456387],
                   [0.0482003018, 0.2643662691, 0.6338517070]])
@@ -97,7 +65,6 @@ LMS_TO = {k: np.linalg.inv(v) for k, v in LMS_FROM.items()}
 
 
 def oklab(rgb, space):
-    """Oklab of linear RGB in `space` ("rec2020" D65, or "prophoto" D50 adapted to D65 by Bradford)."""
     lms = np.asarray(rgb, np.float64) @ LMS_FROM[space].T
     return np.cbrt(lms) @ OK_M2.T
 
@@ -107,14 +74,12 @@ def oklab_to_rgb(lab, space):
 
 
 def lab_of_xyz(xyz, white=D50):
-    """CIELAB of XYZ with `white` at Y = 1."""
     t = np.asarray(xyz, np.float64) / white
     f = np.where(t > (6 / 29) ** 3, np.cbrt(np.maximum(t, 0)), t / (3 * (6 / 29) ** 2) + 4 / 29)
     return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], axis=-1)
 
 
 def lab_prophoto(rgb):
-    """CIELAB (D50) of linear ProPhoto RGB: the space every comparison with Lightroom is made in."""
     return lab_of_xyz(np.asarray(rgb, np.float64) @ PROPHOTO_TO_XYZ.T)
 
 
@@ -124,12 +89,10 @@ def lch(lab):
 
 
 def hue_diff(h1, h0):
-    """h1 - h0 in degrees, wrapped into [-180, 180)."""
     return (np.asarray(h1) - np.asarray(h0) + 180) % 360 - 180
 
 
 def melissa(linear):
-    """The sRGB curve on linear values (Lightroom's "Melissa RGB" when the primaries are ProPhoto's)."""
     x = np.maximum(linear, 0)
     return np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(x, 1 / 2.4) - 0.055)
 
@@ -138,11 +101,7 @@ def melissa_inv(encoded):
     x = np.maximum(encoded, 0)
     return np.where(x <= 0.04045, x / 12.92, np.power((x + 0.055) / 1.055, 2.4))
 
-
-# MARK: Lightroom's exports as patch tables
-
 def export_linear(path):
-    """A Lightroom export as linear ProPhoto RGB, float32 (pure gamma 461/256 undone)."""
     img, icc = probe.read_tiff(path)
     gamma = probe.icc_gamma(icc)
     return np.power(img, np.float32(gamma))
@@ -157,8 +116,6 @@ RAMP_BIN = 8
 
 
 def sample_regions(img, regs):
-    """Each patch's mean over its interior (INSET pixels in from each edge) and its spread; each ramp's column
-    profile, averaged over its interior rows and RAMP_BIN columns."""
     patches, spread, ramps = [], [], []
     for r in regs:
         x0, y0, x1, y1 = r["box"]
@@ -179,10 +136,6 @@ GRIDS = {"dng": "p-colour-grid", "tif": "p-colour-grid-tif"}
 
 
 def grid_table(which, refresh=False):
-    """The colour grid's patches and ramps in every render of `which` ("dng" or "tif", or a later round's job of the
-    same chart such as "r-colour-grid"), linear ProPhoto RGB. Returns (meta, renders): meta holds each patch's group
-    and nominal L*, C*, h and its chart value (linear Rec. 2020); renders maps "base", "saturation:+100", "ex+1:sat+50"
-    and so on to {"patch": (n, 3), "spread": (n, 3), "ramp": (r, m, 3)}."""
     job = GRIDS.get(which, which)
     cache = DATA / f"grid-{which}.npz"
     regs = regions("p-colour-grid")
@@ -213,7 +166,6 @@ def grid_table(which, refresh=False):
 
 
 def combo_table(refresh=False):
-    """p-combo's colour patches (24 hues at L* 50, half and 0.95 of the edge) and its neutral ramp in every render."""
     cache = DATA / "combo.npz"
     regs = regions("p-combo")
     patches = [r for r in regs if r["kind"] == "patch"]
@@ -243,7 +195,6 @@ def combo_table(refresh=False):
 
 
 def probe_ramp_values(ramp):
-    """p-combo's neutral ramp as the chart holds it, per RAMP_BIN columns: 2^(-12 (1 - (x + 0.5) / width))."""
     x0, _, x1, _ = ramp["box"]
     x = np.arange(x0, x1) - x0
     v = 2.0 ** (-12 * (1 - (x + 0.5) / (x1 - x0)))
@@ -252,17 +203,9 @@ def probe_ramp_values(ramp):
 
 
 def usable(rgb):
-    """Patches whose every channel is inside the export's range with a margin, so no channel was clipped."""
     return (rgb.min(-1) > 0.003) & (rgb.max(-1) < 0.99)
 
-
-# MARK: Lightroom's tone curve
-
 class Tone:
-    """Lightroom's raw tone curve for the DNG charts, from scene luminance to output luminance, both linear:
-    measured on p-colour-grid's neutral patches (chart value against base render), interpolated in log-log and
-    extended along the end segments."""
-
     def __init__(self, chart_luminance=None, render_luminance=None):
         if chart_luminance is None:
             meta, renders = grid_table("dng")
@@ -308,39 +251,25 @@ def rgbtone(c, f):
     np.put_along_axis(out, order, np.stack([flo, flo + (fhi - flo) * share, fhi], -1), -1)
     return out
 
-
-# MARK: Saturation candidates
-# Each acts on linear RGB whose white is (1, 1, 1) and returns linear RGB; slider s is in [-1, 1]; s = 0 returns its
-# input unchanged (the same array).
-
-# Lightroom's grey is ProPhoto's luminance (measured: fitted weights 0.2904, 0.7089, 0.0007). Written in linear Rec.
-# 2020 coordinates (D65, Bradford) it is this row; a luma blend is linear, so the two give the same colours.
 LR_LUMA = {"prophoto": PROPHOTO_Y / PROPHOTO_Y.sum(),
            "rec2020": (PROPHOTO_Y @ REC2020_TO_PROPHOTO) / (PROPHOTO_Y @ REC2020_TO_PROPHOTO).sum()}
 
 
 def gain(s):
-    """Lightroom's Saturation gain on the deviation from grey: 1 + s on both sides (measured 0.500, 0.750, 1.251,
-    1.503, 2.006 at -50, -25, +25, +50, +100)."""
     return 1.0 + s
 
 
 def luma_blend(c, k, weights):
-    """c' = Y + k (c - Y): an additive mix with the grey of equal luminance, k per pixel or one number."""
     Y = c @ weights
     return Y[..., None] + np.asarray(k)[..., None] * (c - Y[..., None])
 
 
 def cone_share(c, weights):
-    """How far along the blend line from its grey a colour sits, as a share of the way to the first channel that
-    reaches zero: (Y - min) / Y, 0 for a grey and 1 on the cone of non-negative channels."""
     Y = c @ weights
     return np.where(Y > 0, (Y - c.min(-1)) / np.where(Y > 0, Y, 1), 0.0)
 
 
 def knee(x, k, t):
-    """The literature note's roll-off (section 2.7): y = k x up to x0 = t / k, then a rational curve that reaches the
-    boundary y = 1 at x = 1 with a positive slope. k <= 1 is linear. Works on arrays of x and k."""
     x, k = np.broadcast_arrays(np.asarray(x, np.float64), np.asarray(k, np.float64))
     linear = k <= 1
     if np.all(linear):
@@ -357,14 +286,12 @@ def knee(x, k, t):
 
 
 def sat_lightroom(c, s, weights):
-    """Lightroom's law as measured: the luma blend with k = 1 + s, channels clipped at zero."""
     if s == 0:
         return c
     return np.maximum(luma_blend(c, gain(s), weights), 0.0)
 
 
 def sat_luma_knee(c, s, weights, t=0.7):
-    """The same blend, rolled off toward the cone of non-negative channels along the blend line instead of clipped."""
     if s == 0:
         return c
     k = gain(s)
@@ -379,10 +306,6 @@ _SIGMA = {}
 
 
 def sigma_max(space):
-    """Oklab's cone of non-negative channels in `space`: every tenth of a degree of Oklab hue, the C / L where a ray
-    from grey first leaves it (the boundary is a ray, since scaling RGB scales L, a and b alike). Leaving is not
-    monotone along a ray (far out, cubing negative LMS can make every channel positive again), so the first exit is
-    found by stepping out, then refined by bisection. Cached."""
     if space not in _SIGMA:
         h = np.radians(SIGMA_HUES)
         steps = np.arange(1, 801) * 0.005
@@ -406,8 +329,6 @@ SIGMA_HUES = np.arange(3601) / 10
 
 
 def sat_oklab_knee(c, s, space, t=0.7, k=None):
-    """The literature note's recommendation: Oklab chroma times k at constant Oklab L and hue, rolled off toward the
-    cone. `k` may be given per pixel (Vibrance) instead of from s."""
     if s == 0 and k is None:
         return c
     k = gain(s) if k is None else k
@@ -416,29 +337,21 @@ def sat_oklab_knee(c, s, space, t=0.7, k=None):
     h = np.degrees(np.arctan2(lab[..., 2], lab[..., 1])) % 360
     edge = np.interp(h, SIGMA_HUES, sigma_max(space)) * np.maximum(L, 1e-9)
     x = np.where(edge > 0, C / edge, 0)
-    # A colour the interpolated table puts on or past the boundary is left where it is.
     y = np.where(x < 1, knee(np.minimum(x, 1), k, t), x)
     scale = np.where((C > 1e-7) & (L > 0), y * edge / np.maximum(C, 1e-12), 1.0)
     out = oklab_to_rgb(np.stack([L, lab[..., 1] * scale, lab[..., 2] * scale], -1), space)
     return np.where(((C > 1e-7) & (L > 0))[..., None], out, c)
 
-
-# MARK: Saturation measured on the grids
-
 SAT_VALUES = [-100, -50, -25, 25, 50, 100]
 
 
 def pre_curve(which, rgb, tone, meta=None):
-    """Lightroom's values before its tone curve: for the DNG grid the chart's own values in ProPhoto when `meta` is
-    given, otherwise the render's values through the inverse curve (hue-preserving, as the SDK applies it)."""
     if meta is not None and which == "dng":
         return meta["chart"] @ REC2020_TO_PROPHOTO.T
     return rgbtone(rgb, tone.inverse)
 
 
 def fit_weights(c, g, curve=lambda v: v, inverse=lambda v: v):
-    """Luma weights w >= 0 summing to 1 with g = inverse(w . curve(c)), least squares weighted by 1 / g (the
-    literature note's test A)."""
     X, y = curve(c), curve(g)
     w = 1 / np.maximum(y, 1e-4)
     A = np.stack([X[:, 0] - X[:, 2], X[:, 1] - X[:, 2]], 1)
@@ -456,7 +369,6 @@ def p95(e):
 
 
 def saturation_minus_100(tone):
-    """Test A: where -100 puts each colour, by hypothesis and by fitted weights, in each space."""
     out = {}
     for which in GRIDS:
         meta, R = grid_table(which)
@@ -487,7 +399,6 @@ def saturation_minus_100(tone):
 
 
 def deviation_ratio(c0, cs, measure):
-    """The ratio of a saturation measure between two renders of the same patches."""
     def m(c):
         if measure == "linear deviation |c - Y| / Y":
             Y = c @ PROPHOTO_Y
@@ -510,8 +421,6 @@ MEASURES = ["linear deviation |c - Y| / Y", "Oklab C", "CIELAB C*", "HSV s (line
 
 
 def saturation_gain(tone):
-    """Test B: the ratio of each saturation measure between a value and the base, on grid patches at a third of the
-    edge or less, before and after the curve. The flattest measure across patches is Lightroom's."""
     out = {}
     for which in GRIDS:
         meta, R = grid_table(which)
@@ -531,8 +440,6 @@ def saturation_gain(tone):
 
 
 def per_patch_gain(c0, cs):
-    """k with cs - Ys = k (c0 - Y0) by least squares, both in linear ProPhoto, and the share of the deviation k does
-    not explain (zero when the colour moved on its own line through grey)."""
     d0 = c0 - (c0 @ PROPHOTO_Y)[..., None]
     ds = cs - (cs @ PROPHOTO_Y)[..., None]
     k = (ds * d0).sum(-1) / np.maximum((d0 * d0).sum(-1), 1e-20)
@@ -547,7 +454,6 @@ def uv_prime(c):
 
 
 def off_line(c0, cs):
-    """Distance in u'v' of cs from the straight line through the white and c0: zero for an additive mix with grey."""
     w = uv_prime(np.ones(3))
     u0, us = uv_prime(c0) - w, uv_prime(cs) - w
     d = u0 / np.linalg.norm(u0, axis=-1, keepdims=True)
@@ -555,8 +461,6 @@ def off_line(c0, cs):
 
 
 def saturation_shape(tone):
-    """By step of the gamut edge: Lightroom's k (before the curve), what k leaves unexplained, the distance from the
-    line through white, the share of patches with a clipped channel, and the hue and lightness shifts in the output."""
     out = {}
     for which in GRIDS:
         meta, R = grid_table(which)
@@ -594,8 +498,6 @@ def saturation_shape(tone):
 
 
 def saturation_ramps(tone):
-    """Test C on the chroma ramps at L* 55: k against the colour's linear deviation, and where the smallest output
-    channel reaches zero."""
     meta, R = grid_table("tif")
     out = {}
     for i, ramp in enumerate(meta["ramps"]):
@@ -620,8 +522,6 @@ def saturation_ramps(tone):
 
 
 def saturation_locality(tone):
-    """Test G: k on the hue ramps (smooth, every hue) against k on the patches (uniform squares), at +50 and +100,
-    unclipped only. A gap above the patches' own spread would say the slider looks at its surroundings."""
     meta, R = grid_table("tif")
     out = {}
     for v in (50, 100):
@@ -642,7 +542,6 @@ def saturation_locality(tone):
 
 
 def saturation_extremes(tone):
-    """Near black and white (Q3): the gamut-edge patches at L* 3, 6, 92 and 96 and the primaries at +100 and -100."""
     out = {}
     for which in GRIDS:
         meta, R = grid_table(which)
@@ -663,15 +562,7 @@ def saturation_extremes(tone):
         out[which] = rows
     return out
 
-
-# MARK: Scores in Lightroom's terms
-
 def lr_terms(candidate, which, value, place, tone, slider="saturation"):
-    """A candidate against Lightroom on the colour grid. "before the curve": Lightroom's base taken back through its
-    curve, the candidate applied, and the curve put back; "after the curve": the candidate on the base render itself.
-    Compared with Lightroom's render at the same value, in CIELAB (D50), on patches no render clipped.
-    Returns dE76 (mean, p95), the chroma-ratio error (median |log2|, as percent), the hue error (p95 degrees, C* > 10)
-    and the lightness error (p95 L*), with the same numbers for leaving the base unchanged."""
     meta, R = grid_table(which)
     b, r = R["base"]["patch"], R[f"{slider}:{value:+d}"]["patch"]
     s = value / 100
@@ -686,10 +577,6 @@ def lr_terms(candidate, which, value, place, tone, slider="saturation"):
 
 
 def change_errors(lab0_ref, lab_ref, lab0, lab, chroma_floor=5.0, hue_floor=10.0, keep=None):
-    """How far one change (lab0 -> lab) is from a reference change (lab0_ref -> lab_ref), each from its own base:
-    dE76 of the two change vectors, chroma ratio error (percent, median and p90 of |log2| ratio), hue change error
-    (degrees, p95, where both bases have C* above hue_floor) and lightness change error (L*, p95). `keep`, when given,
-    limits the chroma and hue measures to those entries (the clip rule); dE and lightness use every entry."""
     L0r, C0r, h0r = lch(lab0_ref)
     L1r, C1r, h1r = lch(lab_ref)
     L0, C0, h0 = lch(lab0)
@@ -739,14 +626,7 @@ def saturation_lr_scores(tone):
                     out.setdefault(name, {}).setdefault(place, {}).setdefault(which, {})[v] = lr_terms(cand, which, v, place, tone)
     return out
 
-
-# MARK: Vibrance candidates
-# Every Vibrance candidate reads the pixel's saturation x, its Oklab hue h and its lightness l = log2(Y / 0.18) in linear
-# ProPhoto (Lightroom's working space; a scene in Rec. 2020 goes there by one 3 x 3 matrix and back), and turns them
-# into a gain with `vib_gain`. They differ in what the gain multiplies.
-
 def bump(h, centre, width):
-    """A raised cosine in hue: 1 at `centre`, 0 from `width` degrees away, smooth in between."""
     d = np.abs(hue_diff(h, centre))
     return np.where(d < width, 0.5 * (1 + np.cos(np.pi * d / np.maximum(width, 1e-9))), 0.0)
 
@@ -761,11 +641,6 @@ def lightness_stops(c):
 
 
 def vib_gain(x, h, l, s, P):
-    """The gain on saturation x for slider s in (-1, 1]. Positive: 1 + (a1 s + a2 s^2) exp(-x / (x0 + x0v (1 - s)))
-    (1 - d B(h; hc, hw)) exp(-((l - l0) / sigma)^2 / 2): a fall-off with saturation that is steeper at larger values, a
-    dip over skin hues and a weight on lightness.
-    Negative: 1 - t (1 + kappa (1 - t)) (1 - c x^q), t = -s, with no hue or lightness weight (measured), so -100
-    leaves c x^q of each colour's saturation."""
     x = np.clip(x, 0, 1)
     if s > 0:
         q = P["pos"]
@@ -778,7 +653,6 @@ def vib_gain(x, h, l, s, P):
 
 
 def vib_value(x, l, s, P):
-    """log2 of HSV value's scale: sign(s) (b1 |s| + b2 s^2) x^alpha (1 - x)^beta exp(-((l - lv) / sv)^2 / 2)."""
     q = P["pos" if s > 0 else "neg"]
     t = abs(s)
     return np.sign(s) * (q["b1"] * t + q["b2"] * t * t) * np.clip(x, 0, 1) ** q["alpha"] * np.clip(1 - x, 0, 1) ** q["beta"] \
@@ -801,17 +675,12 @@ def hsv_split(c):
 
 
 def vib_hsv(c, s, P, space="prophoto", m=1.0):
-    """V-A, Lightroom's structure: HSV saturation times the gain and HSV value times its own scale, in linear ProPhoto,
-    each channel kept at its share of the way from the smallest to the largest (HSV hue held). m is the strength
-    (`strengthen`)."""
     if s == 0:
         return c
     return next(vib_hsv_strengths(c, s, P, (m,), space))
 
 
 def strengthen(g, s, P, m):
-    """The gain at strength m from the gain at strength 1, as F3's mapping defines m: the positive side's amplitude
-    (a1, a2) times m, the negative side's c (what -100 leaves) over m."""
     if m == 1:
         return g
     if s > 0:
@@ -822,7 +691,6 @@ def strengthen(g, s, P, m):
 
 
 def vib_hsv_strengths(c, s, P, ms, space="prophoto"):
-    """V-A at each strength in `ms`, one at a time, from one pass over the parts that do not depend on the strength."""
     p = to_prophoto(c, space)
     V, S, share = hsv_split(np.maximum(p, 0))
     h, l = ok_hue(p), lightness_stops(p)
@@ -836,7 +704,6 @@ def vib_hsv_strengths(c, s, P, ms, space="prophoto"):
 
 
 def vib_luma(c, s, P, space="prophoto"):
-    """V-B: the same gain as a luma blend about Lightroom's grey (luminance held), clipped at zero like Saturation."""
     if s == 0:
         return c
     p = to_prophoto(c, space)
@@ -846,8 +713,6 @@ def vib_luma(c, s, P, space="prophoto"):
 
 
 def vib_oklab(c, s, P, space="prophoto"):
-    """V-C, the literature note's method: Oklab chroma times the gain at constant Oklab L and hue, with x = (C / L) /
-    S_ref, rolled off toward the cone of non-negative channels by the knee (t = 0.7)."""
     if s == 0:
         return c
     p = to_prophoto(c, space)
@@ -869,7 +734,6 @@ VIB_START = {
 VIB_BOUNDS = {"a1": (-1, 6), "a2": (-3, 6), "x0": (0.03, 3), "x0v": (-1, 3), "d": (0, 1), "hc": (-30, 90), "hw": (10, 120), "l0": (-6, 4),
               "sigma": (0.5, 8), "b1": (-2, 3), "b2": (-2, 3), "alpha": (0.05, 4), "beta": (0, 6), "lv": (-6, 4),
               "sv": (0.5, 8), "c": (0.01, 3), "q": (0.2, 4), "kappa": (-1, 3), "sref": (0.1, 3), "sknee": (0.3, 0.99)}
-# Which constants each candidate fits on each side; the rest stay at their start (the value terms exist only in V-A).
 VIB_FREE = {
     "hsv": {"pos": ["a1", "a2", "x0", "x0v", "d", "hc", "hw", "l0", "sigma", "b1", "b2", "alpha", "beta", "lv", "sv"],
             "neg": ["c", "q", "kappa", "b1", "b2", "alpha", "beta", "lv", "sv"]},
@@ -879,8 +743,6 @@ VIB_FREE = {
 
 
 def vib_fit_data(which, tone, values, ramp_step=4):
-    """Lightroom's Vibrance on one grid, before the curve: the base colours and the colours at each value, for usable
-    patches and every `ramp_step`-th ramp sample."""
     meta, R = grid_table(which)
     rows = {}
     for v in values:
@@ -920,7 +782,6 @@ def vib_residual(P, model, rows):
 
 
 def levenberg_marquardt(f, x0, lower, upper, iterations=80, step=1e-4):
-    """Minimises |f(x)|^2 inside the box [lower, upper] with a numerical Jacobian; returns x and the rms residual."""
     x = np.clip(np.array(x0, float), lower, upper)
     r = f(x)
     lam = 1e-2
@@ -950,7 +811,6 @@ VALUE_KEYS = ["b1", "b2", "alpha", "beta", "lv", "sv"]
 
 
 def _hsv_residual(P, rows, part):
-    """V-A's two observables, separately: HSV saturation after the gain (absolute), or log2 of the value's scale."""
     res = []
     for v, (c0, c1) in rows.items():
         V0, S0, _ = hsv_split(c0)
@@ -964,9 +824,6 @@ def _hsv_residual(P, rows, part):
 
 
 def fit_vibrance(model, rows_pos, rows_neg):
-    """Each side's constants by least squares. V-A fits its gain on HSV saturation and its value term on log2 of HSV
-    value, each alone (they act on separate coordinates); V-B and V-C fit on CIELAB of the colours before the curve.
-    Returns the constants and the rms residual in CIELAB per component."""
     P = json.loads(json.dumps(VIB_START))
     report = {}
     for side, rows in (("pos", rows_pos), ("neg", rows_neg)):
@@ -980,9 +837,6 @@ def fit_vibrance(model, rows_pos, rows_neg):
             P = _assign(P, keys, x, side)
         report[side] = float(np.sqrt(np.mean(vib_residual(P, model, rows) ** 2)))
     return P, report
-
-
-# MARK: Through Argent's film
 
 FLAGS = ("--auto", "--tiff", "--no-lens", "--long-edge", 1752)
 QUARTER = ("--auto", "--tiff", "--no-lens", "--scale", 0.25)
@@ -1001,7 +855,6 @@ _SOURCES = {}
 
 
 def source_raw(job):
-    """The raw a job rendered, from whichever round's manifest holds the job."""
     if job == "p-raw":
         return PROBE_RAW
     if not _SOURCES:
@@ -1020,7 +873,6 @@ def block4(a, k=4):
 
 
 def chunked(fn, a, rows=384):
-    """fn applied to `a` a band of rows at a time, into a new float32 array (keeps float64 temporaries small)."""
     out = np.empty(a.shape, np.float32)
     for y in range(0, a.shape[0], rows):
         out[y:y + rows] = fn(np.asarray(a[y:y + rows], np.float64))
@@ -1031,7 +883,6 @@ NO_AUTO = ("--tiff", "--no-lens", "--long-edge", 1752)
 
 
 def flag_tag(flags):
-    """A short name for a flag set, for the cache: f is the scorecard's, q the quarter-size decode."""
     flags = tuple(flags)
     if flags == FLAGS:
         return "f"
@@ -1046,8 +897,6 @@ def quarter(flags):
 
 
 def scene(job, flags=FLAGS):
-    """The scene argent-spike's film render receives for `job`'s raw: the same for every stock and every Light flag
-    (it is the decode), so only its size matters. Cached in scratch and memory-mapped."""
     base = QUARTER if quarter(flags) else FLAGS
     path = SCRATCH / f"scene-{job}-{flag_tag(base)}.npy"
     if not path.exists():
@@ -1057,7 +906,6 @@ def scene(job, flags=FLAGS):
 
 
 def base_print(job, stock, flags=FLAGS):
-    """The print of the untouched scene with `flags`, cached in scratch and memory-mapped."""
     path = SCRATCH / f"print-{job}-{stock}-{flag_tag(flags)}.npy"
     if not path.exists():
         np.save(path, scene_io.print_of(source_raw(job), STOCKS / stock, np.asarray(scene(job, flags)), *flags, binary=SPIKE))
@@ -1065,7 +913,6 @@ def base_print(job, stock, flags=FLAGS):
 
 
 def print_stats(p, k=4):
-    """Blocks of a print in XYZ (D50), and the share of its pixels outside the display's range."""
     out_rec, out_srgb = 0, 0
     for y in range(0, p.shape[0], 512):
         band = np.asarray(p[y:y + 512], np.float32)
@@ -1078,9 +925,6 @@ def print_stats(p, k=4):
 
 
 def base_field_shift(before, after, k=32):
-    """How far a stage moves what the render's base fields read: log2 Rec. 2020 luminance averaged over k x k pixels
-    (the tone base field is a guided filter about 100 pixels wide at full size), p50 and p99 of the absolute change
-    in stops."""
     def field(a):
         y = np.empty((a.shape[0] // k, a.shape[1] // k), np.float64)
         for r in range(0, a.shape[0] // k * k, 512):
@@ -1093,9 +937,6 @@ def base_field_shift(before, after, k=32):
 
 
 def argent(job, stock, key, stage=None, place="scene", flags=FLAGS):
-    """Argent's print of `job` on `stock` with `stage` applied on the scene or on the print, as XYZ blocks (4 x 4, or
-    the quarter decode's own pixels) and clipping shares, cached under `key`. With no stage, the base. For a scene
-    stage, also how far it moves what the spike's base fields read (`base_field_shift`)."""
     path = SCRATCH / "prints" / f"{job}-{stock}-{flag_tag(flags)}-{key}.npz"
     if path.exists():
         z = np.load(path)
@@ -1121,12 +962,10 @@ def argent(job, stock, key, stage=None, place="scene", flags=FLAGS):
 
 
 def lightroom(job, name):
-    """A Lightroom export as XYZ (D50) blocks, cached in scratch."""
     return lightroom_blocks(job, name)["xyz"]
 
 
 def _rgb_from(primaries, white_xyz):
-    """XYZ to linear RGB with these xy primaries, scaled so that `white_xyz` maps to (1, 1, 1) exactly."""
     P = np.array([[x / y, 1, (1 - x - y) / y] for x, y in primaries]).T
     return np.linalg.inv(P * np.linalg.solve(P, white_xyz))
 
@@ -1134,7 +973,6 @@ def _rgb_from(primaries, white_xyz):
 SRGB_XY = [(0.64, 0.33), (0.30, 0.60), (0.15, 0.06)]
 P3_XY = [(0.680, 0.320), (0.265, 0.690), (0.150, 0.060)]
 _LR_XYZ65 = D50_TO_D65 @ PROPHOTO_TO_XYZ
-# Each source's own white goes to the display's white exactly, so a white pixel never reads as out of gamut.
 GAMUTS = {"lightroom": {"sRGB": _rgb_from(SRGB_XY, _LR_XYZ65 @ np.ones(3)) @ _LR_XYZ65,
                         "P3": _rgb_from(P3_XY, _LR_XYZ65 @ np.ones(3)) @ _LR_XYZ65},
           "argent": {"sRGB": _rgb_from(SRGB_XY, REC2020_TO_XYZ65 @ np.ones(3)) @ REC2020_TO_XYZ65,
@@ -1143,8 +981,6 @@ GAMUT_TOLERANCE = 1e-4
 
 
 def gamut_counts(band, source):
-    """Pixels of a band (linear RGB, Lightroom's ProPhoto or Argent's Rec. 2020) with a channel below zero (a colour
-    the display cannot show) or above one (brighter than its white), in sRGB and Display P3."""
     out = {}
     for name, M in GAMUTS[source].items():
         rgb = band @ M.T.astype(np.float32)
@@ -1154,9 +990,6 @@ def gamut_counts(band, source):
 
 
 def lightroom_blocks(job, name):
-    """A Lightroom export as XYZ (D50) 4 x 4 blocks, how many of each block's 16 pixels have a channel at code 0 or
-    65535 (a colour pushed past ProPhoto or a crushed black or white), and its pixel shares outside sRGB and Display
-    P3. One read of the TIFF, cached in scratch."""
     path = SCRATCH / "lr" / f"{job}-{name}.npz"
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1183,8 +1016,6 @@ def lr_name(slider, value):
 
 
 def oracle(lab_a0, lab_l0, lab_l1):
-    """Lightroom's own change of each block (lightness added, chroma scaled, hue turned) put on Argent's base: what a
-    perfect method would print, given that the two bases differ."""
     L0, C0, h0 = lch(lab_a0)
     Ll0, Cl0, hl0 = lch(lab_l0)
     Ll1, Cl1, hl1 = lch(lab_l1)
@@ -1194,8 +1025,6 @@ def oracle(lab_a0, lab_l0, lab_l1):
 
 
 def film_score(job, stock, slider, value, res, base):
-    """Argent's change (base -> res) against Lightroom's (its base -> its render at `value`), on blocks both bases
-    hold between L* 3 and 97, with the floor from `oracle`."""
     l0, l1 = lab_of_xyz(lightroom(job, "00_base")), lab_of_xyz(lightroom(job, lr_name(slider, value)))
     a0, a1 = lab_of_xyz(base["xyz"]), lab_of_xyz(res["xyz"])
     m = (l0[..., 0] > 3) & (l0[..., 0] < 97) & (a0[..., 0] > 3) & (a0[..., 0] < 97)
@@ -1219,8 +1048,6 @@ SAT_FILM = {
 
 
 def film_runs(slider, candidates, places, sources, stocks, values):
-    """Every candidate in every place on every source and stock at every value: {cand: {place: {source: {stock:
-    {value: score}}}}}. `values(job)` gives the values Lightroom rendered for that source."""
     out = {}
     for key, (label, fn) in candidates.items():
         for place in places:
@@ -1236,8 +1063,6 @@ def film_runs(slider, candidates, places, sources, stocks, values):
 
 
 def mixed(runs, key, positive="scene", negative="print"):
-    """A design that puts the stage on the scene for positive values and on the print for negative ones, scored from
-    the two places' runs."""
     out = {}
     for job, stocks in runs[key][positive].items():
         for stock, vals in stocks.items():
@@ -1247,9 +1072,6 @@ def mixed(runs, key, positive="scene", negative="print"):
 
 
 def summarise(runs_by_place, values):
-    """Means over sources and stocks, per value: dE of the change (mean, p95 averaged), its floor, chroma ratio error,
-    hue and lightness error, the strength (Argent's mean change of C* over Lightroom's), the grey left at -100, the
-    print's share outside sRGB, and the scene's luminance shift."""
     rows = {}
     for v in values:
         cells = [vals[v] for stocks in runs_by_place.values() for vals in stocks.values() if v in vals]
@@ -1298,9 +1120,6 @@ def saturation_film(quick=False):
         print_summary(title, rows)
     return runs, summary
 
-
-# The pass bars proposed for the Swift build, fixed from the prototype's scores through the film (report.md, section 8):
-# per value, the bar and, beside it, the prototype's own mean over 10 runs (5 frames x Portra 400 and Ektar 100).
 PASS_BARS = {
     "both": {
         "identity": "slider 0 renders the same bytes as no stage (a literal bypass)",
@@ -1333,7 +1152,6 @@ VIB_LABELS = {"hsv": "V-A HSV saturation and value (Lightroom's structure)",
 
 
 def vibrance_constants(refresh=False):
-    """Each candidate's constants, fitted on the TIFF grid before the curve (the DNG grid is held out), cached."""
     path = DATA / "vibrance-constants.json"
     if not refresh:
         for kept in (path, FIT / "data" / "vibrance-constants.json"):
@@ -1350,9 +1168,6 @@ def vibrance_constants(refresh=False):
 
 
 def vibrance_describe(tone, P):
-    """Test D and E in Lightroom's own numbers, from the chroma ramps and the patches: the gain on HSV saturation at
-    each value, the hue profile of the +100 gain relative to the hues outside 0-100 (CIELAB), the lightness rows, and
-    what -100 leaves."""
     meta, R = grid_table("tif")
     b = R["base"]["patch"]
     V0, S0, _ = hsv_split(rgbtone(b, tone.inverse))
@@ -1401,8 +1216,6 @@ def vibrance_describe(tone, P):
 
 
 def vibrance_skin(tone, constants):
-    """Q7 on the patches: each candidate's error against Lightroom on the skin grid (CIELAB hue 20-80, every 2.5
-    degrees), before the curve, at each value."""
     out = {}
     for model, fn in VIB_MODELS.items():
         P = constants[model]["constants"]
@@ -1419,7 +1232,6 @@ def vibrance_skin(tone, constants):
 
 
 def vibrance_pre_scores(tone, constants):
-    """Every candidate before the curve on both grids, every usable patch: the method's own error."""
     out = {}
     for model, fn in VIB_MODELS.items():
         P = constants[model]["constants"]
@@ -1437,15 +1249,12 @@ def vibrance_pre_scores(tone, constants):
 
 
 def saturation_pre_scores(tone):
-    """Saturation's candidates scored the same way, before the curve."""
     out = {}
     for name, fn in SAT_CANDIDATES.items():
         for which in GRIDS:
             meta, R = grid_table(which)
             for v in SAT_VALUES:
                 b, r = R["base"]["patch"], R[f"saturation:{v:+d}"]["patch"]
-                # A channel the export clipped at zero is Lightroom's own clip, which the candidate models; one clipped
-                # at white cannot be taken back through the curve.
                 ok = usable(b) & (r.max(-1) < 0.99) & (meta["group"] != "neutral")
                 c0, c1 = rgbtone(b[ok], tone.inverse), rgbtone(r[ok], tone.inverse)
                 pred = np.maximum(fn(c0, v / 100), 0)
@@ -1506,20 +1315,12 @@ def vibrance_film(quick=False):
         print_summary(title, rows)
     return runs, summary
 
-
-# MARK: Composition
-
 def combo_pre(R, meta, name):
-    """p-combo's colour patches in render `name`, taken back through that render's own tone curve (read from its
-    neutral ramp), and the curve."""
     tone = Tone(meta["rampChart"], R[name]["ramp"] @ PROPHOTO_Y)
     return rgbtone(R[name]["patch"], tone.inverse), tone
 
 
 def compose_lightroom(constants):
-    """Q4 in Lightroom's own terms, on p-combo's 48 colour patches (L* 50, half and 0.95 of the edge), each render
-    read back through its own curve: Saturation's gain beside Exposure, Contrast and Dehaze (1.5 if it acts on
-    linear values before the curve and after Dehaze), and Vibrance with Saturation in each order and as one gain."""
     meta, R = combo_table()
     P = constants["hsv"]["constants"]
     pre = {name: combo_pre(R, meta, name)[0] for name in R}
@@ -1557,7 +1358,6 @@ def compose_lightroom(constants):
             "Saturation, then Vibrance": vib_hsv(np.maximum(sat_lightroom(c0, s / 100, LR_LUMA["prophoto"]), 0), v / 100, P),
             "Vibrance, then Saturation": sat_lightroom(np.maximum(vib_hsv(c0, v / 100, P), 0), s / 100, LR_LUMA["prophoto"]),
         }
-        # One gain: Vibrance's saturation scale and Saturation's k multiply on HSV saturation, Vibrance's value scale kept.
         V0, S0, share = hsv_split(c0)
         hsv1 = vib_hsv(c0, v / 100, P)
         V1, S1, _ = hsv_split(np.maximum(hsv1, 0))
@@ -1581,11 +1381,7 @@ def compose_lightroom(constants):
     out["vibranceWithSaturation"] = pairs
     return out
 
-
-# MARK: Placement, composition, the base fields, scale and cost through the film
-
 def recommended(constants=None):
-    """The recommended stage per slider, in Rec. 2020 (the scene's and the print's primaries), with its cache key."""
     constants = constants or vibrance_constants()
     P = constants["hsv"]["constants"]
     return {"saturation": ("blend", lambda c, s: sat_lightroom(c, s, LR_LUMA["rec2020"])),
@@ -1593,7 +1389,6 @@ def recommended(constants=None):
 
 
 def placement_stocks(jobs=("p-raw", "p-photo-saturated")):
-    """Q5 on all six stocks at -100 and +100, both places, for the recommended stages."""
     out = {}
     for slider, (key, fn) in recommended().items():
         for job in jobs:
@@ -1612,9 +1407,6 @@ LIGHT = {"co+50": ("--contrast", 50), "ex+1": ("--exposure-ev", 1)}
 
 
 def compose_film(stock="kodak-portra-400", job="p-raw-combos"):
-    """Q4 through the film on the probe raw: each colour stage on top of Contrast +50 or Exposure +1 (change from the
-    Light-only render, Lightroom's against Argent's), and Vibrance with Saturation in both orders (change from the
-    base). The stage acts on the scene before the spike's Light tables, as --scene-in allows."""
     rec = recommended()
     sat, vib = rec["saturation"][1], rec["vibrance"][1]
     raw_job = "p-raw"
@@ -1649,9 +1441,6 @@ def compose_film(stock="kodak-portra-400", job="p-raw-combos"):
 
 
 def auto_cost(stock="kodak-portra-400", jobs=("p-raw", "p-photo-skin")):
-    """Fact 2: the spike makes every base field from the scene it is given, the real stage would not. The same stage
-    scored with --auto (Auto's tone step reads the changed scene) and without it (no tone step), each against its own
-    base: the difference is what the base fields' reading of the stage costs or adds."""
     out = {}
     for slider, (key, fn) in recommended().items():
         for job in jobs:
@@ -1668,8 +1457,6 @@ def auto_cost(stock="kodak-portra-400", jobs=("p-raw", "p-photo-skin")):
 
 
 def scale_test(stock="kodak-portra-400", jobs=("p-raw", "p-photo-saturated")):
-    """Item 5: the stage on the quarter-size decode (the preview's) against the full-size one, each against its own
-    base. The change maps are compared block for block (the full print's 4 x 4 blocks, the quarter print's pixels)."""
     out = {}
     for slider, (key, fn) in recommended().items():
         for job in jobs:
@@ -1689,8 +1476,6 @@ def scale_test(stock="kodak-portra-400", jobs=("p-raw", "p-photo-saturated")):
 
 
 def cost_timing():
-    """Item 6: the stages' arithmetic timed in numpy on one million pixels (CPU, float64), as a ceiling, beside an
-    operation count for the GPU estimate."""
     rng = np.random.default_rng(1)
     c = rng.uniform(0.001, 2.0, (1000, 1000, 3))
     out = {}
@@ -1705,8 +1490,6 @@ def cost_timing():
 
 
 def skin_film(job="p-photo-skin"):
-    """Q7 through the film: each Vibrance candidate on the scene, scored only on blocks whose Lightroom base is in skin
-    hues (CIELAB h 20 to 80, C* above 10: the squirrel's fur), against Lightroom's change there."""
     constants = vibrance_constants()
     out = {}
     l0 = lab_of_xyz(lightroom(job, "00_base"))
@@ -1730,9 +1513,6 @@ GAMMAS = (1.0, 1.3, 1.6, 2.0)
 
 
 def mapped_gain(jobs=("p-raw", "p-photo-saturated"), values=(-50, 50, 100)):
-    """Q6: Saturation on the scene with its gain mapped, k' = (1 + s)^gamma, so the film's compression of a scene gain is
-    made up: the median chroma-ratio bias against Lightroom for each gamma, stock and value. The gamma whose bias is
-    nearest zero is that stock's mapping; one gamma for every stock means one set of constants serves."""
     out = {}
     for stock in SCORE_STOCKS:
         for job in jobs:
@@ -1753,8 +1533,6 @@ def mapped_gain(jobs=("p-raw", "p-photo-saturated"), values=(-50, 50, 100)):
 
 
 def print_neutral(job, stock, gains, tag):
-    """The mid-tone cast of the print of a grey scene, grey = Lightroom's luminance times `gains`: each display-linear
-    channel over the mean's luminance, on blocks between L* 30 and 70, and the print's mean C* there."""
     w = LR_LUMA["rec2020"]
     res = argent(job, stock, f"neutral-{tag}", lambda c: (c @ w)[..., None] * np.asarray(gains), "scene")
     rgb = res["xyz"] @ np.linalg.inv(REC2020_TO_XYZ50).T.astype(np.float32)
@@ -1765,9 +1543,6 @@ def print_neutral(job, stock, gains, tag):
 
 
 def neutral_target(job, stock, iterations=3, gamma=1.5):
-    """The scene colour this frame prints as neutral on `stock`, as gains on Lightroom's grey (luminance kept): found by
-    printing a grey scene and moving its gains against the print's cast, damped by the film's contrast (gamma).
-    The app would compute it once per frame from its own balance; here it costs `iterations` renders."""
     gains = np.ones(3)
     history = []
     for i in range(iterations):
@@ -1781,7 +1556,6 @@ def neutral_target(job, stock, iterations=3, gamma=1.5):
 
 
 def sat_neutral(c, s, gains):
-    """Saturation's blend toward the colour that prints neutral: c' = Y g + (1 + s)(c - Y g), channels clipped at zero."""
     if s == 0:
         return c
     Y = (c @ LR_LUMA["rec2020"])[..., None] * gains
@@ -1789,7 +1563,6 @@ def sat_neutral(c, s, gains):
 
 
 def neutral_design(values=(-100, -50, 50, 100)):
-    """The scene design with the grey moved to the print's neutral, scored like the other Saturation runs."""
     out, targets = {}, {}
     for stock in SCORE_STOCKS:
         for job in FILM_SOURCES:
@@ -1807,9 +1580,6 @@ VIB_MULTS = (1.0, 1.4, 1.8)
 
 
 def vibrance_print_mapping(jobs=("p-raw", "p-photo-saturated"), values=(-50, 50, 100)):
-    """Q6 for Vibrance on the print: the print's colours are more saturated than Lightroom's before its curve, so the
-    fitted gain under-delivers there. V-A with its positive amplitude (a1, a2) times m, or its -100 law's c over m:
-    the chroma-ratio bias against Lightroom per stock. The m nearest zero bias is that stock's mapping."""
     P0 = vibrance_constants()["hsv"]["constants"]
     out = {}
     for stock in SCORE_STOCKS:
@@ -1896,7 +1666,6 @@ def print_extras(r):
 
 
 def constants_step():
-    """constants.json: every fitted constant, where it came from, and the pass bars, from the steps' saved results."""
     sat = json.loads(next(p for p in (OUT / "saturation-lightroom.json", FIT / "saturation-lightroom.json") if p.exists()).read_text())
     vib = vibrance_constants()
     tone = Tone()
@@ -1996,17 +1765,12 @@ def print_saturation(res):
                     print(f"  {name[:28]:28s} {place[:10]:10s} {which} {v:+4d}  dE {d['dE']['mean']:5.2f}/{d['dE']['p95']:5.2f}  "
                           f"ratio {d['chromaRatio%']['median']}/{d['chromaRatio%']['p90']}  hue {d['hueP95']}  L {d['lightnessP95']:.2f}  (null {d['null']['mean']:.2f})")
 
-
-# MARK: Validation (V3): F3's methods, constants unchanged, on new frames
-
 REPRO_METRICS = {"ratio%": lambda e: e["chromaRatio%"]["median"], "bias%": lambda e: e["chromaRatio%"]["bias"],
                  "hueP95": lambda e: e["hueP95"], "LP95": lambda e: e["lightnessP95"], "dE": lambda e: e["dE"]["mean"],
                  "outSRGB": lambda e: e["outSRGB"]}
 
 
 def reproduce_step():
-    """F3's Vibrance film headline, V-A on the print on its five frames and two stocks, rerun with F3's own code path
-    (scene out and back in, its cache keys) from an empty scratch, and compared run by run with F3's saved scores."""
     P = vibrance_constants()["hsv"]["constants"]
     cand = {"hsv": (VIB_LABELS["hsv"], lambda c, s: vib_hsv(c, s, P, "rec2020"))}
     runs = film_runs("vibrance", cand, ("print",), FILM_SOURCES, SCORE_STOCKS, lambda job: PHOTO_VALUES)["hsv"]["print"]
@@ -2029,9 +1793,6 @@ def reproduce_step():
     print("Largest difference of any run from F3's:", {k: f"{v:.2e}" for k, v in diff.items()})
     return diff
 
-
-# The twenty photographs round 3 rendered for this test, in its manifest's order, fixed before any score was made:
-# all of round 2's frames, which no Saturation or Vibrance fit has seen.
 HELD_OUT = ["r-photo-horizon", "r-photo-mirror-lights", "r-photo-magenta-night", "r-photo-hall", "r-photo-fog-woods",
             "r-photo-dog-snow", "r-photo-gull-flight", "r-photo-disco", "r-photo-flower", "r-photo-birches",
             "r-photo-dog-woods", "r-photo-chickadee", "r-photo-tower", "r-photo-concrete", "r-photo-gulls",
@@ -2040,27 +1801,18 @@ HELD_VALUES = {"saturation": (-100, 100), "vibrance": (-100, 50, 100)}
 FIT_VALUES = (-100, -50, 50, 100)
 RUNS = OUT / "runs"
 
-# A variant is (slider, value, method, strength). Each method maps a band of the print (float64, linear Rec. 2020)
-# and a list of strengths to one staged band per strength; Saturation has no strength and takes m = 1.
 METHODS = {
     "S-A": lambda c, s, ms, P: [sat_lightroom(c, s, LR_LUMA["rec2020"]) for _ in ms],
-    # The port's likeliest slip: Rec. 2020's own luminance row in place of Lightroom's grey.
     "S-A Rec. 2020 Y": lambda c, s, ms, P: [sat_lightroom(c, s, REC2020_Y / REC2020_Y.sum()) for _ in ms],
     "V-A": lambda c, s, ms, P: vib_hsv_strengths(c, s, P, ms, "rec2020"),
 }
 
-
-# A port holds its images in half floats (the render's print is half floats, widened): the same stages with their
-# output rounded to half floats. float32 arithmetic in place of float64 is not simulated; its rounding (about 6e-8
-# relative) is four orders below half floats' (about 5e-4).
 METHODS["S-A half"] = lambda c, s, ms, P: [x.astype(np.float16) for x in METHODS["S-A"](c, s, ms, P)]
 METHODS["V-A half"] = lambda c, s, ms, P: [x.astype(np.float16) for x in METHODS["V-A"](c, s, ms, P)]
 PORT = OUT / "port"
 
 
 def port_check(job, stock, P, strengths):
-    """What a port's half floats do on one frame: for S-A at +-100 and V-A at -100, +50, +100 (the stock's strength),
-    the block dE76 between the prototype's print and the half-float one (mean, p99), and every lean score of each."""
     path = PORT / f"{job}-{stock}.json"
     if path.exists():
         return json.loads(path.read_text())
@@ -2093,7 +1845,6 @@ def variant_key(v):
 
 
 def render_print(job, stock, flags=FLAGS, binary=None, extra=()):
-    """argent-spike's print of `job`'s raw on `stock`, straight from the render (--print-out), in memory."""
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=SCRATCH) as folder:
         path = Path(folder) / "print.npy"
@@ -2103,10 +1854,6 @@ def render_print(job, stock, flags=FLAGS, binary=None, extra=()):
 
 
 def staged_stats(p, variants, P, rows=96, base=False, gamut=True):
-    """Every variant's stage on print `p`, a band of rows at a time, and with `base` the untouched print as "base": for
-    each, its 4 x 4 block means in XYZ (D50) and, with `gamut`, its pixel shares outside Rec. 2020 (F3's), sRGB
-    (F3's) and sRGB and Display P3 split into below zero and above white (`gamut_counts`). The staged bands are
-    rounded to float32 as F3's are."""
     assert p.shape[0] % 4 == 0 and p.shape[1] % 4 == 0 and rows % 4 == 0
     groups = {}
     for slider, value, method, m in variants:
@@ -2145,16 +1892,6 @@ GAMUT_KEYS = ("outRec2020", "outSRGB", "sRGBNeg", "sRGBOver", "sRGBOut", "P3Neg"
 
 
 def score_change(l0, l1, base, res, lean=False):
-    """Argent's change (base -> res) against Lightroom's (l0 -> l1) on the 4 x 4 blocks both bases hold between L* 3
-    and 97, three ways:
-    - "all": F3's protocol, every such block;
-    - "clip": the clip rule, Lightroom's blocks with a clipped pixel in its base or its render left out of the chroma
-      and hue measures (dE and lightness keep every block);
-    - "inside": the clip rule and only blocks whose Lightroom render lies inside Rec. 2020, the container a print stage
-      keeps (S-A clips there at zero).
-    Also the grey left (C*), each print's and Lightroom's shares outside the display gamuts, and the clip rule's
-    chroma bias by Lightroom's base hue (60-degree sectors of CIELAB D50). `lean` keeps only "clip", for the
-    strength grid."""
     L0, L1, a0, a1 = (lab_of_xyz(x["xyz"]) for x in (l0, l1, base, res))
     m = (L0[..., 0] > 3) & (L0[..., 0] < 97) & (a0[..., 0] > 3) & (a0[..., 0] < 97)
     unclipped = ((l0["clip"] == 0) & (l1["clip"] == 0))[m]
@@ -2186,9 +1923,6 @@ def score_change(l0, l1, base, res, lean=False):
 
 
 def registration(l0, base, reach=3):
-    """The block shift that best lays Argent's base on Lightroom's, from the correlation of their log-luminance
-    gradients, and the correlation at no shift: a check that the two frames lie pixel on pixel (same orientation,
-    no crop)."""
     def grad(x):
         y = np.log2(np.maximum(x["xyz"][..., 1].astype(np.float64), 1e-4))
         return np.hypot(np.diff(y, axis=0)[:, :-1], np.diff(y, axis=1)[:-1])
@@ -2206,10 +1940,6 @@ def registration(l0, base, reach=3):
 
 
 def frame_runs(job, stock, variants, P, flags=FLAGS, lr=None, full=lambda v: True):
-    """The score of every variant on `job` printed on `stock`, kept as one JSON per frame and stock under RUNS. Only
-    variants not yet kept are rendered, so a rerun costs nothing and an added variant costs one render. A variant
-    `full` rejects gets the lean score and no gamut counts. The stages run one group (slider, value, method) at a
-    time, so only that group's blocks are held."""
     path = RUNS / f"{job}-{stock}-{flag_tag(flags)}.json"
     done = json.loads(path.read_text()) if path.exists() else {}
     todo = [v for v in variants if variant_key(v) not in done]
@@ -2244,10 +1974,6 @@ def frame_runs(job, stock, variants, P, flags=FLAGS, lr=None, full=lambda v: Tru
 
 
 def base_measures(l0, base):
-    """How Argent's base print differs from Lightroom's base render, block for block, as candidates for the property
-    that sets Vibrance's strength: the median ratio of CIELAB C*, of HSV saturation (linear, Argent's print and
-    Lightroom's export both display-referred), and the spread of L* (interquartile range, Argent's over Lightroom's),
-    on blocks both hold between L* 3 and 97 with C* above 5 and nothing clipped."""
     L0, a0 = lab_of_xyz(l0["xyz"]), lab_of_xyz(base["xyz"])
     m = (L0[..., 0] > 3) & (L0[..., 0] < 97) & (a0[..., 0] > 3) & (a0[..., 0] < 97) & (l0["clip"] == 0)
     Cr, Ca = lch(L0)[1], lch(a0)[1]
@@ -2261,15 +1987,11 @@ def base_measures(l0, base):
             "argentC": float(np.mean(Ca[m])), "lightroomC": float(np.mean(Cr[m])),
             "lightnessSpreadRatio": iqr(a0[..., 0][m]) / iqr(L0[..., 0][m]), "chromaBlocks": int(chroma.sum())}
 
-
-# MARK: Round 3's open questions, in Lightroom's terms
-
 BETWEEN = (-100, -75, -50, -25, -10, 10, 25, 50, 75, 100)
 KNOTS = (-100, -50, -25, 25, 50, 100)
 
 
 def golden(f, lo, hi, iterations=60):
-    """The minimum of f, unimodal on [lo, hi], by golden-section search."""
     g = (5 ** 0.5 - 1) / 2
     a, b = lo, hi
     c, d = b - g * (b - a), a + g * (b - a)
@@ -2287,12 +2009,6 @@ def golden(f, lo, hi, iterations=60):
 
 
 def vibrance_between_knots(P, tone):
-    """F3's request 3: V-A, constants unchanged, on the TIFF grid at every value from -100 to +100, all from one session
-    (r-colour-grid-tif), before the curve. Per value: V-A's error in Lightroom's terms on the patches (as F3's section 5
-    table), and mu and nu on patches and every 4th ramp sample: mu multiplies the gain's departure from 1
-    (g = 1 + mu (g_V-A - 1)) and is fitted to Lightroom's HSV saturation, nu multiplies the value term (log2 of HSV
-    value) by least squares. mu = nu = 1 where the fitted law passes through the value; F3 fitted it at the knots
-    (+-25, +-50, +-100), so +-10 and +-75 test it."""
     meta, R = grid_table("r-colour-grid-tif")
     rows = vib_fit_data("r-colour-grid-tif", tone, BETWEEN)
     out = {}
@@ -2322,8 +2038,6 @@ def vibrance_between_knots(P, tone):
                   "dE": e["dE"], "ratio%": e["chromaRatio%"]["median"], "bias%": e["chromaRatio%"]["bias"],
                   "hueP95": e["hueP95"], "LP95": e["lightnessP95"], "patches": int(ok.sum()),
                   "skin": {"dE": es["dE"], "patches": int(skin.sum())}}
-    # The positive amplitude's shape: Lightroom's measured amplitudes against F3's a1 s + a2 s^2 and against
-    # a1 s + a3 s^3, each fitted by least squares on all five positive values.
     sv = np.array([v / 100 for v in BETWEEN if v > 0])
     A = np.array([out[v]["amplitude"]["lightroom"] for v in BETWEEN if v > 0])
     shapes = {}
@@ -2337,28 +2051,15 @@ def vibrance_between_knots(P, tone):
 
 
 def own_tone(meta, render):
-    """A DNG grid render's own tone curve, from its unclipped neutral patches (chart luminance against the render's)."""
     n = (meta["group"] == "neutral") & usable(render["patch"])
     return Tone(meta["chart"][n] @ REC2020_Y, render["patch"][n] @ PROPHOTO_Y)
 
 
 def in_curve(tone, rgb):
-    """Patches whose every channel lies inside the range the curve was measured on, so taking them back through it
-    interpolates and never extrapolates."""
     return (np.log2(np.maximum(rgb.min(-1), 1e-12)) >= tone.y[0]) & (np.log2(np.maximum(rgb.max(-1), 1e-12)) <= tone.y[-1])
 
 
 def exposure_pairs(P):
-    """F3's requests 1 and 2 on r-colour-grid (the DNG grid; each render taken back through its own curve, read from
-    its neutrals, so every render is chart-referred):
-    - whether Exposure is a gain before the curve: each Exposure render's neutrals against the base curve at 2^e times
-      the chart;
-    - Saturation +50 beside Exposure +-1: k on the deviation from Lightroom's grey and the share k leaves unexplained,
-      with the render taken back hue-preserving (as the SDK's curve acts) and per channel, by lightness row;
-    - Vibrance +-100 beside Exposure +-1: the level its lightness weights read. Against Vibrance alone, the pair's
-      gain departure (+100) or value term (-100) changes by w(l + delta) / w(l) if the weight reads l + delta; delta
-      is fitted (0: the scene's level before Exposure; e: the level after it). Also V-A's whole error with l read
-      either way."""
     meta, R = grid_table("r-colour-grid")
     T = {name: own_tone(meta, d) for name, d in R.items()}
     pre = {name: rgbtone(d["patch"], T[name].inverse) for name, d in R.items()}
@@ -2462,12 +2163,10 @@ def strength_grid(values, top=None):
 
 
 def fit_variants(stock):
-    """Round 1's frames: S-A as F3 scored it, and V-A over the strength grid, at the four values every frame has."""
     return [("saturation", v, "S-A", 1.0) for v in FIT_VALUES] + strength_grid(FIT_VALUES)
 
 
 def load_runs(frames, stocks=ALL_STOCKS, flags=FLAGS):
-    """{frame: {stock: {variant key: score}}} for every kept frame and stock."""
     out = {}
     for job in frames:
         for stock in stocks:
@@ -2478,8 +2177,6 @@ def load_runs(frames, stocks=ALL_STOCKS, flags=FLAGS):
 
 
 def zero_crossing(ms, ys):
-    """The strength where y (a chroma bias, monotone in m: it rises with m above zero and falls below) crosses zero,
-    interpolated linearly in log m between the grid points that bracket it; None when the grid does not bracket it."""
     ms, ys = np.log(np.asarray(ms, float)), np.asarray(ys, float)
     for i in range(len(ms) - 1):
         if (ys[i] <= 0 <= ys[i + 1] or ys[i] >= 0 >= ys[i + 1]) and ys[i] != ys[i + 1]:
@@ -2488,8 +2185,6 @@ def zero_crossing(ms, ys):
 
 
 def grid_minimum(ms, ys):
-    """The strength that minimises y over the grid, refined by a parabola in log m through the lowest grid point and
-    its neighbours; the grid's end when the lowest point is there."""
     x, y = np.log(np.asarray(ms, float)), np.asarray(ys, float)
     i = int(np.argmin(y))
     if i in (0, len(x) - 1):
@@ -2499,8 +2194,6 @@ def grid_minimum(ms, ys):
 
 
 def grid_curve(runs, frames, stock, value, field="bias", grid=None):
-    """Over the strength grid at one value: the clip rule's chroma bias (or ratio error), mean over `frames`, on
-    `grid` or else on the grid points every frame holds."""
     if grid is None:
         grid = [m for m in (M_POS if value > 0 else M_NEG)
                 if all(variant_key(("vibrance", value, "V-A", m)) in runs[job][stock] for job in frames)]
@@ -2510,13 +2203,6 @@ def grid_curve(runs, frames, stock, value, field="bias", grid=None):
 
 
 def strength_fit(runs, frames):
-    """Vibrance's strength per stock on `frames`, per sign (m+ from +50 and +100, m- from -50 and -100):
-    - "m+" and "m-", the strength used: the m that minimises the mean chroma-ratio error (clip rule) of the sign's two
-      values, the measure the bars hold;
-    - "zeroBias+" and "zeroBias-", the criterion fixed before the run: where the mean of the two values' chroma bias
-      crosses zero (None when no m on the grid reaches it);
-    - per value, the m of zero bias and of least ratio error, and the spread of the per-frame strengths, to tell a real
-      difference between the signs from frame noise."""
     out = {}
     for stock in ALL_STOCKS:
         row = {"byValue": {}, "byFrame": {}}
@@ -2541,9 +2227,6 @@ STOCK_PROPERTIES = ("chromaRatio", "hsvSRatio", "argentHsvS", "lightnessSpreadRa
 
 
 def strength_rule(fit, runs, frames):
-    """Which measurable property of a stock predicts its strength: each property of `base_measures`, averaged over
-    `frames`, against m+ and m- across the six stocks, as a straight line; its correlation and its leave-one-out
-    error (each stock's m predicted from the other five)."""
     props = {stock: {p: float(np.mean([runs[job][stock]["baseMeasures"][p] for job in frames])) for p in STOCK_PROPERTIES}
              for stock in ALL_STOCKS}
     out = {"properties": props, "fits": {}}
@@ -2587,8 +2270,6 @@ def strength_step():
 
 
 def fitted_strengths():
-    """Each stock's Vibrance strength for each sign, from round 1's frames (strength-fit.json), to two decimals as a
-    build would carry it: "+" and "-" (least ratio error, used), "zeroBias+" and "zeroBias-" (None where unreached)."""
     fit = json.loads((OUT / "strength-fit.json").read_text())["fit"]
     r = lambda x: None if x is None else round(x, 2)
     return {stock: {k: r(fit[stock][f]) for k, f in (("+", "m+"), ("-", "m-"), ("zeroBias+", "zeroBias+"), ("zeroBias-", "zeroBias-"))}
@@ -2601,9 +2282,6 @@ def strength_of(stock, value, strengths=None):
 
 
 def heldout_variants(stock):
-    """The held-out frames: S-A at the values round 3 rendered (with Rec. 2020's own luminance row beside it on the two
-    scorer stocks, a slip the bars must catch), and V-A at its values at m = 1, at the stock's fitted strength, and
-    over the strength grid (lean), to see which strength the new frames would ask for."""
     strengths = fitted_strengths()
     v = [("saturation", x, "S-A", 1.0) for x in HELD_VALUES["saturation"]]
     if stock in SCORE_STOCKS:
@@ -2616,13 +2294,11 @@ def heldout_variants(stock):
 
 
 def insample_variants(stock):
-    """Round 1's frames at the stock's fitted strength, for the in-sample column beside the held-out one."""
     strengths = fitted_strengths()
     return fit_variants(stock) + [("vibrance", x, "V-A", strength_of(stock, x, strengths)) for x in FIT_VALUES]
 
 
 def full_for(stock):
-    """Every measure for S-A, for V-A at m = 1 and at the stock's fitted strengths; the lean score for the grid."""
     fitted = set(fitted_strengths()[stock].values()) - {None} if (OUT / "strength-fit.json").exists() else set()
     return lambda v: v[2] != "V-A" or v[3] == 1.0 or v[3] in fitted
 
@@ -2631,8 +2307,6 @@ MIN_CHROMA_BLOCKS = 1000
 
 
 def metrics(score, rule="clip"):
-    """One run's numbers under `rule` ("all", F3's protocol, or "clip"). Chroma, hue and strength enter only when at
-    least MIN_CHROMA_BLOCKS blocks hold chroma in both bases (a near-grey frame has too few to measure a ratio)."""
     e = score[rule]
     enough = e["chromaCount"] >= MIN_CHROMA_BLOCKS
     dC = e["dC"]
@@ -2648,8 +2322,6 @@ METRIC_NAMES = ("ratio%", "bias%", "hueP95", "LP95", "dE", "strength", "greyC")
 
 
 def mean_metrics(runs, frames, stocks, variant_of, rule="clip"):
-    """The mean of each metric over frames and stocks (None entries left out), with how many runs entered each, the
-    blocks the clip rule left out, and the per-run values. `variant_of(stock)` gives the variant to read."""
     cells = [(job, stock, metrics(runs[job][stock][variant_key(variant_of(stock))], rule))
              for job in frames for stock in stocks if job in runs and stock in runs[job]
              and variant_key(variant_of(stock)) in runs[job][stock]]
@@ -2665,7 +2337,6 @@ def mean_metrics(runs, frames, stocks, variant_of, rule="clip"):
 
 
 def f3_reported(slider, value):
-    """F3's own print-placement mean (10 runs) at `value`, from its saved summary, or None where it has none."""
     name, label = (("saturation-film.json", "luma blend, clip (Lightroom's law) | print") if slider == "saturation"
                    else ("vibrance-film.json", f"{VIB_LABELS['hsv']} | print"))
     row = json.loads((FIT / name).read_text())["summary"][label].get(str(value))
@@ -2676,7 +2347,6 @@ def f3_reported(slider, value):
 
 
 def frame_properties(job):
-    """What a frame is like, from Lightroom's base (round 3's manifest statistics) and its runs."""
     for path in MANIFESTS:
         for e in json.loads(path.read_text())["exports"]:
             if e["job"] == job and e["label"] == "00_base":
@@ -2685,7 +2355,6 @@ def frame_properties(job):
 
 
 def heldout_summary(held, ins, strengths):
-    """Steps 2, 3, 5 and 6 from the kept runs: the held-out means beside the in-sample ones, both protocols."""
     out = {"frames": HELD_OUT, "strengths": strengths, "registration": {}, "methods": {}, "strength": {},
            "ranking": {}, "gamut": {}}
     for job in HELD_OUT:
@@ -2757,10 +2426,6 @@ def heldout_summary(held, ins, strengths):
 
 
 def level_check(frames, stocks=SCORE_STOCKS):
-    """Where V-A's lightness weight (+100: a Gaussian in log2(Y / 0.18), centre l0, width sigma) falls on each frame:
-    its mean over the frame on Argent's print (quarter-size decode, the app's preview) and on Lightroom's base taken
-    back before its curve. The DNG grid's curve stands in for the ARW's under Adobe Standard, so Lightroom's level is
-    approximate. A ratio above 1 means the print stage weights the frame's boost more than Lightroom does."""
     P, tone = vibrance_constants()["hsv"]["constants"]["pos"], Tone()
     weight = lambda l: np.exp(-0.5 * ((l - P["l0"]) / P["sigma"]) ** 2)
     out = {}
@@ -2788,22 +2453,16 @@ def level_step():
 
 
 def spearman(a, b):
-    """Spearman's rank correlation of two equal-length lists (no ties expected)."""
     ra, rb = (np.argsort(np.argsort(np.asarray(x, float))) for x in (a, b))
     return float(np.corrcoef(ra, rb)[0, 1])
 
 
 def on_grid(runs, frames, stock, value, m, field):
-    """A clip-rule mean (bias or ratio) at strength m, interpolated linearly in log m along the kept strength grid: for
-    strengths that were not rendered themselves."""
     grid, ys = grid_curve(runs, frames, stock, value, field)
     return float(np.interp(np.log(m), np.log(grid), ys))
 
 
 def strength_forms(held, ins_fit):
-    """Two forms of the strength, both fitted on round 1's frames and read on the held-out ones from the grid: one m
-    per sign (the m+ and m- used) against one m per value (the least-ratio m at each of round 1's values; -100 and
-    +50, +100 are the held-out values)."""
     out = {}
     for stock in ALL_STOCKS:
         row = {}
@@ -2871,8 +2530,6 @@ def print_heldout(s):
 
 
 def per_frame_tables(held, ins, strengths):
-    """heldout-per-frame.md: every frame's numbers for S-A and V-A (m = 1 and the stock's strength) on Portra 400 and
-    Ektar 100, clip rule, with F3's protocol's ratio beside, the in-sample frames first."""
     f = lambda x, d=1: "-" if x is None else f"{x:.{d}f}"
     lines = ["# Per-frame scores (V3)", "",
              "Clip rule unless marked. ratio: chroma-ratio error %; bias: signed, Argent minus Lightroom %; hue: p95 "
@@ -2908,8 +2565,6 @@ def per_frame_tables(held, ins, strengths):
 
 
 def heldout_step(argv=()):
-    """The held-out scores from the kept runs (one JSON per frame and stock under runs/). With --fresh the kept runs of
-    the held-out frames are moved aside first, so every print is rendered and scored again."""
     if "--fresh" in argv:
         for job in HELD_OUT:
             for path in RUNS.glob(f"{job}-*.json"):
@@ -2922,9 +2577,6 @@ def heldout_step(argv=()):
     per_frame_tables(held, ins, fitted_strengths())
     print_heldout(summary)
     return summary
-
-
-# MARK: Pass bars for the Swift build, fixed on the held-out frames
 
 BAR_METRICS = {("saturation", -100): ("greyC", "LP95"), ("saturation", 100): ("ratio%", "hueP95", "LP95"),
                ("vibrance", -100): ("ratio%", "hueP95", "LP95"), ("vibrance", 50): ("ratio%", "hueP95", "LP95"),
@@ -2939,7 +2591,6 @@ def stage_variant(slider, value, stock, strengths):
 
 
 def port_shift(port, slider, value, metric):
-    """The mean |change| of a metric when the stage's output is rounded to half floats, over the port-checked runs."""
     key = variant_key((slider, value, "S-A", 1.0)) if slider == "saturation" else None
     shifts = []
     for runs in port.values():
@@ -2952,7 +2603,6 @@ def port_shift(port, slider, value, metric):
 
 
 def judge(scores, bars):
-    """Each bar against a build's scores: [(slider, stock, value, metric, score, bar, passed)]; a missing score fails."""
     out = []
     for slider, stocks in bars.items():
         for stock, values in stocks.items():
@@ -2964,8 +2614,6 @@ def judge(scores, bars):
 
 
 def bars_step():
-    """bars.json: the held-out protocol, every bar beside the prototype's score, the margin and its basis, and whether
-    the plausible slips fail."""
     strengths = fitted_strengths()
     held = load_runs(HELD_OUT)
     port = {p.stem: json.loads(p.read_text()) for p in sorted(PORT.glob("*.json"))}
@@ -3040,8 +2688,6 @@ def bars_step():
 
 
 def validation_constants_step():
-    """constants.json for the design: F3's constants as F3 left them, the placement, Vibrance's six strengths and the
-    rule behind them, and what round 3's renders said about Vibrance's law and Exposure."""
     f3 = json.loads((FIT / "constants.json").read_text())
     strength = json.loads((OUT / "strength-fit.json").read_text())
     terms = json.loads((OUT / "round3-lightroom-terms.json").read_text())
@@ -3088,7 +2734,6 @@ def validation_constants_step():
 
 
 def validate_step(argv):
-    """Every V3 step in order; each pass keeps its runs, so a second call renders nothing."""
     reproduce_step()
     lightroom_terms_step()
     pass_step(FILM_SOURCES, fit_variants, part=part_of(argv))
@@ -3104,20 +2749,12 @@ def validate_step(argv):
     bars_step()
     validation_constants_step()
 
-
-# MARK: Scoring a Swift build (argent-spike with --saturation and --vibrance)
-
 def spike_flags(binary):
-    """The slider flags a spike binary lists in its --help."""
     text = subprocess.run([str(binary), "--help"], capture_output=True, text=True).stdout
     return {s for s in HELD_VALUES if f"--{s} " in text or f"--{s}\n" in text}
 
 
 def score_build(binary, sliders, frames=HELD_OUT, stocks=ALL_STOCKS):
-    """Renders every frame with the build's own stage (--saturation V or --vibrance V) in place of the Python one and
-    scores it as the bars were made: per slider, stock and value the clip-rule means over the frames; the block dE76
-    between the build's print and the prototype's (the Python stage on the build's own base print); and whether
-    slider 0 leaves the print unchanged."""
     P, strengths = vibrance_constants()["hsv"]["constants"], fitted_strengths()
     runs, reproduce, identity = {}, {s: [] for s in sliders}, {s: [] for s in sliders}
     for job in frames:
@@ -3153,8 +2790,6 @@ def score_build(binary, sliders, frames=HELD_OUT, stocks=ALL_STOCKS):
 
 
 def spike_bars_step(argv):
-    """Step 8: python -I fit_colour.py spike-bars --binary PATH [--slider saturation|vibrance]. Prints every bar with
-    the build's score and PASS or FAIL, and exits 1 on any failure. Stops at once if the binary lacks a slider's flag."""
     binary = Path(argv[argv.index("--binary") + 1]) if "--binary" in argv else SPIKE
     sliders = [argv[argv.index("--slider") + 1]] if "--slider" in argv else list(HELD_VALUES)
     missing = [s for s in sliders if s not in spike_flags(binary)]
@@ -3186,7 +2821,6 @@ def spike_bars_step(argv):
 
 
 def part_of(argv):
-    """`--part i/n` runs every n-th frame from the i-th, so n processes share a pass without sharing a file."""
     for a in argv:
         if a.startswith("--part"):
             i, n = a.split("=", 1)[1].split("/")

@@ -4,7 +4,6 @@ import ArgentCore
 import ArgentRoll
 import Foundation
 
-/// The frame changes and typed parts live in memory for the roll opening. A roll reset clears both.
 @MainActor
 final class AgentEditState {
     fileprivate struct FrameContents: Equatable {
@@ -84,12 +83,10 @@ extension RollModel {
         for frame in frames { agentEdits.seed(agentFrameContents(for: frame), at: frame.url) }
     }
 
-    /// Call after committing a change to the frame. Repeated notifications for the same values share one revision.
     func recordAgentFrameChange(for frame: Frame) {
         agentEdits.recordChange(to: agentFrameContents(for: frame), at: frame.url)
     }
 
-    /// Adds recovery advice to an existing refusal, without interpreting native error text.
     func agentAdjustmentRefusal(for frame: Frame) -> AgentFrameEditRefusal {
         typealias Readiness = AgentResultBuilder.FrameReadiness
         let url = frame.url
@@ -101,7 +98,6 @@ extension RollModel {
             if manualIssueRequiresReapply(for: frame), stock(for: frame) != nil {
                 return Readiness.adjustmentsHeld.refusal
             }
-            // The original load error may have been cleared or replaced by a native edit.
             if let unreadable = agentEdits.unreadableSavedAdjustments[url], unreadable.utf8.elementsEqual(issue.utf8) {
                 return Readiness.savedAdjustmentsUnreadable.refusal
             }
@@ -498,7 +494,6 @@ extension AgentEditTransaction {
         var frameWork: Task<Void, Never>?, balance: Task<Void, Never>?, extraWork: Task<Void, Never>?
         var prepared: Set<URL> = [], descriptorsReady = !needsAutoDescriptors, extra: Result<Void, Error>?
         var waiting = frames, result: [URL: AgentFrameEditRefusal] = [:]
-        // Shared reads may still be clearing a decoder or a restore. The call's deadline never waits for that cleanup.
         defer { frameWork?.cancel(); balance?.cancel(); extraWork?.cancel() }
         if let prepare {
             extraWork = Task {

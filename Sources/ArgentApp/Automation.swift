@@ -7,268 +7,17 @@ import os
 import SwiftUI
 import UserNotifications
 
-/// Debug builds only: lets a script drive the running app where UI automation cannot reach,
-/// by posting a distributed notification named `camera.argent.Argent.drive` whose object is a
-/// command; a build under another bundle identifier listens on that identifier followed by
-/// `.drive`, so it can be driven beside the app and never answers another app's commands. Menu
-/// commands go through the real menu bar, so they exercise what a click would. Replies go to the
-/// unified log, subsystem camera.argent.Argent, category drive.
-///
-///     state                      the model, as one line of JSON
-///     menus [MENU]               every menu item, or MENU's, with its enabled state and its help tag
-///     menu File>Open Recent>X    performs a menu item by its titles (not Quit, which waits on this callback's queue)
-///     quit                       quits as Argent > Quit does, saves first
-///     develop-page show|close|press|folder FOLDER|state  the Develop page: shown, closed, its button pressed, FOLDER as if chosen, what it says
-///     card open|dismiss          presses a button in the card bar
-///     snapshot NAME              each window as a PNG in the container's tmp folder
-///     mask-models show|texts|close|start|cancel|state  the mask models' licence screen: shown, its texts, closed, its download started or stopped
-///     remove-model show|texts|close|start|cancel|delete|settings|from WHERE|state  the licence screen of Remove's model:
-///                                shown, its texts, closed, its download started or stopped, the downloaded model deleted as
-///                                Settings deletes it, and Settings opened at its section; from WHERE takes the pack's parts by
-///                                their names from WHERE in place of the release, a folder the app can read or a URL they are
-///                                served under
-///     appearance light|dark|system  sets Mode, as Settings > Appearance does
-///     theme ID [DARK]            selects a theme by its catalog id, and its dark version DARK, as Settings does
-///     backdrop on|off            whether the Rolls page shows its backdrop, as Settings does
-///     backdrop                   the backdrop's state: whether a view is in the window, shown and ready to draw; the
-///                                field in points and cells; the link's rate and the display's most; whether the motion
-///                                is lively; and over the last second the frames drawn and a frame's GPU time, mean and worst
-///     backdrop pointer X Y | X0 Y0 X1 Y1 SECONDS | away | off  the backdrop's pointer held at X Y in the field's
-///                                points from its top left, or moved along a line over SECONDS and held at its end, or
-///                                held away, whatever the real one does; off gives it back to the tracking area
-///     backdrop still on|off      the backdrop held still as under Reduce Motion, or let move; off returns it to the
-///                                system's setting
-///     backdrop active on|off|app  the backdrop paced as in the active app, or in the background, whatever the app is
-///                                (a script cannot bring it forward); app returns it to the app's state
-///     settings [close|PANE]      opens the Settings page, on PANE when it is one of appearance, workspace, models,
-///                                develop, agents, updates or about, or leaves it for the page it was opened over; a
-///                                PANE asked for under a sheet is not opened, and the reply is an error
-///     settings import [burst-gap short|normal|long | soft-focus strict|normal|loose | eyes-closed leave|keep |
-///                                same-moment narrow|normal|wide | cull on|off | destination pictures|choose|FOLDER]  sets
-///                                one of the import panel's rows as the panel does, FOLDER as if chosen and choose pressing
-///                                Choose…; replies with every row, and for a chosen folder whether its bookmark resolves
-///                                and the app can write there
-///     rolls [show|source|close|state]  the Rolls page: shown, its Import roll sheet opened or closed; replies with the
-///                                library's rolls, each with its covers and whether it was reached
-///     import start               presses Import on the card on offer; replies once its frames are judged, with the
-///                                seconds the read took
-///     import toggle NAME|N       sends a frame the other way, as a click on it does: by file name, or the Nth shown, from 1
-///     import filter all|import|left|already  which frames the review shows, as its filter sets it
-///     import already on|off      whether the open review leaves frames already in a roll at the source
-///     import select first|last|NAME  selects a frame and brings it into view, as Home, End or an arrow does
-///     import close               Close, as Escape does; a card with nothing new stays under File > Import Card
-///     import folder NAME         imports the folder of the library roll NAME, as if chosen in Import from a folder…'s panel
-///     import go                  presses Import on the review page; replies once the roll is open or the copy has
-///                                stopped, with the seconds to the end of the copy and to the roll, each count the
-///                                page showed while copying, and how many frames were new
-///     import cancel              Cancel while the frames are copied, as Escape does; the frames copied stay, and
-///                                the review comes back as it was, saying how many frames are in the folder, if any
-///     import state               the import as one line of JSON: its state, the counts, the filter, the selection,
-///                                the cells on screen and how many show their preview, and the first 30 frames shown
-///                                with what each one's badge says
-///     notifications              what the app has delivered to Notification Center
-///     window W H [fix]           resizes the main window's content to W by H points; fix holds it there (not
-///                                resizable meanwhile), where a tiling window manager would grow it; window 0 0 free
-///                                lets it grow again
-///     window minimize|hide|restore|state  the main window minimized to the Dock, or the app hidden as
-///                                Command-H hides it, or put back; each replies with the window's occlusion state
-///                                and whether the kernel has the app napping
-///     frame N                    opens the frame view on the roll's frame N, counted from 0
-///     lens SETTINGS|default|reset|status  sets Lens intent; replies after a film of those settings is shown
-///                                vignette=-100...100,vignette-midpoint=0...100 (defaults 0 and 50)
-///     flag N|unflag N            flags or unflags the roll's frame N, counted from 0, as Frame > Flag does
-///     filter all|flagged|unflagged  which frames the sheet shows and Develop develops, as View > Show sets it
-///     flags                      the roll's flags and filter: frames flagged and shown, the selection, the
-///                                frame open, the heading's line, whether Develop can start and the flags are saved
-///     select N [toggle|range] | select all | select none  selects the roll's frame N on the sheet as a click does, with
-///                                Command (toggle) or Shift (range) held; every frame shown, as Edit > Select All does; or
-///                                the lead alone, as Escape leaves it; replies with the frames selected
-///     frames remove | move ROLL | new NAME | state  the frames selected leave the roll: to the Trash, as Remove from
-///                                Roll… does once Move to Trash is chosen (the alert is not shown); into the library's
-///                                roll ROLL, or a new roll NAME, as Move to Roll does; replies once the files have moved,
-///                                with the notice's line; state says whether they can leave, and the rolls to move to
-///     picture                    the frame view's layout and film, and the layers that show a picture
-///     film NAME [PIXELS]         the frame view's film render as a PNG in the container's tmp folder; with
-///                                PIXELS, the shown frame rendered as the frame view renders it at that long side
-///     space sRGB|displayP3|adobeRGB  sets the output colour space, as the Develop page does, and with it the previews' (it is saved)
-///     trim                       frees what a develop frees before it starts, to measure what is left
-///     accessibility LABEL|*      the main window's elements labelled or titled LABEL, with their role, value and help; * lists them all
-///     issues state|details|close|retry|dismiss  the issues row: what it says, its popover, Resume or Develop Again, closing it
-///     compare on|off | auto on|off  the neutral raw in the frame view, as holding Space or Hold to compare does; or Compare to
-///                                Auto, as its button does
-///     zoom [in|out|actual|fit|smart X Y|pinch M X Y [end]|pan DX DY [end]]  the frame view's zoom as the View
-///                                menu, smart zoom, a pinch event or a scroll changes it (points in the frame's
-///                                area), then where it stands and the picture on top
-///     window-id                  the main window's number, for screencapture -l
-///     adjust show|hide|reset|auto-on|auto-off|undo|redo|copy-all|start-original|start-auto|reset-original|SLIDER VALUE
-///                                the manual inspector and the Light tab's sliders, SLIDER by its name, exposure to blacks
-///                                and texture to saturation; copy-all gives every frame the shown frame's Light, Presence,
-///                                curves and masks; start-original and start-auto choose Start from, reset-original is
-///                                Frame > Reset to Original
-///     curve CHANNEL IN:OUT...    the shown frame's curve on tone, red, green or blue, as points 0 to 255
-///     grain natural|off          the Develop page's grain choice, which the previews follow
-///     adjust-measure             30 warm exposure renders, with latency, memory and cache counts
-///     key KEY...                 key presses sent through the app as the keyboard's are, menus first; KEY is
-///                                tab, return, enter, escape, delete, space, left, right, up, down, home, end,
-///                                plus, minus, a character, with cmd+, shift+, option+ or ctrl+ in front
-///     focus                      what has keyboard focus, and the shown frame's curves; for a Light slider, whether it
-///                                shows the clipping view
-///     hit X Y                    the views a click at AX's global point X Y lands on, innermost first, each with its
-///                                frame in the window's points from the top left
-///     mouse click X Y [N] [cmd|shift] | drag X Y DX [DY] [opt] [hold S] [shot]  mouse events for the main window at AX's global
-///                                points (from the first screen's top), posted as the window server's are: N clicks, with
-///                                Command or Shift held if cmd or shift, or a
-///                                press, ten moves DX to the right with Option held if opt, the release S seconds (1) later;
-///                                with what the frame view shows during the drag (with shot, as film-drag.png) and after
-///     clip-latency [N]           N exposure changes, each followed by Lightroom's clipping view (highlights, then
-///                                shadows), timed to the display frame that carries it; with the print-limits probe alone
-///     latency [N] [mask [CONTROL]|lens [CONTROL]]  N slider changes (exposure by default); Lens takes
-///                                distortion, a defringe slider, vignette or vignette-midpoint, defaulting to distortion. Each is made in a display frame as a slider drag's are,
-///                                timed to the first frame that carries the new film; p50/p95/max; with mask, the selected
-///                                mask's CONTROL (exposure, or contrast..., amount, warmth, magenta) instead, or mask 0's with none selected
-///     compare-latency [N]        Compare to Auto turned on N times in a display frame, counting those
-///                                the next refresh carries
-///     develop-measure FOLDER [jpeg|heic|tiff16] [quality:N] [edge:N] [p3] [grain-off] [refining:N] [boosted] [timeline] [agent:JOB_ID]  develops the
-///                                roll into FOLDER at full size, sRGB unless p3, timed, with the kernel's peak footprint
-///                                against the memory target, the refinements started meanwhile, and the window's occlusion
-///                                and the app's nap state as it starts and ends; with refining:N, posted once frame N,
-///                                opened first, has begun its refinement; boosted begins it inside this notification's
-///                                delivery, whose importance boost keeps the app from napping until the develop ends;
-///                                timeline samples the footprint every 2 ms beside the develop's stages and the previews'
-///                                work, into timeline-TIME.tsv in the tmp folder
-///     memory                     the footprint, and what the previews, the thumbnails and the developer hold, and the
-///                                MallocLargeCache the app was launched with
-///     shown [NAME]               what the frame view draws on top: its frame, the layout's pixels, which picture and its
-///                                size, and whether it is the last film put up; with NAME, that picture as a PNG in the
-///                                tmp folder
-///     decode-measure N PIXELS [clear|reclaim|renew]  frame N's film at PIXELS through the frame view's path, from nothing
-///                                kept (after the develop's trim and a second for memory to come back): the kernel's peak
-///                                above the start for the decode and film, then for the neutral raw, and the footprint
-///                                0 to 3 s after; with clear or reclaim, the sheet's Core Image context is asked to let its
-///                                caches go, or its resources, as the film is up; with renew, it is replaced
-///     refine on|off|state        the frame view's refinement of Apple's scaled decodes, and its counts
-///     browse-measure step|jump [MS]  opens every frame in roll order, or every second and then the rest, each
-///                                on screen MS (2000) ms: times to the first and the refined film, peak footprint,
-///                                rendered-image bytes; a line a frame in browse-ORDER-TIME.txt in the tmp folder
-///     latency-refining FRAME [N] opens FRAME and makes latency's N changes (20) as its refinement starts
-///     nap-probe progress SECONDS [still]|render PIXELS  what wakes a napping app: the develop's progress row
-///                                alone, a frame done every 0.3 s, still without its animation; or the shown frame
-///                                decoded and rendered three times at PIXELS through the frame view's path
-///     launch-time                the process's start to the window's first display frame, the empty state's
-///                                unless a roll came with the launch, with when the app was made and its content appeared
-///     sheet-measure [SECONDS]    from the empty state, armed for the next roll Launch Services hands over (open -a):
-///                                from its arrival to the display frames with the roll on screen, the first sheet cell's
-///                                embedded preview, and every visible cell's; then every frame's preview at the cells'
-///                                size from the same loader, the rows not on screen included
-///     stock-measure [N]          N stock switches on the sheet, each made in a display frame, timed to the first frame
-///                                with every visible cell's film through the new stock up; a line a switch in
-///                                stock-TIME.txt in the tmp folder
-///     scroll-measure [PT/S] [SECONDS]  moves the contact sheet's (or a card's review's) own scroll view a display frame at a time at PT/S
-///                                (2400), top to bottom and back, for two passes or SECONDS (8) of scrolling, and times the
-///                                display frames: p50, p95, p99 and the longest, the refreshes missed, hitch time; then what
-///                                the previews began meanwhile, by kind, the rendered pictures kept before and after, and the
-///                                masks' field cache's hits, bakes and allocations; a line a display frame in scroll-TIME.tsv
-///                                in the tmp folder
-///     wheel DY                   a continuous scroll event of DY points sent to the window over its middle, as the
-///                                window server's are, then where the sheet's scroll view stands
-///     decoders                   how many of the roll's frames each decoder takes, and the first in-house frame
-///     remove fake [MS] | stroke X Y [X Y...] [option] | return | cancel | again N | better N | delete N | state  Remove on
-///                                the shown frame, with no pointer: fake gives the session an engine with no model, each step
-///                                MS long (400), for a recording; stroke paints a click or a stroke through points in
-///                                fractions of the picture, as the Remove brush does, with Option held if option; return and
-///                                cancel are Return and Escape; again, better and delete are the row's Try Again, Better and
-///                                Delete, on the removal its row numbers N; each replies with the selection and the frame's
-///                                rows
-///     mask arm brush|linear|radial [add|subtract|intersect] | disarm  a mask tool in hand or put down, as a tile does, or
-///                                to add to the selected mask as its menus do; then `mask state`
-///     mask tab light|curve|masks|lens  the Adjust inspector on that tab, as the View menu does
-///     mask state                 the tool, the tab, the routing's state and what reached the canvas, as one line of JSON
-///     mask where                 the area, the picture and the window, in the global points AX and CGEvent use
-///     mask takes X Y [cmd]       whether the routing rule gives the canvas a press at area point X Y
-///     mask press X Y [N] [cmd] [opt] [shift]  N clicks at area point X Y, posted as the window server's are, with those
-///                                modifiers; the frame still open after; with the brush in hand, its state (`mask brush`)
-///     mask drag X Y DX DY [cmd] [opt] [shift]  a press at area point X Y and a drag by DX DY; the zoom's offset before and
-///                                after; with the brush in hand, a stroke, and its state
-///     mask brush [size|feather|flow V | erase on|off]  the brush's settings, what it paints or that it waits for its first
-///                                stroke, the ring, strokes ended, cancelled and refused, the undo step's name, the last
-///                                stroke's report (events, their intervals, ticks) and the overlay's live pictures
-///     mask paint [hold S] [step PT] X Y X Y ...  a stroke along the polyline through these points, in long sides of the picture: a
-///                                press, moves PT (3) points apart a few milliseconds apart, posted as the window server's are, and the release S
-///                                seconds (0) after the last move, with the pointer still; then `mask brush`
-///     mask dump NAME             the selected brush's last Follow edges stroke as dump-NAME.json in the tmp folder (points in long sides, radius, feather,
-///                                flow, the kept shape's place) and dump-NAME.png (the kept shape); then where it went
-///     mask overlay-png NAME      the overlay's picture as it is, 8-bit gray, as overlay-NAME.png in the tmp folder
-///     mask slider CONTROL        the slider named by CONTROL (exposure..., amount) of the tab on show made first responder
-///     mask add linear|radial     a gradient placed as M or Shift-M then Return do; then `mask read`
-///     mask list                  the shown frame's masks, a line of name, switch, Amount, what it does and its parts
-///     mask select N [C]|none     selects mask N from 0, and its component C; or nothing
-///     mask read                  the selected mask's shape in full, and the edit's compiler and the gate on it
-///     mask set CONTROL V | amount V  the selected mask's slider, as one gesture; CONTROL a Light control, warmth or magenta
-///     mask shape linear FX FY ZX ZY | radial CX CY A B ANGLE FEATHER  the selected mask's first component's shape, in long
-///                                sides (ANGLE in degrees), as one gesture, as its numbers in the panel set it
-///     mask feather F             the selected mask's smart selection's Feather (the selected component's, else its first
-///                                selection's), 0 to 100, as one gesture, as its row in the panel sets it
-///     mask handles               the selected gradient's handles at their area points
-///     mask drag-measure HANDLE|at X Y [SECONDS] [PT/S]  the selected gradient's HANDLE (center, middle, ...), or area point X Y,
-///                                pressed and dragged round a circle at PT/S (600) for SECONDS (8), a mouse event in each display
-///                                frame as the window server coalesces a real drag's, then released: the display link's refreshes
-///                                lost (frames that passed with no callback), the longest interval, hitch time, the print's flushes
-///                                and the films put up; at X Y is the same drag where there may be nothing to move
-///     mask slider-drag CONTROL [SECONDS] [PT/S]  the tab's slider CONTROL (exposure..., amount) pressed on its knob and dragged to
-///                                and fro over its track at PT/S (150) for SECONDS (8), an event a display frame, measured as
-///                                drag-measure is, with the films put up
-///     compare split on|off|at F  the split comparison on or off, or its divider at fraction F of the area; compare split gives where it is
-///     compare divider-measure [SECONDS] [PT/S] [SPAN] [model]  a drag of the divider, posted through the window (or with `model` the position written per refresh, as the
-///                                drag gesture writes it), to and fro over SPAN points (240) at PT/S (400), for SECONDS (8), measured as `mask slider-drag` is, with the range the position took
-///     zoom measure pan|pinch [SECONDS] [PT/S]  a pan by the model's own calls, or a pinch about the area's middle, at PT/S (pan) or a sine of the zoom, a step each
-///                                display frame for SECONDS (8), then the gesture's end; refreshes lost as `mask slider-drag` measures them
-///     mask overlay               whether the overlay shows, its colour, and the rasters made and pictures published
-///     mask show on|off           the Overlay switch
-///     mask sharp                 the sharp raster up (its size and region of the picture), whether one is waited for, how many were read and the last one's time
-///     mask overlay-png NAME [sharp]  the overlay's picture as it is, or with `sharp` the sharp raster; 8-bit gray, as overlay-NAME.png in the tmp folder
-///     mask compiler VERSION      writes the shown edit's Light compiler, as an older save holds it, with no undo step
-///     mask cursor                the system cursor, by name
-///     mask chords                the enabled menu items' key equivalents, and any two that share a chord
-///     mask pins                  the shown frame's pins: each mask's from 0 at its area point, the component it stands for, selected,
-///                                hovered, off, on its handle; whether they show and take the pointer and why, and the overlay
-///     mask pin hover N|at X Y|off  the pointer moved onto mask N's pin, to area point X Y or off the area, as a move posted the
-///                                window server's way reaches the canvas (or, where it does not, given to the canvas); then `mask pins`
-///     mask pin press N [opt]     a click on mask N's pin, posted; then `mask read` and `mask pins`
-///     mask pin drag N DX [opt] [hold S]  a press on mask N's pin, a drag DX to the right in ten moves and, S seconds (0) later, the
-///                                release, posted; what the edit, the print and the tag held halfway, then `mask read` and the undo step
-///     mask pin drag-measure N [SECONDS] [PT/S] [SPAN]  an Option-drag on mask N's pin to and fro over SPAN points (136) at PT/S (150)
-///                                for SECONDS (8), one event a display frame, measured as `mask slider-drag` is
-///     mask pins-measure [SECONDS]  nothing moving, the pointer still: the display link's refreshes over SECONDS (10) with the pins
-///                                up, then as long with them down
-///     smart add sky|subject|person|background  a tile's click on the shown frame: replies at once with the row's words,
-///                                then `smart-done` once the selection lands (or comes to nothing) and the overlay is up, timed
-///                                from the click: the row's first word, each stage, the arrival, the red, and the footprint
-///     smart list                 the shown frame's smart masks: name, row words, seed id, gate score and veto, provenance
-///     smart act N cancel|paintInstead|remove|retry|update|keep  a row's button, on mask N from 0
-///     smart tab-closed|tab-opened  what closing or opening the Masks tab does: DA3 let go with the last tab, and the pictures
-///                                kept for a click; or kept
-///     smart simulate-older N     mask N's seed recorded as made by an earlier model, as after an update; then `smart list`
-///     smart memory               the footprint, the queue's runs and unloads, whether DA3 is loaded
-///     masks-measure [cold]       the smart masks' models in this app: what is bundled, whether "Preparing masks" is needed, the
-///                                preparation timed (after deleting the compiled copies with cold), the shown frame's input
-///                                picture, DA3 and EoMT run on it warm, and the footprint two seconds after each unload
 @MainActor
 enum Automation {
     private static let log = Logger(subsystem: "camera.argent.Argent", category: "drive")
     private static var observer: NSObjectProtocol?
-    /// When the app was made (stocks loaded, model built) and its content first appeared, and the
-    /// presentation time of the window's first display frame after that, for `launch-time`.
     private static var launch: (made: CFTimeInterval?, appeared: CFTimeInterval?, shown: CFTimeInterval?, empty: Bool) = (nil, nil, nil, false)
-    /// When Launch Services last handed over a roll, for `sheet-measure`.
     private static var opened: CFTimeInterval?
 
     static func noteAppMade() { launch.made = CACurrentMediaTime() }
     static func noteOpen() { opened = CACurrentMediaTime() }
-    /// The main window while `window minimize` or `window hide` has it out of sight, and its
-    /// frame before.
     private static var hidden: (window: NSWindow, frame: NSRect)?
 
-    /// `camera.argent.Argent.drive`, or the bundle identifier's own for a build under another.
     static var notificationName: Notification.Name {
         Notification.Name((Bundle.main.bundleIdentifier ?? "camera.argent.Argent") + ".drive")
     }
@@ -287,8 +36,6 @@ enum Automation {
         noteLaunch(model)
     }
 
-    /// The first display frame after the content appeared: once the window is up, the next tick of
-    /// its display link, whose target is when the frame it prepares is shown.
     private static func noteLaunch(_ model: RollModel) {
         let appeared = CACurrentMediaTime()
         launch.appeared = appeared
@@ -312,14 +59,11 @@ enum Automation {
         case "agent": AgentAutomation.run(argument, model: model, service: agents, reply: reply)
         case "state": reply("state", state(model))
         case "quit":
-            // From the run loop rather than this main-queue callback: Quit waits for the app's saves,
-            // which run on the main queue and cannot while a block of it is still running.
             NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
             reply("quit", "posted")
         case "menus": reply("menus", menus(argument))
         case "menu": reply("menu", perform(path: argument) ? "performed \(argument)" : "no enabled item \(argument)")
         case "develop-page":
-            // "develop-page folder /path" stands in for Choose…, which automation cannot drive.
             let values = argument.split(separator: " ", maxSplits: 1).map(String.init)
             switch values.first ?? "" {
             case "show": model.showDevelopPage()
@@ -335,8 +79,6 @@ enum Automation {
             }
             reply("develop-page", argument)
         case "quick-develop":
-            // The quick develop dialog: "ask" is Frame > Develop This Frame… on the selection; "folder /path" stands in
-            // for Choose…, and "format jpeg|heic|tiff16" for the Format menu, which automation cannot drive.
             let values = argument.split(separator: " ", maxSplits: 1).map(String.init)
             switch values.first ?? "" {
             case "ask": model.developSelection()
@@ -382,7 +124,6 @@ enum Automation {
                 importSettings(String(argument.dropFirst("import".count)).trimmingCharacters(in: .whitespaces), model: model)
                 return
             } else if let pane = SettingsPane(rawValue: argument) {
-                // Under a sheet the pane is not opened, and a script is told so rather than left to think it shows.
                 guard model.showSettings(pane: pane) else {
                     reply("error", "settings \(argument): a sheet is up")
                     return
@@ -426,8 +167,6 @@ enum Automation {
                 reply("mask-models", "shown \(download.isShown), phase \(download.phase), install \(model.maskModelsInstallState), subject \(model.smartAvailability(.subject)), sky \(model.smartAvailability(.sky))")
             }
         case "remove-model":
-            // `from WHERE` takes the pack's parts by their names from WHERE, a folder the app can read or a URL they are served
-            // under, in place of the release: a lane with no network, or a pack not yet uploaded.
             let download = model.removeModel
             let words = argument.split(separator: " ", maxSplits: 1).map(String.init)
             switch words.first ?? "state" {
@@ -493,9 +232,6 @@ enum Automation {
         case "window":
             let size = argument.split(separator: " ").compactMap { Double($0) }
             if size.count == 2, let window = mainWindow() {
-                // "window W H fix": the window held at that size, not resizable meanwhile, which a tiling
-                // window manager then leaves alone, for screenshots at set sizes.
-                // "window 0 0 free" lets it grow again.
                 if argument.hasSuffix(" fix") {
                     window.styleMask.remove(.resizable)
                 } else if argument.hasSuffix(" free") {
@@ -503,7 +239,6 @@ enum Automation {
                     reply("window", "free")
                     return
                 }
-                // A new origin as well, which takes a tiled window out of its tile.
                 let content = NSRect(x: 60, y: 60, width: size[0], height: size[1])
                 window.setFrame(window.frameRect(forContentRect: content), display: true)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -603,8 +338,6 @@ enum Automation {
                 reply("frames", selection(model))
             }
         case "merge":
-            // The roll's side of merging (RollModel+Merge): its brackets, the merge asked for, Separate Frames and the notices;
-            // and the merge dialog (MergeDialogState), its ticks, base, press and hold, rows, Merge and Done.
             let frame = model.shownFrame ?? model.selectedFrame
             let words = argument.split(separator: " ").map(String.init)
             if let verb = words.first, mergeDialogVerbs.contains(verb) {
@@ -690,7 +423,6 @@ enum Automation {
             case "details": model.isIssueDetailsShown = true
             case "close": model.isIssueDetailsShown = false
             case "retry":
-                // The bar's button: Resume after a stop, with that develop's frames; else Develop Again.
                 model.isIssueDetailsShown = false
                 model.develop(resuming: model.lastDevelop?.wasStopped == true ? model.lastDevelop : nil)
             case "dismiss": model.areIssuesDismissed = true
@@ -704,7 +436,6 @@ enum Automation {
             else if argument == "reset", let frame = model.shownFrame {
                 model.resetManualAdjustments(for: frame); reply("adjust", "reset")
             } else if argument == "start-original" || argument == "start-auto", let frame = model.shownFrame {
-                // The inspector's Start from.
                 model.startFrom(argument == "start-original" ? .original : .auto, for: frame)
                 reply("adjust", "start \(model.startingPoint(for: frame).rawValue)")
             } else if argument == "reset-original", let frame = model.shownFrame {
@@ -802,14 +533,12 @@ enum Automation {
             case nil, "state": break
             default: reply("error", "no zoom \(argument)"); return
             }
-            // After SwiftUI has drawn what the zoom changed.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { reply("zoom", zoomState(model)) }
         case "window-id": reply("window-id", mainWindow().map { "\($0.windowNumber)" } ?? "none")
         case "key":
             for name in argument.split(separator: " ").map(String.init) {
                 guard press(name) else { reply("error", "no key \(name)"); return }
             }
-            // After SwiftUI has applied what the keys changed.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { reply("key", "\(argument) → \(focus(model))") }
         case "focus": reply("focus", focus(model))
         case "hit":
@@ -837,7 +566,6 @@ enum Automation {
             let point = window.convertPoint(fromScreen: NSPoint(x: x, y: first.frame.maxY - y))
             if values[0] == "click" {
                 let count = values.count > 3 ? Int(values[3]) ?? 1 : 1
-                // With Command or Shift held, as a click that selects several frames is.
                 let flags: NSEvent.ModifierFlags = values.contains("cmd") ? .command : values.contains("shift") ? .shift : []
                 // Apart, as a hand's are: SwiftUI's tap gestures do not take a press and a release in one turn.
                 Task {
@@ -858,7 +586,6 @@ enum Automation {
                 for step in 1...10 {
                     postMouse(.leftMouseDragged, at: NSPoint(x: point.x + dx * Double(step) / 10, y: point.y - dy * Double(step) / 10), in: window, flags: flags)
                 }
-                // The slider tracks the drag in its own event loop; the main queue still runs meanwhile.
                 DispatchQueue.main.asyncAfter(deadline: .now() + hold) {
                     let during = shown(model, name: values.contains("shot") ? "drag" : "")
                     postMouse(.leftMouseUp, at: NSPoint(x: point.x + dx, y: point.y - dy), in: window, flags: flags)
@@ -1005,8 +732,6 @@ enum Automation {
             Task {
                 let clock = FrameClock(view: view)
                 defer { clock.stop() }
-                // What the previews did during the scroll: the renders begun, by kind, the masks' field cache, and the rendered
-                // pictures kept, so a settled sheet that renders while it scrolls says so.
                 let work = WorkCount(), films = model.films
                 let fieldsBefore = films?.maskFieldStatistics, keptBefore = films?.renderedCacheCount ?? 0
                 films?.observeWork = { note in work.add(note) }
@@ -1117,8 +842,6 @@ enum Automation {
             model.cancelCopy()
         case "close": model.closeImport()
         case "folder":
-            // A library roll's folder, reached through its bookmark, as if chosen in Import from a folder…'s panel; its access
-            // is held for the rest of the session.
             guard let entry = model.library.first(where: { $0.name == value }), let folder = model.bookmarks.resolve(entry) else {
                 reply("error", "import folder NAME of a library roll"); return
             }
@@ -1248,7 +971,6 @@ enum Automation {
         log.notice("drive \(kind, privacy: .public): \(text, privacy: .public)")
     }
 
-    /// `remove`: a selection and Return on the shown frame, as the Remove brush and the keys make them, and what the tab then shows.
     private static func remove(_ argument: String, model: RollModel) {
         let values = argument.split(separator: " ").map(String.init)
         guard let frame = model.shownFrame else { reply("error", "open a frame before remove"); return }
@@ -1263,7 +985,6 @@ enum Automation {
             guard numbers.count >= 2, numbers.count.isMultiple(of: 2) else { reply("error", "remove stroke X Y [X Y...] [option]"); return }
             let points = stride(from: 0, to: numbers.count, by: 2).map { CGPoint(x: numbers[$0], y: numbers[$0 + 1]) }
             let modifiers: NSEvent.ModifierFlags = values.last == "option" ? .option : []
-            // The canvas says where on the picture and where in the frame view's area; the area's only tells a click from a stroke.
             func event(_ phase: MaskCanvasEvent.Phase, _ point: CGPoint) -> MaskCanvasEvent {
                 MaskCanvasEvent(phase: phase, fractions: point, point: CGPoint(x: point.x * 1000, y: point.y * 1000), modifiers: modifiers, clickCount: 1)
             }
@@ -1299,7 +1020,6 @@ enum Automation {
               + (rows.isEmpty ? "no rows" : rows.joined(separator: " || ")))
     }
 
-    /// `smart`: a smart tile's click and what came of it, the rows, their buttons and the Masks tab closing.
     private static func smart(_ argument: String, model: RollModel) {
         let values = argument.split(separator: " ").map(String.init)
         guard let frame = model.shownFrame else { reply("error", "open a frame before smart"); return }
@@ -1370,8 +1090,6 @@ enum Automation {
             model.masksTabShows(frame)
             reply("smart", "tab open \(model.smartMasks.inference?.isTabOpen == true); footprint \(mb()) MB")
         case "simulate-older":
-            // A model change, simulated: mask N's seed recorded as made by an earlier recipe of its model, as a seed saved before an
-            // update of the app would be. The seed and the mask stay as they are; only the provenance's note of the model changes.
             let masks = model.masks(for: frame)
             guard values.count == 2, let index = Int(values[1]), masks.indices.contains(index),
                   let raster = masks[index].components.lazy.compactMap({ if case .smart(let s) = $0.shape { s.raster } else { nil } }).first,
@@ -1401,8 +1119,6 @@ enum Automation {
         }
     }
 
-    /// `masks-measure`: the bundled models measured in this process, sandboxed, as P0-S1b and P0-S5 measured their probes. The
-    /// ledger is the app's own; the replies are `masks-measure` lines, the last one `done`.
     private static func masksMeasure(cold: Bool, frame: Frame, lens: LensSettings, films: FilmPreviews) async {
         func say(_ text: String) { reply("masks-measure", text) }
         func mb() -> Int { DevelopBudget.footprint() / 1_000_000 }
@@ -1519,13 +1235,10 @@ enum Automation {
         say("done")
     }
 
-    // MARK: Masks
-
     private static func mask(_ argument: String, model: RollModel) {
         let values = argument.split(separator: " ").map(String.init)
         let editor = model.maskEditor
         let window = mainWindow()
-        /// An area point into the window's, through the canvas.
         func windowPoint(_ x: Double, _ y: Double) -> NSPoint? {
             editor.canvas?.convert(NSPoint(x: x, y: y), to: nil)
         }
@@ -1607,8 +1320,6 @@ enum Automation {
                       + (editor.tool == .brush ? " | \(brushState(model))" : ""))
             }
         case "paint":
-            // A stroke along a polyline in long sides (task N), press, moves and release posted as the window server's are, so the canvas, the
-            // brush and the overlay run as for a real stroke; `hold S` keeps the pointer still before the release, for a look mid-stroke.
             var rest = Array(values.dropFirst()), hold = 0.0, spacing = 3.0
             while rest.first == "hold" || rest.first == "step", rest.count >= 2, let number = Double(rest[1]) {
                 if rest[0] == "hold" { hold = number } else { spacing = number }
@@ -1720,7 +1431,6 @@ enum Automation {
                 reply("error", "mask set CONTROL V, with a mask selected"); return
             }
             let balance = MaskBalanceControl(named: values[1])
-            // A control it does not know is an error, not a gesture that changes nothing: `mask set warmth` once passed for one.
             guard values[1] == "amount" || balance != nil || ManualAdjustments.Control(rawValue: values[1]) != nil else {
                 reply("error", "mask set CONTROL V: CONTROL is amount, a Light control, warmth or magenta"); return
             }
@@ -1773,8 +1483,6 @@ enum Automation {
             model.endManualGesture(for: frame, actionName: MaskShapeField.actionName(of: shape))
             reply("mask", maskRead(model))
         case "stroke":
-            // One brush stroke as a new component of the selected mask, one undo step: the painting UI's stand-in.
-            // mask stroke add|subtract X Y X Y ... [radius R] [feather F] [flow L], positions and radius in long sides.
             guard let frame = model.shownFrame, let id = editor.selection?.mask, let mask = model.mask(id, for: frame), values.count >= 4,
                   let operation = MaskOperation(rawValue: values[1]) else {
                 reply("error", "mask stroke add|subtract X Y X Y ... [radius R] [feather F] [flow L], with a mask selected"); return
@@ -1790,7 +1498,6 @@ enum Automation {
             }
             guard numbers.count >= 2, numbers.count % 2 == 0 else { reply("error", "mask stroke needs X Y pairs"); return }
             let points = stride(from: 0, to: numbers.count, by: 2).map { MaskPoint(x: numbers[$0], y: numbers[$0 + 1]) }
-            // The frame the stroke was painted on: the mask's smart selection's, else the first brush's.
             let painted = mask.components.lazy.compactMap { $0.shape.frame }.first
             guard var painted, let packed = try? PackedPoints.pack(points) else { reply("error", "mask stroke: no painted frame or bad points"); return }
             painted.geometry = editor.lens(on: frame)?.picture
@@ -1807,8 +1514,6 @@ enum Automation {
             reply("mask", MaskHandleModel.handles(of: shape, in: geometry)
                 .map { "\($0.handle) \(String(format: "%.1f,%.1f", $0.point.x, $0.point.y))" }.joined(separator: " | "))
         case "drag-measure":
-            // From a handle of the selected gradient, or with `at X Y` from an area point, for the same drag where
-            // there is nothing to move (a frame with no masks).
             let at = values.count >= 4 && values[1] == "at"
             let rest = Array(values.dropFirst(at ? 4 : 2))
             guard let frame = model.shownFrame, let window, let view = window.contentView, let geometry = editor.canvas?.geometry?(),
@@ -1831,7 +1536,6 @@ enum Automation {
                 reply("mask", await dragMeasure(model, frame: frame, from: start, seconds: seconds, speed: speed, clock: clock, window: window))
             }
         case "slider-drag":
-            // A slider's knob pressed and dragged to and fro along its track, measured as `drag-measure` is.
             let group: AdjustmentSliderGroup = model.adjustTab == .masks ? .mask : model.adjustTab == .lens ? .lens : model.adjustTab == .crop ? .crop : .light
             guard values.count >= 2, let frame = model.shownFrame, let window, let view = window.contentView,
                   let slider = AdjustmentSliderControl.sliders(in: group, under: view)
@@ -1851,8 +1555,6 @@ enum Automation {
                                                       window: window))
             }
         case "brush":
-            // The brush's state, or one of its settings set as the panel sets it. Follow edges goes through A's own action, with the brush
-            // in hand, so it compiles its kernels as A does.
             if values.count == 3, let number = Float(values[2]) {
                 switch values[1] {
                 case "size": editor.brush.settings.size = number
@@ -1928,9 +1630,6 @@ enum Automation {
         }
     }
 
-    // MARK: Pins
-
-    /// `mask pins`, `mask pin ...` and `mask pins-measure`: the pins as they stand, the pointer on them, a click, a drag, and their cost.
     private static func pins(_ values: [String], model: RollModel, window: NSWindow?) {
         let editor = model.maskEditor
         guard let frame = model.shownFrame, let canvas = editor.canvas, let window, let geometry = canvas.geometry?() else {
@@ -1955,7 +1654,6 @@ enum Automation {
                 + " | seeds read \(editor.pinSeeds.readCount) found \(editor.pinSeeds.points.count)"
                 + (items.isEmpty ? "" : " | " + items.joined(separator: " | "))
         }
-        /// Mask N's pin, in the area.
         func pinPoint(_ word: String?) -> CGPoint? {
             guard let word, let n = Int(word), model.masks(for: frame).indices.contains(n) else { return nil }
             let id = model.masks(for: frame)[n].id
@@ -1972,7 +1670,6 @@ enum Automation {
             else if values.count > 4, values[2] == "at", let x = Double(values[3]), let y = Double(values[4]) { target = CGPoint(x: x, y: y) }
             else if let found = pinPoint(values.count > 2 ? values[2] : nil) { target = found }
             else { reply("error", "mask pin hover N|at X Y|off"); return }
-            // Off: a point beyond the area's corner, which no tracking area of the canvas holds.
             let moved = target ?? CGPoint(x: -40, y: -40)
             postMouse(.mouseMoved, at: windowPoint(moved), in: window, flags: flags)
             Task {
@@ -2044,7 +1741,6 @@ enum Automation {
                     while tick.now - began < seconds { stamps.append(tick.timestamp); tick = await clock.next() }
                     return refreshes(stamps, window: window) + String(format: ", main thread CPU %.0f ms", (mainThreadCPU() - cpu) * 1000)
                 }
-                // The pointer still on the picture's middle, away from any pin's reach unless one is there.
                 let middle = geometry.center
                 canvas.pointerMoved(to: middle)
                 for _ in 0..<30 { _ = await clock.next() }
@@ -2060,9 +1756,6 @@ enum Automation {
         }
     }
 
-    /// An Option-drag on a pin measured as `sliderDragMeasure` measures the Amount slider's: the press on the pin with Option held, then
-    /// one drag event in each display frame, to and fro over `span` points round the pin at `speed` points a second, for `seconds`, then the
-    /// release. Through the canvas, the editor and the row's own calls (`RollModel.moveMaskAmount`), so the print path is the slider's.
     private static func pinDragMeasure(_ model: RollModel, frame: Frame, from start: CGPoint, seconds: Double, speed: Double, span: Double,
                                        clock: FrameClock, window: NSWindow, canvas: MaskCanvasView) async -> String {
         func windowPoint(_ x: CGFloat) -> NSPoint { canvas.convert(NSPoint(x: x, y: start.y), to: nil) }
@@ -2078,7 +1771,6 @@ enum Automation {
         var printOnly = true
         while tick.now - began < seconds {
             stamps.append(tick.timestamp)
-            // A triangle wave from the pin, rightward first, so the drag starts where the press did.
             let travelled = span / 2 + (tick.now - began) * speed, phase = travelled.truncatingRemainder(dividingBy: 2 * span)
             let x = low + (phase <= span ? phase : 2 * span - phase)
             postMouse(.leftMouseDragged, at: windowPoint(x), in: window, flags: .option)
@@ -2101,16 +1793,12 @@ enum Automation {
             + (films.first { $0.time >= began }.map { String(format: " | press to print %.0f ms", ($0.time - began) * 1000) } ?? " | press to print none")
     }
 
-    /// A slider dragged as a hand would, measured as a handle's drag is (`dragMeasure`): its knob pressed, then one drag event in each
-    /// display frame, to and fro over the middle 80 % of its track at `speed` points a second, for `seconds`, then released. The
-    /// slider's own tracking loop takes the events, as it takes a real drag's; each step goes through the row's binding, as a hand's does.
     private static func sliderDragMeasure(_ model: RollModel, frame: Frame, slider: AdjustmentSliderControl, seconds: Double, speed: Double,
                                           clock: FrameClock, window: NSWindow) async -> String {
         guard let cell = slider.cell as? NSSliderCell else { return "no slider cell" }
         let track = cell.barRect(flipped: slider.isFlipped), knob = cell.knobRect(flipped: slider.isFlipped)
         func windowPoint(_ x: CGFloat) -> NSPoint { slider.convert(NSPoint(x: x, y: knob.midY), to: nil) }
         let low = track.minX + 0.1 * track.width, high = track.maxX - 0.1 * track.width, span = max(1, high - low)
-        // The press must land on the slider, not on whatever covers it or a list scrolled over it.
         if let root = window.contentView?.superview ?? window.contentView {
             let hit = root.hitTest(root.convert(windowPoint(knob.midX), from: nil))
             guard hit === slider || hit?.isDescendant(of: slider) == true else {
@@ -2126,14 +1814,12 @@ enum Automation {
         var tick = await clock.next()
         while tick.now - began < seconds {
             stamps.append(tick.timestamp)
-            // A triangle wave from the knob's place, so the drag starts where the press did.
             let travelled = (knob.midX - low) + (tick.now - began) * speed, phase = travelled.truncatingRemainder(dividingBy: 2 * span)
             let x = low + (phase <= span ? phase : 2 * span - phase)
             postMouse(.leftMouseDragged, at: windowPoint(x), in: window)
             tick = await clock.next()
         }
         postMouse(.leftMouseUp, at: windowPoint(knob.midX), in: window)
-        // The drag's own events end here; the tracking loop takes the release on its next turn.
         let cpu = mainThreadCPU() - cpuBefore, elapsed = CACurrentMediaTime() - began
         for _ in 0..<30 { _ = await clock.next() }
         let films = FrameShowProbe.shown.filter { $0.frame == frame.url && $0.time >= since }
@@ -2146,7 +1832,6 @@ enum Automation {
             + (films.first { $0.time >= began }.map { String(format: " | press to print %.0f ms", ($0.time - began) * 1000) } ?? " | press to print none")
     }
 
-    /// The films a drag put up: their longer sides, how many from a refined decode, and their times from request to screen.
     private static func filmTimes(_ films: [(frame: URL, refined: Bool, time: CFTimeInterval, side: Int, seconds: CFTimeInterval)]) -> String {
         guard !films.isEmpty else { return " | films none" }
         let sides = Dictionary(grouping: films, by: \.side).map { "\($0.value.count)x\($0.key)" }.sorted().joined(separator: " ")
@@ -2155,7 +1840,6 @@ enum Automation {
                       times[times.count / 2], times[min(times.count - 1, Int(Double(times.count) * 0.95))])
     }
 
-    /// The renders a drag set off, every view's: how many, and their GPU time and whole time to a picture, median and 95th percentile.
     private static func renderTimes(_ renders: [(gpu: Double, whole: Double)]) -> String {
         guard !renders.isEmpty else { return " | renders none" }
         func cent(_ values: [Double], _ p: Double) -> Double { let s = values.sorted(); return s[min(s.count - 1, Int(Double(s.count) * p))] * 1000 }
@@ -2164,8 +1848,6 @@ enum Automation {
                       cent(gpu, 0.95), cent(whole, 0.5), cent(whole, 0.95))
     }
 
-    /// The display link's ticks over a drag, counted as P0-S2 counted them: the refreshes the display gave less the callbacks that came
-    /// (refreshes lost), the median and longest interval, and the hitch time, each interval's excess over one refresh.
     private static func refreshes(_ stamps: [CFTimeInterval], window: NSWindow) -> String {
         let intervals = zip(stamps.dropFirst(), stamps).map { ($0 - $1) * 1000 }
         let refresh = 1000.0 / Double(max(1, window.screen?.maximumFramesPerSecond ?? 120))
@@ -2178,17 +1860,11 @@ enum Automation {
                       100 * Double(lost) / max(1, span * 1000 / refresh), hitch)
     }
 
-    /// A handle dragged as a hand would, measured as P0-S2 measured its strokes: from the handle's area point round a circle of 60
-    /// points at `speed`, one drag event posted in each display frame (the window server coalesces a real drag to one a refresh), for
-    /// `seconds`, then released. The display link's own timestamps give the refreshes lost (intervals past one and a half of the
-    /// median, each counting the refreshes it spanned less one), the longest interval and the hitch time (each interval's excess over
-    /// the median); with them the edit's flushes, the films put up for the frame meanwhile and the zoom.
     private static func dragMeasure(_ model: RollModel, frame: Frame, from start: CGPoint, seconds: Double, speed: Double,
                                     clock: FrameClock, window: NSWindow) async -> String {
         guard let canvas = model.maskEditor.canvas else { return "no canvas" }
         func windowPoint(_ point: CGPoint) -> NSPoint { canvas.convert(NSPoint(x: point.x, y: point.y), to: nil) }
         let radius = 60.0, flushesBefore = model.maskEditor.flushCount
-        // Counted by time: the probe keeps the last 256 films only, so a count before and after stops moving in a long session.
         let since = CACurrentMediaTime()
         var stamps: [CFTimeInterval] = []
         _ = await clock.next()
@@ -2198,7 +1874,6 @@ enum Automation {
         var tick = await clock.next()
         while tick.now - began < seconds {
             stamps.append(tick.timestamp)
-            // Out from the handle to the circle over its first quarter turn, then round it.
             let t = tick.now - began, angle = t * speed / radius, reach = min(1, t * speed / radius / (Double.pi / 2))
             let point = CGPoint(x: start.x + radius * reach * sin(angle), y: start.y - radius * reach * (1 - cos(angle)) / 2)
             postMouse(.leftMouseDragged, at: windowPoint(point), in: window)
@@ -2206,13 +1881,10 @@ enum Automation {
         }
         postMouse(.leftMouseUp, at: windowPoint(start), in: window)
         let cpu = mainThreadCPU() - cpuBefore, elapsed = CACurrentMediaTime() - began
-        // And the release's own refreshes: where a tab's change waits for the stroke to land.
         var after: [CFTimeInterval] = [tick.timestamp]
         for _ in 0..<30 { after.append(await clock.next().timestamp) }
         let released = zip(after.dropFirst(), after).map { ($0 - $1) * 1000 }
         let intervals = zip(stamps.dropFirst(), stamps).map { ($0 - $1) * 1000 }
-        // As P0-S2 counted: the refreshes the display gave over the drag less the callbacks that came, and each interval's excess over
-        // one refresh.
         let refresh = 1000.0 / Double(max(1, window.screen?.maximumFramesPerSecond ?? 120))
         let sorted = intervals.sorted(), median = sorted.isEmpty ? refresh : sorted[sorted.count / 2]
         let span = (stamps.last ?? 0) - (stamps.first ?? 0)
@@ -2220,7 +1892,6 @@ enum Automation {
         let hitch = intervals.reduce(0.0) { $0 + max(0, $1 - refresh) }
         let shownFilms = FrameShowProbe.shown.filter { $0.frame == frame.url && $0.time >= since }, films = shownFilms.count
         let renders = model.films?.renderTimes(since: since) ?? []
-        // The press's own refreshes: the first intervals after it, where a stroke that makes a mask hitched (G).
         let first = intervals.prefix(6).map { String(format: "%.1f", $0) }.joined(separator: " ")
         let brush = String(format: " | main thread CPU %.0f ms, %.1f%% of the drag | first intervals %@ ms | after the release max %.1f ms",
                            cpu * 1000, 100 * cpu / max(elapsed, 1e-3), first, released.max() ?? 0)
@@ -2233,9 +1904,6 @@ enum Automation {
                       model.maskEditor.printSeconds * 1000, maskState(model)) + brush
     }
 
-    /// The overlay's coverage next to the picture's left, right and top edges, 0 to 255: the mean of its first four lines and of lines 16
-    /// to 19 in, over the lines that are covered (at least 250) 24 lines in. Where a selection's seed is low at the frame's edge (a pale
-    /// strip), the first mean falls under the second.
     private static func overlayEdges(_ image: CGImage) -> String {
         let w = image.width, h = image.height
         guard w > 40, h > 40, let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
@@ -2254,8 +1922,6 @@ enum Automation {
         return "edges " + [side("left", h) { at($1, $0) }, side("right", h) { at(w - 1 - $1, $0) }, side("top", w) { at($0, $1) }].joined(separator: ", ")
     }
 
-    /// The main thread's own CPU time so far, user and system: what its work cost, however much else ran on the Mac meanwhile, where
-    /// refreshes lost also count the time it waited for a core. Called on the main thread.
     private static func mainThreadCPU() -> Double {
         var info = thread_basic_info()
         var count = mach_msg_type_number_t(MemoryLayout<thread_basic_info_data_t>.size / MemoryLayout<integer_t>.size)
@@ -2269,7 +1935,6 @@ enum Automation {
             + Double(info.system_time.seconds) + Double(info.system_time.microseconds) / 1e6
     }
 
-    /// The modifiers a `mask press` or `mask drag` names: cmd, opt, shift.
     private static func modifiers(_ values: [String]) -> NSEvent.ModifierFlags {
         var flags: NSEvent.ModifierFlags = []
         if values.contains("cmd") { flags.insert(.command) }
@@ -2278,7 +1943,6 @@ enum Automation {
         return flags
     }
 
-    /// The brush: its settings, what it paints, whether it waits for its first stroke, its ring, and its last stroke's report.
     private static func brushState(_ model: RollModel) -> String {
         let editor = model.maskEditor, brush = editor.brush, settings = brush.settings
         let target = model.shownFrame.flatMap { brush.target(on: $0, model: model) }
@@ -2296,7 +1960,6 @@ enum Automation {
             + " | last \(brush.lastReport) | overlay live \(editor.overlay.isLive) published \(editor.overlay.publishCount)"
     }
 
-    /// The selected mask's shape in full, and the edit's compiler with the gate on it.
     private static func maskRead(_ model: RollModel) -> String {
         guard let frame = model.shownFrame else { return "no frame open" }
         let edit = model.manualEdits[frame.url]
@@ -2346,9 +2009,6 @@ enum Automation {
         case .developing(let progress): phase = "developing \(progress.processed)/\(progress.total)"
         case .done: phase = "done"
         }
-        // The phase first, and the frames failed for good, whether the roll has settled and the
-        // decision it settled on last (its revision's first 12 hex digits) beside it, which the
-        // measuring scripts wait on: the log truncates a long line.
         let object: [String: Any] = [
             "0phase": phase,
             "0failed": model.measurementFailures.count,
@@ -2377,7 +2037,6 @@ enum Automation {
             "developed": model.lastDevelop?.files.count ?? 0,
             "decodes": model.films?.decodeCount ?? 0,
             "diskHits": model.films?.diskHitCount ?? 0,
-            // Frames measured: every frame has its part when they and "0failed" add up to "frames".
             "analyzed": model.analyses.count,
             "clusters": model.roll.map { RollSmoothing.clusters($0.frames, analyses: model.analyses).map(\.count) } ?? [],
             "windows": NSApp.windows.filter(\.isVisible).map { "\($0.title) \(Int($0.frame.width))x\(Int($0.frame.height))" },
@@ -2387,9 +2046,6 @@ enum Automation {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// The roll's flags and filter, short enough for one line of the log: the frames flagged and
-    /// shown (names up to twelve), the selection and the frame open by index from 0 and name, the
-    /// heading's line, whether Develop can start, and whether the flags are saved.
     private static func flags(_ model: RollModel) -> String {
         let shown = model.shownFrames, selected = model.selectedFrame
         let object: [String: Any] = [
@@ -2412,15 +2068,6 @@ enum Automation {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// The frames selected on the sheet and whether they can leave the roll, short enough for one line of the log: the
-    /// lead and the frames selected by index from 0 and name, the heading's line, the rolls Move to Roll offers, why
-    /// the frames cannot leave, and the notice's and the message's lines.
-    /// The merge dialog's verbs (`merge VERB …`): `dialog` reads it; `wait [base|picture]` waits, up to five minutes, for the
-    /// bracket shown or every row to be planned, or for the base's or the merged picture, and says how long it waited;
-    /// `tick NAME`, `base NAME`, `hold [NAME]` (none lets go) and `moved on|off` act on the bracket shown; `row N`, `back` and
-    /// `tick-row N on|off` on Merge Brackets…'s rows; `confirm` is Merge, Merge 3 or Done, replying at once and again
-    /// once the frames have arrived; `stop` is the working notice's close; `separate-dialog` is Edit Merge's Separate
-    /// Frames and `separate-notice` the done notice's Separate, each replying once the frames have arrived.
     private static let mergeDialogVerbs: Set<String> = [
         "dialog", "wait", "tick", "base", "hold", "moved", "row", "back", "tick-row", "confirm", "stop", "separate-dialog",
         "separate-notice",
@@ -2516,9 +2163,6 @@ enum Automation {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// Every line the merge dialog shows, as the views read them (`MergeWords`): the card's title, subtitle, picture tag
-    /// and which picture is up, status line, footer and primary button with why it cannot act, or for Merge Brackets…'s
-    /// list its line and footnote; and each member's name, caption, tick, base and help, or each row's.
     private static func mergeDialogState(_ model: RollModel) -> (card: Any, items: [[String: Any]]) {
         guard let dialog = model.mergeDialog else { return (NSNull(), []) }
         let kind = switch dialog.kind {
@@ -2562,7 +2206,6 @@ enum Automation {
         return (object, items)
     }
 
-    /// The roll's brackets and merged frames, the merge asked for, the notices and the menu bar's merge facts, as JSON.
     private static func mergeState(_ model: RollModel) -> String {
         let session: Any = switch model.mergeSession {
         case .frames(let urls): ["frames": urls.map(\.lastPathComponent)]
@@ -2618,8 +2261,6 @@ enum Automation {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// The Develop page: its button, its status' words, the folder a develop goes to and how many frames
-    /// carry each mark, short enough for one line of the log.
     private static func developPage(_ model: RollModel) -> String {
         let marks = model.developMarks
         let status = model.developStatus
@@ -2640,7 +2281,6 @@ enum Automation {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// The quick develop dialog as it stands, or that none is up.
     private static func quickDevelop(_ model: RollModel) -> String {
         guard let asked = model.quickDevelop else { return "none" }
         let frames = model.quickDevelopFrames
@@ -2648,7 +2288,6 @@ enum Automation {
             "title": QuickDevelopSheet.title(frames),
             "frames": frames.map(\.name),
             "folder": asked.folder.destination?.path ?? NSNull(),
-            // As the dialog shows them: the stock its frames share, one frame's own grain.
             "output": DevelopStatusText.outputSummary(asked.output, stock: model.stockNames[safe: model.sharedStockIndex(of: frames)]),
             "quality": asked.output.quality,
             "grain": (model.quickDevelopGrain(for: frames)?.own ?? asked.output.grain).title,
@@ -2658,7 +2297,6 @@ enum Automation {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// The issues bar and what it is made from, short enough for one line of the log.
     private static func issues(_ model: RollModel) -> String {
         var phase = "idle"
         switch model.developPhase {
@@ -2738,7 +2376,6 @@ enum Automation {
         menu.delegate?.menuDidClose?(menu)
     }
 
-    /// The main window's accessibility elements labelled `label`, as VoiceOver sees them.
     private static func accessibility(_ label: String) -> [String] {
         guard let root = mainWindow() else { return ["no window"] }
         // Read by selector: SwiftUI's elements are private classes, and the protocol's members
@@ -2751,7 +2388,6 @@ enum Automation {
         func walk(_ element: Any, depth: Int) {
             guard depth < 60, let object = element as? NSObject else { return }
             if label == "*" {
-                // Every element with a role, for finding what an element calls itself.
                 let role = value(object, "accessibilityRole") as? String ?? "?"
                 let name = [value(object, "accessibilityLabel"), value(object, "accessibilityTitle")]
                     .compactMap { $0 as? String }.filter { !$0.isEmpty }.joined(separator: " / ")
@@ -2772,16 +2408,10 @@ enum Automation {
         return found.isEmpty ? ["nothing labelled \(label)"] : found
     }
 
-    /// Settings change to visible film: each exposure change is made just after a display
-    /// frame starts, as a slider drag's are, all in one gesture. A change is counted visible in
-    /// the first frame whose display link fires after the frame view put up a film rendered
-    /// with exactly those settings; that frame's presentation time bounds it from above, by at
-    /// most one refresh. Undone afterwards as the one gesture it is.
     private static func settingsLatency(_ model: RollModel, frame: Frame, count: Int, clock: FrameClock, slider: ManualAdjustments.Slider) async -> String {
         guard let window = mainWindow(), let layout = model.frameLayout else { return "no window" }
         let stock = model.stockIndex(for: frame), start = model.manualAdjustments(for: frame)
         var totals: [Double] = [], renders: [Double] = [], refresh: [Double] = []
-        // As the row's gesture makes them: to the print, and to the edit at its end (`RollModel.moveLight`).
         model.beginLightAdjusting(for: frame)
         defer { model.endLightAdjusting(for: frame); model.manualUndoManager?.undo() }
         for index in 0..<count {
@@ -2816,10 +2446,6 @@ enum Automation {
             + " | active \(NSApp.isActive) visible \(window.occlusionState.contains(.visible))"
     }
 
-    /// `settingsLatency` for a mask's slider: N changes of the selected mask's `control` (mask 0's with none selected), in one gesture as
-    /// its row's drag makes them, each just after a display frame starts, timed to the first frame that carries the film with the new
-    /// settings. Exposure steps 0.05 EV, Amount 1 %, the others 1, away from the end it is near. The masks' fields are baked before the
-    /// first change, as a drag finds them, and what the cache did meanwhile is reported, to show that no slider baked one.
     private static func maskLatency(_ model: RollModel, frame: Frame, control: String, count: Int, clock: FrameClock) async -> String {
         guard let window = mainWindow(), let layout = model.frameLayout, let films = model.films else { return "no window" }
         let masks = model.masks(for: frame)
@@ -2833,7 +2459,6 @@ enum Automation {
         let sign: Float = start + Float(count) * step > high ? -1 : 1
         var totals: [Double] = [], renders: [Double] = []
         let before = films.maskFieldStatistics
-        // As the row's gesture makes them: to the print, and to the edit at its end (`RollModel.moveMaskValue`).
         model.beginMaskAdjusting(for: frame)
         defer {
             model.endMaskAdjusting(for: frame)
@@ -2865,11 +2490,6 @@ enum Automation {
             + " | active \(NSApp.isActive) visible \(window.occlusionState.contains(.visible))"
     }
 
-    /// Lightroom's clipping view (`RollModel.lightClipping`): N exposure changes, each, once its film
-    /// is up, followed by the highlight view (even changes) or the shadow view (odd) asked for just
-    /// after a display frame starts, timed to the presentation of the first display frame whose body
-    /// carries it, the print-limits probe for those new settings included. Before each change, the
-    /// probe alone for settings no film uses (a half-unit Contrast). The edits are undone after.
     private static func clippingLatency(_ model: RollModel, frame: Frame, count: Int, clock: FrameClock) async -> String {
         guard let window = mainWindow(), let layout = model.frameLayout, let films = model.films else { return "no window" }
         let stock = model.stockIndex(for: frame), start = model.manualAdjustments(for: frame)
@@ -2910,8 +2530,6 @@ enum Automation {
             + " max=\(percentile(probes, 1))ms | active \(NSApp.isActive) visible \(window.occlusionState.contains(.visible))"
     }
 
-    /// Launch to the empty state: from the process's start, as the kernel gives it, to the
-    /// presentation time of the window's first display frame (`noteLaunch`), on the wall clock.
     private static func launchTime(_ model: RollModel) -> String {
         guard let appeared = launch.appeared, let shown = launch.shown else { return "no frame shown yet" }
         var info = proc_bsdinfo()
@@ -2925,13 +2543,6 @@ enum Automation {
             + " | active \(NSApp.isActive) recents \(model.recents.count)"
     }
 
-    /// The contact sheet of a roll handed over by Launch Services, from its arrival
-    /// (`AppDelegate.application(_:open:)`): each event is counted visible in the first display frame
-    /// whose link fires after it, at that frame's presentation time. The roll is on screen once the
-    /// model has it; first paint is the first sheet cell's embedded preview put up, the visible sheet
-    /// every cell at least partly in the scroll view with its own. Previews fade in over 200 ms from
-    /// there. Then every frame's preview at the cells' size from the sheet's loader, which holds
-    /// those already made, timed from the same arrival.
     private static func sheetMeasure(_ model: RollModel, limit: Double, clock: FrameClock) async -> String {
         guard let window = mainWindow() else { return "no window" }
         let armed = CACurrentMediaTime()
@@ -2971,19 +2582,10 @@ enum Automation {
             + " | active \(NSApp.isActive) visible \(window.occlusionState.contains(.visible))"
     }
 
-    /// Stock switch to the visible sheet re-rendered: from the sheet with every visible cell's film
-    /// up, each switch is made just after a display frame starts, as a key press's is, to the next
-    /// stock in library order, and counted visible in the first display frame whose link fires after
-    /// the last visible cell put up its film through that stock, at that frame's presentation time.
-    /// Films crossfade over 200 ms from there. The first switch to each stock renders from the kept
-    /// decodes; one back to a stock already shown may come from the rendered-image cache. The stock
-    /// in use is put back afterwards. A cell is checked against the stock it shows through, its frame's
-    /// own or the roll's, and a switch is timed by the cells it changes: a frame with its own stock keeps it.
     private static func stockMeasure(_ model: RollModel, films: FilmPreviews, count: Int, clock: FrameClock) async -> String {
         guard let window = mainWindow(), let roll = model.roll else { return "no window" }
         let frames = Dictionary(roll.frames.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
         let original = model.stockIndex
-        /// When the last of `visible` put up its film through the stock it shows through since `since`, if all have.
         func up(since: CFTimeInterval, before: CFTimeInterval, _ visible: [URL]) -> CFTimeInterval? {
             var latest = since
             for url in visible {
@@ -3016,7 +2618,6 @@ enum Automation {
             let changed = CACurrentMediaTime()
             let through = visible.map { url in frames[url].map(model.stockIndex(for:)) }
             model.selectStock(stock)
-            // The cells the switch changes: those that follow the roll.
             let switched = zip(visible, through).filter { url, was in frames[url].map(model.stockIndex(for:)) != was }.map(\.0)
             guard !switched.isEmpty else {
                 model.selectStock(original)
@@ -3039,7 +2640,6 @@ enum Automation {
             ups.append(shown.up)
             if isFirst { firsts.append(shown.visible) }
             lines.append(String(format: "%d %@ %@ visible %.1f film up %.1f", index + 1, name, isFirst ? "first" : "again", shown.visible, shown.up))
-            // Past the crossfade before the next switch.
             try? await Task.sleep(for: .milliseconds(300))
         }
         model.selectStock(original)
@@ -3053,7 +2653,6 @@ enum Automation {
             + " | active \(NSApp.isActive) visible \(window.occlusionState.contains(.visible)) | \(url.path)"
     }
 
-    /// The tallest vertical scroll view in the window that has more to show than it does: the sheet's.
     private static func sheetScroller(in view: NSView) -> NSScrollView? {
         func walk(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(walk) }
         return walk(view)
@@ -3083,7 +2682,6 @@ enum Automation {
         while pass < 2 || duration < seconds {
             let down = pass % 2 == 0
             move(to: down ? top : end())
-            // The jump to the pass's start and what it brings in are not the scroll's.
             try? await Task.sleep(for: .milliseconds(400))
             var last = await clock.next(), y = clip.bounds.minY
             let started = last
@@ -3121,9 +2719,6 @@ enum Automation {
         return String(format: "%.1f", sorted[min(sorted.count - 1, Int((Double(sorted.count - 1) * p).rounded(.up)))])
     }
 
-    /// Prepared comparison: Compare to Auto turned on just after a display frame starts. It made
-    /// the next refresh if the comparison picture was in place before that refresh's display
-    /// link fired and no frame was skipped between them.
     private static func comparisonLatency(_ model: RollModel, frame: Frame, count: Int, clock: FrameClock) async -> String {
         guard let window = mainWindow() else { return "no window" }
         var within = 0, notReady = 0, latencies: [Double] = [], refresh: [Double] = [], misses: [String] = []
@@ -3143,7 +2738,6 @@ enum Automation {
                 within += 1
                 latencies.append((tick.target - toggled) * 1000)
             } else {
-                // Applied after the refresh's display link ran, or a refresh skipped in between.
                 misses.append(String(format: "applied %@ skipped %.1fms", shown.map { String(format: "%+.1fms", ($0 - next.now) * 1000) } ?? "never", late * 1000))
             }
         }
@@ -3155,16 +2749,9 @@ enum Automation {
             + (misses.isEmpty ? "" : " | misses: " + misses.joined(separator: "; "))
     }
 
-    /// A full-size develop of the open roll as the app makes one, timed from the post to the
-    /// develop's end, with the kernel's peak physical footprint over it: the counter restarts as
-    /// the develop is posted, so no sampler can miss the peak (docs/M2-shell.md section 10). The
-    /// end is the develop task's own, not a poll's, since App Nap stretches a sleep's timer. The
-    /// start is also given as a wall-clock time, to time the files' writes against. The output
-    /// settings are put back afterwards.
     private static func developMeasure(_ model: RollModel, roll: Roll, into folder: URL, options: Set<String>) async -> String {
         let edited = roll.frames.filter { model.hasManualAdjustments($0) }.count
         if let option = options.first(where: { $0.hasPrefix("refining:") }), let films = model.films {
-            // Posted while a refinement is under way, the case the memory gate must survive.
             guard let index = Int(option.dropFirst("refining:".count)), roll.frames.indices.contains(index) else { return "no frame \(option)" }
             let before = films.refinementCounts.started
             model.selection = index
@@ -3257,8 +2844,6 @@ enum Automation {
             + (refined.isEmpty ? "" : " | " + refined) + (model.developer?.lastGateReport.map { " | " + $0 } ?? "") + tileNote + traced + agentJob
     }
 
-    /// The frame view's zoom: its scale, offset and rendered scale, the pixels that asks for against the
-    /// fitted frame's and the raw's, and the picture on top.
     private static func zoomState(_ model: RollModel) -> String {
         let zoom = model.frameZoom
         guard let room = model.frameZoomRoom else { return "no frame open" }
@@ -3269,9 +2854,6 @@ enum Automation {
             + " | on top: \(drawn)"
     }
 
-    /// What the frame view draws on top, as of its last body: the shown frame and the layout's pixels,
-    /// the frame and kind of the picture on top and its size, and whether it is the last film put up.
-    /// With a name, that picture is written as a PNG.
     private static func shown(_ model: RollModel, name: String) -> String {
         let frame = model.shownFrame
         var line = "frame \(frame?.name ?? "none") at \(frame.flatMap { model.frameLayout?.pixels($0) } ?? 0) px"
@@ -3288,8 +2870,6 @@ enum Automation {
         return line
     }
 
-    /// The footprint, and what the previews, the thumbnails and the developer hold, with the frame
-    /// view's frame and its size, and the malloc setting the app is launched with (App/Info.plist).
     private static func memory(_ model: RollModel) -> String {
         let shown = model.shownFrame.map { frame in "\(frame.name) at \(model.frameLayout?.pixels(frame) ?? 0) px" } ?? "none"
         let largeCache = ProcessInfo.processInfo.environment["MallocLargeCache"] ?? "unset"
@@ -3298,8 +2878,6 @@ enum Automation {
             + " | MallocLargeCache \(largeCache)"
     }
 
-    /// The footprint every 2 ms on a thread of its own, with what the develop and the previews did
-    /// meanwhile, for `develop-measure ... timeline`.
     final class MemoryTimeline: @unchecked Sendable {
         private let lock = NSLock()
         private var samples: [(time: Double, bytes: Int)] = []
@@ -3323,8 +2901,6 @@ enum Automation {
             lock.withLock { events.append((time, what)) }
         }
 
-        /// Stops sampling, writes the samples and the events, in time order, to NAME.tsv in the tmp
-        /// folder, and describes the peak: when, how high, and the work under way then.
         func finish(name: String) -> String {
             let (samples, events) = lock.withLock { () -> ([(time: Double, bytes: Int)], [(time: Double, what: String)]) in
                 running = false
@@ -3336,7 +2912,6 @@ enum Automation {
             let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("\(name).tsv")
             try? lines.joined(separator: "\n").appending("\n").write(to: url, atomically: true, encoding: .utf8)
             guard let peak = samples.max(by: { $0.bytes < $1.bytes }) else { return url.path }
-            // What had begun and not ended by the peak.
             var open: [String] = []
             for event in events where event.time <= peak.time {
                 if event.what.hasSuffix(" +") { open.append(String(event.what.dropLast(2))) }
@@ -3349,7 +2924,6 @@ enum Automation {
         }
     }
 
-    /// Whether a refinement starts, beyond the `after` already started, within 5 s.
     private static func refinementStarted(_ films: FilmPreviews, after: Int) async -> Bool {
         let posted = CACurrentMediaTime()
         while films.refinementCounts.started <= after, CACurrentMediaTime() - posted < 5 {
@@ -3358,12 +2932,6 @@ enum Automation {
         return films.refinementCounts.started > after
     }
 
-    /// "Apple-decoded previews, 2026-10-16", B1 to B3: opens every frame of the roll in turn, in
-    /// roll order (`step`, so each was decoded ahead) or every second frame and then the rest
-    /// (`jump`, so none was), each on screen `dwell` milliseconds. For each frame, the time from
-    /// opening it to its first film and to its refined film; over the pass, the kernel's interval
-    /// peak footprint and the most the rendered images held. A line a frame goes to a file in the
-    /// container's tmp folder.
     private static func browseMeasure(_ model: RollModel, roll: Roll, order: String, dwell: Int) async -> String {
         guard let films = model.films else { return "no films" }
         let count = roll.frames.count
@@ -3385,7 +2953,6 @@ enum Automation {
             let first = shows.first.map { ($0.time - opened) * 1000 }
             let refined = shows.first { $0.refined }.map { ($0.time - opened) * 1000 }
             if let first { firsts.append(first) }
-            // Apple's frames, RAW 8's and RAW 9's, are refined.
             if decoder != .inHouse {
                 apple += 1
                 if let refined { refineds.append(refined) } else { unrefined += 1 }
@@ -3408,8 +2975,6 @@ enum Automation {
             + " | \(url.path)"
     }
 
-    /// `backdrop`: the Open roll page's backdrop on or off as Settings sets it, its pointer or its
-    /// stillness held, and its state.
     private static func backdrop(_ argument: String) {
         let values = argument.split(separator: " ").map(String.init)
         switch values.first {
@@ -3441,8 +3006,6 @@ enum Automation {
         reply("backdrop", argument)
     }
 
-    /// The Open roll page's backdrop in the main window, or in the window `window minimize` or
-    /// `window hide` has out of sight.
     private static func backdropView() -> OpenRollBackdropView? {
         func find(_ view: NSView) -> OpenRollBackdropView? {
             if let backdrop = view as? OpenRollBackdropView { return backdrop }
@@ -3476,8 +3039,6 @@ enum Automation {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { reply("window", napState(window)) }
     }
 
-    /// What App Nap goes by, the window's occlusion and whether the app is active, and whether
-    /// the kernel has the app napping now.
     private static func napState(_ window: NSWindow?) -> String {
         let napping = isNapping().map { "\($0)" } ?? "unknown"
         guard let window else { return "no window, active \(NSApp.isActive), napping \(napping)" }
@@ -3487,8 +3048,6 @@ enum Automation {
             + " frame \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))"
     }
 
-    /// The develop's progress row alone, with no develop behind it: a frame done every 0.3 s for
-    /// `seconds`, without the row's animation if `still`, then gone.
     private static func napProbeProgress(_ model: RollModel, seconds: Double, still: Bool) async -> String {
         let window = hidden?.window ?? mainWindow()
         let before = napState(window), start = CACurrentMediaTime()
@@ -3505,8 +3064,6 @@ enum Automation {
         return String(format: "progress %.2f s | before: ", CACurrentMediaTime() - start) + before + " | after: " + napState(window)
     }
 
-    /// The shown frame decoded and rendered three times at about `pixels` through the frame view's
-    /// path, each written as a PNG, with nothing on screen changed.
     private static func napProbeRender(_ model: RollModel, pixels: Int) async -> String {
         let window = hidden?.window ?? mainWindow()
         let before = napState(window), start = CACurrentMediaTime()
@@ -3525,11 +3082,6 @@ enum Automation {
         return info.pbi_flags & UInt32(PROC_FLAG_SUPPRESSED) != 0
     }
 
-    /// Gives every other frame of the roll the shown frame's Light, Curve and masks through the paste itself (`RollModel.paste`), as
-    /// one undo step, without touching the clipboard and, as this hook always did, without the frame's own Rated at and Lab balance.
-    /// Each frame pins its own Auto as the paste pins it, once its recipe is read, its raw verified and measured and the roll settled,
-    /// so no frame need be opened first; it takes the masks as another picture does, new ids and no smart seeds, which measured the
-    /// shown frame. The reply's first part is as it was; a frame left out is named after it.
     private static func copyAdjustments(_ model: RollModel, roll: Roll) async -> String {
         guard let shown = model.shownFrame else { return "open a frame first" }
         let others = roll.frames.filter { $0.url != shown.url }
@@ -3540,7 +3092,6 @@ enum Automation {
             + (left.isEmpty ? "" : " | left out: " + left)
     }
 
-    /// The kernel's peak footprint since `resetFootprintPeak()`, as the develop memory tests read it.
     private static func footprintPeakSinceReset() -> Int {
         var info = rusage_info_v4()
         let result = withUnsafeMutablePointer(to: &info) {
@@ -3556,9 +3107,6 @@ enum Automation {
                                                     UnsafeMutableRawPointer(bitPattern: UInt(FOOTPRINT_INTERVAL_RESET)))
     }
 
-    /// One key press, down and up, queued for the application's event loop as a hardware key
-    /// is, so it is the current event while menus, the first responder and the key view loop
-    /// handle it.
     private static func press(_ name: String) -> Bool {
         var parts = name.split(separator: "+").map(String.init)
         guard let key = parts.popLast(), let window = mainWindow() else { return false }
@@ -3599,7 +3147,6 @@ enum Automation {
         return true
     }
 
-    /// A mouse event at `point` in `window`, posted to the app as the window server's are.
     private static func postMouse(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow,
                                   flags: NSEvent.ModifierFlags = [], clicks: Int = 1) {
         guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags,
@@ -3608,8 +3155,6 @@ enum Automation {
         NSApp.postEvent(event, atStart: false)
     }
 
-    /// The main window's first responder, the curve graph's selection when it has focus, and
-    /// the shown frame's point curves.
     private static func focus(_ model: RollModel) -> String {
         guard let window = mainWindow() else { return "no window" }
         let responder = window.firstResponder
@@ -3635,8 +3180,6 @@ enum Automation {
         return line
     }
 
-    /// The previews' work begun during a measurement (`FilmPreviews.observeWork`), counted by kind: "sheet-render 3", from notes
-    /// told on any thread.
     final class WorkCount: @unchecked Sendable {
         private let lock = NSLock()
         private var counts: [String: Int] = [:]
@@ -3650,8 +3193,6 @@ enum Automation {
         }
     }
 
-    /// The window's display link as an awaitable clock: each tick's vsync, the presentation
-    /// time of the frame being prepared, and when the callback ran.
     @MainActor final class FrameClock: NSObject {
         struct Tick { let timestamp: CFTimeInterval, target: CFTimeInterval, now: CFTimeInterval }
         private var link: CADisplayLink?
@@ -3674,7 +3215,6 @@ enum Automation {
         NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible && $0.contentView != nil && $0.attachedSheet == nil }
     }
 
-    /// The frame view's film render at the size it is shown, if it is made.
     static func shownFilm(_ model: RollModel) -> CGImage? {
         guard let frame = model.shownFrame else { return nil }
         let key = FrameShowProbe.key(model, frame.url)
@@ -3697,8 +3237,6 @@ enum Automation {
                                      cropped: !showingUncropped, maximumDecodeSide: maximumDecodeSide)
     }
 
-    /// One line for the layout and one for each layer at least 200 points on a side: its
-    /// frame in the content view's points and in device pixels, and what it draws.
     private static func picture(_ model: RollModel) -> [String] {
         guard let window = mainWindow(), let root = window.contentView?.layer else { return ["no window"] }
         let scale = window.backingScaleFactor
@@ -3736,14 +3274,11 @@ enum Automation {
         return lines
     }
 
-    /// The frame view's film render written as a PNG, in its own colour space.
     private static func film(_ model: RollModel, name: String) -> String {
         guard let image = shownFilm(model) else { return "no film" }
         return write(image, name: name)
     }
 
-    /// The shown frame through the frame view's own path, its decode and render, at `pixels`:
-    /// at a developed file's size, the picture the develop should match.
     private static func film(_ model: RollModel, name: String, pixels: Int) async -> String {
         guard let frame = model.shownFrame, let films = model.films else { return "no frame" }
         guard let image = await films.frameFilm(frame, stock: model.stockIndex(for: frame),
@@ -3760,7 +3295,6 @@ enum Automation {
         return CGImageDestinationFinalize(destination) ? "\(url.path) \(image.width)x\(image.height)" : "not written"
     }
 
-    /// An 8-bit gray plane, top row first, as a PNG.
     private static func writeGray(_ plane: [UInt8], width: Int, height: Int, to url: URL) -> Bool {
         guard let provider = CGDataProvider(data: Data(plane) as CFData),
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
@@ -3771,7 +3305,6 @@ enum Automation {
         return CGImageDestinationFinalize(destination)
     }
 
-    /// Each visible window drawn into a PNG, titlebar and toolbar included.
     private static func snapshot(_ name: String) -> String {
         var paths: [String] = []
         for (index, window) in NSApp.windows.enumerated() where window.isVisible {
@@ -3787,10 +3320,7 @@ enum Automation {
     }
 }
 
-// MARK: - Task Q: measuring Compare's divider and the zoom
-
 extension Automation {
-    /// `compare split ...`: the split comparison, and the divider measure.
     fileprivate static func compareSplit(_ argument: String, model: RollModel) {
         let values = argument.split(separator: " ").map(String.init)
         switch values.first {
@@ -3850,8 +3380,6 @@ extension Automation {
         }
     }
 
-    /// `zoom measure pan|pinch [SECONDS] [PT/S]`: a step of the gesture at each display frame through the model's own calls (the ones the window's event monitor makes), then its
-    /// end, with the display link's refreshes over it. A pinch is about the area's middle, its scale a sine of amplitude 0.2 around its start; a pan a triangle of 300 points.
     fileprivate static func zoomMeasure(_ values: [String], model: RollModel) {
         guard values.count >= 2, ["pan", "pinch"].contains(values[1]), let window = mainWindow(), let view = window.contentView, model.frameZoomRoom != nil else {
             reply("error", "zoom measure pan|pinch [SECONDS] [PT/S]"); return

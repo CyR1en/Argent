@@ -29,15 +29,13 @@ import probe  # noqa: E402
 CATALOG_GUARD = masks_plan.CATALOG_GUARD
 # The two series: -1 EV reads the shadows, whose response at -4 EV clips to black; -4 EV reads a bright sky, which at -1 EV barely moves (the highlight shoulder).
 SERIES = ((-1.0, (0.25, 0.5, 0.75, 1.0)), (-4.0, (0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0)))
-BLEND = (0.02, 0.045)  # base luminance: the -1 EV series below the first, the -4 EV series above the second, a linear ramp between
+BLEND = (0.02, 0.045)
 GAMMA = 461 / 256  # the rTRC of Lightroom's ProPhoto TIFF exports (probe.lightroom_luminance reads the same from the ICC)
-# Validating gradients: which frame, which line (Full point, Zero point), in the picture's normalized coordinates.
 VALIDATION = {"val-vertical": ("DSC04060", (0.5, 0.15), (0.5, 0.85)), "val-horizontal": ("DSC04087", (0.15, 0.5), (0.85, 0.5))}
-LINEAR_A, LINEAR_B = -0.046, 0.971  # the Linear profile's cosine step (docs/provenance.md)
+LINEAR_A, LINEAR_B = -0.046, 0.971
 
 
 def write_job(root, frames, raws):
-    """Clones the frames and writes the job: every frame's AI item, then the known gradients."""
     root = Path(root)
     jobs = root / "jobs"
     if not (jobs / "READY").exists():
@@ -77,9 +75,6 @@ def luminance(path):
 
 
 def invert_series(base, layers, fractions, masked, floor=1e-6):
-    """The coverage at each pixel: the fraction of the full effect that the masked export shows, inverted through the per-pixel curve
-    the series gives. `base` and `masked` are linear luminance images, `layers` a list of the series' images at `fractions`
-    (ascending, ending at 1), all the same size. Returns the coverage, 0 to 1, and the validity map."""
     fractions = np.asarray((0.0, *fractions), np.float32)
     logs = np.log2(np.maximum(np.stack([base, *layers]), floor))
     valid = (base > 2e-4) & (np.abs(logs[-1] - logs[0]) >= 0.15)
@@ -93,13 +88,11 @@ def invert_series(base, layers, fractions, masked, floor=1e-6):
     lo, hi = z[i, rows, cols], z[i + 1, rows, cols]
     span = np.maximum(hi - lo, 1e-6)
     alpha = fractions[i] + (np.clip(m, lo, hi) - lo) / span * (fractions[i + 1] - fractions[i])
-    # a segment with no height: the response has gone flat (a clipped toe) and the masked value is at its end, so it has reached the upper knot
     alpha = np.where(hi - lo <= 1e-6, fractions[i + 1], alpha)
     return np.clip(alpha, 0, 1).astype(np.float32), valid
 
 
 def downscale(a, weight):
-    """Half size, weighted mean."""
     h, w = a.shape[0] // 2 * 2, a.shape[1] // 2 * 2
     a, weight = a[:h, :w], weight[:h, :w]
     sw = weight.reshape(h // 2, 2, w // 2, 2).sum((1, 3))
@@ -108,7 +101,6 @@ def downscale(a, weight):
 
 
 def fill_invalid(alpha, valid):
-    """Each invalid pixel takes the mean of the valid ones around it (a coarse-to-fine push-pull), valid pixels unchanged."""
     if valid.all():
         return alpha
     pyramid = [(alpha.astype(np.float32), valid.astype(np.float32))]
@@ -116,7 +108,6 @@ def fill_invalid(alpha, valid):
         pyramid.append(downscale(*pyramid[-1]))
     filled = pyramid[-1][0]
     for a, w in reversed(pyramid[:-1]):
-        # bilinear, so a filled hole has no blocks of the coarser level in it
         coarse = np.asarray(Image.fromarray(filled.astype(np.float32)).resize((a.shape[1], a.shape[0]), Image.BILINEAR), np.float32)
         filled = np.where(w > 0, a, coarse)
     return filled.astype(np.float32)
@@ -141,8 +132,6 @@ def recover_series(exports, name, base, ev, fractions):
 
 
 def blend(base, shadows, valid_shadows, highlights, valid_highlights):
-    """The coverage from the two series: the shadow series below BLEND[0] of base luminance, the highlight series above BLEND[1], a ramp between;
-    where only one is valid, that one. Returns the coverage and where it is valid."""
     w = np.clip((base - BLEND[0]) / (BLEND[1] - BLEND[0]), 0, 1).astype(np.float32)
     both = valid_shadows & valid_highlights
     mixed = np.where(both, shadows * (1 - w) + highlights * w, np.where(valid_shadows, shadows, highlights))
@@ -177,7 +166,6 @@ def cosine_step(t):
 
 
 def known_gradient(h, w, full, zero):
-    """Lightroom's Linear gradient at each pixel: t in pixels perpendicular to the line, `1 - cosine((t - a) / (b - a))`."""
     fx, fy, zx, zy = full[0] * w, full[1] * h, zero[0] * w, zero[1] * h
     X, Y = np.meshgrid(np.arange(w, dtype=np.float32) + 0.5, np.arange(h, dtype=np.float32) + 0.5)
     dx, dy = zx - fx, zy - fy

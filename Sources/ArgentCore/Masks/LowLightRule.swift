@@ -1,18 +1,10 @@
 import Foundation
 
-/// X1's low-light rule, written before it was applied to any frame (`lowlight/evidence/X1/RULE.md`), on the click's own decode: Subject's design changes only inside it.
-/// A frame is in it if `EV_scene ≤ 7.0` or `ISO ≥ 6400`, where `EV100 = log2(N² / t) − log2(ISO / 100)` from the raw's FNumber, ExposureTime and ISO, and
-/// `EV_scene = EV100 + log2(max(p50, 1e-4) / 0.18)`, `p50` the median Rec. 2020 luminance of the click's untouched linear decode. A frame missing FNumber, ExposureTime or ISO
-/// has no `EV_scene` and passes only by the ISO clause.
-///
-/// It reads only the raw's metadata and the untouched decode, never a label, an edited pixel or a mask. Which edge a click produced is decided once, at the click, and stored.
 public enum LowLightRule {
     public static let evSceneMaximum = 7.0
     public static let isoMinimum = 6400.0
-    /// What a seed's provenance records; a change of meaning is a new version.
     public static let version = "x1-ev7-iso6400-1"
 
-    /// What the raw says of its exposure, each `nil` when the file does not.
     public struct Metadata: Sendable, Equatable {
         public var iso: Double?
         public var exposureTime: Double?
@@ -21,26 +13,19 @@ public enum LowLightRule {
     }
 
     public struct Decision: Sendable, Equatable {
-        /// Whether the frame is low light.
         public var inRule: Bool
-        /// `EV_scene`, `nil` for a frame with no brightness to read (missing metadata or median).
         public var evScene: Double?
-        /// The raw's ISO, `nil` if it says none.
         public var iso: Double?
         public var exposureTime: Double?
         public var fNumber: Double?
-        /// The decode's median luminance.
         public var p50: Float?
-        /// Clause 1 held.
         public var isDim: Bool { evScene.map { $0 <= LowLightRule.evSceneMaximum } ?? false }
-        /// Clause 2 held.
         public var isHighISO: Bool { iso.map { $0 >= LowLightRule.isoMinimum } ?? false }
 
         public init(inRule: Bool, evScene: Double?, iso: Double?, exposureTime: Double?, fNumber: Double?, p50: Float?) {
             self.inRule = inRule; self.evScene = evScene; self.iso = iso; self.exposureTime = exposureTime; self.fNumber = fNumber; self.p50 = p50
         }
 
-        /// What a seed's provenance records of the decision.
         public var parameters: [String: String] {
             var out = ["rule.version": LowLightRule.version, "rule.in": String(inRule), "rule.clause": inRule ? (isDim ? (isHighISO ? "dim,iso" : "dim") : "iso") : "none"]
             if let evScene { out["rule.evScene"] = String(evScene) }
@@ -52,7 +37,6 @@ public enum LowLightRule {
         }
     }
 
-    /// The rule on one frame.
     public static func decide(_ metadata: Metadata, medianLuminance p50: Float?) -> Decision {
         var evScene: Double?
         let iso = metadata.iso
@@ -75,7 +59,6 @@ public enum LowLightRule {
         if n % 2 == 1 {
             result = middle
         } else {
-            // The largest of everything left of `upper` is the other middle value; selection left the left part below it.
             let other: Float = values.withUnsafeBufferPointer { b in
                 var best = b[0]
                 for i in 0..<upper where b[i] > best { best = b[i] }
@@ -86,14 +69,6 @@ public enum LowLightRule {
         return result.isFinite ? result : nil
     }
 
-    /// The same median as `median(_:)`, of values too many to hold at once: a full-size decode's luminances are 131 MB, beside the
-    /// 262 MB read back to make them, where this holds a strip of each. `each` hands every value to its argument, in chunks of any
-    /// size, and is called twice, with the same values each time, in any order.
-    ///
-    /// It selects by counting, which no sort or copy of the values is needed for. A `Float`'s bits order as its value does once the
-    /// sign is folded (`key`); the first pass counts the values by the upper half of that key and finds which of the 65,536 counts
-    /// holds each middle value, and the second counts the lower half of the values in those, which places the middle values exactly.
-    /// `nil` for no values, a NaN among them, or a median that is not finite.
     public static func median(counting each: ((UnsafeBufferPointer<Float>) -> Void) -> Void) -> Float? {
         var coarse = [UInt32](repeating: 0, count: 1 << 16)
         var total = 0, sawNaN = false
@@ -107,7 +82,6 @@ public enum LowLightRule {
             }
         }
         guard total > 0, !sawNaN else { return nil }
-        // The middle value, or for an even count the two below and above the middle, each by its rank from the smallest, 0.
         let upper = total / 2
         let low = place(total % 2 == 1 ? upper : upper - 1, in: coarse), high = place(upper, in: coarse)
         let lowBucket = UInt32(low.index), highBucket = UInt32(high.index)
@@ -129,19 +103,15 @@ public enum LowLightRule {
         return result.isFinite ? result : nil
     }
 
-    /// A `Float` as an integer that orders as it does: a positive value's bits above every negative one's, a negative value's turned
-    /// over, since its bits grow as it falls. −0 sits just under 0, which a median cannot tell apart.
     @inline(__always) static func key(_ value: Float) -> UInt32 {
         let bits = value.bitPattern
         return bits & 0x8000_0000 != 0 ? ~bits : bits | 0x8000_0000
     }
 
-    /// The `Float` of a `key`.
     @inline(__always) static func value(_ key: UInt32) -> Float {
         Float(bitPattern: key & 0x8000_0000 != 0 ? key & 0x7FFF_FFFF : ~key)
     }
 
-    /// Which count holds the value of `rank`, and its rank among that count's own.
     private static func place(_ rank: Int, in counts: [UInt32]) -> (index: Int, within: Int) {
         counts.withUnsafeBufferPointer { counts in
             var before = 0
@@ -154,8 +124,6 @@ public enum LowLightRule {
         }
     }
 
-    /// Hoare quickselect: `buffer[k]` ends as the k-th smallest and everything before it is at most it, everything after at least it. A median of `Float`s from a decode, so NaNs
-    /// are not expected; a NaN compares unordered and the result is simply not finite, which `median` reports as no median.
     private static func selectValue(_ buffer: UnsafeMutableBufferPointer<Float>, k: Int) -> Float {
         var low = 0, high = buffer.count - 1
         while low < high {

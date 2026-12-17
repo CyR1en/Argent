@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Film and settings keep their places as the roll controls give way to the filmstrip.
 struct WorkspaceDock: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -11,8 +10,6 @@ struct WorkspaceDock: View {
     @State private var compact = false
     @FocusState private var shelfFocused: Bool
 
-    /// Four whole thumbnails fit between the stock and settings. Longer strips grow by one thumbnail
-    /// at a time up to ten, then scroll. Opening the chooser never moves its button.
     private var paletteWidth: CGFloat {
         let count = model.isFrameOpen ? model.shownFrames.count : 0
         return 570 + CGFloat(max(0, min(count, 10) - 4)) * FilmstripWindow.pitch
@@ -22,7 +19,6 @@ struct WorkspaceDock: View {
         let expanded = model.isStockShelfVisible
         let shape = RoundedRectangle(cornerRadius: Graphite.Metric.panelRadius, style: .continuous)
         ZStack(alignment: .bottom) {
-            // The shelf has its own clipping edge at the top of the controls, even halfway through a reversal.
             VStack(spacing: 0) {
                 shelfHeading
                     .modifier(ShelfFade(progress: expanded ? 1 : 0, beginsAt: 0.90))
@@ -52,7 +48,6 @@ struct WorkspaceDock: View {
                         .allowsHitTesting(false)
                 }
             }
-            // The filmstrip stays on its own pixel grid as the glass behind it changes height.
             commandBar
                 .geometryGroup()
         }
@@ -72,7 +67,6 @@ struct WorkspaceDock: View {
             }
         }
         .onChange(of: expanded, initial: true) { _, shown in
-            // On dismissal the sheet or frame takes focus back in restoreWorkspaceFocus.
             if shown {
                 settingsShown = false
                 shelfFocused = true
@@ -197,8 +191,6 @@ struct WorkspaceDock: View {
     }
 }
 
-/// Follow the same spring as the glass, including a reversal mid-press. The samples begin to appear
-/// halfway up, and the title only once the top edge has cleared the lettering.
 private struct ShelfFade: ViewModifier, Animatable {
     var progress: Double
     let beginsAt: Double
@@ -213,8 +205,6 @@ private struct ShelfFade: ViewModifier, Animatable {
     }
 }
 
-/// The sheet and photograph can both be in the window during a transition. Whichever receives the
-/// key, the visible shelf gets stock previews and the active sheet reveals the new selection.
 struct WorkspaceNavigationKeys: ViewModifier {
     enum Surface {
         case shelf, frame, sheet(SheetGridController)
@@ -257,8 +247,6 @@ struct WorkspaceNavigationKeys: ViewModifier {
     }
 }
 
-/// Escape reaches the dock before the photograph or grid. A menu, text editor,
-/// popover window or sheet still receives the Escape intended for it.
 private struct DockEscapeKey: NSViewRepresentable {
     let dismiss: () -> Bool
 

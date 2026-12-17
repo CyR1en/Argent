@@ -296,7 +296,6 @@ import Testing
             == "\(scene.folder.path) is on the same volume as the raws, which is never written")
     }
 
-    /// Raws in a folder rather than on a card may be copied to their own disk when the caller says so.
     @Test func aFolderOnTheRawsVolumeIsAllowedForRawsInAFolder() async throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }

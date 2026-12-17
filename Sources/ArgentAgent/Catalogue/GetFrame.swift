@@ -61,7 +61,6 @@ extension AgentCatalogue {
                 "state": readRequired(readChoice("pending", "ready", "empty", "failed", "unavailable")),
             ]), maximum: 16)),
             "can_adjust": readRequired(readBoolean),
-            // A merged frame's frames taken in (docs/bracket-merge-plan.md, section 9): read, never merged or separated here.
             "merged_from": readRequired(readArray(resultLabelSchema, maximum: 9)),
         ]),
         example: ToolExample(arguments: ["frame": .object(readExampleReference)], result: [

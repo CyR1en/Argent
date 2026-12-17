@@ -5,8 +5,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// Remove on a roll with a stock, every frame measured and the roll settled, where a first edit pins Auto, edits are saved and a
-/// develop can start: a removal as a frame's first edit, a paste of everything, and a develop started during a run.
 @MainActor @Suite(.serialized) struct RemoveRollTests {
     struct Opened {
         let model: RollModel
@@ -30,7 +28,6 @@ import Testing
         return Opened(model: model, measurements: measurements, frames: frames, steps: steps)
     }
 
-    /// `frame` as a photographer has it before a first edit: prepared, with Auto on screen.
     private func show(_ model: RollModel, _ frame: Frame) async {
         await model.prepareManualAdjustments(for: frame)
         let stock = model.stockIndex
@@ -59,17 +56,14 @@ import Testing
             #expect(edit.adjustments.withoutRemovals.isIdentity && model.manualUndoManager?.undoActionName == "Remove Object")
             #expect(model.lensSettings(for: frame).removals == made, "the previews are given the removal with the lens settings")
 
-            // Saved as any edit is, and read back with the roll.
             try await model.flushManualSaves()
             #expect(model.manualRecipes[frame.url]?.manual?.adjustments.removals == made)
 
-            // Undone, the frame is on Auto again with its pin released; redone, pinned as it was.
             model.manualUndoManager?.undo()
             #expect(model.manualEdits[frame.url] == nil && model.removalRows(for: frame).isEmpty)
             model.manualUndoManager?.redo()
             #expect(model.manualEdits[frame.url] == edit && opened.steps.runs.count == 1)
 
-            // Deleting the only thing the edit held releases the pin, as Reset Light does.
             model.deleteRemoval(made[0].id, on: frame)
             #expect(model.manualEdits[frame.url] == nil && model.manualUndoManager?.undoActionName == "Delete Removal")
             try await model.flushManualSaves()
@@ -90,7 +84,6 @@ import Testing
             let values = try ManualAdjustments(exposureEV: -0.7, contrast: 15).settingLens(try LensSettings.default.setting(.vignette, to: 30))
             step(model) { model.setManualAdjustments(values, for: source) }
 
-            // Everything from a frame with no removal: the frame takes its values and keeps what was removed from it.
             model.copyAdjustments(from: source)
             model.pasteAdjustments(to: removed)
             var report = try #require(await model.pasteTask?.value)
@@ -103,7 +96,6 @@ import Testing
             #expect(model.manualAdjustments(for: removed).removals == made && model.manualAdjustments(for: removed).exposureEV == 0.4)
             model.manualUndoManager?.redo()
 
-            // Everything from a frame with a removal: its values go, its pixels do not.
             model.copyAdjustments(from: removed)
             #expect(model.adjustmentsClipboard?.adjustments.removals.isEmpty == true)
             model.pasteAdjustments(to: plain)
@@ -111,7 +103,6 @@ import Testing
             #expect(report.pasted == [plain.url])
             #expect(model.manualAdjustments(for: plain) == values && model.removalRows(for: plain).isEmpty)
 
-            // Nothing from Auto pasted over a frame whose only edit is a removal leaves the removal, and the frame edited.
             step(model) { model.resetLight(for: removed) }
             step(model) { model.resetLens(for: removed) }
             let untouched = opened.frames[3]
@@ -138,7 +129,6 @@ import Testing
             var atTheJobs: [FakeRemovalSteps.Event] = []
             model.observeDevelopJobs = { _ in
                 atTheJobs = steps.events.filter { $0 != .noteUse }
-                // Stopped before any frame: a develop run to its end needs the app's bundle.
                 model.stopDevelop()
             }
             model.startDevelop(to: fixture.folder.appendingPathComponent("Export"))
@@ -147,7 +137,6 @@ import Testing
             #expect(steps.events.filter { $0 != .noteUse } == [.developWillStart, .developDidEnd])
             #expect(model.lastDevelop?.wasStopped == true)
 
-            // The run waited through the develop, and nothing of it was in the develop's edit.
             let rows = model.removalRows(for: frame)
             #expect(gate.holding == 1 && rows.count == 1 && rows[0].isPending && !model.hasManualAdjustments(frame))
             gate.release()

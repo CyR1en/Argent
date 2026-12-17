@@ -1,19 +1,3 @@
-"""Stock profiles: load, validate, and resample onto the bake's wavelength grid.
-
-A profile is JSON in the units a datasheet prints them in: log10 sensitivity against
-wavelength, Status M density against log10 lux-seconds, spectral density against
-wavelength. Schema 2 (see `stocks/portra400.json`) carries the sheet's two density plots,
-Midscale Neutral and Minimum Density, and the loader unmixes their difference into three
-dyes (`unmixing.py`); a synthetic or fitted profile may instead give explicit cyan,
-magenta and yellow spectra. In both cases the loader then inverts the characteristic
-curves, which are status densities of the whole negative, into amounts of those dyes
-(`densitometry.py`), and the rest of the bake works in dye amounts.
-
-Null entries in the sensitivity arrays mean the layer is outside its plotted domain and
-does not respond there. Density spectra are extended beyond their wavelength range by
-holding the end values.
-"""
-
 import json
 import math
 import re
@@ -29,27 +13,17 @@ from .densitometry import invert_curves, status_density, status_weights
 from .spectral import WAVELENGTHS, resample_hold, resample_log
 from .unmixing import unmix
 
-LAYERS = ("red", "green", "blue")  # the layer each curve belongs to, by the light it records
-DYES = ("cyan", "magenta", "yellow")  # the dye each layer forms, in the same order
+LAYERS = ("red", "green", "blue")
+DYES = ("cyan", "magenta", "yellow")
 SCHEMAS = (1, 2)
 STOCK_ID_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MEASURED_STATUSES = ("datasheet", "fitted")
 SOURCED_STATUSES = (*MEASURED_STATUSES, "approximation")
-CURVE_FALL_TOLERANCE = 0.05  # density a curve may fall by between samples before the profile is refused
+CURVE_FALL_TOLERANCE = 0.05
 
-# The sheets plot every curve to the same edge, about 2.09 log H above the bake's mid-gray, and each is
-# still rising there at 0.3 to 0.75 per log H: the edge of the plot, not a shoulder (docs/research/
-# film-sim/scans.md section 4.1). Each curve is extended past its last plotted point as a straight line
-# at its last plotted slope, read as the least-squares slope of the last TOP_SLOPE_POINTS points (the
-# last 0.25 log H on every sheet), which averages out the digitizing's few thousandths per point. No
-# roll-off is added: its shape would need a source the sheets do not give. The line runs
-# EXTENSION_LOG_H past the plot; beyond that the amounts are held flat. This is the
-# reference sensitometry. The film LUT adds a shoulder when reading these curves.
 TOP_SLOPE_POINTS = 6
 EXTENSION_LOG_H = 4.5
 
-
-# The published systems a lab's tone stage may be built from (argent_bake/print_stage.py).
 PRINT_STAGES = ("US5300381 FIG. 1", "US5300381 FIG. 2")
 
 class ProfileError(ValueError):
@@ -71,51 +45,26 @@ class StockProfile:
     status: str
     box_speed: float
     paper: str
-    # Relative spectral sensitivity of the red-, green-, and blue-sensitive layers, linear, on WAVELENGTHS.
-    sensitivity: np.ndarray  # (n, 3)
-    # Characteristic curves as the sheet prints them: status density of the whole negative
-    # (base, mask and cross-absorption included) against log10 lux-seconds.
-    log_exposure: np.ndarray  # (m,)
-    curves: np.ndarray  # (m, 3)
-    # Spectral density of the cyan, magenta, and yellow dyes, peak 1.0, on WAVELENGTHS.
-    dyes: np.ndarray  # (n, 3)
-    # Spectral density of the unexposed negative (base and mask), on WAVELENGTHS. Zeros if the profile has none.
-    base: np.ndarray  # (n,)
-    # Amounts of the three dyes that read as `curves` through the status densitometer over `base`.
-    amount_curves: np.ndarray  # (m, 3)
-    inversion_residual: float  # largest status density residual of that inversion
-    # couplers[j][k]: fraction of integrated donor slope inhibiting record j
-    # beyond what it would at the same exposure as j. The diagonal is ignored.
-    couplers: np.ndarray  # (3 receivers, 3 or 4 donors)
-    gray_card: tuple | None  # (low, high) Status M red density of a normally exposed gray card
-    log_exposure_reference: float | None  # the sheet's printed Log H Ref, informational
-    negative_model: dict | None  # how the dyes were obtained: method, fit quality, cross-talk
-    # RMS granularity per layer at a 48 micrometre aperture and net density 1.0, red, green,
-    # blue; a guess until scans exist (docs/M3-research.md section 3). None when not given.
+    sensitivity: np.ndarray
+    log_exposure: np.ndarray
+    curves: np.ndarray
+    dyes: np.ndarray
+    base: np.ndarray
+    amount_curves: np.ndarray
+    inversion_residual: float
+    couplers: np.ndarray
+    gray_card: tuple | None
+    log_exposure_reference: float | None
+    negative_model: dict | None
     grain_rms48: np.ndarray | None = None
-    # Halation as the profile gives it: strength (energy returned), the green share and the
-    # radius in film-plane micrometres; a guess (docs/M3-research.md section 4). None when absent.
     halation: dict | None = None
-    # The sheet's other Status M red windows for a normally exposed negative: the lightest step of
-    # a KODAK Paper Gray Scale, and a normally lit forehead of light and of dark complexion (a guide
-    # only, the sheet says). None when the profile does not give them.
     white_step: tuple | None = None
     forehead: dict | None = None
-    # The film the stock models in full, for the descriptive line ("After Kodak Portra 400: ...");
-    # `display_name` is the name the app shows. None for a stock modelled on
-    # no film, such as the synthetic one.
     modelled_film: str | None = None
-    # The curves above hold the sheet's plotted points and then the straight-line extension; the
-    # last plotted log H, and each curve's Status M slope there (density per log H), that the line follows.
     plotted_to: float | None = None
     top_slopes: np.ndarray | None = None
-    # Relative layer exposure per unit of each Rec. 2020 primary, rows summing to one, fitted to measured
-    # reflectances (`tools/fit_exposure_matrix.py`). None: the bake upsamples through a smooth basis.
     exposure_matrix: np.ndarray | None = None
-    # A lab's tone stage before the paper, built from a published film/paper system ("US5300381 FIG. 2"), or None
-    # for an optical print (docs/research/film-sim/print.md section 4).
     print_stage: str | None = None
-    # Relative-density charts can match the shape but not the absolute fog of the spectral plot.
     density_offset: np.ndarray | None = None
     speed_reference: bool = True
     densitometry: str = "statusM"
@@ -176,7 +125,6 @@ def _number(value, name: str) -> float:
 
 
 def _window(section: dict, key: str, name: str) -> tuple | None:
-    """A [low, high] density window from `section[key]`, or None when the key is absent."""
     if key not in section:
         return None
     try:
@@ -189,7 +137,6 @@ def _window(section: dict, key: str, name: str) -> tuple | None:
 
 
 def load_profile(source) -> StockProfile:
-    """Read a profile from a JSON path or an already-parsed dict."""
     if isinstance(source, (str, Path)):
         try:
             data = json.loads(Path(source).read_text(encoding="utf-8"))
@@ -291,7 +238,7 @@ def load_profile(source) -> StockProfile:
         peaks = dyes.max(axis=0)
         if np.any(peaks <= 0):
             raise ProfileError(f"profile {name}: a dye has no density on the bake's wavelength range")
-        dyes = dyes / peaks  # the amounts scale a peak-normalized dye
+        dyes = dyes / peaks
         if "minimumDensity" in dye_section:
             base = resample_hold(dye_wl, table("dyeDensity", "minimumDensity", dye_wl.size))
         else:
@@ -428,7 +375,6 @@ def load_profile(source) -> StockProfile:
             raise ProfileError(f"profile {name}: halation needs numeric strength, greenShare and radiusMicrometres") from error
         halation.update({k: raw_halation[k] for k in ("baseThicknessMicrometres", "greenShareMode",
                          "thresholdStops", "ringWeights") if k in raw_halation})
-        # A strength of 0 is no halation, and then the radius does not matter.
         if (halation["strength"] < 0 or not 0 <= halation["greenShare"] <= 1 or halation["radiusMicrometres"] < 0
                 or (halation["strength"] > 0 and halation["radiusMicrometres"] == 0)):
             raise ProfileError(f"profile {name}: halation needs strength >= 0, greenShare in [0, 1], and a "
@@ -524,14 +470,11 @@ def load_profile(source) -> StockProfile:
 
 
 def top_slopes_of(log_exposure: np.ndarray, curves: np.ndarray, points: int = TOP_SLOPE_POINTS) -> np.ndarray:
-    """Each curve's slope at the top of its plot: the least-squares line through its last `points` samples."""
     x = log_exposure[-points:]
     return np.array([np.polyfit(x, curves[-points:, k], 1)[0] for k in range(curves.shape[1])])
 
 
 def extend_curves(log_exposure: np.ndarray, curves: np.ndarray, span: float = EXTENSION_LOG_H):
-    """The curves with straight-line rows added past the last plotted point, at the plot's last spacing,
-    for `span` log H; and the slopes they follow. A slope below zero is held at zero."""
     slopes = np.maximum(top_slopes_of(log_exposure, curves), 0.0)
     step = float(log_exposure[-1] - log_exposure[-2])
     count = int(math.ceil(span / step - 1e-9))

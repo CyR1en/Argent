@@ -5,83 +5,48 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// Auto lab balance against measured light, behind docs/M3-auto.md section 12. Runs only with
-/// ARGENT_MEASURE=1:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --filter LabBalanceMeasureTests
-///
-/// The data is Cube++ (Ershov et al., IEEE Access 2020; Zenodo record 4153431; CC BY 4.0),
-/// git-ignored under references/corpus/cubepp: the raw CR2 files of the 2,234 single-light
-/// SimpleCube++ scenes, fetched member by member out of the source_CR2_*.zip archives, and the
-/// archives' markup (the SpyderCube's faces) and SimpleCube++'s train and test split
-/// (references/corpus/scripts/fetch_cubepp_cr2.sh; 1,597 of the 2,234 were fetched).
-/// `prepare` decodes each CR2 exactly as the contact sheet does and keeps two things: the light
-/// measured on the cube's two gray faces in that decode, which is the truth in Argent's own
-/// working space with no camera matrix, and the samples the analysis reads, with the cube
-/// masked out. `measure` then needs no raw file.
 @Suite(.serialized) struct LabBalanceMeasureTests {
     typealias M = FrameViewMeasureTests
 
     static let corpus = M.root.appendingPathComponent("references/corpus/cubepp")
-    /// Where `prepare` writes and `measure` reads, ARGENT_CUBEPP_CACHE when set; the raw files
-    /// `prepare` reads, ARGENT_CUBEPP_CR2 when set.
     static var cache: URL {
         ProcessInfo.processInfo.environment["ARGENT_CUBEPP_CACHE"].map { URL(fileURLWithPath: $0) } ?? corpus.appendingPathComponent("cache")
     }
     static var rawFolder: URL {
         ProcessInfo.processInfo.environment["ARGENT_CUBEPP_CR2"].map { URL(fileURLWithPath: $0) } ?? corpus.appendingPathComponent("cr2")
     }
-    /// Whether `loadFrames` reads each frame's grid as the shipped analysis reads it, each sample
-    /// its cell's mean light (ARGENT_CUBEPP_GRID=cells, written by `prepare` since 2026-10-07), or
-    /// one pixel a sample as before.
     static var cellGrids: Bool { ProcessInfo.processInfo.environment["ARGENT_CUBEPP_GRID"] == "cells" }
 
-    /// The retained point cohort and the separately prepared cell cohort in the dated protocol.
-    /// Changing the evaluation cohort requires a new documented baseline, not silent omissions.
-    /// With ARGENT_CUBEPP_COHORT, a file of frame ids one per line, the cohort is that list
-    /// (docs/M3-auto.md section 42: all 2,234 since 2026-10-18), and every listed frame must load.
     static var expectedFrameCount: Int { cohort?.count ?? (cellGrids ? 473 : 1_597) }
 
-    /// The frame ids ARGENT_CUBEPP_COHORT lists; `nil` without it.
     static var cohort: Set<String>? {
         guard let path = ProcessInfo.processInfo.environment["ARGENT_CUBEPP_COHORT"],
               let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
         return Set(text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
     }
 
-    /// What `prepare` keeps of a frame besides its samples.
     struct Prepared: Codable {
         var id: String
         var width: Int
         var height: Int
-        /// Each gray face's mean RGB in the decode, left and right.
         var grayFaces: [[Double]]
         var grayPixels: [Int]
-        /// The faces' brightest channel against the frame's brightest value.
         var grayPeak: Double
         var whiteFaces: [[Double]]
         var asShotTemperature: Float?
         var asShotTint: Float?
-        /// The shipped analysis of the masked preview: with the gray gamut, and without.
         var meanStops: Float
         var validWeight: Float
         var grayEstimate: [Float]
         var grayEstimateAllPixels: [Float]
-        /// The brightest channel value of the masked preview, which sets the clip.
         var brightest: Float
         var step: Int
         var gridWidth: Int
         var gridHeight: Int
-        /// Since 2026-10-07: the shipped analysis's gray estimate on cells, and the face boxes
-        /// Vision found in the decode before the cube was masked (x, y, width, height from the
-        /// top left, fractions of the frame).
         var grayEstimateCells: [Float]?
         var faces: [[Float]]?
     }
 
-    /// Decodes every CR2 under cr2/ that has no cache yet, as the sheet does (960 pixels on the
-    /// long side), and writes `cache/<id>.json` and `cache/<id>.samples` (half floats, RGB, the
-    /// analysis grid row by row from the bottom, the cube zeroed).
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func prepare() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -113,8 +78,6 @@ import Testing
             for index in stride(from: 0, to: pixels.count, by: 4) {
                 brightestAll = max(brightestAll, Float(pixels[index]), Float(pixels[index + 1]), Float(pixels[index + 2]))
             }
-            // The truth: each face's mean over its middle, where the markup's corners cannot reach
-            // past the face's edges.
             var means: [String: [Double]] = [:], counts: [String: Int] = [:]
             var peak: Float = 0
             for (tag, triangle) in faces {
@@ -132,13 +95,11 @@ import Testing
                 means[tag] = count > 0 ? [sum.x / Double(count), sum.y / Double(count), sum.z / Double(count)] : []
                 counts[tag] = count
             }
-            // The cube, its mount and everything below it, masked as SimpleCube++ crops its corner.
             let corners = faces.values.flatMap { $0 }
             let minX = corners.map(\.x).min()!, maxX = corners.map(\.x).max()!
             let minY = corners.map(\.y).min()!, maxY = corners.map(\.y).max()!
             let w = maxX - minX, h = maxY - minY
             let x0 = max(0, Int(minX - 0.35 * w)), x1 = min(width, Int(maxX + 0.35 * w) + 1)
-            // Rows run from the bottom, so the mount and the stand are the rows under the cube.
             let y1 = min(height, Int(maxY + 0.9 * h) + 1)
             for y in 0..<y1 {
                 for x in x0..<x1 {
@@ -150,8 +111,6 @@ import Testing
             for index in stride(from: 0, to: pixels.count, by: 4) {
                 brightest = max(brightest, Float(pixels[index]), Float(pixels[index + 1]), Float(pixels[index + 2]))
             }
-            // As the analysis read the preview before 2026-10-07, one pixel a sample, which the
-            // grid below keeps; the cells' estimate is kept beside it.
             let analysis = ExposureAnalyzer.analyze(pixels: pixels, width: width, height: height, sampling: .points)
             let all = ExposureAnalyzer.analyze(pixels: pixels, width: width, height: height, grayGamut: nil, sampling: .points)
             let step = max(1, max(width, height) / ExposureAnalyzer.samplesOnLongSide)
@@ -166,8 +125,6 @@ import Testing
                     samples.append(contentsOf: [pixels[i], pixels[i + 1], pixels[i + 2]])
                 }
             }
-            // The grid as the shipped analysis reads it: each cell's mean light over its pixels
-            // that are not clipped, with that share as a fourth value.
             let cells = ExposureAnalyzer.grid(pixels: pixels, width: width, height: height)
             var cellSamples: [Float16] = []
             for index in cells.light.indices {
@@ -199,21 +156,13 @@ import Testing
         print("PREPARE \(done) frames cached, \(names.count) raw files present")
     }
 
-    /// The gray gamut before Cube++ (docs/M3-auto.md section 3): -0.76 to +2.1 stops of red
-    /// against blue, 0.35 of green against magenta, and no estimate when nothing is inside.
     static let previousGamut = GrayGamut(redBlue: -0.76...2.1, greenMagenta: 0.35)
 
-    /// One way to estimate a frame's light, log2 red, green and blue; zero (no cast) when it
-    /// finds nothing, which is what `AutoBalance` makes of a missing estimate.
     struct Estimator {
         var name: String
         var estimate: (Frame) -> SIMD3<Double>
     }
 
-    /// The shipped estimator and the one before it, through `ExposureAnalyzer` itself, then
-    /// variants of it tried on the train split (`shadesOfGray` below, which reproduces
-    /// `ExposureAnalyzer` exactly on the grid for the first two), and the literature's two over
-    /// the whole frame with the cube masked, clipped pixels out and no centre weighting.
     static var estimators: [Estimator] {
         let before = previousGamut
         return [
@@ -233,16 +182,11 @@ import Testing
         ]
     }
 
-    /// `ExposureAnalyzer`'s estimate on the frame's grid.
     static func analyzed(_ frame: Frame, grayGamut: GrayGamut?, fallback: Bool) -> SIMD3<Double> {
         let analysis = ExposureAnalyzer.analyze(grid: frame.analysisGrid, grayGamut: grayGamut, grayGamutFallback: fallback)
         return SIMD3<Double>(AutoBalance.cast(analysis))
     }
 
-    /// `ExposureAnalyzer`'s shades of gray with its constants opened up: the gamut's green band
-    /// centred `locus` stops of green per stop of red against blue, every mid-tone counted when
-    /// the gamut keeps no more than `minimumShare` of their weight, the power `p`, and the
-    /// mid-tones' upper end.
     static func shadesOfGray(_ frame: Frame, gamut: GrayGamut, locus: Double, minimumShare: Double,
                              p: Double = 6, highStops: Double = 3) -> SIMD3<Double> {
         let width = frame.prepared.gridWidth, height = frame.prepared.gridHeight
@@ -283,7 +227,6 @@ import Testing
         return estimate - SIMD3(repeating: estimate.sum() / 3)
     }
 
-    /// The Minkowski mean of every unclipped sample with no zero channel, log2.
     static func minkowski(_ frame: Frame, p: Double) -> SIMD3<Double> {
         let brightest = Double(frame.prepared.brightest)
         let clip = brightest >= 0.18 * exp2(Double(ExposureAnalyzer.clipFloorStops)) ? brightest * 0.97 : .infinity
@@ -300,14 +243,12 @@ import Testing
         return SIMD3(log2(mean.x), log2(mean.y), log2(mean.z)) / p
     }
 
-    /// The angle in degrees between two lights given as log2 red, green and blue.
     static func degrees(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double {
         GateMeasureTests.angle(SIMD3(exp2(a.x), exp2(a.y), exp2(a.z)), SIMD3(exp2(b.x), exp2(b.y), exp2(b.z)))
     }
 
     static func degrees(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Double { degrees(SIMD3<Double>(a), SIMD3<Double>(b)) }
 
-    /// Mean, median, mean of the worst quarter, and worst.
     static func summary(_ values: [Double]) -> String {
         let s = values.sorted()
         guard !s.isEmpty else { return "n 0" }
@@ -320,9 +261,6 @@ import Testing
         Double(values.filter { $0 <= limit }.count) / Double(max(values.count, 1)) * 100
     }
 
-    /// Angles between corrections are a historical proxy. The documented gate compares the
-    /// gray left by the estimated correction with the gray left by the measured-light correction.
-    /// Angular distance is not invariant under the channel-wise scaling by the measured light.
     static func correctionAndResidualErrors(estimate: SIMD3<Float>, truth: SIMD3<Float>)
         -> (correctionDirection: Double, residualGray: Double) {
         let estimated = AutoBalance.correction(for: estimate)
@@ -336,8 +274,6 @@ import Testing
 
     static func zeroSum(_ v: SIMD3<Double>) -> SIMD3<Float> { SIMD3<Float>(v - SIMD3(repeating: v.sum() / 3)) }
 
-    /// The share of a cast `AutoBalance` takes out, within bounds in mired, for trying other
-    /// shares and bounds than the shipped ones.
     static func correction(_ cast: SIMD3<Float>, share: Float, boundMired: Float) -> SIMD3<Float> {
         let (redBlue, greenMagenta) = AutoBalance.axes(cast)
         let limit = boundMired * AutoBalance.stopsPerMired
@@ -345,9 +281,6 @@ import Testing
                                 greenMagenta: min(max(share * greenMagenta, -limit / 2), limit / 2))
     }
 
-    /// The class of a frame's measured light by its red against blue through the D55 pin, in
-    /// stops (a Planckian 6,400 K, 4,500 K and 3,500 K sit at about -0.3, +0.45 and +1.15, CIE
-    /// 1931, computed); above +3 is sodium, which no Planckian light reaches.
     static func lightClass(_ frame: Frame) -> String {
         let (redBlue, _) = AutoBalance.axes(zeroSum(frame.truth))
         if redBlue < -0.3 { return "1 shade, overcast, sky (cooler than 6400 K)" }
@@ -371,7 +304,6 @@ import Testing
         try #require(frames.count == Self.expectedFrameCount && test.count == 462,
                      "Cube++ must retain its complete documented cohort, including all 462 held-out frames")
         print("MEASURE \(frames.count) frames: \(test.count) test, \(train.count) train")
-        // The truth: how well the decode's two gray faces agree.
         let faceAngles = frames.map { frame -> Double in
             let f = frame.prepared.grayFaces
             return GateMeasureTests.angle(SIMD3(f[0][0], f[0][1], f[0][2]), SIMD3(f[1][0], f[1][1], f[1][2]))
@@ -383,11 +315,9 @@ import Testing
                      redBlues.first!, redBlues.last!, redBlues[redBlues.count / 100], redBlues[redBlues.count * 99 / 100],
                      greens.first!, greens.last!))
         print("MEASURE decoded level (meanStops): \(Self.summary(frames.map { Double($0.prepared.meanStops) }))")
-        // The grid stands in for the preview, and shadesOfGray for ExposureAnalyzer.
         var gridError = 0.0, copyError = 0.0
         for frame in frames {
             if Self.cellGrids {
-                // The cell grid against the shipped analysis of the full preview.
                 let e = frame.prepared.grayEstimateCells ?? []
                 let shipped = Self.analyzed(frame, grayGamut: .plausibleLight, fallback: true)
                 if e.count == 3 { gridError = max(gridError, Self.degrees(shipped, SIMD3(Double(e[0]), Double(e[1]), Double(e[2])))) }
@@ -403,9 +333,6 @@ import Testing
         }
         print(String(format: "MEASURE grid against preview, worst %.3f degrees; shadesOfGray against ExposureAnalyzer, worst %.4f", gridError, copyError))
 
-        // 1. Each estimate against the measured light, and what reaches the print: the gray after
-        // AutoBalance takes its share of the estimated cast, against the gray after it takes the
-        // same share of the measured one ("off design": what a perfect estimate would change).
         let estimators = Self.estimators
         for (split, set) in [("train", train), ("test", test)] {
             for estimator in estimators {
@@ -426,7 +353,6 @@ import Testing
             }
         }
 
-        // Where the estimate before found nothing, so Auto filtered nothing, by the class of light.
         for (split, set) in [("train", train), ("test", test)] {
             let line = Dictionary(grouping: set, by: Self.lightClass).sorted { $0.key < $1.key }.map { name, frames -> String in
                 let none = frames.filter { estimators[0].estimate($0) == .zero }.count
@@ -435,11 +361,6 @@ import Testing
             print("MEASURE no estimate before, \(split): \(line)")
         }
 
-        // 2. The cube's gray after the print's filtration, held out: Neutral keeps the whole cast;
-        // Auto, before and shipped, takes out AutoBalance's share of the estimated one; "as
-        // designed" takes out that share of the measured one. In the scene (the Negative LUT's
-        // input) and printed through Portra 400 at a metered level against its print of a gray
-        // with no cast.
         let stock = try Stock.load(from: M.root.appendingPathComponent("build/stocks/kodak-portra-400"))
         let neutralSettings = RollControls(labBalance: .neutral).settings(for: stock)
         let reference = Self.printed(.zero, neutralSettings, stock: stock)
@@ -482,9 +403,6 @@ import Testing
             print("MEASURE residual-gray off design \(name), within 3 degrees: before \(Self.withinCount(offDesign[0], 3)), shipped \(Self.withinCount(offDesign[1], 3))")
         }
 
-        // The camera's own white balance against the measured light, on the frames whose camera
-        // temperature varies (a temperature on five or more frames is a preset), in mired of red
-        // against blue through AutoBalance's conversion; and the shipped estimate on the same frames.
         let temperatures = Dictionary(grouping: frames.compactMap { $0.prepared.asShotTemperature.map { Int($0.rounded()) } }, by: { $0 })
         let varying = frames.filter { frame in frame.prepared.asShotTemperature.map { (temperatures[Int($0.rounded())]?.count ?? 0) < 5 } ?? false }
         let measuredMired = varying.map { Double(AutoBalance.mired(Self.zeroSum($0.truth))) }
@@ -494,8 +412,6 @@ import Testing
                      varying.count, frames.count, GateMeasureTests.median(zip(cameraMired, measuredMired).map { abs($0 - $1) }),
                      GateMeasureTests.median(zip(estimateMired, measuredMired).map { abs($0 - $1) })))
 
-        // 3. Other shares and bounds with the shipped estimate, held out: the gray left in the
-        // scene against no cast, by class.
         for (share, bound) in [(Float(0.5), Float(60)), (0.7, 60), (0.9, 60), (1.0, 60), (0.7, 90), (0.7, 120)] {
             var line = String(format: "MEASURE share %.1f, bound %.0f mired:", share, bound)
             for (name, set) in groups.prefix(5) {
@@ -509,10 +425,6 @@ import Testing
         }
     }
 
-    /// Skin as the second estimate (docs/M3-auto.md section 16) on the Cube++ frames where Vision
-    /// found a face (ARGENT_CUBEPP_GRID=cells and a cache `prepare` wrote since 2026-10-07): the
-    /// estimate's error against the measured light with the skin's weight at 0 and as shipped, and
-    /// where each face's skin sits under the measured light, which checks `SkinBalance`'s range.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func skinOnCube() throws {
         let frames = try Self.loadFrames().filter { !($0.prepared.faces ?? []).isEmpty }
@@ -559,12 +471,6 @@ import Testing
         }
     }
 
-    /// Skin on every held-out Cube++ frame, semi-synthetic (docs/M3-auto.md section 16): a face of 3
-    /// percent of the frame painted into the cell grid under the frame's measured light, in one of
-    /// several skin colours (NIST's palest and median forearm, the ColorChecker's light and dark
-    /// skin, a green-leaning face as Cube++'s faces measured, and a gray statue); then the estimate's
-    /// error against the measured light with the skin's weight at 0 and as shipped, by how far the
-    /// gray estimate alone missed on green against magenta.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func skinInsertedOnCube() throws {
         let frames = try Self.loadFrames().filter { $0.split == "test" && $0.shares != nil }
@@ -579,11 +485,8 @@ import Testing
                 let truth = Self.zeroSum(frame.truth)
                 let light = SIMD3<Float>(exp2(truth.x), exp2(truth.y), exp2(truth.z))
                 let skin = AutoBalance.cast(redBlue: redBlue, greenMagenta: greenMagenta)
-                // The face's light at the frame's level plus half a stop, as a face is lit.
                 let plain = ExposureAnalyzer.analyze(grid: grid)
                 let colour = 0.18 * exp2(plain.meanStops + 0.5) * SIMD3(exp2(skin.x), exp2(skin.y), exp2(skin.z)) * light
-                // A box on the left third, clear of the cube in the lower right: 0.2 by 0.15 of the
-                // frame, so its inset is 3 percent of it.
                 let box = CGRect(x: 0.15, y: 0.3, width: 0.2 / CGFloat(FaceMeter.insetWidth) * 0.66,
                                  height: 0.15 / CGFloat(FaceMeter.insetHeight) * 1.5)
                 for row in 0..<grid.height {
@@ -634,8 +537,6 @@ import Testing
         }
     }
 
-    /// Looks for faces with Vision in the point grids of a Cube++ cache (the 240 by 160 samples
-    /// `prepare` kept before 2026-10-07), to find frames worth decoding again for `skinOnCube`.
     @Test(.enabled(if: FrameViewMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_FACE_SCAN"] != nil))
     func faceScan() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -653,9 +554,6 @@ import Testing
         print("MEASURE face scan: \(found) frames with a face")
     }
 
-    /// The a7 IV and a7C frames of `AutoMeasureTests/labBalanceAgainstTheCamera` under each gamut:
-    /// the cases the gamut was made for (sunflowers, a magenta light show) must not come back.
-    /// The camera's own white balance stands in for the light; it is not the truth.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func gamutsOnTheA7IV() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -691,8 +589,6 @@ import Testing
         }
     }
 
-    /// A metered gray whose channels carry `cast` (stops, summing to zero), printed through
-    /// `stock` with `settings`, display-linear; as `AutoBalanceTests` prints one.
     static func printed(_ cast: SIMD3<Float>, _ settings: DevelopSettings, stock: Stock) -> SIMD3<Float> {
         let encoding = stock.negative.encoding
         let exposed = GamutCompression.compress(SIMD3<Float>(repeating: 0.18) * SIMD3(exp2(cast.x), exp2(cast.y), exp2(cast.z)))
@@ -702,22 +598,16 @@ import Testing
         return stock.print.sample(encoded: (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
     }
 
-    /// A prepared frame with its split, its labels and the light on its gray faces.
     struct Frame {
         var prepared: Prepared
         var split: String
         var place: String
         var daytime: String
         var illumination: String
-        /// The analysis grid as an RGBA image, `prepared.gridWidth` by `prepared.gridHeight`.
         var grid: [Float16]
-        /// The light, as log2 red, green and blue: the bisector of the two gray faces' colours.
         var truth: SIMD3<Double>
-        /// With cell grids, each cell's share of pixels that are not clipped.
         var shares: [Float]? = nil
 
-        /// The grid as `ExposureAnalyzer` reads it: with cell grids, each cell's light and its
-        /// share as the shipped analysis had them on the full preview.
         var analysisGrid: ExposureAnalyzer.Grid {
             var g = ExposureAnalyzer.grid(pixels: grid, width: prepared.gridWidth, height: prepared.gridHeight, sampling: .points)
             if let shares {
@@ -729,7 +619,6 @@ import Testing
         }
     }
 
-    /// Every prepared frame of SimpleCube++ whose two gray faces were measured.
     static func loadFrames() throws -> [Frame] {
         var labels: [String: (String, [String: String])] = [:]
         for split in ["train", "test"] {
@@ -781,9 +670,6 @@ import Testing
         return frames
     }
 
-    /// The SpyderCube's four faces from the archive's markup, in decode pixels with rows from
-    /// the bottom: the gray faces are tagged left and right, the white ones left_b and right_b.
-    /// The markup is in the 2592 by 1728 camera JPEG's pixels, the decode's frame at half size.
     static func faces(_ id: String, width: Int, height: Int) throws -> [String: [SIMD2<Double>]] {
         let url = corpus.appendingPathComponent("source_markup/Cube++/auxiliary/source/JPG.JSON/\(id).jpg.json")
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] ?? [:]
@@ -803,7 +689,6 @@ import Testing
         return (x0..<max(x0, x1), y0..<max(y0, y1))
     }
 
-    /// Whether `p` lies in the triangle `t` shrunk toward its centroid to `shrink` of its size.
     static func inside(_ p: SIMD2<Double>, _ t: [SIMD2<Double>], shrink: Double) -> Bool {
         let c = (t[0] + t[1] + t[2]) / 3
         let a = c + (t[0] - c) * shrink, b = c + (t[1] - c) * shrink, d = c + (t[2] - c) * shrink
