@@ -235,11 +235,20 @@ extension SequenceAims {
     static func sharedColor(_ input: Input, links: [Link], own: [URL: PrintAim]) -> [URL: PrintAim] {
         typealias Vote = (cast: SIMD2<Float>, indoor: Float, weight: Float)
         var accepted: [(edge: Link, vote: Vote)] = []
+        accepted.reserveCapacity(links.count)
         var incident: [Int: [SIMD2<Float>]] = [:]
+        var tileX = [[Float]](repeating: [], count: 16)
+        var tileY = [[Float]](repeating: [], count: 16)
+        var anchorX = [Float](repeating: 0, count: 16)
+        var anchorY = [Float](repeating: 0, count: 16)
+        var castXBuf = [Float](repeating: 0, count: 16)
+        var castYBuf = [Float](repeating: 0, count: 16)
+        var dirtyTiles: UInt16 = 0
         for link in links {
             let a = input.frames[link.earlier].url, b = input.frames[link.later].url
             guard let pa = own[a], let pb = own[b], let aa = input.analyses[a], let ab = input.analyses[b],
                   link.regions.count == link.weights.count else { continue }
+            @inline(__always)
             func axes(_ rgb: SIMD3<Float>) -> SIMD2<Float>? {
                 guard rgb.min() > 0, rgb.max().isFinite else { return nil }
                 let r = log2(rgb.x), b = log2(rgb.z)
@@ -247,8 +256,13 @@ extension SequenceAims {
             }
             let ca = AutoBalance.axes(pa.cast), cb = AutoBalance.axes(pb.cast)
             let center = (SIMD2(ca.redBlue, ca.greenMagenta) + SIMD2(cb.redBlue, cb.greenMagenta)) / 2
-            var tileX = [[Float]](repeating: [], count: 16)
-            var tileY = [[Float]](repeating: [], count: 16)
+            var clearBits = dirtyTiles
+            while clearBits != 0 {
+                let r = clearBits.trailingZeroBitCount
+                clearBits &= clearBits &- 1
+                tileX[r].removeAll(keepingCapacity: true)
+                tileY[r].removeAll(keepingCapacity: true)
+            }
             var tileMask: UInt16 = 0
             var quadMask: UInt8 = 0
             let weights = link.weights, earlierSamples = link.earlierSamples, laterSamples = link.laterSamples, regions = link.regions
@@ -268,10 +282,9 @@ extension SequenceAims {
                     }
                 }
             }
+            dirtyTiles = tileMask
             let tileCount = tileMask.nonzeroBitCount
             guard tileCount >= 4, quadMask.nonzeroBitCount >= 3 else { continue }
-            var anchorX = [Float](repeating: 0, count: tileCount)
-            var anchorY = [Float](repeating: 0, count: tileCount)
             var aIdx = 0
             var bits = tileMask
             while bits != 0 {
@@ -279,12 +292,17 @@ extension SequenceAims {
                 bits &= bits &- 1
                 anchorX[aIdx] = tileX[r].withUnsafeMutableBufferPointer { SequenceEvidence.median(of: $0) }
                 anchorY[aIdx] = tileY[r].withUnsafeMutableBufferPointer { SequenceEvidence.median(of: $0) }
-                aIdx += 1
+                castXBuf[aIdx] = anchorX[aIdx]
+                castYBuf[aIdx] = anchorY[aIdx]
+                aIdx &+= 1
             }
-            var castXBuf = anchorX
-            var castYBuf = anchorY
-            let cast = SIMD2(castXBuf.withUnsafeMutableBufferPointer { SequenceEvidence.median(of: $0) },
-                             castYBuf.withUnsafeMutableBufferPointer { SequenceEvidence.median(of: $0) })
+            let castX = castXBuf.withUnsafeMutableBufferPointer {
+                SequenceEvidence.median(of: UnsafeMutableBufferPointer(rebasing: $0[0..<tileCount]))
+            }
+            let castY = castYBuf.withUnsafeMutableBufferPointer {
+                SequenceEvidence.median(of: UnsafeMutableBufferPointer(rebasing: $0[0..<tileCount]))
+            }
+            let cast = SIMD2(castX, castY)
             var consistent = true
             for k in 0..<tileCount {
                 if abs(anchorX[k] - cast.x) > 0.12 || abs(anchorY[k] - cast.y) > 0.10 {
@@ -318,6 +336,37 @@ extension SequenceAims {
         var aims = own
         var samplesByFrame: [Int: [Vote]] = [:]
         for (edge,vote) in uniform { samplesByFrame[edge.earlier, default: []].append(vote) }
+
+        struct StockKey: Hashable {
+            let stockID: String
+            let processID: String?
+            let printMediumID: String?
+        }
+        struct NegKey: Hashable {
+            let stock: StockKey
+            let exposureBits: UInt32
+            let illuminantID: String?
+            let toneVersion: String
+        }
+        var resolvedCache: [StockKey: Stock] = [:]
+        var negativeCache: [NegKey: PrintTone.NegativeTable] = [:]
+        func resolvedStock(for stock: Stock, settings: DevelopSettings) -> (Stock, StockKey) {
+            let key = StockKey(stockID: stock.id, processID: settings.processID, printMediumID: settings.printMediumID)
+            if let cached = resolvedCache[key] { return (cached, key) }
+            let resolved = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
+            resolvedCache[key] = resolved
+            return (resolved, key)
+        }
+        func negativeTable(for resolved: Stock, key: StockKey, settings: DevelopSettings) -> PrintTone.NegativeTable? {
+            guard settings.tone.isActive, resolved.monochrome == nil else { return nil }
+            let nKey = NegKey(stock: key, exposureBits: settings.exposureStops(boxSpeed: resolved.boxSpeed).bitPattern,
+                              illuminantID: settings.captureIlluminantID, toneVersion: settings.tone.version)
+            if let cached = negativeCache[nKey] { return cached }
+            let table = PrintTone.negativeTable(resolvedStock: resolved, settings: settings)
+            negativeCache[nKey] = table
+            return table
+        }
+
         for group in groups(uniform.map(\.edge), count: input.frames.count) {
             let samples = group.flatMap { samplesByFrame[$0] ?? [] }, weights = samples.map(\.weight)
             let rb = SequenceEvidence.weightedMedian(samples.map { $0.cast.x }, weights)
@@ -370,8 +419,11 @@ extension SequenceAims {
                 let bases = skin.map { log2(simd_dot($0, Rec2020.luma) / 0.18) }
                 let stock = input.frameStocks[url] ?? input.stock, controls = input.controls(for: url)
                 let unchanged = candidate.cast == baseline.cast && candidate.indoorBalance == baseline.indoorBalance
-                guard let before = try? PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: baseline),
-                                                           neededBaseStops: bases)
+                let baseSettings = controls.settings(for: stock, aim: baseline)
+                let (resolvedBase, baseKey) = resolvedStock(for: stock, settings: baseSettings)
+                let baseNeg = negativeTable(for: resolvedBase, key: baseKey, settings: baseSettings)
+                guard let before = try? PrintPatchResponse(resolvedStock: resolvedBase, settings: baseSettings,
+                                                           precomputedNegatives: baseNeg, neededBaseStops: bases)
                 else { return false }
                 if unchanged {
                     return zip(skin, bases).allSatisfy { rgb, base in
@@ -379,8 +431,11 @@ extension SequenceAims {
                         return simd_dot(x.rgb, Rec2020.luma) > 0
                     }
                 }
-                guard let after = try? PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: candidate),
-                                                          neededBaseStops: bases)
+                let candSettings = controls.settings(for: stock, aim: candidate)
+                let (resolvedCand, candKey) = resolvedStock(for: stock, settings: candSettings)
+                let candNeg = negativeTable(for: resolvedCand, key: candKey, settings: candSettings)
+                guard let after = try? PrintPatchResponse(resolvedStock: resolvedCand, settings: candSettings,
+                                                          precomputedNegatives: candNeg, neededBaseStops: bases)
                 else { return false }
                 return zip(skin, bases).allSatisfy { rgb, base in
                     let x = before.sample(rgb, baseStops: base), y = after.sample(rgb, baseStops: base)

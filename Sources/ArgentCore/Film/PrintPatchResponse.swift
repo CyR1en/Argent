@@ -127,6 +127,11 @@ package struct PrintPatchResponse: Sendable {
 
     package init(stock: Stock, settings: DevelopSettings, neededBaseStops: [Float]) throws {
         let resolved = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
+        try self.init(resolvedStock: resolved, settings: settings, precomputedNegatives: nil, neededBaseStops: neededBaseStops)
+    }
+
+    package init(resolvedStock resolved: Stock, settings: DevelopSettings,
+                 precomputedNegatives: PrintTone.NegativeTable?, neededBaseStops: [Float]) throws {
         negative = resolved.negative
         print = resolved.print
         transform = PatchTransform(stock: resolved, settings: settings)
@@ -142,7 +147,8 @@ package struct PrintPatchResponse: Sendable {
                 mark(pos.low)
                 mark(pos.low &+ 1)
             }
-            tone = try settings.tone.table(resolvedStock: resolved, settings: settings, neededMask: (lo, hi))
+            tone = try settings.tone.table(resolvedStock: resolved, settings: settings,
+                                           precomputedNegatives: precomputedNegatives, neededMask: (lo, hi))
         } else {
             tone = []
         }
