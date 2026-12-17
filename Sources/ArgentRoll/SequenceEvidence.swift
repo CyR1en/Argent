@@ -376,18 +376,25 @@ public enum SequenceEvidence {
         return l.log.withUnsafeBufferPointer { read($0.baseAddress!, width: l.width, x: x, y: y, checksValid: true) }
     }
 
+    @inline(__always)
+    private static func readRGB(_ rgb: UnsafePointer<SIMD3<Float>>, width: Int, x: Tap, y: Tap) -> SIMD3<Float> {
+        let wx = x.weight, wy = y.weight
+        let w00 = (1 - wx) * (1 - wy), w10 = wx * (1 - wy), w01 = (1 - wx) * wy, w11 = wx * wy
+        let r0 = y.low &* width, r1 = y.high &* width
+        var value = SIMD3<Float>.zero
+        if w00 > 0 { value += w00 * rgb[r0 &+ x.low] }
+        if w10 > 0 { value += w10 * rgb[r0 &+ x.high] }
+        if w01 > 0 { value += w01 * rgb[r1 &+ x.low] }
+        if w11 > 0 { value += w11 * rgb[r1 &+ x.high] }
+        return value
+    }
+
     static func sampledLight(_ l: Pyramid.Level, level: Int, at q: SIMD2<Float>) -> SIMD3<Float> {
         let unit = Float(1 << level)
         let x = Tap(q.x / unit - 0.5, count: l.width), y = Tap(q.y / unit - 0.5, count: l.height)
         guard x.valid, y.valid else { return .zero }
-        let wx = x.weight, wy = y.weight
-        let w = SIMD4<Float>((1 - wx) * (1 - wy), wx * (1 - wy), (1 - wx) * wy, wx * wy)
-        let r0 = y.low * l.width, r1 = y.high * l.width
-        let i = SIMD4<Int>(r0 + x.low, r0 + x.high, r1 + x.low, r1 + x.high)
         return l.rgb.withUnsafeBufferPointer { rgb in
-            var value = SIMD3<Float>(repeating: 0)
-            for k in 0..<4 where w[k] > 0 { value += w[k] * rgb[i[k]] }
-            return value
+            readRGB(rgb.baseAddress!, width: l.width, x: x, y: y)
         }
     }
 
@@ -944,9 +951,116 @@ public enum SequenceEvidence {
         return (lower + upper) / 2
     }
 
+    private static func weightedMedianInPlace(_ values: UnsafeMutablePointer<Float>,
+                                              _ weights: UnsafeMutablePointer<Float>,
+                                              count: Int) -> Float {
+        guard count > 0 else { return .nan }
+        var total: Double = 0
+        for i in 0..<count {
+            if values[i].isNaN { return .nan }
+            total += Double(weights[i])
+        }
+        let half = Float(total) / 2
+        var low = 0, high = count - 1
+        var acc: Double = 0
+        while low < high {
+            let mid = (low + high) >> 1
+            let a = values[low], b = values[mid], c = values[high]
+            let pivot: Float
+            if a <= b {
+                pivot = b <= c ? b : (a <= c ? c : a)
+            } else {
+                pivot = a <= c ? a : (b <= c ? c : b)
+            }
+            var lt = low, i = low, gt = high
+            var wLess: Double = 0, wEq: Double = 0
+            while i <= gt {
+                let v = values[i]
+                if v < pivot {
+                    wLess += Double(weights[i])
+                    if i != lt {
+                        let tv = values[i]; values[i] = values[lt]; values[lt] = tv
+                        let tw = weights[i]; weights[i] = weights[lt]; weights[lt] = tw
+                    }
+                    lt &+= 1
+                    i &+= 1
+                } else if v > pivot {
+                    let tv = values[i]; values[i] = values[gt]; values[gt] = tv
+                    let tw = weights[i]; weights[i] = weights[gt]; weights[gt] = tw
+                    gt &-= 1
+                } else {
+                    wEq += Double(weights[i])
+                    i &+= 1
+                }
+            }
+            let afterLess = acc + wLess
+            if Float(afterLess) >= half {
+                high = lt &- 1
+            } else if Float(afterLess + wEq) >= half {
+                return pivot
+            } else {
+                acc = afterLess + wEq
+                low = gt &+ 1
+            }
+        }
+        return values[low]
+    }
+
+    private static func weightedQuickselectIndex(_ values: UnsafeMutablePointer<Double>,
+                                                 _ weights: UnsafeMutablePointer<Float>,
+                                                 _ indices: UnsafeMutablePointer<Int32>,
+                                                 count: Int, half: Float) -> Int32 {
+        var low = 0, high = count - 1
+        var acc: Double = 0
+        while low < high {
+            let mid = (low + high) >> 1
+            let a = values[low], b = values[mid], c = values[high]
+            let pivot: Double
+            if a <= b {
+                pivot = b <= c ? b : (a <= c ? c : a)
+            } else {
+                pivot = a <= c ? a : (b <= c ? c : b)
+            }
+            var lt = low, i = low, gt = high
+            var wLess: Double = 0, wEq: Double = 0
+            while i <= gt {
+                let v = values[i]
+                if v < pivot {
+                    wLess += Double(weights[i])
+                    if i != lt {
+                        let tv = values[i]; values[i] = values[lt]; values[lt] = tv
+                        let tw = weights[i]; weights[i] = weights[lt]; weights[lt] = tw
+                        let ti = indices[i]; indices[i] = indices[lt]; indices[lt] = ti
+                    }
+                    lt &+= 1
+                    i &+= 1
+                } else if v > pivot {
+                    let tv = values[i]; values[i] = values[gt]; values[gt] = tv
+                    let tw = weights[i]; weights[i] = weights[gt]; weights[gt] = tw
+                    let ti = indices[i]; indices[i] = indices[gt]; indices[gt] = ti
+                    gt &-= 1
+                } else {
+                    wEq += Double(weights[i])
+                    i &+= 1
+                }
+            }
+            let afterLess = acc + wLess
+            if Float(afterLess) >= half {
+                high = lt &- 1
+            } else if Float(afterLess + wEq) >= half {
+                return indices[lt]
+            } else {
+                acc = afterLess + wEq
+                low = gt &+ 1
+            }
+        }
+        return indices[low]
+    }
+
     static func weightedMedian(_ values: [Float], _ weights: [Float]) -> Float {
         let count = values.count
-        guard count > 0, count < Int(UInt32.max), !values.contains(where: \.isNaN) else {
+        guard count > 0 else { return .nan }
+        if values.contains(where: \.isNaN) {
             let order = values.indices.sorted { values[$0] < values[$1] || (values[$0] == values[$1] && $0 < $1) }
             let total = weights.reduce(0, +)
             var sum: Float = 0
@@ -956,47 +1070,12 @@ public enum SequenceEvidence {
             }
             return .nan
         }
-        var keys = [UInt32](repeating: 0, count: count), order = [UInt32](repeating: 0, count: count)
-        var nextKeys = keys, nextOrder = order
-        values.withUnsafeBufferPointer { values in
-            for i in 0..<count {
-                let bits = values[i] == 0 ? 0 : values[i].bitPattern
-                keys[i] = bits & 0x8000_0000 != 0 ? ~bits : bits | 0x8000_0000
-                order[i] = UInt32(i)
-            }
+        return withUnsafeTemporaryAllocation(of: Float.self, capacity: count * 2) { buf in
+            let vPtr = buf.baseAddress!, wPtr = vPtr + count
+            values.withUnsafeBufferPointer { vPtr.initialize(from: $0.baseAddress!, count: count) }
+            weights.withUnsafeBufferPointer { wPtr.initialize(from: $0.baseAddress!, count: count) }
+            return weightedMedianInPlace(vPtr, wPtr, count: count)
         }
-        var starts = [Int](repeating: 0, count: 257)
-        for shift: UInt32 in [0, 8, 16, 24] {
-            starts.withUnsafeMutableBufferPointer { starts in
-                starts.update(repeating: 0)
-                for key in keys { starts[Int((key >> shift) & 0xFF) + 1] += 1 }
-                guard !starts.contains(count) else { return }
-                for bucket in 1...256 { starts[bucket] += starts[bucket - 1] }
-                keys.withUnsafeBufferPointer { keys in
-                    order.withUnsafeBufferPointer { order in
-                        nextKeys.withUnsafeMutableBufferPointer { nextKeys in
-                            nextOrder.withUnsafeMutableBufferPointer { nextOrder in
-                                for i in 0..<count {
-                                    let bucket = Int((keys[i] >> shift) & 0xFF), to = starts[bucket]
-                                    starts[bucket] = to + 1
-                                    nextKeys[to] = keys[i]
-                                    nextOrder[to] = order[i]
-                                }
-                            }
-                        }
-                    }
-                }
-                swap(&keys, &nextKeys)
-                swap(&order, &nextOrder)
-            }
-        }
-        let total = weights.reduce(0, +)
-        var sum: Float = 0
-        for index in order {
-            sum += weights[Int(index)]
-            if sum >= total / 2 { return values[Int(index)] }
-        }
-        return .nan
     }
 
     static func correlation(_ s: (n: Double, x: Double, y: Double, xx: Double, yy: Double, xy: Double)) -> Float {
@@ -1014,123 +1093,376 @@ public enum SequenceEvidence {
         guard overlap >= parameters.minimumOverlap else { return nil }
         let l = level(for: alignment.scale, in: target, above: 0)
         let map = target.levels[l], base = source.levels[0]
-        var cells: [Int] = [], points: [SIMD2<Float>] = [], a: [Float] = [], b: [Float] = []
-        var uRange = (Int.max, Int.min), vRange = (Int.max, Int.min)
-        let unit = Float(1 << l), baseColumns = base.width, baseRows = base.height
-        withUnsafeTemporaryAllocation(of: Float.self, capacity: baseColumns + baseRows) { q in
-            withUnsafeTemporaryAllocation(of: Tap.self, capacity: baseColumns + baseRows) { taps in
-                let columnQ = q.baseAddress!, rowQ = columnQ + baseColumns
-                let columnTap = taps.baseAddress!, rowTap = columnTap + baseColumns
+        let invUnit = 1.0 / Float(1 << l), baseColumns = base.width, baseRows = base.height
+        let maxCells = base.cells.count
+        let minCells = tuning.blockCells * tuning.agreeingBlocks
+        guard maxCells >= minCells else { return nil }
+
+        return withUnsafeTemporaryAllocation(of: Float.self, capacity: baseColumns + baseRows) { qBuf in
+            withUnsafeTemporaryAllocation(of: Tap.self, capacity: baseColumns + baseRows) { tapBuf in
+                let columnQ = qBuf.baseAddress!, rowQ = columnQ + baseColumns
+                let columnTap = tapBuf.baseAddress!, rowTap = columnTap + baseColumns
                 let swapped = mapped(alignment, width: source.width, height: source.height, levelScale: base.scale,
                                      columns: baseColumns, rows: baseRows, intoColumns: columnQ, intoRows: rowQ)
-                for x in 0..<baseColumns { columnTap[x] = Tap(columnQ[x] / unit - 0.5, count: swapped ? map.height : map.width) }
-                for y in 0..<baseRows { rowTap[y] = Tap(rowQ[y] / unit - 0.5, count: swapped ? map.width : map.height) }
-                let checksValid = map.hasInvalid, mapWidth = map.width
-                map.log.withUnsafeBufferPointer { log in
-                    let log = log.baseAddress!
-                    for (c, cell) in base.cells.enumerated() {
-                        let u = Int(base.cellColumn[c]), v = cell.index / baseColumns
-                        let column = columnTap[u], row = rowTap[v]
-                        guard column.valid, row.valid,
-                              let value = swapped ? read(log, width: mapWidth, x: row, y: column, checksValid: checksValid)
-                                                  : read(log, width: mapWidth, x: column, y: row, checksValid: checksValid)
-                        else { continue }
-                        cells.append(cell.index)
-                        points.append(swapped ? SIMD2(rowQ[v], columnQ[u]) : SIMD2(columnQ[u], rowQ[v]))
-                        a.append(cell.log); b.append(value)
-                        uRange = (min(uRange.0, u), max(uRange.1, u))
-                        vRange = (min(vRange.0, v), max(vRange.1, v))
+                let colCount = swapped ? map.height : map.width
+                let rowCount = swapped ? map.width : map.height
+                var firstCol = baseColumns, lastCol = -1
+                for x in 0..<baseColumns {
+                    let tap = Tap(columnQ[x] * invUnit - 0.5, count: colCount)
+                    columnTap[x] = tap
+                    if tap.valid {
+                        if firstCol == baseColumns { firstCol = x }
+                        lastCol = x
+                    }
+                }
+                guard firstCol <= lastCol else { return nil }
+                var firstRow = baseRows, lastRow = -1
+                for y in 0..<baseRows {
+                    let tap = Tap(rowQ[y] * invUnit - 0.5, count: rowCount)
+                    rowTap[y] = tap
+                    if tap.valid {
+                        if firstRow == baseRows { firstRow = y }
+                        lastRow = y
+                    }
+                }
+                guard firstRow <= lastRow else { return nil }
+
+                return withUnsafeTemporaryAllocation(of: Int.self, capacity: baseColumns + baseRows) { detBuf in
+                    let colDet = detBuf.baseAddress!, rowDet = colDet + baseColumns
+                    let tw = target.width, th = target.height
+                    if swapped {
+                        for x in firstCol...lastCol where columnTap[x].valid {
+                            colDet[x] = min(max(Int(columnQ[x]), 0), th - 1) &* tw
+                        }
+                        for y in firstRow...lastRow where rowTap[y].valid {
+                            rowDet[y] = min(max(Int(rowQ[y]), 0), tw - 1)
+                        }
+                    } else {
+                        for x in firstCol...lastCol where columnTap[x].valid {
+                            colDet[x] = min(max(Int(columnQ[x]), 0), tw - 1)
+                        }
+                        for y in firstRow...lastRow where rowTap[y].valid {
+                            rowDet[y] = min(max(Int(rowQ[y]), 0), th - 1) &* tw
+                        }
+                    }
+
+                    return withUnsafeTemporaryAllocation(of: Int32.self, capacity: maxCells * 3) { cellBuf in
+                        withUnsafeTemporaryAllocation(of: Float.self, capacity: maxCells * 2) { valBuf in
+                            let cellsPtr = cellBuf.baseAddress!
+                            let cellU = cellsPtr + maxCells
+                            let cellV = cellU + maxCells
+                            let aPtr = valBuf.baseAddress!
+                            let bPtr = aPtr + maxCells
+
+                            var cellCount = 0
+                            var uMin = Int.max, uMax = Int.min, vMin = Int.max, vMax = Int.min
+                            var detail = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
+                            let checksValid = map.hasInvalid, mapWidth = map.width
+
+                            source.logDetail.withUnsafeBufferPointer { sDetBuf in
+                                target.logDetail.withUnsafeBufferPointer { tDetBuf in
+                                    map.log.withUnsafeBufferPointer { logBuf in
+                                        let sDet = sDetBuf.baseAddress!, tDet = tDetBuf.baseAddress!, mLog = logBuf.baseAddress!
+                                        if !swapped && !checksValid && !base.hasInvalid {
+                                            base.log.withUnsafeBufferPointer { bLogBuf in
+                                                let bLog = bLogBuf.baseAddress!
+                                                uMin = firstCol; uMax = lastCol
+                                                vMin = firstRow; vMax = lastRow
+                                                for y in firstRow...lastRow {
+                                                    let row = rowTap[y]
+                                                    let wy = row.weight
+                                                    let r0 = mLog + (row.low &* mapWidth)
+                                                    let r1 = mLog + (row.high &* mapWidth)
+                                                    let baseRow = y &* baseColumns
+                                                    let dr = rowDet[y]
+                                                    for x in firstCol...lastCol {
+                                                        let col = columnTap[x]
+                                                        let wx = col.weight
+                                                        let top = r0[col.low] + wx * (r0[col.high] - r0[col.low])
+                                                        let bot = r1[col.low] + wx * (r1[col.high] - r1[col.low])
+                                                        let val = top + wy * (bot - top)
+                                                        let idx = baseRow &+ x
+                                                        cellsPtr[cellCount] = Int32(idx)
+                                                        cellU[cellCount] = Int32(x)
+                                                        cellV[cellCount] = Int32(y)
+                                                        aPtr[cellCount] = bLog[idx]
+                                                        bPtr[cellCount] = val
+                                                        let sx = sDet[idx], ty = tDet[dr &+ colDet[x]]
+                                                        detail.n += 1; detail.x += sx; detail.y += ty
+                                                        detail.xx += sx * sx; detail.yy += ty * ty; detail.xy += sx * ty
+                                                        cellCount &+= 1
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            base.cells.withUnsafeBufferPointer { cBuf in
+                                                base.cellColumn.withUnsafeBufferPointer { ccBuf in
+                                                    let cPtr = cBuf.baseAddress!, ccPtr = ccBuf.baseAddress!
+                                                    for c in 0..<maxCells {
+                                                        let cell = cPtr[c]
+                                                        let u = Int(ccPtr[c]), v = cell.index / baseColumns
+                                                        let column = columnTap[u], row = rowTap[v]
+                                                        guard column.valid, row.valid,
+                                                              let value = swapped ? read(mLog, width: mapWidth, x: row, y: column, checksValid: checksValid)
+                                                                                  : read(mLog, width: mapWidth, x: column, y: row, checksValid: checksValid)
+                                                        else { continue }
+                                                        cellsPtr[cellCount] = Int32(cell.index)
+                                                        cellU[cellCount] = Int32(u)
+                                                        cellV[cellCount] = Int32(v)
+                                                        aPtr[cellCount] = cell.log
+                                                        bPtr[cellCount] = value
+                                                        if u < uMin { uMin = u }; if u > uMax { uMax = u }
+                                                        if v < vMin { vMin = v }; if v > vMax { vMax = v }
+                                                        let sx = sDet[cell.index], ty = tDet[rowDet[v] &+ colDet[u]]
+                                                        detail.n += 1; detail.x += sx; detail.y += ty
+                                                        detail.xx += sx * sx; detail.yy += ty * ty; detail.xy += sx * ty
+                                                        cellCount &+= 1
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            guard cellCount >= minCells else { return nil }
+                            let detailCorrelation = correlation(detail)
+                            guard detailCorrelation >= tuning.detailCorrelation else { return nil }
+
+                            let uSpan = uMax - uMin + 1, vSpan = vMax - vMin + 1
+                            let columns = max(1, Int((Float(uSpan) / Float(tuning.blockSide)).rounded()))
+                            let rows = max(1, Int((Float(vSpan) / Float(tuning.blockSide)).rounded()))
+                            let blockCount = columns * rows
+
+                            struct Block { var valid: Bool; var structured: Bool; var shift: Float; var correlation: Float }
+
+                            return withUnsafeTemporaryAllocation(of: Int32.self, capacity: baseColumns + baseRows + cellCount * 2 + (blockCount + 1) * 2) { blkIdxBuf in
+                                let colBlk = blkIdxBuf.baseAddress!
+                                let rowBlk = colBlk + baseColumns
+                                let blockOf = rowBlk + baseRows
+                                let memberList = blockOf + cellCount
+                                let memberStart = memberList + cellCount
+                                let filled = memberStart + blockCount + 1
+
+                                for x in uMin...uMax { colBlk[x] = Int32((x - uMin) * columns / uSpan) }
+                                for y in vMin...vMax { rowBlk[y] = Int32(((y - vMin) * rows / vSpan) * columns) }
+                                for i in 0...(blockCount) { memberStart[i] = 0 }
+                                for k in 0..<cellCount {
+                                    let bIdx = rowBlk[Int(cellV[k])] &+ colBlk[Int(cellU[k])]
+                                    blockOf[k] = bIdx
+                                    memberStart[Int(bIdx) &+ 1] &+= 1
+                                }
+                                for i in 0..<blockCount { memberStart[i &+ 1] &+= memberStart[i] }
+                                for i in 0...blockCount { filled[i] = memberStart[i] }
+                                for k in 0..<cellCount {
+                                    let bIdx = Int(blockOf[k])
+                                    let pos = Int(filled[bIdx])
+                                    memberList[pos] = Int32(k)
+                                    filled[bIdx] = Int32(pos &+ 1)
+                                }
+
+                                return withUnsafeTemporaryAllocation(of: Block.self, capacity: blockCount) { blkBuf in
+                                    let blocks = blkBuf.baseAddress!
+                                    return withUnsafeTemporaryAllocation(of: Float.self, capacity: cellCount + blockCount) { tmpFloat in
+                                        let shiftScratch = tmpFloat.baseAddress!
+                                        let structShifts = shiftScratch + cellCount
+                                        var structuredCount = 0
+                                        source.structured.withUnsafeBufferPointer { sStructBuf in
+                                            let sStruct = sStructBuf.baseAddress!
+                                            for index in 0..<blockCount {
+                                                let start = Int(memberStart[index]), end = Int(memberStart[index &+ 1])
+                                                let bLen = end - start
+                                                guard bLen >= tuning.blockCells else {
+                                                    blocks[index] = Block(valid: false, structured: false, shift: 0, correlation: 0)
+                                                    continue
+                                                }
+                                                var sums = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
+                                                var detailed = 0
+                                                var n = 0
+                                                for m in start..<end {
+                                                    let k = Int(memberList[m])
+                                                    let av = aPtr[k], bv = bPtr[k]
+                                                    let da = Double(av), db = Double(bv)
+                                                    sums.n += 1; sums.x += da; sums.y += db
+                                                    sums.xx += da * da; sums.yy += db * db; sums.xy += da * db
+                                                    if sStruct[Int(cellsPtr[k])] { detailed &+= 1 }
+                                                    shiftScratch[n] = bv - av
+                                                    n &+= 1
+                                                }
+                                                let spread = Float(max(min(sums.xx - sums.x * sums.x / sums.n, sums.yy - sums.y * sums.y / sums.n), 0) / sums.n).squareRoot()
+                                                let shift = median(of: UnsafeMutableBufferPointer(start: shiftScratch, count: bLen))
+                                                let isStructured = Float(detailed) >= tuning.structuredShare * Float(bLen) && spread >= tuning.blockSpread
+                                                blocks[index] = Block(valid: true, structured: isStructured, shift: shift, correlation: correlation(sums))
+                                                if isStructured {
+                                                    structShifts[structuredCount] = shift
+                                                    structuredCount &+= 1
+                                                }
+                                            }
+                                        }
+                                        guard structuredCount >= tuning.agreeingBlocks else { return nil }
+
+                                        var region = median(of: UnsafeMutableBufferPointer(start: structShifts, count: structuredCount))
+                                        var agreeing = 0
+                                        var matchedCount = 0
+
+                                        return withUnsafeTemporaryAllocation(of: Int32.self, capacity: cellCount * 3) { mIdxBuf in
+                                            withUnsafeTemporaryAllocation(of: Float.self, capacity: cellCount * 3) { mValBuf in
+                                                let matchedK = mIdxBuf.baseAddress!
+                                                let rbIdx = matchedK + cellCount
+                                                let gmIdx = rbIdx + cellCount
+                                                let matchedW = mValBuf.baseAddress!
+                                                let wmVals = matchedW + cellCount
+                                                let wmWts = wmVals + cellCount
+
+                                                for pass in 0..<2 {
+                                                    agreeing = 0
+                                                    matchedCount = 0
+                                                    for index in 0..<blockCount {
+                                                        let block = blocks[index]
+                                                        guard block.valid, abs(block.shift - region) <= tuning.blockShift else { continue }
+                                                        let agrees = block.structured && block.correlation >= parameters.minimumCorrelation
+                                                        if agrees { agreeing &+= 1 } else if block.structured { continue }
+                                                        let w: Float = agrees ? 1 : 0.5
+                                                        let start = Int(memberStart[index]), end = Int(memberStart[index &+ 1])
+                                                        for m in start..<end {
+                                                            let k = Int(memberList[m])
+                                                            let diff = bPtr[k] - aPtr[k]
+                                                            if abs(diff - region) <= tuning.cellShift {
+                                                                matchedK[matchedCount] = Int32(k)
+                                                                matchedW[matchedCount] = w
+                                                                if pass == 0 {
+                                                                    wmVals[matchedCount] = diff
+                                                                    wmWts[matchedCount] = w
+                                                                }
+                                                                matchedCount &+= 1
+                                                            }
+                                                        }
+                                                    }
+                                                    guard agreeing >= tuning.agreeingBlocks,
+                                                          Float(agreeing) >= tuning.agreeingShare * Float(structuredCount) else { return nil }
+                                                    if pass == 0 {
+                                                        region = weightedMedianInPlace(wmVals, wmWts, count: matchedCount)
+                                                    }
+                                                }
+
+                                                var sums = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
+                                                var chromaTiles: UInt16 = 0
+                                                var chromaCount = 0
+                                                var totalChromaWeight: Double = 0
+                                                let invTW = 4 / Float(target.width), invTH = 4 / Float(target.height)
+                                                var fallbackLogs = false
+
+                                                let colourOpt: SIMD2<Float>? = withUnsafeTemporaryAllocation(of: Double.self, capacity: matchedCount * 2) { ratioBuf in
+                                                    let rbVals = ratioBuf.baseAddress!
+                                                    let gmVals = rbVals + matchedCount
+                                                    base.rgb.withUnsafeBufferPointer { bRgbBuf in
+                                                        map.rgb.withUnsafeBufferPointer { mRgbBuf in
+                                                            let bRgb = bRgbBuf.baseAddress!, mRgb = mRgbBuf.baseAddress!
+                                                            for m in 0..<matchedCount {
+                                                                let k = Int(matchedK[m]), weight = matchedW[m]
+                                                                let da = Double(aPtr[k]), db = Double(bPtr[k])
+                                                                sums.n += 1; sums.x += da; sums.y += db
+                                                                sums.xx += da * da; sums.yy += db * db; sums.xy += da * db
+                                                                let u = Int(cellU[k]), v = Int(cellV[k])
+                                                                let p = bRgb[Int(cellsPtr[k])]
+                                                                let q = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[v], y: columnTap[u])
+                                                                                : readRGB(mRgb, width: mapWidth, x: columnTap[u], y: rowTap[v])
+                                                                guard p.min() > 0, q.min() > 0, p.max().isFinite, q.max().isFinite else { continue }
+                                                                let px = swapped ? rowQ[v] : columnQ[u]
+                                                                let py = swapped ? columnQ[u] : rowQ[v]
+                                                                let col = min(3, Int(px * invTW))
+                                                                let row = min(3, Int(py * invTH))
+                                                                chromaTiles |= 1 << (4 &* row &+ col)
+                                                                let rb = (Double(q.x) * Double(p.z)) / (Double(p.x) * Double(q.z))
+                                                                let gm = (Double(q.y) * Double(q.y) * Double(p.x) * Double(p.z))
+                                                                    / (Double(p.y) * Double(p.y) * Double(q.x) * Double(q.z))
+                                                                if !rb.isFinite || rb <= 0 || !gm.isFinite || gm <= 0 {
+                                                                    fallbackLogs = true
+                                                                }
+                                                                rbVals[chromaCount] = rb
+                                                                gmVals[chromaCount] = gm
+                                                                rbIdx[chromaCount] = Int32(k)
+                                                                gmIdx[chromaCount] = Int32(k)
+                                                                wmWts[chromaCount] = weight
+                                                                totalChromaWeight += Double(weight)
+                                                                chromaCount &+= 1
+                                                            }
+                                                        }
+                                                    }
+                                                    guard chromaTiles.nonzeroBitCount >= 2, chromaCount > 0 else { return nil }
+                                                    if !fallbackLogs {
+                                                        let half = Float(totalChromaWeight) / 2
+                                                        wmVals.initialize(from: wmWts, count: chromaCount)
+                                                        let kRB = Int(weightedQuickselectIndex(rbVals, wmWts, rbIdx, count: chromaCount, half: half))
+                                                        let kGM = Int(weightedQuickselectIndex(gmVals, wmVals, gmIdx, count: chromaCount, half: half))
+                                                        return base.rgb.withUnsafeBufferPointer { bRgbBuf in
+                                                            map.rgb.withUnsafeBufferPointer { mRgbBuf in
+                                                                let bRgb = bRgbBuf.baseAddress!, mRgb = mRgbBuf.baseAddress!
+                                                                let uRB = Int(cellU[kRB]), vRB = Int(cellV[kRB])
+                                                                let pRB = bRgb[Int(cellsPtr[kRB])]
+                                                                let qRB = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[vRB], y: columnTap[uRB])
+                                                                                  : readRGB(mRgb, width: mapWidth, x: columnTap[uRB], y: rowTap[vRB])
+                                                                let dRB = SIMD3(log2(qRB.x), log2(qRB.y), log2(qRB.z)) - SIMD3(log2(pRB.x), log2(pRB.y), log2(pRB.z))
+                                                                let uGM = Int(cellU[kGM]), vGM = Int(cellV[kGM])
+                                                                let pGM = bRgb[Int(cellsPtr[kGM])]
+                                                                let qGM = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[vGM], y: columnTap[uGM])
+                                                                                  : readRGB(mRgb, width: mapWidth, x: columnTap[uGM], y: rowTap[vGM])
+                                                                let dGM = SIMD3(log2(qGM.x), log2(qGM.y), log2(qGM.z)) - SIMD3(log2(pGM.x), log2(pGM.y), log2(pGM.z))
+                                                                return SIMD2(dRB.x - dRB.z, dGM.y - (dGM.x + dGM.z) / 2)
+                                                            }
+                                                        }
+                                                    } else {
+                                                        var redBlue: [Float] = [], greenMagenta: [Float] = [], wts: [Float] = []
+                                                        redBlue.reserveCapacity(chromaCount); greenMagenta.reserveCapacity(chromaCount); wts.reserveCapacity(chromaCount)
+                                                        base.rgb.withUnsafeBufferPointer { bRgbBuf in
+                                                            map.rgb.withUnsafeBufferPointer { mRgbBuf in
+                                                                let bRgb = bRgbBuf.baseAddress!, mRgb = mRgbBuf.baseAddress!
+                                                                for i in 0..<chromaCount {
+                                                                    let k = Int(rbIdx[i])
+                                                                    let u = Int(cellU[k]), v = Int(cellV[k])
+                                                                    let p = bRgb[Int(cellsPtr[k])]
+                                                                    let q = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[v], y: columnTap[u])
+                                                                                    : readRGB(mRgb, width: mapWidth, x: columnTap[u], y: rowTap[v])
+                                                                    let d = SIMD3(log2(q.x), log2(q.y), log2(q.z)) - SIMD3(log2(p.x), log2(p.y), log2(p.z))
+                                                                    redBlue.append(d.x - d.z)
+                                                                    greenMagenta.append(d.y - (d.x + d.z) / 2)
+                                                                    wts.append(wmWts[i])
+                                                                }
+                                                            }
+                                                        }
+                                                        return SIMD2(weightedMedian(redBlue, wts), weightedMedian(greenMagenta, wts))
+                                                    }
+                                                }
+                                                guard let rawColour = colourOpt else { return nil }
+                                                let sign: Float = earlierIsSource ? 1 : -1
+                                                let colour = rawColour * sign
+                                                var outCells: [(cell: Int, at: SIMD2<Float>, weight: Float)] = []
+                                                outCells.reserveCapacity(matchedCount)
+                                                if swapped {
+                                                    for m in 0..<matchedCount {
+                                                        let k = Int(matchedK[m])
+                                                        outCells.append((Int(cellsPtr[k]), SIMD2(rowQ[Int(cellV[k])], columnQ[Int(cellU[k])]), matchedW[m]))
+                                                    }
+                                                } else {
+                                                    for m in 0..<matchedCount {
+                                                        let k = Int(matchedK[m])
+                                                        outCells.append((Int(cellsPtr[k]), SIMD2(columnQ[Int(cellU[k])], rowQ[Int(cellV[k])]), matchedW[m]))
+                                                    }
+                                                }
+                                                return Match(alignment: alignment, earlierIsSource: earlierIsSource, overlap: min(overlap, 1),
+                                                             shift: region * sign, correlation: correlation(sums),
+                                                             structuredBlocks: structuredCount, agreeingBlocks: agreeing,
+                                                             detailCorrelation: detailCorrelation, colour: colour,
+                                                             cells: outCells, targetLevel: l)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        guard cells.count >= tuning.blockCells * tuning.agreeingBlocks else { return nil }
-
-        var detail = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
-        for (k, cell) in cells.enumerated() {
-            let u = min(max(Int(points[k].x), 0), target.width - 1), v = min(max(Int(points[k].y), 0), target.height - 1)
-            add(source.logDetail[cell], target.logDetail[v * target.width + u], to: &detail)
-        }
-        let detailCorrelation = correlation(detail)
-        guard detailCorrelation >= tuning.detailCorrelation else { return nil }
-
-        let uSpan = uRange.1 - uRange.0 + 1, vSpan = vRange.1 - vRange.0 + 1
-        let columns = max(1, Int((Float(uSpan) / Float(tuning.blockSide)).rounded()))
-        let rows = max(1, Int((Float(vSpan) / Float(tuning.blockSide)).rounded()))
-        let blockOf = cells.map { cell in
-            (cell / base.width - vRange.0) * rows / vSpan * columns + (cell % base.width - uRange.0) * columns / uSpan
-        }
-        var memberStart = [Int](repeating: 0, count: columns * rows + 1)
-        for index in blockOf { memberStart[index + 1] += 1 }
-        for index in 0..<(columns * rows) { memberStart[index + 1] += memberStart[index] }
-        var memberList = [Int](repeating: 0, count: cells.count), filled = memberStart
-        for (k, index) in blockOf.enumerated() {
-            memberList[filled[index]] = k
-            filled[index] += 1
-        }
-        func members(_ index: Int) -> ArraySlice<Int> { memberList[memberStart[index]..<memberStart[index + 1]] }
-        struct Block { var structured: Bool; var shift: Float; var correlation: Float }
-        let blocks: [Block?] = (0..<(columns * rows)).map { index in
-            let block = members(index)
-            guard block.count >= tuning.blockCells else { return nil }
-            var sums = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
-            var detailed = 0
-            for k in block {
-                add(Double(a[k]), Double(b[k]), to: &sums)
-                if source.structured[cells[k]] { detailed += 1 }
-            }
-            let spread = Float(max(min(sums.xx - sums.x * sums.x / sums.n, sums.yy - sums.y * sums.y / sums.n), 0) / sums.n).squareRoot()
-            let shift = withUnsafeTemporaryAllocation(of: Float.self, capacity: block.count) { shifts in
-                for (n, k) in block.enumerated() { shifts[n] = b[k] - a[k] }
-                return median(of: shifts)
-            }
-            return Block(structured: Float(detailed) >= tuning.structuredShare * Float(block.count) && spread >= tuning.blockSpread,
-                         shift: shift, correlation: correlation(sums))
-        }
-        let structured = blocks.compactMap { $0 }.filter(\.structured)
-        guard structured.count >= tuning.agreeingBlocks else { return nil }
-
-        var region = median(structured.map(\.shift))
-        var agreeing = 0
-        var matched: [(k: Int, weight: Float)] = []
-        for pass in 0..<2 {
-            agreeing = 0
-            matched = []
-            for (index, block) in blocks.enumerated() {
-                guard let block, abs(block.shift - region) <= tuning.blockShift else { continue }
-                let agrees = block.structured && block.correlation >= parameters.minimumCorrelation
-                if agrees { agreeing += 1 } else if block.structured { continue }
-                for k in members(index) where abs(b[k] - a[k] - region) <= tuning.cellShift {
-                    matched.append((k, agrees ? 1 : 0.5))
-                }
-            }
-            guard agreeing >= tuning.agreeingBlocks, Float(agreeing) >= tuning.agreeingShare * Float(structured.count) else { return nil }
-            if pass == 0 { region = weightedMedian(matched.map { b[$0.k] - a[$0.k] }, matched.map(\.weight)) }
-        }
-
-        var sums = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
-        var redBlue: [Float] = [], greenMagenta: [Float] = [], weights: [Float] = []
-        var chromaTiles: UInt16 = 0
-        for (k, weight) in matched {
-            add(Double(a[k]), Double(b[k]), to: &sums)
-            let p = base.rgb[cells[k]], q = sampledLight(map, level: l, at: points[k])
-            guard p.min() > 0, q.min() > 0, p.max().isFinite, q.max().isFinite else { continue }
-            let d = SIMD3(log2(q.x), log2(q.y), log2(q.z)) - SIMD3(log2(p.x), log2(p.y), log2(p.z))
-            let point = points[k]
-            let col = min(3, Int(4 * point.x / Float(target.width)))
-            let row = min(3, Int(4 * point.y / Float(target.height)))
-            chromaTiles |= 1 << (4 * row + col)
-            redBlue.append(d.x - d.z)
-            greenMagenta.append(d.y - (d.x + d.z) / 2)
-            weights.append(weight)
-        }
-        let sign: Float = earlierIsSource ? 1 : -1
-        guard chromaTiles.nonzeroBitCount >= 2 else { return nil }
-        let colour = SIMD2(weightedMedian(redBlue, weights), weightedMedian(greenMagenta, weights)) * sign
-        return Match(alignment: alignment, earlierIsSource: earlierIsSource, overlap: min(overlap, 1), shift: region * sign,
-                     correlation: correlation(sums), structuredBlocks: structured.count, agreeingBlocks: agreeing,
-                     detailCorrelation: detailCorrelation, colour: colour,
-                     cells: matched.map { (cells[$0.k], points[$0.k], $0.weight) }, targetLevel: l)
     }
 
     static func cells(of box: [Float], width: Int, height: Int, inset: Bool = false) -> (low: SIMD2<Float>, high: SIMD2<Float>)? {
