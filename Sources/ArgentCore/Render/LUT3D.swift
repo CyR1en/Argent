@@ -1050,6 +1050,70 @@ public struct LUT3D: Sendable {
             return h.x * Rec2020.luma.x + h.y * Rec2020.luma.y + h.z * Rec2020.luma.z
         }
 
+        @inline(__always)
+        package func storedUnitLumaFinite4(_ d0: SIMD3<Float>, _ d1: SIMD3<Float>,
+                                           _ d2: SIMD3<Float>, _ d3: SIMD3<Float>) -> (y: SIMD4<Float>, oob: SIMDMask<SIMD4<Int32>>) {
+            let rx = SIMD4<Float>(d0.x, d1.x, d2.x, d3.x)
+            let gx = SIMD4<Float>(d0.y, d1.y, d2.y, d3.y)
+            let bx = SIMD4<Float>(d0.z, d1.z, d2.z, d3.z)
+            let zero = SIMD4<Float>.zero
+            let one = SIMD4<Float>.one
+            let oob = (rx .< zero) .| (rx .> one) .| (gx .< zero) .| (gx .> one) .| (bx .< zero) .| (bx .> one)
+            let vMax = SIMD4<Float>(repeating: maxIndexFloat)
+            let vLast = SIMD4<Int32>(repeating: last)
+            let px = simd_clamp(rx, zero, one) * vMax
+            let py = simd_clamp(gx, zero, one) * vMax
+            let pz = simd_clamp(bx, zero, one) * vMax
+            let cx = simd_min(simd_int(px), vLast)
+            let cy = simd_min(simd_int(py), vLast)
+            let cz = simd_min(simd_int(pz), vLast)
+            let fx = px - simd_float(cx)
+            let fy = py - simd_float(cy)
+            let fz = pz - simd_float(cz)
+            let vSY = SIMD4<Int32>(repeating: Int32(truncatingIfNeeded: strideY))
+            let vSZ = SIMD4<Int32>(repeating: Int32(truncatingIfNeeded: strideZ))
+            let vSXYZ = SIMD4<Int32>(repeating: Int32(truncatingIfNeeded: strideXYZ))
+            let vOneI = SIMD4<Int32>(repeating: 1)
+            let base = cz &* vSZ &+ cy &* vSY &+ cx
+            let xy = fx .> fy
+            let yz = fy .> fz
+            let xz = fx .> fz
+            let firstT = vSZ.replacing(with: vOneI, where: xz)
+            let firstF = vSZ.replacing(with: vSY, where: yz)
+            let first = firstF.replacing(with: firstT, where: xy)
+            let lastT = vSY.replacing(with: vSZ, where: yz)
+            let lastF = vOneI.replacing(with: vSZ, where: xz)
+            let lastStep = lastF.replacing(with: lastT, where: xy)
+            let o1 = base &+ first
+            let o3 = base &+ vSXYZ
+            let o2 = o3 &- lastStep
+            let hi = simd_max(fx, fy)
+            let lo = simd_min(fx, fy)
+            let v0 = simd_max(hi, fz)
+            let v2 = simd_min(lo, fz)
+            let v1 = simd_max(lo, simd_min(hi, fz))
+            let w0 = one - v0
+            let w1 = v0 - v1
+            let w2 = v1 - v2
+
+            @inline(__always) func evalLane(_ k: Int) -> SIMD4<Float> {
+                let c0 = simd_float(ptr[Int(base[k])])
+                let c1 = simd_float(ptr[Int(o1[k])])
+                let c2 = simd_float(ptr[Int(o2[k])])
+                let c3 = simd_float(ptr[Int(o3[k])])
+                return LUT3D.half((w0[k] * c0 + w1[k] * c1) + (w2[k] * c2 + v2[k] * c3))
+            }
+            let h0 = evalLane(0)
+            let h1 = evalLane(1)
+            let h2 = evalLane(2)
+            let h3 = evalLane(3)
+            let hr = SIMD4<Float>(h0.x, h1.x, h2.x, h3.x)
+            let hg = SIMD4<Float>(h0.y, h1.y, h2.y, h3.y)
+            let hb = SIMD4<Float>(h0.z, h1.z, h2.z, h3.z)
+            let yv = hr * Rec2020.luma.x + hg * Rec2020.luma.y + hb * Rec2020.luma.z
+            return (simd_clamp(yv, zero, one), oob)
+        }
+
         package struct TetCache {
             var base: Int = -1
             var o1: Int = -1
