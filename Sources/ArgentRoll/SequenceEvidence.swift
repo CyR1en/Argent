@@ -3918,58 +3918,109 @@ extension SequenceEvidence {
         }
         guard train.count >= 4, valid.count >= 3 else { return nil }
         let trainCount = train.count
-        let (bestCount, bestModel): (Int, Warp?) = train.withUnsafeBufferPointer { trainBuf in
+        let (bestCount, bestModel): (Int, Warp?) = withUnsafeTemporaryAllocation(of: Double.self, capacity: trainCount &* 4) { soaBuf in
+            let tPx = soaBuf.baseAddress!
+            let tPy = tPx + trainCount
+            let tQx = tPy + trainCount
+            let tQy = tQx + trainCount
+            train.withUnsafeBufferPointer { trainBuf in
+                let src = trainBuf.baseAddress!
+                for k in 0..<trainCount {
+                    let pair = src[k]
+                    tPx[k] = pair.a.x; tPy[k] = pair.a.y
+                    tQx[k] = pair.b.x; tQy[k] = pair.b.y
+                }
+            }
             var bestCount = 0
             var bestCost = Double.infinity
             var bestModel: Warp? = nil
-            let tPtr = trainBuf.baseAddress!
+
             @inline(__always)
-            func considerAffine(_ m0x: Double, _ m0y: Double, _ m1x: Double, _ m1y: Double, _ m2x: Double, _ m2y: Double,
-                                _ i0x: Double, _ i0y: Double, _ i1x: Double, _ i1y: Double, _ i2x: Double, _ i2y: Double,
-                                makeModel: () -> Warp) {
+            func considerSimilarity(_ rx: Double, _ ry: Double, _ tx: Double, _ ty: Double, _ invDet: Double) {
                 let maxMisses = trainCount &- bestCount
+                let halfScale = 0.5 * (1.0 + invDet)
+                let threshSq = 36.0 / halfScale
+                let vRx = SIMD2<Double>(repeating: rx), vRy = SIMD2<Double>(repeating: ry)
+                let vTx = SIMD2<Double>(repeating: tx), vTy = SIMD2<Double>(repeating: ty)
                 var count = 0, misses = 0, cost = 0.0
-                for k in 0..<trainCount {
-                    let pair = tPtr[k]
-                    let px = pair.a.x, py = pair.a.y, qx = pair.b.x, qy = pair.b.y
-                    let fpX = m0x * px + m1x * py + m2x - qx
-                    let fpY = m0y * px + m1y * py + m2y - qy
-                    let iqX = i0x * qx + i1x * qy + i2x - px
-                    let iqY = i0y * qx + i1y * qy + i2y - py
-                    let sq = fpX * fpX + fpY * fpY + iqX * iqX + iqY * iqY
-                    if sq <= 72.0 {
-                        let error = sqrt(0.5 * sq)
-                        if error <= 6 {
-                            count &+= 1
-                            cost += error
-                            if misses == maxMisses && cost >= bestCost { return }
-                            continue
-                        }
+                var k = 0
+                while k &+ 2 <= trainCount {
+                    let px = UnsafeRawPointer(tPx + k).loadUnaligned(as: SIMD2<Double>.self)
+                    let py = UnsafeRawPointer(tPy + k).loadUnaligned(as: SIMD2<Double>.self)
+                    let qx = UnsafeRawPointer(tQx + k).loadUnaligned(as: SIMD2<Double>.self)
+                    let qy = UnsafeRawPointer(tQy + k).loadUnaligned(as: SIMD2<Double>.self)
+                    let fpX = vRx * px - vRy * py + vTx - qx
+                    let fpY = vRy * px + vRx * py + vTy - qy
+                    let fpSq = fpX * fpX + fpY * fpY
+                    if fpSq.x <= threshSq {
+                        let e0 = sqrt(fpSq.x * halfScale)
+                        if e0 <= 6 { count &+= 1; cost += e0 } else { misses &+= 1 }
+                    } else {
+                        misses &+= 1
                     }
-                    misses &+= 1
+                    if fpSq.y <= threshSq {
+                        let e1 = sqrt(fpSq.y * halfScale)
+                        if e1 <= 6 { count &+= 1; cost += e1 } else { misses &+= 1 }
+                    } else {
+                        misses &+= 1
+                    }
+                    if misses > maxMisses || (misses == maxMisses && cost >= bestCost) { return }
+                    k &+= 2
+                }
+                if k < trainCount {
+                    let px = tPx[k], py = tPy[k], qx = tQx[k], qy = tQy[k]
+                    let fpX = rx * px - ry * py + tx - qx
+                    let fpY = ry * px + rx * py + ty - qy
+                    let fpSq = fpX * fpX + fpY * fpY
+                    if fpSq <= threshSq {
+                        let e = sqrt(fpSq * halfScale)
+                        if e <= 6 { count &+= 1; cost += e } else { misses &+= 1 }
+                    } else {
+                        misses &+= 1
+                    }
                     if misses > maxMisses { return }
                 }
                 if count > bestCount || (count == bestCount && cost < bestCost) {
-                    bestCount = count; bestCost = cost; bestModel = makeModel()
+                    bestCount = count; bestCost = cost
+                    bestModel = Warp(simd_double3x3(rows: [SIMD3(rx, -ry, tx), SIMD3(ry, rx, ty), SIMD3(0, 0, 1)]))
                 }
             }
+
             @inline(__always)
             func consider(_ model: Warp) {
                 let inv = Warp(model.m.inverse)
                 let isAffine = model.m.columns.0.z == 0 && model.m.columns.1.z == 0 && model.m.columns.2.z == 1
                     && inv.m.columns.0.z == 0 && inv.m.columns.1.z == 0 && inv.m.columns.2.z == 1
+                let maxMisses = trainCount &- bestCount
+                var count = 0, misses = 0, cost = 0.0
                 if isAffine {
-                    considerAffine(model.m.columns.0.x, model.m.columns.0.y,
-                                   model.m.columns.1.x, model.m.columns.1.y,
-                                   model.m.columns.2.x, model.m.columns.2.y,
-                                   inv.m.columns.0.x, inv.m.columns.0.y,
-                                   inv.m.columns.1.x, inv.m.columns.1.y,
-                                   inv.m.columns.2.x, inv.m.columns.2.y) { model }
-                } else {
-                    let maxMisses = trainCount &- bestCount
-                    var count = 0, misses = 0, cost = 0.0
+                    let m0x = model.m.columns.0.x, m0y = model.m.columns.0.y
+                    let m1x = model.m.columns.1.x, m1y = model.m.columns.1.y
+                    let m2x = model.m.columns.2.x, m2y = model.m.columns.2.y
+                    let i0x = inv.m.columns.0.x, i0y = inv.m.columns.0.y
+                    let i1x = inv.m.columns.1.x, i1y = inv.m.columns.1.y
+                    let i2x = inv.m.columns.2.x, i2y = inv.m.columns.2.y
                     for k in 0..<trainCount {
-                        let (p, q) = tPtr[k]
+                        let px = tPx[k], py = tPy[k], qx = tQx[k], qy = tQy[k]
+                        let fpX = m0x * px + m1x * py + m2x - qx
+                        let fpY = m0y * px + m1y * py + m2y - qy
+                        let iqX = i0x * qx + i1x * qy + i2x - px
+                        let iqY = i0y * qx + i1y * qy + i2y - py
+                        let sq = fpX * fpX + fpY * fpY + iqX * iqX + iqY * iqY
+                        if sq <= 72.0 {
+                            let error = sqrt(0.5 * sq)
+                            if error <= 6 {
+                                count &+= 1; cost += error
+                                if misses == maxMisses && cost >= bestCost { return }
+                                continue
+                            }
+                        }
+                        misses &+= 1
+                        if misses > maxMisses { return }
+                    }
+                } else {
+                    for k in 0..<trainCount {
+                        let p = XY(tPx[k], tPy[k]), q = XY(tQx[k], tQy[k])
                         let sq = simd_distance_squared(model.apply(p), q) + simd_distance_squared(inv.apply(q), p)
                         if sq <= 72.0 {
                             let error = sqrt(0.5 * sq)
@@ -3982,20 +4033,21 @@ extension SequenceEvidence {
                         misses &+= 1
                         if misses > maxMisses { return }
                     }
-                    if count > bestCount || (count == bestCount && cost < bestCost) {
-                        bestCount = count; bestCost = cost; bestModel = model
-                    }
+                }
+                if count > bestCount || (count == bestCount && cost < bestCost) {
+                    bestCount = count; bestCost = cost; bestModel = model
                 }
             }
+
             if let seed { consider(seed) }
             let iLimit = min(24, trainCount), jLimit = min(32, trainCount)
             for i in 0..<iLimit {
-                let ti = tPtr[i]
-                let a0 = SIMD2<Float>(ti.a), b0 = SIMD2<Float>(ti.b)
-                for j in (i + 1)..<jLimit {
-                    let tj = tPtr[j]
-                    if simd_distance_squared(ti.a, tj.a) > 25 {
-                        let a1 = SIMD2<Float>(tj.a), b1 = SIMD2<Float>(tj.b)
+                let ax0 = tPx[i], ay0 = tPy[i], bx0 = tQx[i], by0 = tQy[i]
+                let a0 = SIMD2<Float>(Float(ax0), Float(ay0)), b0 = SIMD2<Float>(Float(bx0), Float(by0))
+                for j in (i &+ 1)..<jLimit {
+                    let dx = ax0 - tPx[j], dy = ay0 - tPy[j]
+                    if dx * dx + dy * dy > 25 {
+                        let a1 = SIMD2<Float>(Float(tPx[j]), Float(tPy[j])), b1 = SIMD2<Float>(Float(tQx[j]), Float(tQy[j]))
                         let ca = (a0 + a1) * 0.5, cb = (b0 + b1) * 0.5
                         let p0 = a0 - ca, q0 = b0 - cb
                         let p1 = a1 - ca, q1 = b1 - cb
@@ -4008,13 +4060,7 @@ extension SequenceEvidence {
                         let rx = Double(rot.x), ry = Double(rot.y), tx = Double(trans.x), ty = Double(trans.y)
                         let det = rx * rx + ry * ry
                         guard det > 0 else { continue }
-                        let invDet = 1.0 / det
-                        let irx = rx * invDet, iry = ry * invDet
-                        let itx = -(irx * tx + iry * ty)
-                        let ity = iry * tx - irx * ty
-                        considerAffine(rx, ry, -ry, rx, tx, ty, irx, -iry, iry, irx, itx, ity) {
-                            Warp(simd_double3x3(rows: [SIMD3(rx, -ry, tx), SIMD3(ry, rx, ty), SIMD3(0, 0, 1)]))
-                        }
+                        considerSimilarity(rx, ry, tx, ty, 1.0 / det)
                     }
                 }
             }
@@ -4153,8 +4199,7 @@ extension SequenceEvidence {
                 if isAxisAligned {
                     let sInv = step * invUnit
                     let d0 = -2 * sInv, d1 = -sInv, d2: Float = 0, d3 = sInv, d4 = 2 * sInv
-                    withUnsafeTemporaryAllocation(of: Float.self, capacity: 28) { sampleBuf in
-                        let sample = sampleBuf.baseAddress!
+                    if !checksValid {
                         for p in pts {
                             let cx = p.x * invUnit - 0.5
                             let cy = p.y * invUnit - 0.5
@@ -4164,63 +4209,126 @@ extension SequenceEvidence {
                             let tx1 = Tap(cx + d1, count: w), tx2 = Tap(cx + d2, count: w), tx3 = Tap(cx + d3, count: w)
                             let ty1 = Tap(cy + d1, count: h), ty2 = Tap(cy + d2, count: h), ty3 = Tap(cy + d3, count: h)
                             guard tx1.valid, tx2.valid, tx3.valid, ty1.valid, ty2.valid, ty3.valid else { continue }
-                            let xTaps = (tx0, tx1, tx2, tx3, tx4)
-                            let yTaps = (ty0, ty1, ty2, ty3, ty4)
-                            var sum: Float = 0
-                            var ok = true
-                            @inline(__always) func evalRow(_ yt: Tap, _ rowIdx: Int) -> Bool {
+                            let xLo0 = tx0.low, xHi0 = tx0.high, wx0 = tx0.weight
+                            let xLo1 = tx1.low, xHi1 = tx1.high, wx1 = tx1.weight
+                            let xLo2 = tx2.low, xHi2 = tx2.high, wx2 = tx2.weight
+                            let xLo3 = tx3.low, xHi3 = tx3.high, wx3 = tx3.weight
+                            let xLo4 = tx4.low, xHi4 = tx4.high, wx4 = tx4.weight
+                            let vWx = SIMD4<Float>(wx0, wx1, wx2, wx3)
+                            let vWx0 = SIMD4<Float>.one - vWx
+                            let wx40 = 1 - wx4
+
+                            @inline(__always) func sampleRow4(_ yt: Tap) -> (SIMD4<Float>, Float) {
                                 let r0 = yt.low &* w, r1 = yt.high &* w
                                 let wy = yt.weight, wy0 = 1 - wy
-                                @inline(__always) func evalCol(_ xt: Tap, _ k: Int) -> Bool {
-                                    let wx = xt.weight, wx0 = 1 - wx
-                                    let val: Float
-                                    if !checksValid {
-                                        let v0 = wx0 * lg[r0 &+ xt.low] + wx * lg[r0 &+ xt.high]
-                                        let v1 = wx0 * lg[r1 &+ xt.low] + wx * lg[r1 &+ xt.high]
-                                        val = wy0 * v0 + wy * v1
-                                    } else {
+                                let lo0 = SIMD4<Float>(lg[r0 &+ xLo0], lg[r0 &+ xLo1], lg[r0 &+ xLo2], lg[r0 &+ xLo3])
+                                let hi0 = SIMD4<Float>(lg[r0 &+ xHi0], lg[r0 &+ xHi1], lg[r0 &+ xHi2], lg[r0 &+ xHi3])
+                                let lo1 = SIMD4<Float>(lg[r1 &+ xLo0], lg[r1 &+ xLo1], lg[r1 &+ xLo2], lg[r1 &+ xLo3])
+                                let hi1 = SIMD4<Float>(lg[r1 &+ xHi0], lg[r1 &+ xHi1], lg[r1 &+ xHi2], lg[r1 &+ xHi3])
+                                let top4 = vWx0 * lo0 + vWx * hi0
+                                let bot4 = vWx0 * lo1 + vWx * hi1
+                                let r4 = SIMD4<Float>(repeating: wy0) * top4 + SIMD4<Float>(repeating: wy) * bot4
+                                let topL = wx40 * lg[r0 &+ xLo4] + wx4 * lg[r0 &+ xHi4]
+                                let botL = wx40 * lg[r1 &+ xLo4] + wx4 * lg[r1 &+ xHi4]
+                                return (r4, wy0 * topL + wy * botL)
+                            }
+
+                            let (row0, r04) = sampleRow4(ty0)
+                            let (row1, r14) = sampleRow4(ty1)
+                            let (row2, r24) = sampleRow4(ty2)
+                            let (row3, r34) = sampleRow4(ty3)
+                            let (row4, r44) = sampleRow4(ty4)
+                            let col4 = SIMD4<Float>(r04, r14, r24, r34)
+                            let sum = (row0 + row1 + row2 + row3 + row4 + col4).sum() + r44
+                            let mean = sum * (1.0 / 25.0)
+                            let vMean = SIMD4<Float>(repeating: mean)
+                            let dRow0 = row0 - vMean
+                            let dRow1 = row1 - vMean
+                            let dRow2 = row2 - vMean
+                            let dRow3 = row3 - vMean
+                            let dRow4 = row4 - vMean
+                            let dCol4 = col4 - vMean
+                            let d44 = r44 - mean
+                            let sq = ((dRow0 * dRow0 + dRow1 * dRow1) + (dRow2 * dRow2 + dRow3 * dRow3)
+                                      + (dRow4 * dRow4 + dCol4 * dCol4)).sum() + d44 * d44
+                            let norm = sqrt(sq)
+                            guard norm > 0.15 else { continue }
+                            outPoints.append(p)
+                            let invNorm = 1.0 / norm
+                            let vInv = SIMD4<Float>(repeating: invNorm)
+                            let dst = dOut + outCount &* 25
+                            UnsafeMutableRawPointer(dst).storeBytes(of: dRow0 * vInv, as: SIMD4<Float>.self)
+                            dst[4] = dCol4.x * invNorm
+                            UnsafeMutableRawPointer(dst + 5).storeBytes(of: dRow1 * vInv, as: SIMD4<Float>.self)
+                            dst[9] = dCol4.y * invNorm
+                            UnsafeMutableRawPointer(dst + 10).storeBytes(of: dRow2 * vInv, as: SIMD4<Float>.self)
+                            dst[14] = dCol4.z * invNorm
+                            UnsafeMutableRawPointer(dst + 15).storeBytes(of: dRow3 * vInv, as: SIMD4<Float>.self)
+                            dst[19] = dCol4.w * invNorm
+                            UnsafeMutableRawPointer(dst + 20).storeBytes(of: dRow4 * vInv, as: SIMD4<Float>.self)
+                            dst[24] = d44 * invNorm
+                            outCount &+= 1
+                        }
+                    } else {
+                        withUnsafeTemporaryAllocation(of: Float.self, capacity: 28) { sampleBuf in
+                            let sample = sampleBuf.baseAddress!
+                            for p in pts {
+                                let cx = p.x * invUnit - 0.5
+                                let cy = p.y * invUnit - 0.5
+                                let tx0 = Tap(cx + d0, count: w), tx4 = Tap(cx + d4, count: w)
+                                let ty0 = Tap(cy + d0, count: h), ty4 = Tap(cy + d4, count: h)
+                                guard tx0.valid, tx4.valid, ty0.valid, ty4.valid else { continue }
+                                let tx1 = Tap(cx + d1, count: w), tx2 = Tap(cx + d2, count: w), tx3 = Tap(cx + d3, count: w)
+                                let ty1 = Tap(cy + d1, count: h), ty2 = Tap(cy + d2, count: h), ty3 = Tap(cy + d3, count: h)
+                                guard tx1.valid, tx2.valid, tx3.valid, ty1.valid, ty2.valid, ty3.valid else { continue }
+                                let xTaps = (tx0, tx1, tx2, tx3, tx4)
+                                let yTaps = (ty0, ty1, ty2, ty3, ty4)
+                                var sum: Float = 0
+                                @inline(__always) func evalRow(_ yt: Tap, _ rowIdx: Int) -> Bool {
+                                    let r0 = yt.low &* w, r1 = yt.high &* w
+                                    let wy = yt.weight, wy0 = 1 - wy
+                                    @inline(__always) func evalCol(_ xt: Tap, _ k: Int) -> Bool {
+                                        let wx = xt.weight, wx0 = 1 - wx
                                         let w00 = wx0 * wy0, w10 = wx * wy0, w01 = wx0 * wy, w11 = wx * wy
                                         var acc: Float = 0
                                         if w00 > 0 { let v = lg[r0 &+ xt.low]; if v.isNaN { return false }; acc += w00 * v }
                                         if w10 > 0 { let v = lg[r0 &+ xt.high]; if v.isNaN { return false }; acc += w10 * v }
                                         if w01 > 0 { let v = lg[r1 &+ xt.low]; if v.isNaN { return false }; acc += w01 * v }
                                         if w11 > 0 { let v = lg[r1 &+ xt.high]; if v.isNaN { return false }; acc += w11 * v }
-                                        val = acc
+                                        sample[k] = acc
+                                        sum += acc
+                                        return true
                                     }
-                                    sample[k] = val
-                                    sum += val
-                                    return true
+                                    let base = rowIdx &* 5
+                                    return evalCol(xTaps.0, base) && evalCol(xTaps.1, base &+ 1) && evalCol(xTaps.2, base &+ 2)
+                                        && evalCol(xTaps.3, base &+ 3) && evalCol(xTaps.4, base &+ 4)
                                 }
-                                let base = rowIdx &* 5
-                                return evalCol(xTaps.0, base) && evalCol(xTaps.1, base &+ 1) && evalCol(xTaps.2, base &+ 2)
-                                    && evalCol(xTaps.3, base &+ 3) && evalCol(xTaps.4, base &+ 4)
+                                guard evalRow(yTaps.0, 0) && evalRow(yTaps.1, 1) && evalRow(yTaps.2, 2)
+                                    && evalRow(yTaps.3, 3) && evalRow(yTaps.4, 4) else { continue }
+                                let mean = sum * (1.0 / 25.0)
+                                let vMean = SIMD4<Float>(repeating: mean)
+                                let v0 = UnsafeRawPointer(sample).loadUnaligned(as: SIMD4<Float>.self) - vMean
+                                let v1 = UnsafeRawPointer(sample + 4).loadUnaligned(as: SIMD4<Float>.self) - vMean
+                                let v2 = UnsafeRawPointer(sample + 8).loadUnaligned(as: SIMD4<Float>.self) - vMean
+                                let v3 = UnsafeRawPointer(sample + 12).loadUnaligned(as: SIMD4<Float>.self) - vMean
+                                let v4 = UnsafeRawPointer(sample + 16).loadUnaligned(as: SIMD4<Float>.self) - vMean
+                                let v5 = UnsafeRawPointer(sample + 20).loadUnaligned(as: SIMD4<Float>.self) - vMean
+                                let s24 = sample[24] - mean
+                                let sq = (v0 * v0 + v1 * v1 + v2 * v2 + v3 * v3 + v4 * v4 + v5 * v5).sum() + s24 * s24
+                                let norm = sqrt(sq)
+                                guard norm > 0.15 else { continue }
+                                outPoints.append(p)
+                                let vInv = SIMD4<Float>(repeating: 1.0 / norm)
+                                let dst = dOut + outCount &* 25
+                                UnsafeMutableRawPointer(dst).storeBytes(of: v0 * vInv, as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(dst + 4).storeBytes(of: v1 * vInv, as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(dst + 8).storeBytes(of: v2 * vInv, as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(dst + 12).storeBytes(of: v3 * vInv, as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(dst + 16).storeBytes(of: v4 * vInv, as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(dst + 20).storeBytes(of: v5 * vInv, as: SIMD4<Float>.self)
+                                dst[24] = s24 / norm
+                                outCount &+= 1
                             }
-                            ok = evalRow(yTaps.0, 0) && evalRow(yTaps.1, 1) && evalRow(yTaps.2, 2)
-                                && evalRow(yTaps.3, 3) && evalRow(yTaps.4, 4)
-                            guard ok else { continue }
-                            let mean = sum * (1.0 / 25.0)
-                            let vMean = SIMD4<Float>(repeating: mean)
-                            let v0 = UnsafeRawPointer(sample).loadUnaligned(as: SIMD4<Float>.self) - vMean
-                            let v1 = UnsafeRawPointer(sample + 4).loadUnaligned(as: SIMD4<Float>.self) - vMean
-                            let v2 = UnsafeRawPointer(sample + 8).loadUnaligned(as: SIMD4<Float>.self) - vMean
-                            let v3 = UnsafeRawPointer(sample + 12).loadUnaligned(as: SIMD4<Float>.self) - vMean
-                            let v4 = UnsafeRawPointer(sample + 16).loadUnaligned(as: SIMD4<Float>.self) - vMean
-                            let v5 = UnsafeRawPointer(sample + 20).loadUnaligned(as: SIMD4<Float>.self) - vMean
-                            let s24 = sample[24] - mean
-                            let sq = (v0 * v0 + v1 * v1 + v2 * v2 + v3 * v3 + v4 * v4 + v5 * v5).sum() + s24 * s24
-                            let norm = sqrt(sq)
-                            guard norm > 0.15 else { continue }
-                            outPoints.append(p)
-                            let vInv = SIMD4<Float>(repeating: 1.0 / norm)
-                            let dst = dOut + outCount &* 25
-                            UnsafeMutableRawPointer(dst).storeBytes(of: v0 * vInv, as: SIMD4<Float>.self)
-                            UnsafeMutableRawPointer(dst + 4).storeBytes(of: v1 * vInv, as: SIMD4<Float>.self)
-                            UnsafeMutableRawPointer(dst + 8).storeBytes(of: v2 * vInv, as: SIMD4<Float>.self)
-                            UnsafeMutableRawPointer(dst + 12).storeBytes(of: v3 * vInv, as: SIMD4<Float>.self)
-                            UnsafeMutableRawPointer(dst + 16).storeBytes(of: v4 * vInv, as: SIMD4<Float>.self)
-                            UnsafeMutableRawPointer(dst + 20).storeBytes(of: v5 * vInv, as: SIMD4<Float>.self)
-                            dst[24] = s24 / norm
-                            outCount &+= 1
                         }
                     }
                 } else {
@@ -4328,8 +4436,8 @@ extension SequenceEvidence {
                                     let rLo = max(0, Int(floor((atY - radius) * tInvUnit)))
                                     let rHi = min(tH &- 1, Int(floor((atY + radius) * tInvUnit)))
                                     guard rLo <= rHi else { continue }
-                                    let jStart = Int(rowStart[rLo]), jEnd = Int(rowStart[rHi &+ 1])
-                                    guard jStart < jEnd else { continue }
+                                    guard rowStart[rLo] < rowStart[rHi &+ 1] else { continue }
+                                    let xMin = atX - radius, xMax = atX + radius
                                     let fdRow = fd + i &* 25
                                     let f0 = UnsafeRawPointer(fdRow).loadUnaligned(as: SIMD4<Float>.self)
                                     let f1 = UnsafeRawPointer(fdRow + 4).loadUnaligned(as: SIMD4<Float>.self)
@@ -4338,21 +4446,23 @@ extension SequenceEvidence {
                                     let f4 = UnsafeRawPointer(fdRow + 16).loadUnaligned(as: SIMD4<Float>.self)
                                     let f5 = UnsafeRawPointer(fdRow + 20).loadUnaligned(as: SIMD4<Float>.self)
                                     let f24 = fdRow[24]
-                                    for j in jStart..<jEnd {
-                                        let g = sp[j]
-                                        let dx = atX - g.x
-                                        let dx2 = dx * dx
-                                        if dx2 < r2 {
+                                    for r in rLo...rHi {
+                                        let rStart = Int(rowStart[r]), rEnd = Int(rowStart[r &+ 1])
+                                        for j in rStart..<rEnd {
+                                            let g = sp[j]
+                                            if g.x <= xMin { continue }
+                                            if g.x >= xMax { break }
+                                            let dx = atX - g.x
                                             let dy = atY - g.y
-                                            if dx2 + dy * dy < r2 {
+                                            if dx * dx + dy * dy < r2 {
                                                 let sdRow = sd + j &* 25
-                                                var acc = f0 * UnsafeRawPointer(sdRow).loadUnaligned(as: SIMD4<Float>.self)
-                                                acc += f1 * UnsafeRawPointer(sdRow + 4).loadUnaligned(as: SIMD4<Float>.self)
-                                                acc += f2 * UnsafeRawPointer(sdRow + 8).loadUnaligned(as: SIMD4<Float>.self)
-                                                acc += f3 * UnsafeRawPointer(sdRow + 12).loadUnaligned(as: SIMD4<Float>.self)
-                                                acc += f4 * UnsafeRawPointer(sdRow + 16).loadUnaligned(as: SIMD4<Float>.self)
-                                                acc += f5 * UnsafeRawPointer(sdRow + 20).loadUnaligned(as: SIMD4<Float>.self)
-                                                let dot = acc.sum() + f24 * sdRow[24]
+                                                let a0 = f0 * UnsafeRawPointer(sdRow).loadUnaligned(as: SIMD4<Float>.self)
+                                                    + f1 * UnsafeRawPointer(sdRow + 4).loadUnaligned(as: SIMD4<Float>.self)
+                                                let a1 = f2 * UnsafeRawPointer(sdRow + 8).loadUnaligned(as: SIMD4<Float>.self)
+                                                    + f3 * UnsafeRawPointer(sdRow + 12).loadUnaligned(as: SIMD4<Float>.self)
+                                                let a2 = f4 * UnsafeRawPointer(sdRow + 16).loadUnaligned(as: SIMD4<Float>.self)
+                                                    + f5 * UnsafeRawPointer(sdRow + 20).loadUnaligned(as: SIMD4<Float>.self)
+                                                let dot = (a0 + a1 + a2).sum() + f24 * sdRow[24]
                                                 let distance = max(0, 1 - dot)
                                                 fb[i].offer(j, distance)
                                                 bb[j].offer(i, distance)
