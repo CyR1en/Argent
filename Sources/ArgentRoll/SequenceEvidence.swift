@@ -4691,7 +4691,7 @@ extension SequenceEvidence {
             if let expanded = wide.projected(width: tight.width, height: tight.height, map: toWide) {
                 let features = SceneColorFeatures(sequence: expanded, parallel: parallel)
                 window.account(temporary: features.descriptorBytes)
-                let matches = features.matches(forward ? b.features : a.features, ratio: 0.84)
+                let matches = features.matches(forward ? b.features : a.features, ratio: 0.84, parallel: parallel)
                 let pairs: [Correspondence] = matches.map {
                     let p = toWide(XY($0.a.position)), q = XY($0.b.position)
                     return forward ? (p, q) : (q, p)
@@ -4699,7 +4699,7 @@ extension SequenceEvidence {
                 if let found = registration(pairs, sizeA: x.size, sizeB: y.size, seed: seed) { return found }
             }
         }
-        let matches = a.features.matches(b.features, ratio: 0.84)
+        let matches = a.features.matches(b.features, ratio: 0.84, parallel: parallel)
         return registration(matches.map { (XY($0.a.position), XY($0.b.position)) }, sizeA: x.size, sizeB: y.size, seed: seed)
     }
 
