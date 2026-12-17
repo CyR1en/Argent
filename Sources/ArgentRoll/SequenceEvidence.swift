@@ -1698,37 +1698,147 @@ public enum SequenceEvidence {
     private static let matchLiteScratchBytes = max(refineScratchBytes, verifyLiteScratchBytes)
 
     @inline(__always)
-    private static func medianFinite(_ values: UnsafeMutablePointer<Float>, count: Int) -> Float {
+    private static func medianPingPong(_ bufA: UnsafeMutablePointer<Float>, _ bufB: UnsafeMutablePointer<Float>, count: Int) -> Float {
         guard count > 0 else { return .nan }
-        @inline(__always)
-        func select(_ k: Int) -> Float {
-            var low = 0, high = count &- 1
-            while low < high {
-                let pivot = values[(low &+ high) &>> 1]
-                var i = low, j = high
-                while i <= j {
-                    while values[i] < pivot { i &+= 1 }
-                    while values[j] > pivot { j &-= 1 }
-                    if i <= j {
-                        let t = values[i]; values[i] = values[j]; values[j] = t
-                        i &+= 1; j &-= 1
-                    }
-                }
-                if k <= j { high = j } else if k >= i { low = i } else { break }
+        if count == 1 { return bufA[0] }
+        var src = bufA
+        var dst = bufB
+        var n = count
+        var k = count &>> 1
+        var maxLess = -Float.infinity
+        var haveMaxLess = false
+        while n > 1 {
+            let a = src[0], b = src[n &>> 1], c = src[n &- 1]
+            let p = a <= b ? (b <= c ? b : (a <= c ? c : a)) : (a <= c ? a : (b <= c ? c : b))
+            var nLo = 0, nHi = n &- 1
+            var i = 0
+            while i < n {
+                let v = src[i]
+                dst[nLo] = v; nLo &+= (v < p ? 1 : 0)
+                dst[nHi] = v; nHi &-= (v > p ? 1 : 0)
+                i &+= 1
             }
-            return values[k]
+            let nEq = nHi &- nLo &+ 1
+            if k < nLo {
+                let tmp = src; src = dst; dst = tmp
+                n = nLo
+            } else if k < nLo &+ nEq {
+                if (count & 1) == 0 {
+                    if k > nLo { return p }
+                    var lower = maxLess
+                    if nLo > 0 {
+                        var j = 0
+                        var vMax = SIMD4<Float>(repeating: -Float.infinity)
+                        while j &+ 4 <= nLo {
+                            vMax = pointwiseMax(vMax, UnsafeRawPointer(dst + j).loadUnaligned(as: SIMD4<Float>.self))
+                            j &+= 4
+                        }
+                        var m = vMax.max()
+                        while j < nLo { let v = dst[j]; if v > m { m = v }; j &+= 1 }
+                        if !haveMaxLess || m > lower { lower = m }
+                    }
+                    return (lower + p) * 0.5
+                }
+                return p
+            } else {
+                maxLess = p; haveMaxLess = true
+                let hiCount = (n &- 1) &- nHi
+                let tmp = src; src = dst + (nHi &+ 1); dst = tmp
+                n = hiCount
+                k &-= (nLo &+ nEq)
+            }
         }
-        let half = count &>> 1
-        let upper = select(half)
-        guard (count & 1) == 0 else { return upper }
-        var lower = values[0]
-        var i = 1
-        while i < half {
-            let v = values[i]
-            if v > lower { lower = v }
-            i &+= 1
+        let upper = src[0]
+        return (count & 1) == 0 ? (maxLess + upper) * 0.5 : upper
+    }
+
+    @inline(__always)
+    private static func selectPingPong(_ bufA: UnsafeMutablePointer<Float>, _ bufB: UnsafeMutablePointer<Float>,
+                                       count: Int, target kInit: Int) -> Float {
+        var src = bufA, dst = bufB
+        var n = count, k = kInit
+        while n > 1 {
+            let a = src[0], b = src[n &>> 1], c = src[n &- 1]
+            let p = a <= b ? (b <= c ? b : (a <= c ? c : a)) : (a <= c ? a : (b <= c ? c : b))
+            var nLo = 0, nHi = n &- 1
+            var i = 0
+            while i < n {
+                let v = src[i]
+                dst[nLo] = v; nLo &+= (v < p ? 1 : 0)
+                dst[nHi] = v; nHi &-= (v > p ? 1 : 0)
+                i &+= 1
+            }
+            let nEq = nHi &- nLo &+ 1
+            if k < nLo {
+                let tmp = src; src = dst; dst = tmp
+                n = nLo
+            } else if k < nLo &+ nEq {
+                return p
+            } else {
+                let hiCount = (n &- 1) &- nHi
+                let tmp = src; src = dst + (nHi &+ 1); dst = tmp
+                n = hiCount
+                k &-= (nLo &+ nEq)
+            }
         }
-        return (lower + upper) * 0.5
+        return src[0]
+    }
+
+    @inline(__always)
+    private static func weightedMedianPingPong(_ vA: UnsafeMutablePointer<Float>, _ wA: UnsafeMutablePointer<Float>,
+                                               _ vB: UnsafeMutablePointer<Float>, _ wB: UnsafeMutablePointer<Float>,
+                                               count: Int, uniformWeights: Bool) -> Float {
+        guard count > 0 else { return .nan }
+        if uniformWeights {
+            return selectPingPong(vA, vB, count: count, target: (count &- 1) &>> 1)
+        }
+        var total: Double = 0
+        var i0 = 0
+        while i0 < count {
+            total += Double(wA[i0])
+            i0 &+= 1
+        }
+        let half = Float(total) / 2
+        var sv = vA, sw = wA, dv = vB, dw = wB
+        var n = count
+        var acc: Double = 0
+        var remTotal = total
+        while n > 1 {
+            let a = sv[0], b = sv[n &>> 1], c = sv[n &- 1]
+            let p = a <= b ? (b <= c ? b : (a <= c ? c : a)) : (a <= c ? a : (b <= c ? c : b))
+            var nLo = 0, nHi = n &- 1
+            var wLo: Double = 0, wHi: Double = 0
+            var i = 0
+            while i < n {
+                let v = sv[i], w = sw[i]
+                let isLt = v < p
+                let isGt = v > p
+                dv[nLo] = v; dw[nLo] = w; nLo &+= (isLt ? 1 : 0)
+                dv[nHi] = v; dw[nHi] = w; nHi &-= (isGt ? 1 : 0)
+                wLo += isLt ? Double(w) : 0
+                wHi += isGt ? Double(w) : 0
+                i &+= 1
+            }
+            let afterLess = acc + wLo
+            if Float(afterLess) >= half {
+                let tv = sv; sv = dv; dv = tv
+                let tw = sw; sw = dw; dw = tw
+                n = nLo
+                remTotal = wLo
+            } else {
+                let wEq = remTotal - wLo - wHi
+                if Float(afterLess + wEq) >= half {
+                    return p
+                }
+                acc = afterLess + wEq
+                remTotal = wHi
+                let hiCount = (n &- 1) &- nHi
+                let tv = sv; sv = dv + (nHi &+ 1); dv = tv
+                let tw = sw; sw = dw + (nHi &+ 1); dw = tw
+                n = hiCount
+            }
+        }
+        return sv[0]
     }
 
     @inline(__always)
@@ -2837,6 +2947,15 @@ public enum SequenceEvidence {
                             let sRow = sDet + (y &* baseColumns &+ firstCol)
                             let tRow = tDet + Int(rowDet[y])
                             var k = 0
+                            while k &+ 4 <= span {
+                                let sx0 = UnsafeRawPointer(sRow + k).loadUnaligned(as: SIMD2<Double>.self)
+                                let ty0 = SIMD2<Double>(tRow[Int(cdRow[k])], tRow[Int(cdRow[k &+ 1])])
+                                let sx1 = UnsafeRawPointer(sRow + k + 2).loadUnaligned(as: SIMD2<Double>.self)
+                                let ty1 = SIMD2<Double>(tRow[Int(cdRow[k &+ 2])], tRow[Int(cdRow[k &+ 3])])
+                                vDx0 += sx0; vDy0 += ty0; vDxx0 += sx0 * sx0; vDyy0 += ty0 * ty0; vDxy0 += sx0 * ty0
+                                vDx1 += sx1; vDy1 += ty1; vDxx1 += sx1 * sx1; vDyy1 += ty1 * ty1; vDxy1 += sx1 * ty1
+                                k &+= 4
+                            }
                             while k &+ 2 <= span {
                                 let sx0 = UnsafeRawPointer(sRow + k).loadUnaligned(as: SIMD2<Double>.self)
                                 let ty0 = SIMD2<Double>(tRow[Int(cdRow[k])], tRow[Int(cdRow[k &+ 1])])
@@ -2918,9 +3037,11 @@ public enum SequenceEvidence {
                 }
             }
         } else {
-            // hasInvalid path: clean rows use SIMD4+SIMD2, dirty rows mark invalid cells .nan in bPtr.
+            // hasInvalid path: compute detail correlation FIRST without touching map.log on !mapDirty rows,
+            // so detail failures skip all fillRow/vertical-lerp work on clean map rows!
             let fMask = base.rowInvalidMask
             let mMask = map.rowInvalidMask
+            var mapDirtyMask: UInt64 = 0
             base.log.withUnsafeBufferPointer { bLogBuf in
                 source.logDetail.withUnsafeBufferPointer { sDetBuf in
                     target.logDetail.withUnsafeBufferPointer { tDetBuf in
@@ -2928,33 +3049,14 @@ public enum SequenceEvidence {
                             let bLog = bLogBuf.baseAddress!
                             let sDet = sDetBuf.baseAddress!, tDet = tDetBuf.baseAddress!, mLog = logBuf.baseAddress!
                             var idx0 = -1, idx1 = -1
-                            let span4 = span & ~3
                             var vDx0 = SIMD2<Double>.zero, vDy0 = SIMD2<Double>.zero
                             var vDxx0 = SIMD2<Double>.zero, vDyy0 = SIMD2<Double>.zero, vDxy0 = SIMD2<Double>.zero
+                            var vDx1 = SIMD2<Double>.zero, vDy1 = SIMD2<Double>.zero
+                            var vDxx1 = SIMD2<Double>.zero, vDyy1 = SIMD2<Double>.zero, vDxy1 = SIMD2<Double>.zero
                             var sDx = 0.0, sDy = 0.0, sDxx = 0.0, sDyy = 0.0, sDxy = 0.0
                             let cdRow = colDet + firstCol
                             for y in firstRow...lastRow {
                                 let loRow = Int(rLow[y]), hiRow = Int(rHigh[y])
-                                let rowPtr0: UnsafePointer<Float>
-                                let rowPtr1: UnsafePointer<Float>
-                                if directUnit {
-                                    rowPtr0 = mLog + (loRow &* mapWidth &+ unitBase)
-                                    rowPtr1 = mLog + (hiRow &* mapWidth &+ unitBase)
-                                } else {
-                                    if loRow == idx1 {
-                                        swap(&rowBuf0, &rowBuf1); swap(&idx0, &idx1)
-                                    } else if loRow != idx0 {
-                                        fillRow(mLog, mapWidth, loRow, cLow, cHigh, cW, span, unitCol, unitBase, unitW, into: rowBuf0)
-                                        idx0 = loRow
-                                    }
-                                    if hiRow != loRow && hiRow != idx1 {
-                                        fillRow(mLog, mapWidth, hiRow, cLow, cHigh, cW, span, unitCol, unitBase, unitW, into: rowBuf1)
-                                        idx1 = hiRow
-                                    }
-                                    rowPtr0 = UnsafePointer(rowBuf0)
-                                    rowPtr1 = UnsafePointer(rowBuf1)
-                                }
-                                let bDst = bPtr + ((y &- firstRow) &* span)
                                 let fromDirty = (fMask & (UInt64(1) &<< UInt64(y))) != 0
                                 let mapDirty = (mMask & ((UInt64(1) &<< UInt64(loRow)) | (UInt64(1) &<< UInt64(hiRow)))) != 0
                                 let sRow = sDet + (y &* baseColumns &+ firstCol)
@@ -2964,27 +3066,18 @@ public enum SequenceEvidence {
                                     if lastCol > uMax { uMax = lastCol }
                                     if y < vMin { vMin = y }
                                     if y > vMax { vMax = y }
-                                    if hiRow == loRow {
-                                        bDst.update(from: rowPtr0, count: span)
-                                    } else {
-                                        let wy = rW[y]
-                                        let vWy = SIMD4<Float>(repeating: wy)
-                                        var k = 0
-                                        while k < span4 {
-                                            let t0 = UnsafeRawPointer(rowPtr0 + k).loadUnaligned(as: SIMD4<Float>.self)
-                                            let b0 = UnsafeRawPointer(rowPtr1 + k).loadUnaligned(as: SIMD4<Float>.self)
-                                            UnsafeMutableRawPointer(bDst + k).storeBytes(of: t0 + vWy * (b0 - t0), as: SIMD4<Float>.self)
-                                            k &+= 4
-                                        }
-                                        while k < span {
-                                            let top = rowPtr0[k]
-                                            bDst[k] = top + wy * (rowPtr1[k] - top)
-                                            k &+= 1
-                                        }
-                                    }
                                     if unitDet {
                                         let tRow = tDet + (dr &+ d0)
                                         var k = 0
+                                        while k &+ 4 <= span {
+                                            let sx0 = UnsafeRawPointer(sRow + k).loadUnaligned(as: SIMD2<Double>.self)
+                                            let ty0 = UnsafeRawPointer(tRow + k).loadUnaligned(as: SIMD2<Double>.self)
+                                            let sx1 = UnsafeRawPointer(sRow + k + 2).loadUnaligned(as: SIMD2<Double>.self)
+                                            let ty1 = UnsafeRawPointer(tRow + k + 2).loadUnaligned(as: SIMD2<Double>.self)
+                                            vDx0 += sx0; vDy0 += ty0; vDxx0 += sx0 * sx0; vDyy0 += ty0 * ty0; vDxy0 += sx0 * ty0
+                                            vDx1 += sx1; vDy1 += ty1; vDxx1 += sx1 * sx1; vDyy1 += ty1 * ty1; vDxy1 += sx1 * ty1
+                                            k &+= 4
+                                        }
                                         while k &+ 2 <= span {
                                             let sx0 = UnsafeRawPointer(sRow + k).loadUnaligned(as: SIMD2<Double>.self)
                                             let ty0 = UnsafeRawPointer(tRow + k).loadUnaligned(as: SIMD2<Double>.self)
@@ -2999,6 +3092,15 @@ public enum SequenceEvidence {
                                     } else {
                                         let tRow = tDet + dr
                                         var k = 0
+                                        while k &+ 4 <= span {
+                                            let sx0 = UnsafeRawPointer(sRow + k).loadUnaligned(as: SIMD2<Double>.self)
+                                            let ty0 = SIMD2<Double>(tRow[Int(cdRow[k])], tRow[Int(cdRow[k &+ 1])])
+                                            let sx1 = UnsafeRawPointer(sRow + k + 2).loadUnaligned(as: SIMD2<Double>.self)
+                                            let ty1 = SIMD2<Double>(tRow[Int(cdRow[k &+ 2])], tRow[Int(cdRow[k &+ 3])])
+                                            vDx0 += sx0; vDy0 += ty0; vDxx0 += sx0 * sx0; vDyy0 += ty0 * ty0; vDxy0 += sx0 * ty0
+                                            vDx1 += sx1; vDy1 += ty1; vDxx1 += sx1 * sx1; vDyy1 += ty1 * ty1; vDxy1 += sx1 * ty1
+                                            k &+= 4
+                                        }
                                         while k &+ 2 <= span {
                                             let sx0 = UnsafeRawPointer(sRow + k).loadUnaligned(as: SIMD2<Double>.self)
                                             let ty0 = SIMD2<Double>(tRow[Int(cdRow[k])], tRow[Int(cdRow[k &+ 1])])
@@ -3012,8 +3114,46 @@ public enum SequenceEvidence {
                                         }
                                     }
                                     cellCount &+= span
-                                } else {
+                                } else if !mapDirty {
                                     dirtyRowMask |= (UInt64(1) &<< UInt64(y))
+                                    let aRow = bLog + (y &* baseColumns &+ firstCol)
+                                    let tRow = tDet + dr
+                                    for k in 0..<span {
+                                        if aRow[k].isFinite {
+                                            let x = firstCol &+ k
+                                            if x < uMin { uMin = x }; if x > uMax { uMax = x }
+                                            if y < vMin { vMin = y }; if y > vMax { vMax = y }
+                                            let sx = sRow[k], ty = tRow[Int(cdRow[k])]
+                                            sDx += sx; sDy += ty; sDxx += sx * sx; sDyy += ty * ty; sDxy += sx * ty
+                                            cellCount &+= 1
+                                        }
+                                    }
+                                } else {
+                                    let yBit = UInt64(1) &<< UInt64(y)
+                                    dirtyRowMask |= yBit
+                                    mapDirtyMask |= yBit
+                                    let rowPtr0: UnsafePointer<Float>
+                                    let rowPtr1: UnsafePointer<Float>
+                                    if directUnit {
+                                        rowPtr0 = mLog + (loRow &* mapWidth &+ unitBase)
+                                        rowPtr1 = mLog + (hiRow &* mapWidth &+ unitBase)
+                                    } else {
+                                        if loRow == idx1 {
+                                            swap(&rowBuf0, &rowBuf1); swap(&idx0, &idx1)
+                                        } else if loRow != idx0 {
+                                            let loClean = (mMask & (UInt64(1) &<< UInt64(loRow))) == 0
+                                            fillRow(mLog, mapWidth, loRow, cLow, cHigh, cW, span, unitCol, unitBase, unitW, clean: loClean, into: rowBuf0)
+                                            idx0 = loRow
+                                        }
+                                        if hiRow != loRow && hiRow != idx1 {
+                                            let hiClean = (mMask & (UInt64(1) &<< UInt64(hiRow))) == 0
+                                            fillRow(mLog, mapWidth, hiRow, cLow, cHigh, cW, span, unitCol, unitBase, unitW, clean: hiClean, into: rowBuf1)
+                                            idx1 = hiRow
+                                        }
+                                        rowPtr0 = UnsafePointer(rowBuf0)
+                                        rowPtr1 = UnsafePointer(rowBuf1)
+                                    }
+                                    let bDst = bPtr + ((y &- firstRow) &* span)
                                     let aRow = bLog + (y &* baseColumns &+ firstCol)
                                     let tRow = tDet + dr
                                     let wy = rW[y]
@@ -3037,12 +3177,14 @@ public enum SequenceEvidence {
                                     }
                                 }
                             }
+                            let tDx = vDx0 + vDx1, tDy = vDy0 + vDy1
+                            let tDxx = vDxx0 + vDxx1, tDyy = vDyy0 + vDyy1, tDxy = vDxy0 + vDxy1
                             detail.n = Double(cellCount)
-                            detail.x = vDx0.x + vDx0.y + sDx
-                            detail.y = vDy0.x + vDy0.y + sDy
-                            detail.xx = vDxx0.x + vDxx0.y + sDxx
-                            detail.yy = vDyy0.x + vDyy0.y + sDyy
-                            detail.xy = vDxy0.x + vDxy0.y + sDxy
+                            detail.x = tDx.x + tDx.y + sDx
+                            detail.y = tDy.x + tDy.y + sDy
+                            detail.xx = tDxx.x + tDxx.y + sDxx
+                            detail.yy = tDyy.x + tDyy.y + sDyy
+                            detail.xy = tDxy.x + tDxy.y + sDxy
                         }
                     }
                 }
@@ -3050,6 +3192,103 @@ public enum SequenceEvidence {
             guard cellCount >= minCells else { return nil }
             detailCorrelation = correlation(detail)
             guard detailCorrelation >= tuning.detailCorrelation else { return nil }
+
+            // Detail passed: fill bPtr for all !mapDirty rows using clean SIMD fillRow + 8-wide vertical lerp.
+            base.log.withUnsafeBufferPointer { bLogBuf in
+                map.log.withUnsafeBufferPointer { logBuf in
+                    let bLog = bLogBuf.baseAddress!, mLog = logBuf.baseAddress!
+                    var idx0 = -1, idx1 = -1
+                    let span4 = span & ~3
+                    let nan4 = SIMD4<Float>(repeating: .nan)
+                    for y in firstRow...lastRow {
+                        let yBit = UInt64(1) &<< UInt64(y)
+                        if (mapDirtyMask & yBit) != 0 { continue }
+                        let loRow = Int(rLow[y]), hiRow = Int(rHigh[y])
+                        let rowPtr0: UnsafePointer<Float>
+                        let rowPtr1: UnsafePointer<Float>
+                        if directUnit {
+                            rowPtr0 = mLog + (loRow &* mapWidth &+ unitBase)
+                            rowPtr1 = mLog + (hiRow &* mapWidth &+ unitBase)
+                        } else {
+                            if loRow == idx1 {
+                                swap(&rowBuf0, &rowBuf1); swap(&idx0, &idx1)
+                            } else if loRow != idx0 {
+                                fillRow(mLog, mapWidth, loRow, cLow, cHigh, cW, span, unitCol, unitBase, unitW, clean: true, into: rowBuf0)
+                                idx0 = loRow
+                            }
+                            if hiRow != loRow && hiRow != idx1 {
+                                fillRow(mLog, mapWidth, hiRow, cLow, cHigh, cW, span, unitCol, unitBase, unitW, clean: true, into: rowBuf1)
+                                idx1 = hiRow
+                            }
+                            rowPtr0 = UnsafePointer(rowBuf0)
+                            rowPtr1 = UnsafePointer(rowBuf1)
+                        }
+                        let bDst = bPtr + ((y &- firstRow) &* span)
+                        let fromDirty = (dirtyRowMask & yBit) != 0
+                        if !fromDirty {
+                            if hiRow == loRow {
+                                bDst.update(from: rowPtr0, count: span)
+                            } else {
+                                let wy = rW[y]
+                                let vWy = SIMD4<Float>(repeating: wy)
+                                var k = 0
+                                while k &+ 8 <= span {
+                                    let t0 = UnsafeRawPointer(rowPtr0 + k).loadUnaligned(as: SIMD4<Float>.self)
+                                    let b0 = UnsafeRawPointer(rowPtr1 + k).loadUnaligned(as: SIMD4<Float>.self)
+                                    let t1 = UnsafeRawPointer(rowPtr0 + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+                                    let b1 = UnsafeRawPointer(rowPtr1 + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+                                    UnsafeMutableRawPointer(bDst + k).storeBytes(of: t0 + vWy * (b0 - t0), as: SIMD4<Float>.self)
+                                    UnsafeMutableRawPointer(bDst + k + 4).storeBytes(of: t1 + vWy * (b1 - t1), as: SIMD4<Float>.self)
+                                    k &+= 8
+                                }
+                                while k < span4 {
+                                    let t0 = UnsafeRawPointer(rowPtr0 + k).loadUnaligned(as: SIMD4<Float>.self)
+                                    let b0 = UnsafeRawPointer(rowPtr1 + k).loadUnaligned(as: SIMD4<Float>.self)
+                                    UnsafeMutableRawPointer(bDst + k).storeBytes(of: t0 + vWy * (b0 - t0), as: SIMD4<Float>.self)
+                                    k &+= 4
+                                }
+                                while k < span {
+                                    let top = rowPtr0[k]
+                                    bDst[k] = top + wy * (rowPtr1[k] - top)
+                                    k &+= 1
+                                }
+                            }
+                        } else {
+                            let aRow = bLog + (y &* baseColumns &+ firstCol)
+                            if hiRow == loRow {
+                                var k = 0
+                                while k < span4 {
+                                    let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                                    let vb = UnsafeRawPointer(rowPtr0 + k).loadUnaligned(as: SIMD4<Float>.self)
+                                    UnsafeMutableRawPointer(bDst + k).storeBytes(of: vb.replacing(with: nan4, where: va .!= va), as: SIMD4<Float>.self)
+                                    k &+= 4
+                                }
+                                while k < span {
+                                    bDst[k] = aRow[k].isFinite ? rowPtr0[k] : .nan
+                                    k &+= 1
+                                }
+                            } else {
+                                let wy = rW[y]
+                                let vWy = SIMD4<Float>(repeating: wy)
+                                var k = 0
+                                while k < span4 {
+                                    let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                                    let t0 = UnsafeRawPointer(rowPtr0 + k).loadUnaligned(as: SIMD4<Float>.self)
+                                    let b0 = UnsafeRawPointer(rowPtr1 + k).loadUnaligned(as: SIMD4<Float>.self)
+                                    let vb = t0 + vWy * (b0 - t0)
+                                    UnsafeMutableRawPointer(bDst + k).storeBytes(of: vb.replacing(with: nan4, where: va .!= va), as: SIMD4<Float>.self)
+                                    k &+= 4
+                                }
+                                while k < span {
+                                    let top = rowPtr0[k]
+                                    bDst[k] = aRow[k].isFinite ? (top + wy * (rowPtr1[k] - top)) : .nan
+                                    k &+= 1
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         let uSpan = uMax &- uMin &+ 1, vSpan = vMax &- vMin &+ 1
@@ -3097,6 +3336,10 @@ public enum SequenceEvidence {
                             continue
                         }
                         var sx = 0.0, sy = 0.0, sxx = 0.0, syy = 0.0, sxy = 0.0
+                        var rSx = SIMD4<Float>.zero, rSy = SIMD4<Float>.zero
+                        var rSxx = SIMD4<Float>.zero, rSyy = SIMD4<Float>.zero, rSxy = SIMD4<Float>.zero
+                        var sA: Float = 0, sB: Float = 0, sAA: Float = 0, sBB: Float = 0, sAB: Float = 0
+                        var vDet = SIMD4<UInt8>.zero
                         var detailed = 0
                         var n = 0
                         for y in ry0..<ry1 {
@@ -3104,30 +3347,22 @@ public enum SequenceEvidence {
                             let bRow = bPtr + ((y &- firstRow) &* span &+ (rx0 &- firstCol))
                             let stRow = sStruct + (y &* baseColumns &+ rx0)
                             if (dirtyRowMask & (UInt64(1) &<< UInt64(y))) == 0 {
-                                var rSx = SIMD4<Float>.zero, rSy = SIMD4<Float>.zero
-                                var rSxx = SIMD4<Float>.zero, rSyy = SIMD4<Float>.zero, rSxy = SIMD4<Float>.zero
                                 var k = 0
                                 while k &+ 4 <= rw {
                                     let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
                                     let vb = UnsafeRawPointer(bRow + k).loadUnaligned(as: SIMD4<Float>.self)
                                     UnsafeMutableRawPointer(shiftScratch + n).storeBytes(of: vb - va, as: SIMD4<Float>.self)
                                     rSx += va; rSy += vb; rSxx += va * va; rSyy += vb * vb; rSxy += va * vb
-                                    if stRow[k] { detailed &+= 1 }
-                                    if stRow[k &+ 1] { detailed &+= 1 }
-                                    if stRow[k &+ 2] { detailed &+= 1 }
-                                    if stRow[k &+ 3] { detailed &+= 1 }
+                                    vDet &+= UnsafeRawPointer(stRow + k).loadUnaligned(as: SIMD4<UInt8>.self)
                                     k &+= 4; n &+= 4
                                 }
-                                var sA: Float = 0, sB: Float = 0, sAA: Float = 0, sBB: Float = 0, sAB: Float = 0
                                 while k < rw {
                                     let av = aRow[k], bv = bRow[k]
                                     shiftScratch[n] = bv - av
                                     sA += av; sB += bv; sAA += av * av; sBB += bv * bv; sAB += av * bv
-                                    if stRow[k] { detailed &+= 1 }
+                                    detailed &+= stRow[k] ? 1 : 0
                                     k &+= 1; n &+= 1
                                 }
-                                sx += Double(rSx.sum() + sA); sy += Double(rSy.sum() + sB)
-                                sxx += Double(rSxx.sum() + sAA); syy += Double(rSyy.sum() + sBB); sxy += Double(rSxy.sum() + sAB)
                             } else {
                                 for k in 0..<rw {
                                     let bv = bRow[k]
@@ -3135,7 +3370,7 @@ public enum SequenceEvidence {
                                     let av = aRow[k]
                                     let da = Double(av), db = Double(bv)
                                     sx += da; sy += db; sxx += da * da; syy += db * db; sxy += da * db
-                                    if stRow[k] { detailed &+= 1 }
+                                    detailed &+= stRow[k] ? 1 : 0
                                     shiftScratch[n] = bv - av
                                     n &+= 1
                                 }
@@ -3146,38 +3381,85 @@ public enum SequenceEvidence {
                             index &+= 1
                             continue
                         }
+                        sx += Double(rSx.sum() + sA); sy += Double(rSy.sum() + sB)
+                        sxx += Double(rSxx.sum() + sAA); syy += Double(rSyy.sum() + sBB); sxy += Double(rSxy.sum() + sAB)
+                        detailed &+= Int(vDet[0]) &+ Int(vDet[1]) &+ Int(vDet[2]) &+ Int(vDet[3])
                         let dn = Double(n)
-                        let sums = (n: dn, x: sx, y: sy, xx: sxx, yy: syy, xy: sxy)
                         let spread = Float(max(min(sxx - sx * sx / dn, syy - sy * sy / dn), 0) / dn).squareRoot()
-                        let shift = medianFinite(shiftScratch, count: n)
                         let isStructured = Float(detailed) >= tuning.structuredShare * Float(n) && spread >= tuning.blockSpread
-                        blocks[index] = VerifyBlock(shift: shift, correlation: correlation(sums), flags: isStructured ? 3 : 1, pad: 0)
                         if isStructured {
+                            let sums = (n: dn, x: sx, y: sy, xx: sxx, yy: syy, xy: sxy)
+                            let shift = medianPingPong(shiftScratch, wmVals, count: n)
+                            blocks[index] = VerifyBlock(shift: shift, correlation: correlation(sums), flags: 3, pad: 0)
                             structShifts[structuredCount] = shift
                             structuredCount &+= 1
+                        } else {
+                            blocks[index] = VerifyBlock(shift: .nan, correlation: 0, flags: 1, pad: 0)
                         }
                         index &+= 1
                     }
                 }
                 guard structuredCount >= tuning.agreeingBlocks else { return false }
 
-                region = medianFinite(structShifts, count: structuredCount)
+                region = medianPingPong(structShifts, wmVals, count: structuredCount)
                 let minAgreeShare = tuning.agreeingShare * Float(structuredCount)
+                var computedNonStruct = false
 
                 for pass in 0..<2 {
                     agreeing = 0
                     for idx in 0..<blockCount {
                         let block = blocks[idx]
-                        if (block.flags & 1) != 0 && abs(block.shift - region) <= tuning.blockShift {
-                            if (block.flags & 2) != 0 && block.correlation >= parameters.minimumCorrelation {
-                                agreeing &+= 1
-                            }
+                        if (block.flags & 2) != 0 && block.correlation >= parameters.minimumCorrelation && abs(block.shift - region) <= tuning.blockShift {
+                            agreeing &+= 1
                         }
                     }
                     guard agreeing >= tuning.agreeingBlocks, Float(agreeing) >= minAgreeShare else { return false }
                     if pass == 1, let best = bestSoFar, agreeing < best.agreeingBlocks { return false }
 
+                    // Lazily compute shifts for non-structured valid blocks only once agreeing gate passes.
+                    if !computedNonStruct {
+                        computedNonStruct = true
+                        var bIdx = 0
+                        for by in 0..<rows {
+                            let ry0 = Int(rowStart[by]), ry1 = Int(rowEnd[by])
+                            for bx in 0..<columns {
+                                if blocks[bIdx].flags == 1 {
+                                    let rx0 = Int(colStart[bx]), rx1 = Int(colEnd[bx])
+                                    let rw = rx1 &- rx0
+                                    var bn = 0
+                                    for y in ry0..<ry1 {
+                                        let aRow = bLog + (y &* baseColumns &+ rx0)
+                                        let bRow = bPtr + ((y &- firstRow) &* span &+ (rx0 &- firstCol))
+                                        if (dirtyRowMask & (UInt64(1) &<< UInt64(y))) == 0 {
+                                            var k = 0
+                                            while k &+ 4 <= rw {
+                                                let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                                                let vb = UnsafeRawPointer(bRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                                                UnsafeMutableRawPointer(shiftScratch + bn).storeBytes(of: vb - va, as: SIMD4<Float>.self)
+                                                k &+= 4; bn &+= 4
+                                            }
+                                            while k < rw {
+                                                shiftScratch[bn] = bRow[k] - aRow[k]
+                                                k &+= 1; bn &+= 1
+                                            }
+                                        } else {
+                                            for k in 0..<rw {
+                                                let bv = bRow[k]
+                                                if bv.isNaN { continue }
+                                                shiftScratch[bn] = bv - aRow[k]
+                                                bn &+= 1
+                                            }
+                                        }
+                                    }
+                                    blocks[bIdx].shift = medianPingPong(shiftScratch, wmVals, count: bn)
+                                }
+                                bIdx &+= 1
+                            }
+                        }
+                    }
+
                     matchedCount = 0
+                    var allUniformWeights = true
                     var fsX = 0.0, fsY = 0.0, fsXX = 0.0, fsYY = 0.0, fsXY = 0.0
                     var idx = 0
                     for by in 0..<rows {
@@ -3190,6 +3472,7 @@ public enum SequenceEvidence {
                             let agrees = isStruct && block.correlation >= parameters.minimumCorrelation
                             if !agrees && isStruct { continue }
                             let w: Float = agrees ? 1 : 0.5
+                            if !agrees { allUniformWeights = false }
                             let rx0 = Int(colStart[bx]), rx1 = Int(colEnd[bx])
                             if pass == 0 {
                                 for y in ry0..<ry1 {
@@ -3200,7 +3483,7 @@ public enum SequenceEvidence {
                                         let diff = bRow[x] - aRow[x]
                                         if abs(diff - region) <= tuning.cellShift {
                                             matchedXY[matchedCount] = yPack | Int32(x)
-                                            matchedW[matchedCount] = w
+                                            if needDetails { matchedW[matchedCount] = w }
                                             wmVals[matchedCount] = diff
                                             wmWts[matchedCount] = w
                                             matchedCount &+= 1
@@ -3216,7 +3499,7 @@ public enum SequenceEvidence {
                                         let av = aRow[x], bv = bRow[x]
                                         if abs((bv - av) - region) <= tuning.cellShift {
                                             matchedXY[matchedCount] = yPack | Int32(x)
-                                            matchedW[matchedCount] = w
+                                            if needDetails { matchedW[matchedCount] = w }
                                             let da = Double(av), db = Double(bv)
                                             fsX += da; fsY += db; fsXX += da * da; fsYY += db * db; fsXY += da * db
                                             matchedCount &+= 1
@@ -3227,7 +3510,8 @@ public enum SequenceEvidence {
                         }
                     }
                     if pass == 0 {
-                        let nextRegion = weightedMedianInPlace(wmVals, wmWts, count: matchedCount)
+                        let wtB = needDetails ? detailTail.bindMemory(to: Float.self, capacity: 4096) : matchedW
+                        let nextRegion = weightedMedianPingPong(wmVals, wmWts, shiftScratch, wtB, count: matchedCount, uniformWeights: allUniformWeights)
                         if nextRegion == region { break }
                         region = nextRegion
                     } else {
