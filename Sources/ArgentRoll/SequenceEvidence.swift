@@ -1,3 +1,4 @@
+import Accelerate
 import ArgentCore
 import Foundation
 import simd
@@ -2627,6 +2628,248 @@ extension SequenceEvidence {
         var basesB: [Float] = []
     }
 
+    @inline(__always)
+    private static func localBaseFast(_ log: UnsafePointer<Float>, width: Int, height: Int, index i: Int) -> Float {
+        let center = log[i]
+        var sum = center, weight: Float = 1
+        let y = i / width
+        let x = i &- y &* width
+        if x > 0 {
+            let v = log[i &- 1]
+            if v.isFinite { let d = v - center; let w = 1 / (1 + 4 * d * d); sum += w * v; weight += w }
+        }
+        if x &+ 1 < width {
+            let v = log[i &+ 1]
+            if v.isFinite { let d = v - center; let w = 1 / (1 + 4 * d * d); sum += w * v; weight += w }
+        }
+        if y > 0 {
+            let v = log[i &- width]
+            if v.isFinite { let d = v - center; let w = 1 / (1 + 4 * d * d); sum += w * v; weight += w }
+        }
+        if y &+ 1 < height {
+            let v = log[i &+ width]
+            if v.isFinite { let d = v - center; let w = 1 / (1 + 4 * d * d); sum += w * v; weight += w }
+        }
+        return sum / weight - log2(Float(0.18))
+    }
+
+    @inline(__always)
+    private static func selectNth(_ values: UnsafeMutablePointer<Float>, count: Int, k: Int) -> Float {
+        var low = 0, high = count &- 1
+        while low < high {
+            let pivot = values[(low &+ high) >> 1]
+            var i = low, j = high
+            while i <= j {
+                while values[i] < pivot { i &+= 1 }
+                while values[j] > pivot { j &-= 1 }
+                if i <= j {
+                    let t = values[i]; values[i] = values[j]; values[j] = t
+                    i &+= 1; j &-= 1
+                }
+            }
+            if k <= j { high = j } else if k >= i { low = i } else { break }
+        }
+        return values[k]
+    }
+
+    private static func measuredShiftFast(a aPtr: UnsafePointer<SIMD3<Float>>,
+                                          b bPtr: UnsafePointer<SIMD3<Float>>,
+                                          tiles tPtr: UnsafePointer<UInt8>,
+                                          count n: Int,
+                                          expected: Float) -> (light: Float, cast: SIMD2<Float>)? {
+        guard n >= 16 else { return nil }
+        return withUnsafeTemporaryAllocation(of: Float.self, capacity: n &* 4) { lumaBuf -> (light: Float, cast: SIMD2<Float>)? in
+            withUnsafeTemporaryAllocation(of: Int32.self, capacity: n &+ 34) { idxBuf -> (light: Float, cast: SIMD2<Float>)? in
+                let logIn = lumaBuf.baseAddress!
+                let logOut = logIn + n &* 2
+                let resFlat = logIn // reused after vvlog2f
+                let validTile = idxBuf.baseAddress!
+                let counts = validTile + n
+                let offsets = counts + 17
+                for t in 0..<16 { counts[t] = 0 }
+
+                var validCount = 0
+                for i in 0..<n {
+                    let a = aPtr[i], b = bPtr[i]
+                    let ya = simd_dot(a, Rec2020.luma), yb = simd_dot(b, Rec2020.luma)
+                    if ya > 0 && yb > 0 && ya.isFinite && yb.isFinite {
+                        let o = validCount &* 2
+                        logIn[o] = ya
+                        logIn[o &+ 1] = yb
+                        let t = Int(tPtr[i])
+                        validTile[validCount] = Int32(t)
+                        counts[t] &+= 1
+                        validCount &+= 1
+                    }
+                }
+                var activeTileCount = 0
+                var totalOff: Int32 = 0
+                for t in 0..<16 {
+                    offsets[t] = totalOff
+                    totalOff &+= counts[t]
+                    if counts[t] >= 4 { activeTileCount &+= 1 }
+                }
+                offsets[16] = totalOff
+                guard activeTileCount >= 4 else { return nil }
+
+                var nLog = Int32(validCount &* 2)
+                vvlog2f(logOut, logIn, &nLog)
+
+                // Scatter residuals into per-tile contiguous slices in resFlat
+                var cursors = (Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0),
+                               Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0))
+                withUnsafeMutablePointer(to: &cursors) { cTuple in
+                    cTuple.withMemoryRebound(to: Int32.self, capacity: 16) { cur in
+                        for t in 0..<16 { cur[t] = offsets[t] }
+                        for i in 0..<validCount {
+                            let t = Int(validTile[i])
+                            let pos = Int(cur[t])
+                            cur[t] = Int32(pos &+ 1)
+                            let o = i &* 2
+                            resFlat[pos] = logOut[o &+ 1] - logOut[o] - expected
+                        }
+                    }
+                }
+
+                // Compute per-tile medians (on a copy? No: we only need |res - middle| afterwards, order doesn't matter!)
+                var shifts = (Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0),
+                              Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0))
+                var middle: Float = 0
+                let shiftsOK: Bool = withUnsafeMutablePointer(to: &shifts) { sTuple in
+                    sTuple.withMemoryRebound(to: Float.self, capacity: 16) { sPtr in
+                        var sCount = 0
+                        for t in 0..<16 {
+                            let cnt = Int(counts[t])
+                            guard cnt >= 4 else { continue }
+                            let base = resFlat + Int(offsets[t])
+                            let med = median(of: UnsafeMutableBufferPointer(start: base, count: cnt))
+                            if abs(med) > 0.33 { return false }
+                            sPtr[sCount] = med
+                            sCount &+= 1
+                        }
+                        middle = median(of: UnsafeMutableBufferPointer(start: sPtr, count: sCount))
+                        return abs(middle) <= 1.0 / 3
+                    }
+                }
+                guard shiftsOK else { return nil }
+
+                for t in 0..<16 {
+                    let cnt = Int(counts[t])
+                    guard cnt >= 4 else { continue }
+                    let base = resFlat + Int(offsets[t])
+                    for k in 0..<cnt { base[k] = abs(base[k] - middle) }
+                    let p80Idx = Int(ceil(0.8 * Double(cnt))) &- 1
+                    if selectNth(base, count: cnt, k: p80Idx) > 0.33 { return nil }
+                }
+
+                // Now chromatic check on active luminance tiles
+                return withUnsafeTemporaryAllocation(of: Float.self, capacity: n &* 6) { cInBuf in
+                    withUnsafeTemporaryAllocation(of: Float.self, capacity: n &* 6) { cOutBuf in
+                        let cIn = cInBuf.baseAddress!
+                        let cOut = cOutBuf.baseAddress!
+                        var cCounts = (Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0),
+                                       Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0))
+                        var cOffsets = (Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0),
+                                        Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0))
+                        return withUnsafeMutablePointer(to: &cCounts) { ccTuple in
+                            ccTuple.withMemoryRebound(to: Int32.self, capacity: 16) { cc in
+                                withUnsafeMutablePointer(to: &cOffsets) { coTuple in
+                                    coTuple.withMemoryRebound(to: Int32.self, capacity: 16) { co in
+                                        var cValid = 0
+                                        for i in 0..<n {
+                                            let a = aPtr[i], b = bPtr[i]
+                                            let ya = simd_dot(a, Rec2020.luma), yb = simd_dot(b, Rec2020.luma)
+                                            guard ya > 0, yb > 0, ya.isFinite, yb.isFinite,
+                                                  a.min() > 0, b.min() > 0, a.max().isFinite, b.max().isFinite else { continue }
+                                            let t = Int(tPtr[i])
+                                            guard counts[t] >= 4 else { continue }
+                                            let o = cValid &* 6
+                                            cIn[o] = a.x; cIn[o &+ 1] = a.y; cIn[o &+ 2] = a.z
+                                            cIn[o &+ 3] = b.x; cIn[o &+ 4] = b.y; cIn[o &+ 5] = b.z
+                                            validTile[cValid] = Int32(t)
+                                            cc[t] &+= 1
+                                            cValid &+= 1
+                                        }
+                                        var chromTiles = 0
+                                        var off: Int32 = 0
+                                        for t in 0..<16 {
+                                            co[t] = off
+                                            off &+= cc[t]
+                                            if counts[t] >= 4 && cc[t] >= 4 { chromTiles &+= 1 }
+                                        }
+                                        guard chromTiles >= 4 else { return nil }
+                                        var nCLog = Int32(cValid &* 6)
+                                        vvlog2f(cOut, cIn, &nCLog)
+
+                                        // Reuse cIn for redFlat [0..<cValid] and greenFlat [cValid..<2*cValid]
+                                        let redFlat = cIn
+                                        let grnFlat = cIn + cValid
+                                        var cCur = (Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0),
+                                                    Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0), Int32(0))
+                                        withUnsafeMutablePointer(to: &cCur) { curTuple in
+                                            curTuple.withMemoryRebound(to: Int32.self, capacity: 16) { cur in
+                                                for t in 0..<16 { cur[t] = co[t] }
+                                                for i in 0..<cValid {
+                                                    let t = Int(validTile[i])
+                                                    let pos = Int(cur[t])
+                                                    cur[t] = Int32(pos &+ 1)
+                                                    let o = i &* 6
+                                                    let dx = cOut[o &+ 3] - cOut[o]
+                                                    let dy = cOut[o &+ 4] - cOut[o &+ 1]
+                                                    let dz = cOut[o &+ 5] - cOut[o &+ 2]
+                                                    redFlat[pos] = dx - dz
+                                                    grnFlat[pos] = dy - (dx + dz) * 0.5
+                                                }
+                                            }
+                                        }
+                                        var rsBuf = (Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0),
+                                                     Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0))
+                                        var gsBuf = (Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0),
+                                                     Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0))
+                                        return withUnsafeMutablePointer(to: &rsBuf) { rTuple in
+                                            rTuple.withMemoryRebound(to: Float.self, capacity: 16) { rs in
+                                                withUnsafeMutablePointer(to: &gsBuf) { gTuple in
+                                                    gTuple.withMemoryRebound(to: Float.self, capacity: 16) { gs in
+                                                        var mCount = 0
+                                                        for t in 0..<16 {
+                                                            let cnt = Int(cc[t])
+                                                            guard counts[t] >= 4 && cnt >= 4 else { continue }
+                                                            let base = Int(co[t])
+                                                            rs[mCount] = median(of: UnsafeMutableBufferPointer(start: redFlat + base, count: cnt))
+                                                            gs[mCount] = median(of: UnsafeMutableBufferPointer(start: grnFlat + base, count: cnt))
+                                                            mCount &+= 1
+                                                        }
+                                                        // Copy for median since median(of:) mutates in place, or check after (order doesn't matter!)
+                                                        let rb = median(of: UnsafeMutableBufferPointer(start: rs, count: mCount))
+                                                        let gm = median(of: UnsafeMutableBufferPointer(start: gs, count: mCount))
+                                                        guard abs(rb) <= 0.20, abs(gm) <= 0.15 else { return nil }
+                                                        for i in 0..<mCount {
+                                                            let rv = rs[i], gv = gs[i]
+                                                            if abs(rv - rb) > 0.12 || abs(rv) > 0.12 || abs(gv - gm) > 0.10 || abs(gv) > 0.10 {
+                                                                return nil
+                                                            }
+                                                        }
+                                                        func supported(_ ptr: UnsafePointer<Float>, _ count: Int, _ center: Float) -> Float {
+                                                            guard abs(center) >= 0.005, abs(center) <= 0.05, count >= 14 else { return 0 }
+                                                            var c = 0
+                                                            for i in 0..<count where ptr[i] * center > 0 { c &+= 1 }
+                                                            return c >= 14 ? center : 0
+                                                        }
+                                                        return (middle + expected, SIMD2(supported(rs, mCount, rb), supported(gs, mCount, gm)))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     static func patches(_ r: Registration, _ a: Pyramid, _ b: Pyramid, sizeA: XY, sizeB: XY) -> Patches {
         let (s, t) = r.tightB ? (a, b) : (b, a)
         let (ss, ts) = r.tightB ? (sizeA, sizeB) : (sizeB, sizeA)
@@ -2636,94 +2879,197 @@ extension SequenceEvidence {
         let zoom = simd_distance(o, w.apply(middle + XY(ss.x / sg.x, 0))) * tg.x / ts.x
         guard zoom.isFinite, zoom >= 0.5, zoom <= 4.2 else { return Patches() }
         let l = level(for: Float(zoom), in: t, above: 0)
-        func localBase(_ level: Pyramid.Level, _ i: Int) -> Float {
-            let center = level.log[i]
-            var sum = center, weight: Float = 1
-            let x = i % level.width, y = i / level.width
-            for (dx,dy) in [(-1,0),(1,0),(0,-1),(0,1)] where (0..<level.width).contains(x+dx) && (0..<level.height).contains(y+dy) {
-                let v = level.log[(y+dy)*level.width+x+dx]
-                guard v.isFinite else { continue }
-                let delta = v - center, w = 1 / (1 + 4*delta*delta)
-                sum += w*v
-                weight += w
-            }
-            return sum/weight - log2(0.18)
-        }
+        let sLevel = s.levels[0]
+        let tLevel = t.levels[l]
+        let unit = Float(1 << l), invUnit = 1.0 / unit
+        let tW = tLevel.width, tH = tLevel.height, tHasInv = tLevel.hasInvalid
+        let sW = sLevel.width, sH = sLevel.height
         var result = Patches()
-        for cell in s.levels[0].cells {
-            let p = XY(cell.point) / sg * ss - 0.5, q = w.apply(p)
-            guard q.x.isFinite, q.y.isFinite, q.min() >= 0, (ts - q).min() > 1 else { continue }
-            let target = SIMD2<Float>((q + 0.5) / ts * tg)
-            guard sampledLog(t.levels[l], level: l, at: target) != nil else { continue }
-            let x = s.levels[0].rgb[cell.index], y = sampledLight(t.levels[l], level: l, at: target)
-            result.a.append(r.tightB ? x : y)
-            result.b.append(r.tightB ? y : x)
-            result.tiles.append(tile(q, size: ts))
-            let pbase = localBase(s.levels[0], cell.index)
-            let targetLevel = t.levels[l], unit = Float(1 << l)
-            let tx = min(targetLevel.width-1, Int(target.x/unit)), ty = min(targetLevel.height-1, Int(target.y/unit))
-            let qbase = localBase(targetLevel, ty*targetLevel.width+tx)
-            result.basesA.append(r.tightB ? pbase : qbase)
-            result.basesB.append(r.tightB ? qbase : pbase)
+        let maxCells = sLevel.cells.count
+        result.a.reserveCapacity(maxCells)
+        result.b.reserveCapacity(maxCells)
+        result.tiles.reserveCapacity(maxCells)
+        result.basesA.reserveCapacity(maxCells)
+        result.basesB.reserveCapacity(maxCells)
+        sLevel.cells.withUnsafeBufferPointer { cellsBuf in
+            sLevel.rgb.withUnsafeBufferPointer { sRgbBuf in
+                sLevel.log.withUnsafeBufferPointer { sLogBuf in
+                    tLevel.log.withUnsafeBufferPointer { tLogBuf in
+                        tLevel.rgb.withUnsafeBufferPointer { tRgbBuf in
+                            let cells = cellsBuf.baseAddress!, sRgb = sRgbBuf.baseAddress!, sLog = sLogBuf.baseAddress!
+                            let tLog = tLogBuf.baseAddress!, tRgb = tRgbBuf.baseAddress!
+                            let tsX = ts.x, tsY = ts.y
+                            let tightB = r.tightB
+                            for ci in 0..<maxCells {
+                                let cell = cells[ci]
+                                let p = XY(cell.point) / sg * ss - 0.5
+                                let q = w.apply(p)
+                                guard q.x.isFinite, q.y.isFinite, q.x >= 0, q.y >= 0, tsX - q.x > 1, tsY - q.y > 1 else { continue }
+                                let target = SIMD2<Float>((q + 0.5) / ts * tg)
+                                let xt = Tap(target.x * invUnit - 0.5, count: tW)
+                                let yt = Tap(target.y * invUnit - 0.5, count: tH)
+                                guard xt.valid, yt.valid else { continue }
+                                let wx = xt.weight, wy = yt.weight
+                                let w00 = (1 - wx) * (1 - wy), w10 = wx * (1 - wy), w01 = (1 - wx) * wy, w11 = wx * wy
+                                let r0 = yt.low &* tW, r1 = yt.high &* tW
+                                if tHasInv {
+                                    if (w00 > 0 && tLog[r0 &+ xt.low].isNaN)
+                                        || (w10 > 0 && tLog[r0 &+ xt.high].isNaN)
+                                        || (w01 > 0 && tLog[r1 &+ xt.low].isNaN)
+                                        || (w11 > 0 && tLog[r1 &+ xt.high].isNaN) { continue }
+                                }
+                                var yRgb = SIMD3<Float>.zero
+                                if w00 > 0 { yRgb += w00 * tRgb[r0 &+ xt.low] }
+                                if w10 > 0 { yRgb += w10 * tRgb[r0 &+ xt.high] }
+                                if w01 > 0 { yRgb += w01 * tRgb[r1 &+ xt.low] }
+                                if w11 > 0 { yRgb += w11 * tRgb[r1 &+ xt.high] }
+                                let xRgb = sRgb[cell.index]
+                                result.a.append(tightB ? xRgb : yRgb)
+                                result.b.append(tightB ? yRgb : xRgb)
+                                result.tiles.append(tile(q, size: ts))
+                                let pbase = localBaseFast(sLog, width: sW, height: sH, index: cell.index)
+                                let tx = min(tW &- 1, Int(target.x * invUnit)), ty = min(tH &- 1, Int(target.y * invUnit))
+                                let qbase = localBaseFast(tLog, width: tW, height: tH, index: ty &* tW &+ tx)
+                                result.basesA.append(tightB ? pbase : qbase)
+                                result.basesB.append(tightB ? qbase : pbase)
+                            }
+                        }
+                    }
+                }
+            }
         }
         return result
     }
 
     static func measuredShift(_ samples: Patches, expected: Float) -> (light: Float, cast: SIMD2<Float>)? {
-        var residuals = [[Float]](repeating: [], count: 16), red = residuals, green = residuals
-        for i in samples.tiles.indices {
-            let t = samples.tiles[i], a = samples.a[i], b = samples.b[i]
-            let ya = simd_dot(a, Rec2020.luma), yb = simd_dot(b, Rec2020.luma)
-            guard ya > 0, yb > 0, ya.isFinite, yb.isFinite else { continue }
-            residuals[t].append(log2(yb) - log2(ya) - expected)
-            guard a.min() > 0, b.min() > 0, a.max().isFinite, b.max().isFinite else { continue }
-            let d = SIMD3(log2(b.x)-log2(a.x), log2(b.y)-log2(a.y), log2(b.z)-log2(a.z))
-            red[t].append(d.x - d.z)
-            green[t].append(d.y - (d.x + d.z) / 2)
+        let n = samples.tiles.count
+        guard n >= 16 else { return nil }
+        return samples.a.withUnsafeBufferPointer { aBuf in
+            samples.b.withUnsafeBufferPointer { bBuf in
+                samples.tiles.withUnsafeBufferPointer { tBuf in
+                    withUnsafeTemporaryAllocation(of: UInt8.self, capacity: n) { u8Buf in
+                        let dst = u8Buf.baseAddress!, src = tBuf.baseAddress!
+                        for i in 0..<n { dst[i] = UInt8(truncatingIfNeeded: src[i]) }
+                        return measuredShiftFast(a: aBuf.baseAddress!, b: bBuf.baseAddress!, tiles: dst, count: n, expected: expected)
+                    }
+                }
+            }
         }
-        let tiles = residuals.indices.filter { residuals[$0].count >= 4 }
-        guard tiles.count >= 4 else { return nil }
-        let shifts = tiles.map { median(residuals[$0]) }
-        let middle = median(shifts)
-        guard abs(middle) <= 1.0/3, shifts.allSatisfy({ abs($0) <= 0.33 }) else { return nil }
-        func p80(_ values: [Float]) -> Float {
-            let sorted = values.sorted()
-            return sorted[Int(ceil(0.8 * Double(sorted.count))) - 1]
-        }
-        for t in tiles {
-            guard p80(residuals[t].map { abs($0 - middle) }) <= 0.33 else { return nil }
-        }
-        let chromatic = tiles.filter { red[$0].count >= 4 }
-        guard chromatic.count >= 4 else { return nil }
-        let rs = chromatic.map { median(red[$0]) }, gs = chromatic.map { median(green[$0]) }
-        let rb = median(rs), gm = median(gs)
-        guard abs(rb) <= 0.20, abs(gm) <= 0.15,
-              rs.allSatisfy({ abs($0 - rb) <= 0.12 && abs($0) <= 0.12 }),
-              gs.allSatisfy({ abs($0 - gm) <= 0.10 && abs($0) <= 0.10 }) else { return nil }
-        func supported(_ values: [Float], _ center: Float) -> Float {
-            guard abs(center) >= 0.005, abs(center) <= 0.05, values.count >= 14 else { return 0 }
-            var count = 0
-            for value in values where value * center > 0 { count += 1 }
-            return count >= 14 ? center : 0
-        }
-        return (middle + expected, SIMD2(supported(rs, rb), supported(gs, gm)))
     }
 
     static func verified(_ r: Registration, a: Side, b: Side, sizeA: XY, sizeB: XY, limit: Int) -> SequenceAims.Link? {
-        guard let ei = a.info.sceneEV100, let ej = b.info.sceneEV100, ei.isFinite, ej.isFinite else { return nil }
+        guard limit > 0, let ei = a.info.sceneEV100, let ej = b.info.sceneEV100, ei.isFinite, ej.isFinite else { return nil }
         let expected = Float(ei - ej)
-        let samples = patches(r, a.pyramid, b.pyramid, sizeA: sizeA, sizeB: sizeB)
-        guard let change = measuredShift(samples, expected: expected), limit > 0 else { return nil }
-        let ids = spread(samples.tiles.count, limit)
-        var link = SequenceAims.Link(earlier: a.index, later: b.index, shift: change.light, lightChange: change.light - expected,
-                                     confidence: r.confidence, overlap: r.overlap, correlation: r.confidence,
-                                     earlierSamples: ids.map { samples.a[$0] }, laterSamples: ids.map { samples.b[$0] },
-                                     weights: ids.map { _ in 1 })
-        link.regions = ids.map { samples.tiles[$0] }
-        link.castChange = change.cast
-        link.earlierBaseStops = ids.map { samples.basesA[$0] }
-        link.laterBaseStops = ids.map { samples.basesB[$0] }
-        return link
+        let tightB = r.tightB
+        let (s, t) = tightB ? (a.pyramid, b.pyramid) : (b.pyramid, a.pyramid)
+        let (ss, ts) = tightB ? (sizeA, sizeB) : (sizeB, sizeA)
+        let w = tightB ? r.warp : Warp(r.warp.m.inverse)
+        let sg = XY(Double(s.width), Double(s.height)), tg = XY(Double(t.width), Double(t.height))
+        let middle = ss / 2 - 0.5, o = w.apply(middle)
+        let zoom = simd_distance(o, w.apply(middle + XY(ss.x / sg.x, 0))) * tg.x / ts.x
+        guard zoom.isFinite, zoom >= 0.5, zoom <= 4.2 else { return nil }
+        let l = level(for: Float(zoom), in: t, above: 0)
+        let sLevel = s.levels[0]
+        let tLevel = t.levels[l]
+        let maxCells = sLevel.cells.count
+        guard maxCells >= 16 else { return nil }
+        let unit = Float(1 << l), invUnit = 1.0 / unit
+        let tW = tLevel.width, tH = tLevel.height, tHasInv = tLevel.hasInvalid
+        let sW = sLevel.width, sH = sLevel.height
+
+        return withUnsafeTemporaryAllocation(of: SIMD3<Float>.self, capacity: maxCells &* 2) { rgbBuf in
+            withUnsafeTemporaryAllocation(of: UInt8.self, capacity: maxCells) { tileBuf in
+                withUnsafeTemporaryAllocation(of: Int32.self, capacity: maxCells &* 2) { idxBuf in
+                    let aPtr = rgbBuf.baseAddress!
+                    let bPtr = aPtr + maxCells
+                    let tPtr = tileBuf.baseAddress!
+                    let sIdxPtr = idxBuf.baseAddress!
+                    let tIdxPtr = sIdxPtr + maxCells
+
+                    var count = 0
+                    sLevel.cells.withUnsafeBufferPointer { cellsBuf in
+                        sLevel.rgb.withUnsafeBufferPointer { sRgbBuf in
+                            tLevel.log.withUnsafeBufferPointer { tLogBuf in
+                                tLevel.rgb.withUnsafeBufferPointer { tRgbBuf in
+                                    let cells = cellsBuf.baseAddress!, sRgb = sRgbBuf.baseAddress!
+                                    let tLog = tLogBuf.baseAddress!, tRgb = tRgbBuf.baseAddress!
+                                    let tsX = ts.x, tsY = ts.y
+                                    for ci in 0..<maxCells {
+                                        let cell = cells[ci]
+                                        let p = XY(cell.point) / sg * ss - 0.5
+                                        let q = w.apply(p)
+                                        guard q.x.isFinite, q.y.isFinite, q.x >= 0, q.y >= 0, tsX - q.x > 1, tsY - q.y > 1 else { continue }
+                                        let target = SIMD2<Float>((q + 0.5) / ts * tg)
+                                        let xt = Tap(target.x * invUnit - 0.5, count: tW)
+                                        let yt = Tap(target.y * invUnit - 0.5, count: tH)
+                                        guard xt.valid, yt.valid else { continue }
+                                        let wx = xt.weight, wy = yt.weight
+                                        let w00 = (1 - wx) * (1 - wy), w10 = wx * (1 - wy), w01 = (1 - wx) * wy, w11 = wx * wy
+                                        let r0 = yt.low &* tW, r1 = yt.high &* tW
+                                        if tHasInv {
+                                            if (w00 > 0 && tLog[r0 &+ xt.low].isNaN)
+                                                || (w10 > 0 && tLog[r0 &+ xt.high].isNaN)
+                                                || (w01 > 0 && tLog[r1 &+ xt.low].isNaN)
+                                                || (w11 > 0 && tLog[r1 &+ xt.high].isNaN) { continue }
+                                        }
+                                        var yRgb = SIMD3<Float>.zero
+                                        if w00 > 0 { yRgb += w00 * tRgb[r0 &+ xt.low] }
+                                        if w10 > 0 { yRgb += w10 * tRgb[r0 &+ xt.high] }
+                                        if w01 > 0 { yRgb += w01 * tRgb[r1 &+ xt.low] }
+                                        if w11 > 0 { yRgb += w11 * tRgb[r1 &+ xt.high] }
+                                        let xRgb = sRgb[cell.index]
+                                        aPtr[count] = tightB ? xRgb : yRgb
+                                        bPtr[count] = tightB ? yRgb : xRgb
+                                        tPtr[count] = UInt8(truncatingIfNeeded: tile(q, size: ts))
+                                        sIdxPtr[count] = Int32(cell.index)
+                                        let tx = min(tW &- 1, Int(target.x * invUnit)), ty = min(tH &- 1, Int(target.y * invUnit))
+                                        tIdxPtr[count] = Int32(ty &* tW &+ tx)
+                                        count &+= 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    guard let change = measuredShiftFast(a: aPtr, b: bPtr, tiles: tPtr, count: count, expected: expected) else { return nil }
+                    let ids = spread(count, limit)
+                    let outN = ids.count
+                    var earlierSamples: [SIMD3<Float>] = []
+                    var laterSamples: [SIMD3<Float>] = []
+                    var regions: [Int] = []
+                    var earlierBases: [Float] = []
+                    var laterBases: [Float] = []
+                    earlierSamples.reserveCapacity(outN)
+                    laterSamples.reserveCapacity(outN)
+                    regions.reserveCapacity(outN)
+                    earlierBases.reserveCapacity(outN)
+                    laterBases.reserveCapacity(outN)
+                    sLevel.log.withUnsafeBufferPointer { sLogBuf in
+                        tLevel.log.withUnsafeBufferPointer { tLogBuf in
+                            let sLog = sLogBuf.baseAddress!, tLog = tLogBuf.baseAddress!
+                            for id in ids {
+                                earlierSamples.append(aPtr[id])
+                                laterSamples.append(bPtr[id])
+                                regions.append(Int(tPtr[id]))
+                                let pb = localBaseFast(sLog, width: sW, height: sH, index: Int(sIdxPtr[id]))
+                                let qb = localBaseFast(tLog, width: tW, height: tH, index: Int(tIdxPtr[id]))
+                                earlierBases.append(tightB ? pb : qb)
+                                laterBases.append(tightB ? qb : pb)
+                            }
+                        }
+                    }
+                    var link = SequenceAims.Link(earlier: a.index, later: b.index, shift: change.light, lightChange: change.light - expected,
+                                                 confidence: r.confidence, overlap: r.overlap, correlation: r.confidence,
+                                                 earlierSamples: earlierSamples, laterSamples: laterSamples,
+                                                 weights: [Float](repeating: 1, count: outN))
+                    link.regions = regions
+                    link.castChange = change.cast
+                    link.earlierBaseStops = earlierBases
+                    link.laterBaseStops = laterBases
+                    return link
+                }
+            }
+        }
     }
 }
 
