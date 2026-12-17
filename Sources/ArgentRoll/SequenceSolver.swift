@@ -391,99 +391,187 @@ extension SequenceAims {
                             bounds: bounds, original: original, frames: prior.count, keys: keys)
     }
 
-    static func balancedSolve<Placing: BalancedPlacing>(_: Placing.Type, step: Double, curves: [Float], terms: [BalancedTerm],
-                                                        touching: [[Int]], p0: [Double], bounds: [ClosedRange<Double>],
-                                                        original: [Float?], frames: Int, keys: [String]) -> [Float?] {
-        var result = original
-        return curves.withUnsafeBufferPointer { curves in
-            let reader = BalancedReader<Placing>(curve: curves.baseAddress!, step: step)
-            let prunes = terms.allSatisfy { $0.weight >= 0 && $0.lightnessWeight >= 0 }
-            let most = touching.reduce(0) { max($0, $1.count) }
-            let scratch = UnsafeMutablePointer<Double>.allocate(capacity: 2 * max(most, terms.count))
-            defer { scratch.deallocate() }
-            let sides = UnsafeMutablePointer<BalancedSide>.allocate(capacity: max(1, most))
-            defer { sides.deallocate() }
-            var counted = [Bool](repeating: false, count: terms.count)
-            var levels = original.map { Double($0 ?? 0) }
-            var searched = [Double?](repeating: nil, count: frames)
-            var readStart = [Int](repeating: 0, count: frames + 1)
-            for i in 0..<frames { readStart[i + 1] = readStart[i] + 1 + touching[i].count }
-            let reads = UnsafeMutablePointer<UInt64>.allocate(capacity: max(1, readStart[frames]))
-            defer { reads.deallocate() }
-            return terms.withUnsafeBufferPointer { terms in
-                p0.withUnsafeBufferPointer { p0 in
-                    levels.withUnsafeMutableBufferPointer { p in
-                        for members in groups(terms.map { ($0.i, $0.j) }, count: frames) {
-                            let group = members.sorted { keys[$0] < keys[$1] }
-                            var indices: [Int] = []
-                            for i in group {
-                                for k in touching[i] where !counted[k] {
-                                    counted[k] = true
-                                    indices.append(k)
-                                }
+    private struct SolverRead<Value>: @unchecked Sendable {
+        let value: Value
+    }
+
+    private struct SolverWrite<Element>: @unchecked Sendable {
+        let ptr: UnsafeMutablePointer<Element>
+        @inline(__always) func store(_ value: Element, at index: Int) { ptr[index] = value }
+    }
+
+    private struct BalancedGroupTask: Sendable {
+        let globalMembers: [Int]
+        let localP0: [Double]
+        let localBounds: [ClosedRange<Double>]
+        let localTerms: [BalancedTerm]
+        let localTouching: [[Int]]
+    }
+
+    private static func solveBalancedGroup<Placing: BalancedPlacing>(
+        _: Placing.Type, _ task: BalancedGroupTask, step: Double, prunes: Bool,
+        curvePtr: UnsafePointer<Float>
+    ) -> [Float] {
+        let m = task.globalMembers.count
+        let edgeCount = task.localTerms.count
+        let reader = BalancedReader<Placing>(curve: curvePtr, step: step)
+        let most = task.localTouching.reduce(0) { max($0, $1.count) }
+        let scratch = UnsafeMutablePointer<Double>.allocate(capacity: 2 * max(most, edgeCount))
+        defer { scratch.deallocate() }
+        let sides = UnsafeMutablePointer<BalancedSide>.allocate(capacity: max(1, most))
+        defer { sides.deallocate() }
+        var readStart = [Int](repeating: 0, count: m + 1)
+        for i in 0..<m { readStart[i + 1] = readStart[i] + 1 + task.localTouching[i].count }
+        let reads = UnsafeMutablePointer<UInt64>.allocate(capacity: max(1, readStart[m]))
+        defer { reads.deallocate() }
+
+        var localLevels = [Double](repeating: 0, count: m)
+        for i in 0..<m {
+            localLevels[i] = min(task.localBounds[i].upperBound, max(task.localBounds[i].lowerBound, task.localP0[i]))
+        }
+        var searched = [Double?](repeating: nil, count: m)
+        let groupArr = Array(0..<m)
+        let idxArr = Array(0..<edgeCount)
+
+        task.localTerms.withUnsafeBufferPointer { localTerms in
+            task.localP0.withUnsafeBufferPointer { localP0 in
+                localLevels.withUnsafeMutableBufferPointer { p in
+                    groupArr.withUnsafeBufferPointer { group in
+                        idxArr.withUnsafeBufferPointer { indices in
+                            @inline(__always)
+                            func total() -> Double {
+                                balancedTotal(0, below: .nan, group: group, indices: indices, levels: p, prior: localP0,
+                                              terms: localTerms, reader: reader, scratch: scratch)
                             }
-                            indices.sort()
-                            for i in group { p[i] = min(bounds[i].upperBound, max(bounds[i].lowerBound, p0[i])) }
-                            group.withUnsafeBufferPointer { group in
-                                indices.withUnsafeBufferPointer { indices in
-                                    @inline(__always)
-                                    func total() -> Double {
-                                        balancedTotal(0, below: .nan, group: group, indices: indices, levels: p, prior: p0,
-                                                      terms: terms, reader: reader, scratch: scratch)
-                                    }
-                                    var before = total()
-                                    for _ in 0..<100 {
-                                        for pass in 0..<2 {
-                                            for position in group.indices {
-                                                let i = group[pass == 0 ? position : group.count - 1 - position]
-                                                let read = reads + readStart[i]
-                                                var same = searched[i] != nil && read[0] == p[i].bitPattern
-                                                read[0] = p[i].bitPattern
-                                                for (n, k) in touching[i].enumerated() {
-                                                    let level = (terms[k].i == i ? p[terms[k].j] : p[terms[k].i]).bitPattern
-                                                    same = same && read[n + 1] == level
-                                                    read[n + 1] = level
-                                                }
-                                                if same, let level = searched[i] { p[i] = level; continue }
-                                                for (n, k) in touching[i].enumerated() {
-                                                    let e = terms[k]
-                                                    sides[n] = e.i == i
-                                                        ? BalancedSide(weight: e.weight, lightnessWeight: e.lightnessWeight,
-                                                                       exposureDifference: e.exposureDifference, sign: -1, other: p[e.j],
-                                                                       otherLight: reader.light(e.later, e.laterCount, p[e.j]),
-                                                                       start: e.earlier, count: e.earlierCount)
-                                                        : BalancedSide(weight: e.weight, lightnessWeight: e.lightnessWeight,
-                                                                       exposureDifference: e.exposureDifference, sign: 1, other: p[e.i],
-                                                                       otherLight: reader.light(e.earlier, e.earlierCount, p[e.i]),
-                                                                       start: e.later, count: e.laterCount)
-                                                }
-                                                p[i] = balancedFrame(p[i], bounds[i], own: p0[i], sides: sides, count: touching[i].count,
-                                                                     reader: reader, scratch: scratch, prunes: prunes)
-                                                searched[i] = p[i]
-                                            }
+                            var before = total()
+                            for _ in 0..<100 {
+                                for pass in 0..<2 {
+                                    for position in 0..<m {
+                                        let i = pass == 0 ? position : (m - 1 - position)
+                                        let touch = task.localTouching[i]
+                                        let read = reads + readStart[i]
+                                        var same = searched[i] != nil && read[0] == p[i].bitPattern
+                                        read[0] = p[i].bitPattern
+                                        for (n, k) in touch.enumerated() {
+                                            let level = (localTerms[k].i == i ? p[localTerms[k].j] : p[localTerms[k].i]).bitPattern
+                                            same = same && read[n + 1] == level
+                                            read[n + 1] = level
                                         }
-                                        var lo = bounds[group[0]].lowerBound - p[group[0]], hi = bounds[group[0]].upperBound - p[group[0]]
-                                        for i in group.dropFirst() {
-                                            let below = bounds[i].lowerBound - p[i], above = bounds[i].upperBound - p[i]
-                                            if lo < below { lo = below }
-                                            if above < hi { hi = above }
+                                        if same, let level = searched[i] { p[i] = level; continue }
+                                        for (n, k) in touch.enumerated() {
+                                            let e = localTerms[k]
+                                            sides[n] = e.i == i
+                                                ? BalancedSide(weight: e.weight, lightnessWeight: e.lightnessWeight,
+                                                               exposureDifference: e.exposureDifference, sign: -1, other: p[e.j],
+                                                               otherLight: reader.light(e.later, e.laterCount, p[e.j]),
+                                                               start: e.earlier, count: e.earlierCount)
+                                                : BalancedSide(weight: e.weight, lightnessWeight: e.lightnessWeight,
+                                                               exposureDifference: e.exposureDifference, sign: 1, other: p[e.i],
+                                                               otherLight: reader.light(e.earlier, e.earlierCount, p[e.i]),
+                                                               start: e.later, count: e.laterCount)
                                         }
-                                        let offset = balancedOffset(lo...hi, group: group, indices: indices, levels: p, prior: p0,
-                                                                    terms: terms, reader: reader, scratch: scratch, prunes: prunes)
-                                        for i in group { p[i] += offset }
-                                        let after = total()
-                                        if before - after < 1e-10 { break }
-                                        before = after
+                                        p[i] = balancedFrame(p[i], task.localBounds[i], own: localP0[i], sides: sides, count: touch.count,
+                                                             reader: reader, scratch: scratch, prunes: prunes)
+                                        searched[i] = p[i]
                                     }
                                 }
+                                var lo = task.localBounds[0].lowerBound - p[0], hi = task.localBounds[0].upperBound - p[0]
+                                for i in 1..<m {
+                                    let below = task.localBounds[i].lowerBound - p[i], above = task.localBounds[i].upperBound - p[i]
+                                    if lo < below { lo = below }
+                                    if above < hi { hi = above }
+                                }
+                                let offset = balancedOffset(lo...hi, group: group, indices: indices, levels: p, prior: localP0,
+                                                            terms: localTerms, reader: reader, scratch: scratch, prunes: prunes)
+                                for i in 0..<m { p[i] += offset }
+                                let after = total()
+                                if before - after < 1e-10 { break }
+                                before = after
                             }
-                            for i in group { result[i] = Float(p[i]) }
                         }
-                        return result
                     }
                 }
             }
         }
+        return localLevels.map { Float($0) }
+    }
+
+    static func balancedSolve<Placing: BalancedPlacing>(_: Placing.Type, step: Double, curves: [Float], terms: [BalancedTerm],
+                                                        touching: [[Int]], p0: [Double], bounds: [ClosedRange<Double>],
+                                                        original: [Float?], frames: Int, keys: [String]) -> [Float?] {
+        var result = original
+        let rawGroups = groups(terms.map { ($0.i, $0.j) }, count: frames)
+        guard !rawGroups.isEmpty else { return result }
+
+        var counted = [Bool](repeating: false, count: terms.count)
+        var globalToLocal = [Int](repeating: -1, count: frames)
+        var edgeToLocal = [Int](repeating: -1, count: terms.count)
+        var tasks: [BalancedGroupTask] = []
+        tasks.reserveCapacity(rawGroups.count)
+
+        for members in rawGroups {
+            let group = members.sorted { keys[$0] < keys[$1] }
+            for (pos, g) in group.enumerated() { globalToLocal[g] = pos }
+            var indices: [Int] = []
+            for i in group {
+                for k in touching[i] where !counted[k] {
+                    counted[k] = true
+                    indices.append(k)
+                }
+            }
+            indices.sort()
+            var localTerms: [BalancedTerm] = []
+            localTerms.reserveCapacity(indices.count)
+            for (lk, k) in indices.enumerated() {
+                edgeToLocal[k] = lk
+                let t = terms[k]
+                localTerms.append(BalancedTerm(
+                    i: globalToLocal[t.i], j: globalToLocal[t.j],
+                    weight: t.weight, exposureDifference: t.exposureDifference,
+                    lightnessWeight: t.lightnessWeight,
+                    earlier: t.earlier, earlierCount: t.earlierCount,
+                    later: t.later, laterCount: t.laterCount
+                ))
+            }
+            var localTouching: [[Int]] = []
+            localTouching.reserveCapacity(group.count)
+            var localP0: [Double] = []
+            localP0.reserveCapacity(group.count)
+            var localBounds: [ClosedRange<Double>] = []
+            localBounds.reserveCapacity(group.count)
+            for g in group {
+                localP0.append(p0[g])
+                localBounds.append(bounds[g])
+                localTouching.append(touching[g].map { edgeToLocal[$0] })
+            }
+            tasks.append(BalancedGroupTask(globalMembers: group, localP0: localP0, localBounds: localBounds,
+                                           localTerms: localTerms, localTouching: localTouching))
+        }
+
+        let prunes = terms.allSatisfy { $0.weight >= 0 && $0.lightnessWeight >= 0 }
+
+        curves.withUnsafeBufferPointer { curveBuf in
+            let curvePtr = curveBuf.baseAddress!
+            if tasks.count == 1 {
+                let solved = solveBalancedGroup(Placing.self, tasks[0], step: step, prunes: prunes, curvePtr: curvePtr)
+                for (pos, g) in tasks[0].globalMembers.enumerated() { result[g] = solved[pos] }
+            } else {
+                var outputs = [[Float]](repeating: [], count: tasks.count)
+                let readCurve = SolverRead(value: curvePtr)
+                let readTasks = SolverRead(value: tasks)
+                outputs.withUnsafeMutableBufferPointer { outBuf in
+                    let out = SolverWrite(ptr: outBuf.baseAddress!)
+                    DispatchQueue.concurrentPerform(iterations: tasks.count) { t in
+                        out.store(solveBalancedGroup(Placing.self, readTasks.value[t], step: step, prunes: prunes, curvePtr: readCurve.value), at: t)
+                    }
+                }
+                for (t, task) in tasks.enumerated() {
+                    let solved = outputs[t]
+                    for (pos, g) in task.globalMembers.enumerated() { result[g] = solved[pos] }
+                }
+            }
+        }
+        return result
     }
 
     @inline(__always)
@@ -652,7 +740,7 @@ extension SequenceAims {
         let start: Int, count: Int
     }
 
-    protocol BalancedPlacing {
+    protocol BalancedPlacing: Sendable {
         static func place(_ x: Double, step: Double, perStep: Double) -> Double
     }
 
