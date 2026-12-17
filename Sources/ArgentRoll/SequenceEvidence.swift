@@ -1865,7 +1865,7 @@ extension SequenceEvidence {
     }
 
     static func sparseRegistration(_ a: SparseWindow.Entry, _ b: SparseWindow.Entry, zoom: Float?,
-                                   seed: Warp?, window: inout SparseWindow) -> Registration? {
+                                   seed: Warp?, window: inout SparseWindow, parallel: Bool = true) -> Registration? {
         let x = a.raster, y = b.raster
         if let zoom, zoom.isFinite, zoom >= 0.249, zoom <= 4.01, max(zoom, 1 / zoom) > 1.6 {
             let forward = zoom >= 1
@@ -1877,7 +1877,7 @@ extension SequenceEvidence {
                 inverse?.apply(p) ?? ((p + 0.5 - tight.size / 2) / scale + wide.size / 2 - 0.5)
             }
             if let expanded = wide.projected(width: tight.width, height: tight.height, map: toWide) {
-                let features = SceneColorFeatures(sequence: expanded)
+                let features = SceneColorFeatures(sequence: expanded, parallel: parallel)
                 window.account(temporary: features.descriptorBytes)
                 let matches = features.matches(forward ? b.features : a.features, ratio: 0.84)
                 let pairs: [Correspondence] = matches.map {
@@ -2092,7 +2092,7 @@ extension SequenceEvidence {
                                         if item < readExtract.value.count {
                                             let idx = readExtract.value[item]
                                             guard let raster = readPreviews.value[idx] ?? SequenceRaster.preview(readFrames.value[idx]) else { return }
-                                            outExtracted.write(SparseWindow.Entry(raster: raster, features: SceneColorFeatures(sequence: raster)),
+                                            outExtracted.write(SparseWindow.Entry(raster: raster, features: SceneColorFeatures(sequence: raster, parallel: false)),
                                                                at: item)
                                             return
                                         }
@@ -2118,7 +2118,7 @@ extension SequenceEvidence {
                                             let job = readJobs.value[item]
                                             var scratchWindow = SparseWindow()
                                             guard let r = sparseRegistration(job.x, job.y, zoom: focalRatio(job.a.info, job.b.info),
-                                                                             seed: job.seed, window: &scratchWindow),
+                                                                             seed: job.seed, window: &scratchWindow, parallel: false),
                                                   !Task.isCancelled,
                                                   let edge = verified(r, a: job.a, b: job.b, sizeA: job.x.raster.size,
                                                                       sizeB: job.y.raster.size, limit: parameters.maximumSamples)

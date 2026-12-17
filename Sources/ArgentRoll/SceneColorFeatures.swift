@@ -63,15 +63,24 @@ struct SceneColorFeatures: Sendable {
                   minimumSide: 60, limits: [540, 540, 380, 380, 380], stopped: stopped)
     }
 
-    init(sequence raster: SequenceRaster) {
-        self.init(levels: Level(width: raster.width, height: raster.height, light: raster.light),
-                  minimumSide: 38, limits: [128, 64, 40, 24], shrink: 0.63, gridLimit: 4)
+    init(sequence raster: SequenceRaster, parallel: Bool = true) {
+        if parallel {
+            self.init(levels: Level(width: raster.width, height: raster.height, light: raster.light),
+                      minimumSide: 38, limits: [128, 64, 40, 24], shrink: 0.63, gridLimit: 4)
+        } else {
+            self.init(level: Level(width: raster.width, height: raster.height, light: raster.light),
+                      minimumSide: 38, limits: [128, 64, 40, 24], shrink: 0.63, gridLimit: 4, stopped: { false })
+        }
     }
 
     var descriptorBytes: Int { (oriented.capacity + upright.capacity) * MemoryLayout<Float>.stride }
 
     private init(level base: Level, minimumSide: Int, limits: [Int], shrink: Float = 0.8, gridLimit: Int = 15, stopped: () -> Bool) {
         var level = base
+        let totalLimit = limits.reduce(0, +)
+        points.reserveCapacity(totalLimit)
+        oriented.reserveCapacity(totalLimit * Self.bins)
+        upright.reserveCapacity(totalLimit * Self.bins)
         var rotated = [Float](repeating: 0, count: Self.bins), fixed = rotated
         for (index, limit) in limits.enumerated() {
             if stopped() { return }
@@ -89,8 +98,8 @@ struct SceneColorFeatures: Sendable {
                       level.descriptor(corner, polar: polar, angle: 0, into: &fixed) else { continue }
                 points.append(Point(position: (SIMD2(Float(corner % level.width), Float(corner / level.width))
                     + SIMD2(repeating: 0.5)) * pixelScale - SIMD2(repeating: 0.5)))
-                oriented += rotated
-                upright += fixed
+                oriented.append(contentsOf: rotated)
+                upright.append(contentsOf: fixed)
             }
         }
     }
@@ -324,23 +333,41 @@ struct SceneColorFeatures: Sendable {
         }
     }
 
+    private struct Gradients {
+        let gx: [Float]
+        let gy: [Float]
+    }
+
     private struct Polar {
         let angle: [Float]
         let length: [Float]
 
-        init(_ gradients: [SIMD2<Float>]) {
-            angle = gradients.map { atan2($0.y, $0.x) }
-            length = gradients.map { simd_length($0) }
+        init(_ gradients: Gradients) {
+            let n = gradients.gx.count
+            var angle = [Float](repeating: 0, count: n)
+            var length = [Float](repeating: 0, count: n)
+            var count = Int32(n)
+            gradients.gx.withUnsafeBufferPointer { gx in
+                gradients.gy.withUnsafeBufferPointer { gy in
+                    angle.withUnsafeMutableBufferPointer { ang in
+                        length.withUnsafeMutableBufferPointer { len in
+                            vvatan2f(ang.baseAddress!, gy.baseAddress!, gx.baseAddress!, &count)
+                            vDSP_vdist(gx.baseAddress!, 1, gy.baseAddress!, 1, len.baseAddress!, 1, vDSP_Length(n))
+                        }
+                    }
+                }
+            }
+            self.angle = angle
+            self.length = length
         }
     }
 
     private static let orientationWeights: [Float] = (-8...8).flatMap { y in (-8...8).map { x in exp(-Float(x * x + y * y) / 32) } }
 
     private struct DescriptorTap {
-        struct Cell { var base: Int; var x: Float; var y: Float }
+        struct Cell { var base: Int; var weight: Float }
         let x: Int, y: Int
         let u: Float, v: Float
-        let gauss: Float
         let count: Int
         let cells: (Cell, Cell, Cell, Cell)
 
@@ -358,17 +385,19 @@ struct SceneColorFeatures: Sendable {
     private static let descriptorTaps: [DescriptorTap] = (-10...10).flatMap { y in
         (-10...10).map { x in
             let u = Float(x), v = Float(y)
+            let gauss = exp(-Float(x * x + y * y) / 128)
             let cellX = u / 4.5 + 1.5, cellY = v / 4.5 + 1.5
             let x0 = Int(floor(cellX)), y0 = Int(floor(cellY))
             var cells: [DescriptorTap.Cell] = []
             for cy in y0...(y0 + 1) where (0..<4).contains(cy) {
                 for cx in x0...(x0 + 1) where (0..<4).contains(cx) {
-                    cells.append(.init(base: (cy * 4 + cx) * 8, x: 1 - abs(Float(cx) - cellX), y: 1 - abs(Float(cy) - cellY)))
+                    let wx = 1 - abs(Float(cx) - cellX), wy = 1 - abs(Float(cy) - cellY)
+                    cells.append(.init(base: (cy * 4 + cx) * 8, weight: gauss * wx * wy))
                 }
             }
             let count = cells.count
-            while cells.count < 4 { cells.append(.init(base: 0, x: 0, y: 0)) }
-            return DescriptorTap(x: x, y: y, u: u, v: v, gauss: exp(-Float(x * x + y * y) / 128), count: count,
+            while cells.count < 4 { cells.append(.init(base: 0, weight: 0)) }
+            return DescriptorTap(x: x, y: y, u: u, v: v, count: count,
                                  cells: (cells[0], cells[1], cells[2], cells[3]))
         }
     }
@@ -390,10 +419,10 @@ struct SceneColorFeatures: Sendable {
                         var smooth = vImage_Buffer(data: intermediate.baseAddress, height: UInt(height), width: UInt(width), rowBytes: width * 4)
                         var dst = vImage_Buffer(data: target.baseAddress, height: UInt(h), width: UInt(w), rowBytes: w * 4)
                         let kernel: [Float] = [
-                            1, 2, 1,
-                            2, 4, 2,
-                            1, 2, 1,
-                        ].map { $0 / 16 }
+                            1 / 16, 2 / 16, 1 / 16,
+                            2 / 16, 4 / 16, 2 / 16,
+                            1 / 16, 2 / 16, 1 / 16,
+                        ]
                         vImageConvolve_PlanarF(&src, &smooth, nil, 0, 0, kernel, 3, 3, 0, vImage_Flags(kvImageEdgeExtend))
                         vImageScale_PlanarF(&smooth, &dst, nil, vImage_Flags(kvImageNoFlags))
                     }
@@ -402,131 +431,253 @@ struct SceneColorFeatures: Sendable {
             return Self(width: w, height: h, light: output)
         }
 
-        func gradients() -> [SIMD2<Float>] {
-            var values = [SIMD2<Float>](repeating: .zero, count: light.count)
-            for y in 1..<(height - 1) {
-                for x in 1..<(width - 1) {
-                    let i = y * width + x
-                    values[i] = SIMD2(light[i + 1] - light[i - 1], light[i + width] - light[i - width])
-                }
-            }
-            return values
-        }
-
-        func corners(_ gradients: [SIMD2<Float>], limit: Int, gridLimit: Int) -> [Int] {
-            var previous = [SIMD3<Float>](repeating: .zero, count: width)
-            var current = previous
-            var responses = [Float](repeating: 0, count: light.count)
-            for y in 16..<(height - 16) {
-                for x in 17..<(width - 17) {
-                    let i = y * width + x
-                    let l = tensor(gradients[i - 1]), m = tensor(gradients[i]), r = tensor(gradients[i + 1])
-                    let next = l + 2 * m + r
-                    if y >= 18 {
-                        let cov = (previous[x] + 2 * current[x] + next) / 16
-                        let trace = cov.x + cov.y
-                        responses[i - width] = cov.x * cov.y - cov.z * cov.z - 0.05 * trace * trace
-                    }
-                    previous[x] = current[x]
-                    current[x] = next
-                }
-            }
-            var candidates: [Int] = []
-            for y in 18..<(height - 18) {
-                for x in 18..<(width - 18) {
-                    let i = y * width + x, response = responses[i]
-                    if response > 0.00002,
-                       response > responses[i - 1], response > responses[i + 1],
-                       response > responses[i - width], response > responses[i + width],
-                       response > responses[i - width - 1], response > responses[i - width + 1],
-                       response > responses[i + width - 1], response > responses[i + width + 1] {
-                        candidates.append(i)
-                    }
-                }
-            }
-            candidates.sort { responses[$0] > responses[$1] }
-            var occupied = [Bool](repeating: false, count: light.count)
-            var grid = [Int](repeating: 0, count: 48)
-            var chosen: [Int] = []
-            for i in candidates where !occupied[i] {
-                let x = i % width, y = i / width
-                let cell = (y * 6 / height) * 8 + x * 8 / width
-                guard grid[cell] < gridLimit else { continue }
-                grid[cell] += 1
-                for row in (y - 5)...(y + 5) {
-                    for column in (x - 5)...(x + 5) { occupied[row * width + column] = true }
-                }
-                chosen.append(i)
-                if chosen.count == limit { break }
-            }
-            return chosen
-        }
-
-        private func tensor(_ g: SIMD2<Float>) -> SIMD3<Float> { SIMD3(g.x * g.x, g.y * g.y, g.x * g.y) }
-
-        func orientation(_ index: Int, polar: Polar) -> Float? {
-            let binSize = 2 * Float.pi / 36
-            var directions = [Float](repeating: 0, count: 36)
-            polar.angle.withUnsafeBufferPointer { angle in
-                polar.length.withUnsafeBufferPointer { length in
-                    SceneColorFeatures.orientationWeights.withUnsafeBufferPointer { weights in
-                        var k = 0
-                        for y in -8...8 {
-                            for x in -8...8 {
-                                let p = index + y * width + x
-                                let bin = Int((angle[p] + 2 * Float.pi) / binSize) % 36
-                                directions[bin] += length[p] * weights[k]
-                                k += 1
+        func gradients() -> Gradients {
+            let n = light.count
+            var gx = [Float](repeating: 0, count: n)
+            var gy = [Float](repeating: 0, count: n)
+            let w = width, h = height
+            light.withUnsafeBufferPointer { lBuf in
+                gx.withUnsafeMutableBufferPointer { gxBuf in
+                    gy.withUnsafeMutableBufferPointer { gyBuf in
+                        let l = lBuf.baseAddress!, ox = gxBuf.baseAddress!, oy = gyBuf.baseAddress!
+                        for y in 1..<(h - 1) {
+                            let row = y &* w
+                            for x in 1..<(w - 1) {
+                                let i = row &+ x
+                                ox[i] = l[i &+ 1] - l[i &- 1]
+                                oy[i] = l[i &+ w] - l[i &- w]
                             }
                         }
                     }
                 }
             }
-            let smooth = directions.indices.map { i in
-                directions[(i + 35) % 36] + 2 * directions[i] + directions[(i + 1) % 36]
+            return Gradients(gx: gx, gy: gy)
+        }
+
+        func corners(_ gradients: Gradients, limit: Int, gridLimit: Int) -> [Int] {
+            let w = width, h = height, n = light.count
+            guard h > 36, w > 36 else { return [] }
+            var responses = [Float](repeating: 0, count: n)
+            var candidates: [Int] = []
+            withUnsafeTemporaryAllocation(of: SIMD3<Float>.self, capacity: w * 2) { rowBuf in
+                rowBuf.initialize(repeating: .zero)
+                let previous = rowBuf.baseAddress!, current = previous + w
+                gradients.gx.withUnsafeBufferPointer { gxBuf in
+                    gradients.gy.withUnsafeBufferPointer { gyBuf in
+                        responses.withUnsafeMutableBufferPointer { resBuf in
+                            let gx = gxBuf.baseAddress!, gy = gyBuf.baseAddress!, res = resBuf.baseAddress!
+                            @inline(__always) func t(_ idx: Int) -> SIMD3<Float> {
+                                let x = gx[idx], y = gy[idx]
+                                return SIMD3(x * x, y * y, x * y)
+                            }
+                            for y in 16..<(h - 16) {
+                                let row = y &* w
+                                let startX = 17
+                                var l = t(row &+ startX &- 1), m = t(row &+ startX)
+                                if y >= 18 {
+                                    let outRow = row &- w
+                                    for x in startX..<(w - 17) {
+                                        let r = t(row &+ x &+ 1)
+                                        let next = l + 2 * m + r
+                                        let cov = (previous[x] + 2 * current[x] + next) * 0.0625
+                                        let trace = cov.x + cov.y
+                                        res[outRow &+ x] = cov.x * cov.y - cov.z * cov.z - 0.05 * trace * trace
+                                        previous[x] = current[x]
+                                        current[x] = next
+                                        l = m; m = r
+                                    }
+                                } else {
+                                    for x in startX..<(w - 17) {
+                                        let r = t(row &+ x &+ 1)
+                                        let next = l + 2 * m + r
+                                        previous[x] = current[x]
+                                        current[x] = next
+                                        l = m; m = r
+                                    }
+                                }
+                            }
+                            for y in 18..<(h - 18) {
+                                let row = y &* w
+                                for x in 18..<(w - 18) {
+                                    let i = row &+ x, response = res[i]
+                                    if response > 0.00002,
+                                       response > res[i &- 1], response > res[i &+ 1],
+                                       response > res[i &- w], response > res[i &+ w],
+                                       response > res[i &- w &- 1], response > res[i &- w &+ 1],
+                                       response > res[i &+ w &- 1], response > res[i &+ w &+ 1] {
+                                        candidates.append(i)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            guard let peak = smooth.indices.max(by: { smooth[$0] < smooth[$1] }), smooth[peak] > 0 else { return nil }
-            let left = smooth[(peak + 35) % 36], middle = smooth[peak], right = smooth[(peak + 1) % 36]
-            let curvature = left - 2 * middle + right
-            let fraction = curvature == 0 ? 0 : 0.5 * (left - right) / curvature
-            return (Float(peak) + 0.5 + fraction) * binSize
+            candidates.sort { responses[$0] > responses[$1] }
+            var chosen: [Int] = []
+            chosen.reserveCapacity(min(limit, candidates.count))
+            withUnsafeTemporaryAllocation(of: UInt8.self, capacity: n) { occBuf in
+                occBuf.initialize(repeating: 0)
+                let occ = occBuf.baseAddress!
+                withUnsafeTemporaryAllocation(of: Int.self, capacity: 48) { gridBuf in
+                    gridBuf.initialize(repeating: 0)
+                    let grid = gridBuf.baseAddress!
+                    for i in candidates where occ[i] == 0 {
+                        let x = i % w, y = i / w
+                        let cell = (y * 6 / h) * 8 + x * 8 / w
+                        guard grid[cell] < gridLimit else { continue }
+                        grid[cell] &+= 1
+                        for row in (y &- 5)...(y &+ 5) {
+                            let base = row &* w
+                            for column in (x &- 5)...(x &+ 5) { occ[base &+ column] = 1 }
+                        }
+                        chosen.append(i)
+                        if chosen.count == limit { break }
+                    }
+                }
+            }
+            return chosen
+        }
+
+        func orientation(_ index: Int, polar: Polar) -> Float? {
+            let binSize = 2 * Float.pi / 36
+            let twoPi = 2 * Float.pi
+            let w = width
+            return withUnsafeTemporaryAllocation(of: Float.self, capacity: 36) { dirBuf in
+                dirBuf.initialize(repeating: 0)
+                let dirs = dirBuf.baseAddress!
+                polar.angle.withUnsafeBufferPointer { angleBuf in
+                    polar.length.withUnsafeBufferPointer { lengthBuf in
+                        SceneColorFeatures.orientationWeights.withUnsafeBufferPointer { weightBuf in
+                            let ang = angleBuf.baseAddress!, len = lengthBuf.baseAddress!, wts = weightBuf.baseAddress!
+                            var k = 0
+                            for y in -8...8 {
+                                let row = index &+ y &* w
+                                for x in -8...8 {
+                                    let p = row &+ x
+                                    var bin = Int((ang[p] + twoPi) / binSize)
+                                    if bin >= 36 { bin %= 36 }
+                                    dirs[bin] += len[p] * wts[k]
+                                    k &+= 1
+                                }
+                            }
+                        }
+                    }
+                }
+                var bestPeak = 0
+                var bestVal: Float = -Float.infinity
+                var smoothPrev: Float = 0, smoothPeak: Float = 0, smoothNext: Float = 0
+                return withUnsafeTemporaryAllocation(of: Float.self, capacity: 36) { smBuf in
+                    let sm = smBuf.baseAddress!
+                    for i in 0..<36 {
+                        let prev = i == 0 ? 35 : i &- 1
+                        let next = i == 35 ? 0 : i &+ 1
+                        let v = dirs[prev] + 2 * dirs[i] + dirs[next]
+                        sm[i] = v
+                        if v > bestVal { bestVal = v; bestPeak = i }
+                    }
+                    guard bestVal > 0 else { return nil }
+                    smoothPrev = sm[bestPeak == 0 ? 35 : bestPeak &- 1]
+                    smoothPeak = bestVal
+                    smoothNext = sm[bestPeak == 35 ? 0 : bestPeak &+ 1]
+                    let curvature = smoothPrev - 2 * smoothPeak + smoothNext
+                    let fraction = curvature == 0 ? 0 : 0.5 * (smoothPrev - smoothNext) / curvature
+                    return (Float(bestPeak) + 0.5 + fraction) * binSize
+                }
+            }
         }
 
         func descriptor(_ index: Int, polar: Polar, angle: Float, into result: inout [Float]) -> Bool {
             let centerX = index % width, centerY = index / width
-            let a = cos(angle), b = sin(angle)
-            let upright = angle == 0
-            return polar.angle.withUnsafeBufferPointer { gradientAngle in
-                polar.length.withUnsafeBufferPointer { length in
-                    SceneColorFeatures.descriptorTaps.withUnsafeBufferPointer { taps in
-                        result.withUnsafeMutableBufferPointer { result in
-                            result.update(repeating: 0)
-                            for tap in taps {
-                                let p: Int
-                                if upright {
-                                    p = (centerY + tap.y) * width + centerX + tap.x
-                                } else {
-                                    let u = tap.u, v = tap.v
-                                    let rx = Float(centerX) + a * u - b * v, ry = Float(centerY) + b * u + a * v
-                                    p = Int(ry.rounded()) * width + Int(rx.rounded())
+            let w = width
+            let scaleBin: Float = 4 / Float.pi
+            return polar.angle.withUnsafeBufferPointer { angleBuf in
+                polar.length.withUnsafeBufferPointer { lengthBuf in
+                    SceneColorFeatures.descriptorTaps.withUnsafeBufferPointer { tapBuf in
+                        result.withUnsafeMutableBufferPointer { resBuf in
+                            resBuf.update(repeating: 0)
+                            let gradAngle = angleBuf.baseAddress!, len = lengthBuf.baseAddress!
+                            let taps = tapBuf.baseAddress!, tapCount = tapBuf.count
+                            let out = resBuf.baseAddress!
+                            if angle == 0 {
+                                for ti in 0..<tapCount {
+                                    let tap = taps[ti]
+                                    let p = (centerY &+ tap.y) &* w &+ centerX &+ tap.x
+                                    var orientation = gradAngle[p] * scaleBin
+                                    if orientation < 0 { orientation += 8 }
+                                    if orientation >= 8 { orientation -= 8 }
+                                    let orientationBin = Int(orientation) & 7
+                                    let nextBin = (orientationBin &+ 1) & 7
+                                    let t = orientation - Float(orientationBin)
+                                    let oneT = 1 - t
+                                    let mag = len[p]
+                                    let c0 = tap.cells.0
+                                    let v0 = mag * c0.weight
+                                    out[c0.base &+ orientationBin] += v0 * oneT
+                                    out[c0.base &+ nextBin] += v0 * t
+                                    if tap.count > 1 {
+                                        let c1 = tap.cells.1
+                                        let v1 = mag * c1.weight
+                                        out[c1.base &+ orientationBin] += v1 * oneT
+                                        out[c1.base &+ nextBin] += v1 * t
+                                        if tap.count > 2 {
+                                            let c2 = tap.cells.2
+                                            let v2 = mag * c2.weight
+                                            out[c2.base &+ orientationBin] += v2 * oneT
+                                            out[c2.base &+ nextBin] += v2 * t
+                                            if tap.count > 3 {
+                                                let c3 = tap.cells.3
+                                                let v3 = mag * c3.weight
+                                                out[c3.base &+ orientationBin] += v3 * oneT
+                                                out[c3.base &+ nextBin] += v3 * t
+                                            }
+                                        }
+                                    }
                                 }
-                                var orientation = (gradientAngle[p] - angle) * (4 / Float.pi)
-                                orientation.formTruncatingRemainder(dividingBy: 8)
-                                if orientation < 0 { orientation += 8 }
-                                let orientationBin = Int(orientation) % 8, nextBin = (orientationBin + 1) % 8
-                                let t = orientation - floor(orientation)
-                                let weight = length[p] * tap.gauss
-                                for c in 0..<tap.count {
-                                    let cell = tap.cell(c)
-                                    let vote = weight * cell.x * cell.y
-                                    result[cell.base + orientationBin] += vote * (1 - t)
-                                    result[cell.base + nextBin] += vote * t
+                            } else {
+                                let a = cos(angle), b = sin(angle)
+                                let fcx = Float(centerX), fcy = Float(centerY)
+                                for ti in 0..<tapCount {
+                                    let tap = taps[ti]
+                                    let u = tap.u, v = tap.v
+                                    let rx = fcx + a * u - b * v, ry = fcy + b * u + a * v
+                                    let p = Int(ry.rounded()) &* w &+ Int(rx.rounded())
+                                    var orientation = (gradAngle[p] - angle) * scaleBin
+                                    orientation -= 8 * floor(orientation * 0.125)
+                                    if orientation >= 8 { orientation -= 8 }
+                                    let orientationBin = Int(orientation) & 7
+                                    let nextBin = (orientationBin &+ 1) & 7
+                                    let t = orientation - Float(orientationBin)
+                                    let oneT = 1 - t
+                                    let mag = len[p]
+                                    let c0 = tap.cells.0
+                                    let v0 = mag * c0.weight
+                                    out[c0.base &+ orientationBin] += v0 * oneT
+                                    out[c0.base &+ nextBin] += v0 * t
+                                    if tap.count > 1 {
+                                        let c1 = tap.cells.1
+                                        let v1 = mag * c1.weight
+                                        out[c1.base &+ orientationBin] += v1 * oneT
+                                        out[c1.base &+ nextBin] += v1 * t
+                                        if tap.count > 2 {
+                                            let c2 = tap.cells.2
+                                            let v2 = mag * c2.weight
+                                            out[c2.base &+ orientationBin] += v2 * oneT
+                                            out[c2.base &+ nextBin] += v2 * t
+                                            if tap.count > 3 {
+                                                let c3 = tap.cells.3
+                                                let v3 = mag * c3.weight
+                                                out[c3.base &+ orientationBin] += v3 * oneT
+                                                out[c3.base &+ nextBin] += v3 * t
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             var total: Float = 0
-                            for value in result { total += value }
+                            for i in 0..<resBuf.count { total += out[i] }
                             guard total > 0 else { return false }
-                            for i in result.indices { result[i] = sqrt(result[i] / total) }
+                            for i in 0..<resBuf.count { out[i] = (out[i] / total).squareRoot() }
                             return true
                         }
                     }
