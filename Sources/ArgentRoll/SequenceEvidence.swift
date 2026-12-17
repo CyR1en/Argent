@@ -2857,185 +2857,90 @@ extension SequenceEvidence {
             let a, b: Side
             let x, y: SparseWindow.Entry
             let seed: Warp?
-        }
-        struct Matched {
-            var pairs: [DensePair] = []
-            var ranges: [Range<Int>] = []
-            var outcomes: [DenseOutcome?] = []
+            let zoom: Float?
         }
 
         let maxDenseGap = min(600, parameters.maximumGap)
         let readInput = ParallelRead(value: input)
         let readFrames = ParallelRead(value: frames)
-        var sides: [Int: Side] = [:]
+        var sides = [Side?](repeating: nil, count: count)
         var links: [SequenceAims.Link] = []
         var localUsed = Set<Int>(), skipUsed = Set<Int>()
-        var previews: [Int: SequenceRaster?] = [:]
-        let chunkStarts = Array(stride(from: 0, to: count, by: SparseWindow.reach))
-        func bounds(_ k: Int) -> Range<Int> { chunkStarts[k]..<min(count, chunkStarts[k] + SparseWindow.reach) }
+        let superChunk = 120
 
-        func pairs(_ k: Int) -> (Matched, decode: [Int]) {
-            let chunk = bounds(k)
-            var matched = Matched()
-            matched.ranges = [Range<Int>](repeating: 0..<0, count: chunk.count)
+        for chunkStart in stride(from: 0, to: count, by: superChunk) {
+            if Task.isCancelled { return [] }
+            let chunkEnd = min(count, chunkStart + superChunk)
+            let chunk = chunkStart..<chunkEnd
+            let keepFrom = max(0, chunkStart - SparseWindow.reach)
+            if keepFrom > 0 {
+                for idx in max(0, keepFrom - superChunk)..<keepFrom { sides[idx] = nil }
+            }
+
+            // Wave 1: build pyramids for this super-chunk in parallel.
+            sides.withUnsafeMutableBufferPointer { sidesBuffer in
+                let outSides = ParallelOutput(storage: sidesBuffer)
+                DispatchQueue.concurrentPerform(iterations: chunk.count) { offset in
+                    guard !Task.isCancelled else { return }
+                    let j = chunkStart + offset
+                    let inp = readInput.value
+                    let frame = inp.frames[j]
+                    guard frame.info.captureDate != nil, frame.info.sceneEV100?.isFinite == true,
+                          let analysis = inp.analyses[frame.url], let d = inp.descriptors[frame.url],
+                          let pyramid = Pyramid(d, minimumDetail: parameters.minimumDetail) else { return }
+                    outSides.write((j, frame.info, analysis, pyramid), at: j)
+                }
+            }
+            if Task.isCancelled { return [] }
+
+            // Collect dense pairs for this super-chunk and schedule zoom pairs first.
+            var pairs: [DensePair] = []
+            var ranges = [Range<Int>](repeating: 0..<0, count: chunk.count)
+            var zoomIndices: [Int] = []
+            var stdIndices: [Int] = []
             for j in chunk {
                 guard let b = sides[j], let end = b.info.captureDate, j > segments[j] else { continue }
-                let lower = matched.pairs.count
+                let lower = pairs.count
                 let start = max(segments[j], j - 6)
                 for i in (start..<j).reversed() {
                     guard let a = sides[i], let date = a.info.captureDate,
                           !captureBoundary(frames[i], frames[j], confirmed: input.confirmedBracketMembers),
                           abs(end.timeIntervalSince(date)) <= maxDenseGap else { continue }
-                    matched.pairs.append(DensePair(i: i, j: j))
+                    let pIdx = pairs.count
+                    pairs.append(DensePair(i: i, j: j))
+                    let ratio = focalRatio(a.info, b.info) ?? 1
+                    if max(ratio, 1 / ratio) > 1.9 { zoomIndices.append(pIdx) } else { stdIndices.append(pIdx) }
                 }
-                matched.ranges[j - chunk.lowerBound] = lower..<matched.pairs.count
+                ranges[j - chunkStart] = lower..<pairs.count
             }
-            matched.outcomes = [DenseOutcome?](repeating: nil, count: matched.pairs.count)
-            var mayRead = Set<Int>()
-            if parallelLoad {
-                for j in chunk {
-                    guard let b = sides[j], let end = b.info.captureDate, j > segments[j] else { continue }
-                    for p in matched.ranges[j - chunk.lowerBound] { mayRead.formUnion([matched.pairs[p].i, j]) }
-                    let skipStart = max(segments[j], j - SparseWindow.reach)
-                    guard j - 6 > skipStart else { continue }
-                    for i in skipStart..<(j - 6) {
-                        guard let a = sides[i], let date = a.info.captureDate,
-                              !captureBoundary(frames[i], frames[j], confirmed: input.confirmedBracketMembers),
-                              abs(end.timeIntervalSince(date)) <= 120 else { continue }
-                        mayRead.formUnion([i, j])
-                    }
-                }
-            }
-            return (matched, mayRead.filter { !window.contains($0) && previews[$0] == nil }.sorted())
-        }
+            var outcomes = [DenseOutcome?](repeating: nil, count: pairs.count)
 
-        func needed(_ k: Int, _ matched: Matched) -> [Int] {
-            guard parallelLoad else { return [] }
-            let chunk = bounds(k)
-            var toExtract = Set<Int>()
-            var simLocalUsed = localUsed, simSkipUsed = skipUsed
-            for j in chunk {
-                guard let b = sides[j], let end = b.info.captureDate, j > segments[j] else { continue }
-                var local: [(Int, Warp?)] = [], skip: [(Int, Warp?)] = []
-                let skipStart = max(segments[j], j - SparseWindow.reach)
-                if j - 6 > skipStart {
-                    for i in (skipStart..<(j - 6)).reversed() {
-                        guard let a = sides[i], let date = a.info.captureDate,
-                              !captureBoundary(frames[i], frames[j], confirmed: input.confirmedBracketMembers) else { continue }
-                        if abs(end.timeIntervalSince(date)) <= 120 && !simSkipUsed.contains(i) { skip.append((i, nil)) }
-                    }
-                }
-                for p in matched.ranges[j - chunk.lowerBound] {
-                    let i = matched.pairs[p].i
-                    if case .rescue(let seed) = matched.outcomes[p], !simLocalUsed.contains(i) {
-                        local.append((i, seed))
-                    }
-                }
-                for isSkip in [false, true] {
-                    guard !(isSkip ? simSkipUsed : simLocalUsed).contains(j) else { continue }
-                    let candidates = isSkip ? skip : local
-                    let ranked = candidates.compactMap { (i, seed) -> (Int, Float)? in
-                        guard let a = sides[i] else { return nil }
-                        return (i, rescuePriority(a, b) + (seed == nil ? 0 : 3))
-                    }
-                    if let best = ranked.max(by: { ($0.1, $0.0) < ($1.1, $1.0) }) {
-                        toExtract.insert(j)
-                        toExtract.insert(best.0)
-                        if isSkip { simSkipUsed.formUnion([best.0, j]) } else { simLocalUsed.formUnion([best.0, j]) }
-                    }
-                }
-            }
-            return toExtract.filter { !window.contains($0) }.sorted()
-        }
-
-        var matched: [Int: Matched] = [:]
-        var sparseJobs: [SparseJob] = []
-        for k in -2...chunkStarts.count {
-            if Task.isCancelled { return [] }
-            if chunkStarts.indices.contains(k) {
-                let chunkStart = chunkStarts[k]
-                sides = sides.filter { $0.key >= chunkStart - SparseWindow.reach }
-                previews = previews.filter { $0.key >= chunkStart - SparseWindow.reach }
-            }
-            let extract = chunkStarts.indices.contains(k) ? needed(k, matched[k]!) : []
-            var next = Matched(), decode: [Int] = []
-            if chunkStarts.indices.contains(k + 1) { (next, decode) = pairs(k + 1) }
-            let built = chunkStarts.indices.contains(k + 2) ? bounds(k + 2) : 0..<0
-            let jobs = sparseJobs
-            sparseJobs = []
-
-            var decoded = [SequenceRaster?](repeating: nil, count: decode.count)
-            var extracted = [SparseWindow.Entry?](repeating: nil, count: extract.count)
-            var sparseResults = [SequenceAims.Link?](repeating: nil, count: jobs.count)
-            var chunkSides = [Side?](repeating: nil, count: built.count)
-            let items = decode.count + extract.count + next.pairs.count + jobs.count + built.count
-            if items > 0 {
-                let readSides = ParallelRead(value: sides), readPreviews = ParallelRead(value: previews)
-                let readPairs = ParallelRead(value: next.pairs), readDecode = ParallelRead(value: decode)
-                let readExtract = ParallelRead(value: extract), readJobs = ParallelRead(value: jobs)
-                decoded.withUnsafeMutableBufferPointer { decodedBuffer in
-                    extracted.withUnsafeMutableBufferPointer { extractedBuffer in
-                        next.outcomes.withUnsafeMutableBufferPointer { outcomesBuffer in
-                            sparseResults.withUnsafeMutableBufferPointer { sparseBuffer in
-                                chunkSides.withUnsafeMutableBufferPointer { sidesBuffer in
-                                    let outDecoded = ParallelOutput(storage: decodedBuffer)
-                                    let outExtracted = ParallelOutput(storage: extractedBuffer)
-                                    let outOutcomes = ParallelOutput(storage: outcomesBuffer)
-                                    let outSparse = ParallelOutput(storage: sparseBuffer)
-                                    let outSides = ParallelOutput(storage: sidesBuffer)
-                                    DispatchQueue.concurrentPerform(iterations: items) { item in
-                                        guard !Task.isCancelled else { return }
-                                        var item = item
-                                        if item < readDecode.value.count {
-                                            outDecoded.write(SequenceRaster.preview(readFrames.value[readDecode.value[item]]), at: item)
-                                            return
-                                        }
-                                        item -= readDecode.value.count
-                                        if item < readExtract.value.count {
-                                            let idx = readExtract.value[item]
-                                            guard let raster = readPreviews.value[idx] ?? SequenceRaster.preview(readFrames.value[idx]) else { return }
-                                            outExtracted.write(SparseWindow.Entry(raster: raster, features: SceneColorFeatures(sequence: raster, parallel: false)),
-                                                               at: item)
-                                            return
-                                        }
-                                        item -= readExtract.value.count
-                                        if item < readPairs.value.count {
-                                            let pair = readPairs.value[item]
-                                            guard let a = readSides.value[pair.i], let b = readSides.value[pair.j] else { return }
-                                            let ratio = focalRatio(a.info, b.info)
-                                            let candidate = match(a.pyramid, b.pyramid, parameters: parameters, tuning: .standard, focalRatio: ratio)
-                                            guard !Task.isCancelled else { return }
-                                            if let candidate, let r = denseRegistration(candidate, a: a.pyramid, b: b.pyramid),
-                                               !Task.isCancelled,
-                                               let edge = verified(r, a: a, b: b, sizeA: rasterSize(a.pyramid), sizeB: rasterSize(b.pyramid),
-                                                                   limit: parameters.maximumSamples) {
-                                                outOutcomes.write(.edge(edge), at: item)
-                                            } else {
-                                                outOutcomes.write(.rescue(candidate.map { warp($0, a: a.pyramid, b: b.pyramid) }), at: item)
-                                            }
-                                            return
-                                        }
-                                        item -= readPairs.value.count
-                                        if item < readJobs.value.count {
-                                            let job = readJobs.value[item]
-                                            var scratchWindow = SparseWindow()
-                                            guard let r = sparseRegistration(job.x, job.y, zoom: focalRatio(job.a.info, job.b.info),
-                                                                             seed: job.seed, window: &scratchWindow, parallel: false),
-                                                  !Task.isCancelled,
-                                                  let edge = verified(r, a: job.a, b: job.b, sizeA: job.x.raster.size,
-                                                                      sizeB: job.y.raster.size, limit: parameters.maximumSamples)
-                                            else { return }
-                                            outSparse.write(edge, at: item)
-                                            return
-                                        }
-                                        item -= readJobs.value.count
-                                        let j = built.lowerBound + item
-                                        let inp = readInput.value
-                                        let frame = inp.frames[j]
-                                        guard frame.info.captureDate != nil, frame.info.sceneEV100?.isFinite == true,
-                                              let analysis = inp.analyses[frame.url], let d = inp.descriptors[frame.url],
-                                              let pyramid = Pyramid(d, minimumDetail: parameters.minimumDetail) else { return }
-                                        outSides.write((j, frame.info, analysis, pyramid), at: item)
+            // Wave 2: run all dense match + registration + verification pairs in one flat parallel pass.
+            if !pairs.isEmpty {
+                let pairOrder = zoomIndices + stdIndices
+                sides.withUnsafeBufferPointer { sidesBuffer in
+                    pairs.withUnsafeBufferPointer { pairsBuffer in
+                        pairOrder.withUnsafeBufferPointer { orderBuffer in
+                            outcomes.withUnsafeMutableBufferPointer { outcomesBuffer in
+                                let sidesRef = ParallelRead(value: sidesBuffer)
+                                let pairsRef = ParallelRead(value: pairsBuffer)
+                                let orderRef = ParallelRead(value: orderBuffer)
+                                let outOutcomes = ParallelOutput(storage: outcomesBuffer)
+                                DispatchQueue.concurrentPerform(iterations: pairOrder.count) { k in
+                                    guard !Task.isCancelled else { return }
+                                    let p = orderRef.value[k]
+                                    let pair = pairsRef.value[p]
+                                    guard let a = sidesRef.value[pair.i], let b = sidesRef.value[pair.j] else { return }
+                                    let ratio = focalRatio(a.info, b.info)
+                                    let candidate = match(a.pyramid, b.pyramid, parameters: parameters, tuning: .standard, focalRatio: ratio)
+                                    guard !Task.isCancelled else { return }
+                                    if let candidate, let r = denseRegistration(candidate, a: a.pyramid, b: b.pyramid),
+                                       !Task.isCancelled,
+                                       let edge = verified(r, a: a, b: b, sizeA: rasterSize(a.pyramid), sizeB: rasterSize(b.pyramid),
+                                                           limit: parameters.maximumSamples) {
+                                        outOutcomes.write(.edge(edge), at: p)
+                                    } else {
+                                        outOutcomes.write(.rescue(candidate.map { warp($0, a: a.pyramid, b: b.pyramid) }), at: p)
                                     }
                                 }
                             }
@@ -3044,19 +2949,70 @@ extension SequenceEvidence {
                 }
             }
             if Task.isCancelled { return [] }
-            for edge in sparseResults.compactMap({ $0 }) { links.append(edge) }
-            for (n, index) in decode.enumerated() { previews.updateValue(decoded[n], forKey: index) }
-            for (n, j) in built.enumerated() {
-                if let side = chunkSides[n] { sides[j] = side }
-            }
-            if chunkStarts.indices.contains(k + 1) { matched[k + 1] = next }
-            guard chunkStarts.indices.contains(k), let current = matched.removeValue(forKey: k) else { continue }
-            var preloaded: [Int: SparseWindow.Entry] = [:]
-            for (n, idx) in extract.enumerated() {
-                if let entry = extracted[n] { preloaded[idx] = entry }
+
+            // Wave 3 (parallelLoad only): decode & extract ONLY the exact frames needed by sparse rescue.
+            var preloaded: [SparseWindow.Entry?] = []
+            if parallelLoad {
+                var toExtract = Set<Int>()
+                var simLocalUsed = localUsed, simSkipUsed = skipUsed
+                for j in chunk {
+                    guard let b = sides[j], let end = b.info.captureDate, j > segments[j] else { continue }
+                    var local: [(Int, Warp?)] = [], skip: [(Int, Warp?)] = []
+                    let skipStart = max(segments[j], j - SparseWindow.reach)
+                    if j - 6 > skipStart {
+                        for i in (skipStart..<(j - 6)).reversed() {
+                            guard let a = sides[i], let date = a.info.captureDate,
+                                  !captureBoundary(frames[i], frames[j], confirmed: input.confirmedBracketMembers) else { continue }
+                            if abs(end.timeIntervalSince(date)) <= 120 && !simSkipUsed.contains(i) { skip.append((i, nil)) }
+                        }
+                    }
+                    for p in ranges[j - chunkStart] {
+                        let i = pairs[p].i
+                        if case .rescue(let seed) = outcomes[p], !simLocalUsed.contains(i) {
+                            local.append((i, seed))
+                        }
+                    }
+                    for isSkip in [false, true] {
+                        guard !(isSkip ? simSkipUsed : simLocalUsed).contains(j) else { continue }
+                        let candidates = isSkip ? skip : local
+                        let ranked = candidates.compactMap { (i, seed) -> (Int, Float)? in
+                            guard let a = sides[i] else { return nil }
+                            return (i, rescuePriority(a, b) + (seed == nil ? 0 : 3))
+                        }
+                        if let best = ranked.max(by: { ($0.1, $0.0) < ($1.1, $1.0) }) {
+                            toExtract.insert(j)
+                            toExtract.insert(best.0)
+                            if isSkip { simSkipUsed.formUnion([best.0, j]) } else { simLocalUsed.formUnion([best.0, j]) }
+                        }
+                    }
+                }
+                let extract = toExtract.filter { !window.contains($0) && frames[$0].info.preview != nil }.sorted()
+                if !extract.isEmpty {
+                    var extracted = [SparseWindow.Entry?](repeating: nil, count: extract.count)
+                    extract.withUnsafeBufferPointer { extractBuffer in
+                        extracted.withUnsafeMutableBufferPointer { extractedBuffer in
+                            let extractRef = ParallelRead(value: extractBuffer)
+                            let outExtracted = ParallelOutput(storage: extractedBuffer)
+                            DispatchQueue.concurrentPerform(iterations: extract.count) { item in
+                                guard !Task.isCancelled else { return }
+                                let idx = extractRef.value[item]
+                                guard let raster = SequenceRaster.preview(readFrames.value[idx]) else { return }
+                                outExtracted.write(SparseWindow.Entry(raster: raster, features: SceneColorFeatures(sequence: raster, parallel: false)),
+                                                   at: item)
+                            }
+                        }
+                    }
+                    if Task.isCancelled { return [] }
+                    preloaded = [SparseWindow.Entry?](repeating: nil, count: chunkEnd - keepFrom)
+                    for (n, idx) in extract.enumerated() {
+                        if let entry = extracted[n], idx >= keepFrom { preloaded[idx - keepFrom] = entry }
+                    }
+                }
             }
 
-            for j in bounds(k) {
+            // Deterministic collect of dense edges and sparse rescue selection.
+            var sparseJobs: [SparseJob] = []
+            for j in chunk {
                 if Task.isCancelled { return [] }
                 window.advance(to: j)
                 guard let b = sides[j], let end = b.info.captureDate, j > segments[j] else { continue }
@@ -3069,9 +3025,9 @@ extension SequenceEvidence {
                         if abs(end.timeIntervalSince(date)) <= 120 && !skipUsed.contains(i) { skip.append((i, nil)) }
                     }
                 }
-                for p in current.ranges[j - chunkStarts[k]] {
-                    let i = current.pairs[p].i
-                    switch current.outcomes[p] {
+                for p in ranges[j - chunkStart] {
+                    let i = pairs[p].i
+                    switch outcomes[p] {
                     case .edge(let edge):
                         links.append(edge)
                     case .rescue(let seed):
@@ -3088,27 +3044,68 @@ extension SequenceEvidence {
                         guard let a = sides[i] else { return nil }
                         return (i, seed, rescuePriority(a, b) + (seed == nil ? 0 : 3))
                     }
+                    let preJ: SparseWindow.Entry? = preloaded.isEmpty ? nil : preloaded[j - keepFrom]
                     guard !ranked.isEmpty,
-                          let y = window.entry(j, preloaded: preloaded[j], load: { load(frames[j]) }) else { continue }
+                          let y = window.entry(j, preloaded: preJ, load: { load(frames[j]) }) else { continue }
                     var selected: (Int, Warp?, Side, SparseWindow.Entry)? = nil
                     for (i, seed, _) in ranked.sorted(by: { ($0.2, $0.0) > ($1.2, $1.0) }) {
+                        let preI: SparseWindow.Entry? = (!preloaded.isEmpty && i >= keepFrom) ? preloaded[i - keepFrom] : nil
                         guard let a = sides[i],
-                              let x = window.entry(i, preloaded: preloaded[i], load: { load(frames[i]) }) else { continue }
+                              let x = window.entry(i, preloaded: preI, load: { load(frames[i]) }) else { continue }
                         selected = (i, seed, a, x)
                         break
                     }
                     guard let (i, seed, a, x) = selected else { continue }
                     if isSkip { skipUsed.formUnion([i, j]) } else { localUsed.formUnion([i, j]) }
+                    let zoom = focalRatio(a.info, b.info)
                     if parallelLoad {
-                        sparseJobs.append(SparseJob(a: a, b: b, x: x, y: y, seed: seed))
+                        sparseJobs.append(SparseJob(a: a, b: b, x: x, y: y, seed: seed, zoom: zoom))
                     } else {
-                        guard let r = sparseRegistration(x, y, zoom: focalRatio(a.info, b.info), seed: seed, window: &window),
+                        guard let r = sparseRegistration(x, y, zoom: zoom, seed: seed, window: &window),
                               let edge = verified(r, a: a, b: b, sizeA: x.raster.size, sizeB: y.raster.size,
                                                   limit: parameters.maximumSamples)
                         else { continue }
                         links.append(edge)
                     }
                 }
+            }
+
+            // Wave 4 (parallelLoad only): run all sparse jobs for this super-chunk, zoom-heavy first.
+            if !sparseJobs.isEmpty {
+                var zoomJobs: [Int] = [], normalJobs: [Int] = []
+                for idx in sparseJobs.indices {
+                    if let z = sparseJobs[idx].zoom, z.isFinite, z >= 0.249, z <= 4.01, max(z, 1 / z) > 1.6 {
+                        zoomJobs.append(idx)
+                    } else {
+                        normalJobs.append(idx)
+                    }
+                }
+                let sparseOrder = zoomJobs + normalJobs
+                var sparseResults = [SequenceAims.Link?](repeating: nil, count: sparseJobs.count)
+                sparseJobs.withUnsafeBufferPointer { jobsBuffer in
+                    sparseOrder.withUnsafeBufferPointer { orderBuffer in
+                        sparseResults.withUnsafeMutableBufferPointer { sparseBuffer in
+                            let jobsRef = ParallelRead(value: jobsBuffer)
+                            let orderRef = ParallelRead(value: orderBuffer)
+                            let outSparse = ParallelOutput(storage: sparseBuffer)
+                            DispatchQueue.concurrentPerform(iterations: sparseOrder.count) { k in
+                                guard !Task.isCancelled else { return }
+                                let idx = orderRef.value[k]
+                                let job = jobsRef.value[idx]
+                                var scratchWindow = SparseWindow()
+                                guard let r = sparseRegistration(job.x, job.y, zoom: job.zoom,
+                                                                 seed: job.seed, window: &scratchWindow, parallel: false),
+                                      !Task.isCancelled,
+                                      let edge = verified(r, a: job.a, b: job.b, sizeA: job.x.raster.size,
+                                                          sizeB: job.y.raster.size, limit: parameters.maximumSamples)
+                                else { return }
+                                outSparse.write(edge, at: idx)
+                            }
+                        }
+                    }
+                }
+                if Task.isCancelled { return [] }
+                for edge in sparseResults.compactMap({ $0 }) { links.append(edge) }
             }
         }
         return cycleChecked(links).sorted(by: SequenceAims.precedes)
