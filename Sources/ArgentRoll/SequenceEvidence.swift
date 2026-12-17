@@ -2274,22 +2274,6 @@ extension SequenceEvidence {
             BracketRegistration.Similarity(ps.map { (SIMD2<Float>($0.a), SIMD2<Float>($0.b)) })
                 .map { Warp(similarity: $0, scale: 1) }
         }
-        @inline(__always)
-        func similarity2(_ first: Correspondence, _ second: Correspondence) -> Warp? {
-            let a0 = SIMD2<Float>(first.a), b0 = SIMD2<Float>(first.b)
-            let a1 = SIMD2<Float>(second.a), b1 = SIMD2<Float>(second.b)
-            let ca = (a0 + a1) / 2, cb = (b0 + b1) / 2
-            let p0 = a0 - ca, q0 = b0 - cb
-            let p1 = a1 - ca, q1 = b1 - cb
-            let dot = simd_dot(p0, q0) + simd_dot(p1, q1)
-            let cross = (p0.x * q0.y - p0.y * q0.x) + (p1.x * q1.y - p1.y * q1.x)
-            let energy = simd_length_squared(p0) + simd_length_squared(p1)
-            guard energy > 1 else { return nil }
-            let rot = SIMD2(dot, cross) / energy
-            let trans = cb - SIMD2(rot.x * ca.x - rot.y * ca.y, rot.y * ca.x + rot.x * ca.y)
-            let r = SIMD2<Double>(rot), t = SIMD2<Double>(trans)
-            return Warp(simd_double3x3(rows: [SIMD3(r.x, -r.y, t.x), SIMD3(r.y, r.x, t.y), SIMD3(0, 0, 1)]))
-        }
         func errors(_ warp: Warp, _ ps: [Correspondence]) -> [Double] {
             let inv = Warp(warp.m.inverse)
             return ps.map { p, q in
@@ -2302,59 +2286,108 @@ extension SequenceEvidence {
         let tiles = Set(pairs.map(region)).sorted(), holdout = Set(tiles.enumerated().compactMap { $0.offset % 3 == 0 ? $0.element : nil })
         let train = pairs.filter { !holdout.contains(region($0)) }, valid = pairs.filter { holdout.contains(region($0)) }
         guard train.count >= 4, valid.count >= 3 else { return nil }
-        var bestCount = 0
-        var bestCost = Double.infinity
-        var bestModel: Warp? = nil
         let trainCount = train.count
-        @inline(__always)
-        func consider(_ model: Warp, _ bestCount: inout Int, _ bestCost: inout Double, _ bestModel: inout Warp?) {
-            let inv = Warp(model.m.inverse)
-            let isAffine = model.m.columns.0.z == 0 && model.m.columns.1.z == 0 && model.m.columns.2.z == 1
-                && inv.m.columns.0.z == 0 && inv.m.columns.1.z == 0 && inv.m.columns.2.z == 1
-            var count = 0, cost = 0.0
-            if isAffine {
-                let m0x = model.m.columns.0.x, m0y = model.m.columns.0.y
-                let m1x = model.m.columns.1.x, m1y = model.m.columns.1.y
-                let m2x = model.m.columns.2.x, m2y = model.m.columns.2.y
-                let i0x = inv.m.columns.0.x, i0y = inv.m.columns.0.y
-                let i1x = inv.m.columns.1.x, i1y = inv.m.columns.1.y
-                let i2x = inv.m.columns.2.x, i2y = inv.m.columns.2.y
+        let (bestCount, bestModel): (Int, Warp?) = train.withUnsafeBufferPointer { trainBuf in
+            var bestCount = 0
+            var bestCost = Double.infinity
+            var bestModel: Warp? = nil
+            let tPtr = trainBuf.baseAddress!
+            @inline(__always)
+            func considerAffine(_ m0x: Double, _ m0y: Double, _ m1x: Double, _ m1y: Double, _ m2x: Double, _ m2y: Double,
+                                _ i0x: Double, _ i0y: Double, _ i1x: Double, _ i1y: Double, _ i2x: Double, _ i2y: Double,
+                                makeModel: () -> Warp) {
+                let maxMisses = trainCount &- bestCount
+                var count = 0, misses = 0, cost = 0.0
                 for k in 0..<trainCount {
-                    let (p, q) = train[k]
-                    let fpX = m0x * p.x + m1x * p.y + m2x - q.x
-                    let fpY = m0y * p.x + m1y * p.y + m2y - q.y
-                    let iqX = i0x * q.x + i1x * q.y + i2x - p.x
-                    let iqY = i0y * q.x + i1y * q.y + i2y - p.y
+                    let pair = tPtr[k]
+                    let px = pair.a.x, py = pair.a.y, qx = pair.b.x, qy = pair.b.y
+                    let fpX = m0x * px + m1x * py + m2x - qx
+                    let fpY = m0y * px + m1y * py + m2y - qy
+                    let iqX = i0x * qx + i1x * qy + i2x - px
+                    let iqY = i0y * qx + i1y * qy + i2y - py
                     let sq = fpX * fpX + fpY * fpY + iqX * iqX + iqY * iqY
                     if sq <= 72.0 {
                         let error = sqrt(0.5 * sq)
-                        if error <= 6 { count &+= 1; cost += error }
+                        if error <= 6 {
+                            count &+= 1
+                            cost += error
+                            if misses == maxMisses && cost >= bestCost { return }
+                            continue
+                        }
+                    }
+                    misses &+= 1
+                    if misses > maxMisses { return }
+                }
+                if count > bestCount || (count == bestCount && cost < bestCost) {
+                    bestCount = count; bestCost = cost; bestModel = makeModel()
+                }
+            }
+            @inline(__always)
+            func consider(_ model: Warp) {
+                let inv = Warp(model.m.inverse)
+                let isAffine = model.m.columns.0.z == 0 && model.m.columns.1.z == 0 && model.m.columns.2.z == 1
+                    && inv.m.columns.0.z == 0 && inv.m.columns.1.z == 0 && inv.m.columns.2.z == 1
+                if isAffine {
+                    considerAffine(model.m.columns.0.x, model.m.columns.0.y,
+                                   model.m.columns.1.x, model.m.columns.1.y,
+                                   model.m.columns.2.x, model.m.columns.2.y,
+                                   inv.m.columns.0.x, inv.m.columns.0.y,
+                                   inv.m.columns.1.x, inv.m.columns.1.y,
+                                   inv.m.columns.2.x, inv.m.columns.2.y) { model }
+                } else {
+                    let maxMisses = trainCount &- bestCount
+                    var count = 0, misses = 0, cost = 0.0
+                    for k in 0..<trainCount {
+                        let (p, q) = tPtr[k]
+                        let sq = simd_distance_squared(model.apply(p), q) + simd_distance_squared(inv.apply(q), p)
+                        if sq <= 72.0 {
+                            let error = sqrt(0.5 * sq)
+                            if error <= 6 {
+                                count &+= 1; cost += error
+                                if misses == maxMisses && cost >= bestCost { return }
+                                continue
+                            }
+                        }
+                        misses &+= 1
+                        if misses > maxMisses { return }
+                    }
+                    if count > bestCount || (count == bestCount && cost < bestCost) {
+                        bestCount = count; bestCost = cost; bestModel = model
                     }
                 }
-            } else {
-                for k in 0..<trainCount {
-                    let (p, q) = train[k]
-                    let sq = simd_distance_squared(model.apply(p), q) + simd_distance_squared(inv.apply(q), p)
-                    if sq <= 72.0 {
-                        let error = sqrt(0.5 * sq)
-                        if error <= 6 { count &+= 1; cost += error }
+            }
+            if let seed { consider(seed) }
+            let iLimit = min(24, trainCount), jLimit = min(32, trainCount)
+            for i in 0..<iLimit {
+                let ti = tPtr[i]
+                let a0 = SIMD2<Float>(ti.a), b0 = SIMD2<Float>(ti.b)
+                for j in (i + 1)..<jLimit {
+                    let tj = tPtr[j]
+                    if simd_distance_squared(ti.a, tj.a) > 25 {
+                        let a1 = SIMD2<Float>(tj.a), b1 = SIMD2<Float>(tj.b)
+                        let ca = (a0 + a1) * 0.5, cb = (b0 + b1) * 0.5
+                        let p0 = a0 - ca, q0 = b0 - cb
+                        let p1 = a1 - ca, q1 = b1 - cb
+                        let energy = simd_length_squared(p0) + simd_length_squared(p1)
+                        guard energy > 1 else { continue }
+                        let dot = simd_dot(p0, q0) + simd_dot(p1, q1)
+                        let cross = (p0.x * q0.y - p0.y * q0.x) + (p1.x * q1.y - p1.y * q1.x)
+                        let rot = SIMD2(dot, cross) / energy
+                        let trans = cb - SIMD2(rot.x * ca.x - rot.y * ca.y, rot.y * ca.x + rot.x * ca.y)
+                        let rx = Double(rot.x), ry = Double(rot.y), tx = Double(trans.x), ty = Double(trans.y)
+                        let det = rx * rx + ry * ry
+                        guard det > 0 else { continue }
+                        let invDet = 1.0 / det
+                        let irx = rx * invDet, iry = ry * invDet
+                        let itx = -(irx * tx + iry * ty)
+                        let ity = iry * tx - irx * ty
+                        considerAffine(rx, ry, -ry, rx, tx, ty, irx, -iry, iry, irx, itx, ity) {
+                            Warp(simd_double3x3(rows: [SIMD3(rx, -ry, tx), SIMD3(ry, rx, ty), SIMD3(0, 0, 1)]))
+                        }
                     }
                 }
             }
-            if count > bestCount || (count == bestCount && cost < bestCost) {
-                bestCount = count; bestCost = cost; bestModel = model
-            }
-        }
-        if let seed { consider(seed, &bestCount, &bestCost, &bestModel) }
-        let iLimit = min(24, trainCount), jLimit = min(32, trainCount)
-        for i in 0..<iLimit {
-            let ti = train[i]
-            for j in (i + 1)..<jLimit {
-                let tj = train[j]
-                if simd_distance_squared(ti.a, tj.a) > 25 {
-                    if let model = similarity2(ti, tj) { consider(model, &bestCount, &bestCost, &bestModel) }
-                }
-            }
+            return (bestCount, bestModel)
         }
         guard let winningModel = bestModel, bestCount >= 4 else { return nil }
         let winInv = Warp(winningModel.m.inverse)
@@ -2373,15 +2406,14 @@ extension SequenceEvidence {
         }
         var baseline = score(model)
         for projective in [false, true] {
+            guard baseline > 1e-5 else { break }
             guard let candidate = fit(best, projective: projective) else { continue }
-            if baseline > 1e-5 {
-                let candScore = score(candidate)
-                if candScore <= 0.75 * baseline {
-                    model = candidate
-                    kind = projective ? .projective : .affine
-                    best = zip(train, errors(model, train)).compactMap { $1 <= 6 ? $0 : nil }
-                    baseline = candScore
-                }
+            let candScore = score(candidate)
+            if candScore <= 0.75 * baseline {
+                model = candidate
+                kind = projective ? .projective : .affine
+                best = zip(train, errors(model, train)).compactMap { $1 <= 6 ? $0 : nil }
+                baseline = candScore
             }
         }
         let support = zip(pairs, errors(model, pairs)).compactMap { $1 <= 3 ? $0 : nil }
