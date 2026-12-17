@@ -129,6 +129,37 @@ package struct LayerExposureFast: Sendable {
             log2(max(ez * scale, minExp.z) / 0.18)
         )
     }
+
+    package func scaledMatrix(gain: Float) -> simd_float3x3 {
+        let rowScale = targetGain * (gain / denom)
+        let c0 = (matrix.columns.0 / cameraGray.x) * rowScale
+        let c1 = (matrix.columns.1 / cameraGray.y) * rowScale
+        let c2 = (matrix.columns.2 / cameraGray.z) * rowScale
+        return simd_float3x3(c0, c1, c2)
+    }
+
+    package func lumaScale(gain: Float) -> SIMD3<Float> {
+        targetGain * (epsilon * gain / (denom * cameraGrayLuma))
+    }
+
+    @inline(__always)
+    package func fastLinearRatio(compressed v: SIMD3<Float>, scaledMatrix: simd_float3x3, lumaScale: SIMD3<Float>) -> SIMD3<Float> {
+        let e = scaledMatrix * v
+        let eb = max(0, simd_dot(v, Rec2020.luma)) * lumaScale
+        let hyp: SIMD3<Float>
+        if _slowPath(any(abs(e) .> 1e18) || any(eb .> 1e18)) {
+            hyp = SIMD3<Float>(hypot(e.x, eb.x), hypot(e.y, eb.y), hypot(e.z, eb.z))
+        } else {
+            hyp = (e * e + eb * eb).squareRoot()
+        }
+        let ex = max(SIMD3<Float>.zero, e + hyp)
+        let clamped = max(ex, SIMD3<Float>(repeating: 1e-12))
+        var scale: Float = 1
+        if clamped.x > maxExp.x { scale = maxExp.x / clamped.x }
+        if clamped.y > maxExp.y { scale = min(scale, maxExp.y / clamped.y) }
+        if clamped.z > maxExp.z { scale = min(scale, maxExp.z / clamped.z) }
+        return max(ex * scale, minExp) * (1.0 / 0.18)
+    }
 }
 
 public enum LUTError: Error, CustomStringConvertible {

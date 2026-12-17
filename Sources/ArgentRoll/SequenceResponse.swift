@@ -94,7 +94,7 @@ extension SequenceAims {
             var total: Float = 0
             for i in 0..<sampleCount { total += weights[i] }
 
-            let (sumL, sumC) = print.batch.evaluate(samples: samples, weights: weights, bases: bases)
+            let (sumL, sumC) = print.batch.evaluateFast(samples: samples, weights: weights, bases: bases)
 
             let totalLevels = Self.levels.count
             let prefix = print.first

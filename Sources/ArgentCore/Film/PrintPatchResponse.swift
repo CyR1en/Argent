@@ -1,4 +1,6 @@
+import Accelerate
 import Foundation
+import simd
 
 private struct PatchTonePosition {
     let low: Int
@@ -213,18 +215,28 @@ package struct PrintPatchBatch: Sendable {
     private let hasBurn: Bool
     private let offsets: [SIMD3<Float>]
     private let toneTables: [SIMD4<Float>]
+    private let scaledLayerMatrix: simd_float3x3
+    private let scaledLayerLuma: SIMD3<Float>
     package let levelCount: Int
 
     package init(resolvedStock resolved: Stock, baseSettings: DevelopSettings, burn: Float,
                  offsets: [SIMD3<Float>], toneTables: [SIMD4<Float>]) {
         negative = resolved.negative
         print = resolved.print
-        transform = PatchTransform(stock: resolved, settings: baseSettings)
+        let xform = PatchTransform(stock: resolved, settings: baseSettings)
+        transform = xform
         silverPaper = resolved.silverPaper.map { PatchSilverPaper($0, range: resolved.densityRange, grade: baseSettings.paperGrade) }
         hasTone = baseSettings.tone.isActive
         hasBurn = burn != 0 && resolved.monochrome == nil
         self.offsets = offsets
         self.toneTables = toneTables
+        if let layer = xform.layerExposure {
+            scaledLayerMatrix = layer.scaledMatrix(gain: xform.layerGain)
+            scaledLayerLuma = layer.lumaScale(gain: xform.layerGain)
+        } else {
+            scaledLayerMatrix = matrix_identity_float3x3
+            scaledLayerLuma = .zero
+        }
         levelCount = offsets.count
     }
 
@@ -323,6 +335,233 @@ package struct PrintPatchBatch: Sendable {
                                     }
                                     accumulate(dye + offsets[level] + SIMD3(adj.x, adj.y, adj.z), weight: w, level: level)
                                     rowStart &+= entries
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return (sumL.map(Float.init), sumC)
+    }
+
+    package func evaluateFast(samples: [SIMD3<Float>], weights: [Float], bases: [Float]) -> (sumL: [Float], sumC: [Float]) {
+        guard silverPaper == nil, transform.monochromeWeights == nil, let layer = transform.layerExposure else {
+            return evaluate(samples: samples, weights: weights, bases: bases)
+        }
+        let levels = levelCount
+        let nSamp = samples.count
+        var sumC = [Float](repeating: 0, count: levels)
+        guard levels > 0, nSamp > 0 else { return (sumC, sumC) }
+
+        let entries = PrintToneTableInfo.entries
+        precondition(weights.count >= nSamp, "a weight for every sample")
+        if hasTone {
+            precondition(bases.count >= nSamp, "a tone base for every sample")
+            precondition(toneTables.count >= levels * entries, "a tone table for every level")
+        }
+
+        var sumL = [Double](repeating: 0, count: levels)
+        let scaledMat = scaledLayerMatrix
+        let scaledLuma = scaledLayerLuma
+        let toneGray = transform.toneGray
+        let hasTone = self.hasTone
+        let hasBurn = self.hasBurn
+        let chunkCap = min(nSamp, 32)
+        let bufTotal = chunkCap &* levels
+        let logCap = max(levels, chunkCap)
+
+        negative.withSampler { negSampler in
+            print.withSampler { printSampler in
+                let printIsUnit = printSampler.isUnitDomain
+                samples.withUnsafeBufferPointer { sBuf in
+                    weights.withUnsafeBufferPointer { wBuf in
+                        bases.withUnsafeBufferPointer { bBuf in
+                            offsets.withUnsafeBufferPointer { offBuf in
+                                toneTables.withUnsafeBufferPointer { toneBuf in
+                                    sumL.withUnsafeMutableBufferPointer { lOut in
+                                        sumC.withUnsafeMutableBufferPointer { cOut in
+                                            let sPtr = sBuf.baseAddress!
+                                            let wPtr = wBuf.baseAddress!
+                                            let bPtr = bBuf.baseAddress
+                                            let offPtr = offBuf.baseAddress!
+                                            let tonePtr = toneBuf.baseAddress
+                                            let lPtr = lOut.baseAddress!
+                                            let cPtr = cOut.baseAddress!
+
+                                            withUnsafeTemporaryAllocation(of: SIMD3<Float>.self, capacity: bufTotal) { dyeBuf in
+                                                withUnsafeTemporaryAllocation(of: Float.self, capacity: bufTotal &* 2) { yBuf in
+                                                    withUnsafeTemporaryAllocation(of: Float.self, capacity: logCap &* 6) { logBuf in
+                                                        withUnsafeTemporaryAllocation(of: Int32.self, capacity: levels) { uIdxBuf in
+                                                            let dyePtr = dyeBuf.baseAddress!
+                                                            let yPtr = yBuf.baseAddress!
+                                                            let cbrtPtr = yPtr + bufTotal
+                                                            let logInPtr = logBuf.baseAddress!
+                                                            let logOutPtr = logInPtr + logCap &* 3
+                                                            let uIdxPtr = uIdxBuf.baseAddress!
+
+                                                            var chunkStart = 0
+                                                            while chunkStart < nSamp {
+                                                                let chunkCount = min(chunkCap, nSamp &- chunkStart)
+                                                                let chunkTotal = chunkCount &* levels
+
+                                                                if !hasTone {
+                                                                    for ci in 0..<chunkCount {
+                                                                        let s = layer.fastLinearRatio(compressed: GamutCompression.compress(sPtr[chunkStart &+ ci]),
+                                                                                                      scaledMatrix: scaledMat, lumaScale: scaledLuma)
+                                                                        let o = ci &* 3
+                                                                        logInPtr[o] = s.x; logInPtr[o &+ 1] = s.y; logInPtr[o &+ 2] = s.z
+                                                                    }
+                                                                    var nLogs = Int32(chunkCount &* 3)
+                                                                    vvlog2f(logOutPtr, logInPtr, &nLogs)
+                                                                    for ci in 0..<chunkCount {
+                                                                        let o = ci &* 3
+                                                                        let dye = negSampler.storedSample(SIMD3<Float>(logOutPtr[o], logOutPtr[o &+ 1], logOutPtr[o &+ 2]))
+                                                                        let rowBase = ci &* levels
+                                                                        for level in 0..<levels {
+                                                                            dyePtr[rowBase &+ level] = dye + offPtr[level]
+                                                                        }
+                                                                    }
+                                                                } else if !hasBurn {
+                                                                    let tPtr = tonePtr!
+                                                                    let bsPtr = bPtr!
+                                                                    for ci in 0..<chunkCount {
+                                                                        let s = layer.fastLinearRatio(compressed: GamutCompression.compress(sPtr[chunkStart &+ ci]),
+                                                                                                      scaledMatrix: scaledMat, lumaScale: scaledLuma)
+                                                                        let o = ci &* 3
+                                                                        logInPtr[o] = s.x; logInPtr[o &+ 1] = s.y; logInPtr[o &+ 2] = s.z
+                                                                    }
+                                                                    var nLogs = Int32(chunkCount &* 3)
+                                                                    vvlog2f(logOutPtr, logInPtr, &nLogs)
+                                                                    for ci in 0..<chunkCount {
+                                                                        let o = ci &* 3
+                                                                        let dye = negSampler.storedSample(SIMD3<Float>(logOutPtr[o], logOutPtr[o &+ 1], logOutPtr[o &+ 2]))
+                                                                        let pos = PatchTonePosition(bsPtr[chunkStart &+ ci])
+                                                                        let frac = pos.fraction
+                                                                        var rowStart = pos.low
+                                                                        let rowBase = ci &* levels
+                                                                        for level in 0..<levels {
+                                                                            let a = tPtr[rowStart]
+                                                                            let adj = a + frac * (tPtr[rowStart &+ 1] - a)
+                                                                            dyePtr[rowBase &+ level] = dye + offPtr[level] + SIMD3<Float>(adj.x, adj.y, adj.z)
+                                                                            rowStart &+= entries
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    let tPtr = tonePtr!
+                                                                    let bsPtr = bPtr!
+                                                                    for ci in 0..<chunkCount {
+                                                                        let i = chunkStart &+ ci
+                                                                        let rgb = sPtr[i]
+                                                                        let pos = PatchTonePosition(bsPtr[i])
+                                                                        let frac = pos.fraction
+                                                                        let balanced = toneGray.map { rgb / $0 } ?? rgb
+                                                                        let y0 = (balanced * Rec2020.luma).sum()
+                                                                        let spread = (balanced.max() - balanced.min()) / max(y0, 1e-4)
+                                                                        let sx = min(max((spread - 0.5) * 2, 0), 1)
+                                                                        let desatFactor = 1 - sx * sx * (3 - 2 * sx)
+                                                                        let grayDelta: SIMD3<Float>
+                                                                        if let toneGray {
+                                                                            grayDelta = toneGray * (rgb * Rec2020.luma).sum() - rgb
+                                                                        } else {
+                                                                            grayDelta = SIMD3<Float>(repeating: y0) - rgb
+                                                                        }
+                                                                        var rowStart = pos.low
+                                                                        let rowBase = ci &* levels
+                                                                        if desatFactor == 0 || grayDelta == .zero {
+                                                                            let s = layer.fastLinearRatio(compressed: GamutCompression.compress(rgb),
+                                                                                                          scaledMatrix: scaledMat, lumaScale: scaledLuma)
+                                                                            let dye = negSampler.storedSample(SIMD3<Float>(log2(s.x), log2(s.y), log2(s.z)))
+                                                                            for level in 0..<levels {
+                                                                                let a = tPtr[rowStart]
+                                                                                let adj = a + frac * (tPtr[rowStart &+ 1] - a)
+                                                                                dyePtr[rowBase &+ level] = dye + offPtr[level] + SIMD3<Float>(adj.x, adj.y, adj.z)
+                                                                                rowStart &+= entries
+                                                                            }
+                                                                        } else {
+                                                                            var lastScene = SIMD3<Float>(repeating: .nan)
+                                                                            var uCount = 0
+                                                                            for level in 0..<levels {
+                                                                                let a = tPtr[rowStart]
+                                                                                let adj = a + frac * (tPtr[rowStart &+ 1] - a)
+                                                                                let scene = adj.w == 0 ? rgb : rgb + (adj.w * desatFactor) * grayDelta
+                                                                                if scene != lastScene {
+                                                                                    lastScene = scene
+                                                                                    let s = layer.fastLinearRatio(compressed: GamutCompression.compress(scene),
+                                                                                                                  scaledMatrix: scaledMat, lumaScale: scaledLuma)
+                                                                                    let o = uCount &* 3
+                                                                                    logInPtr[o] = s.x; logInPtr[o &+ 1] = s.y; logInPtr[o &+ 2] = s.z
+                                                                                    uCount &+= 1
+                                                                                }
+                                                                                uIdxPtr[level] = Int32(uCount &- 1)
+                                                                                dyePtr[rowBase &+ level] = offPtr[level] + SIMD3<Float>(adj.x, adj.y, adj.z)
+                                                                                rowStart &+= entries
+                                                                            }
+                                                                            var nLogs = Int32(uCount &* 3)
+                                                                            vvlog2f(logOutPtr, logInPtr, &nLogs)
+                                                                            var prevU: Int32 = -1
+                                                                            var dye = SIMD3<Float>.zero
+                                                                            for level in 0..<levels {
+                                                                                let u = uIdxPtr[level]
+                                                                                if u != prevU {
+                                                                                    prevU = u
+                                                                                    let o = Int(u) &* 3
+                                                                                    dye = negSampler.storedSample(SIMD3<Float>(logOutPtr[o], logOutPtr[o &+ 1], logOutPtr[o &+ 2]))
+                                                                                }
+                                                                                dyePtr[rowBase &+ level] += dye
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+
+                                                                if printIsUnit {
+                                                                    for ci in 0..<chunkCount {
+                                                                        let w = wPtr[chunkStart &+ ci]
+                                                                        let rowBase = ci &* levels
+                                                                        for level in 0..<levels {
+                                                                            let idx = rowBase &+ level
+                                                                            let sumDye = dyePtr[idx]
+                                                                            if any((sumDye .< .zero) .| (sumDye .> .one)) { cPtr[level] += w }
+                                                                            let prgb = printSampler.storedSample(sumDye)
+                                                                            yPtr[idx] = min(max((prgb * Rec2020.luma).sum(), 0), 1)
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    for ci in 0..<chunkCount {
+                                                                        let w = wPtr[chunkStart &+ ci]
+                                                                        let rowBase = ci &* levels
+                                                                        for level in 0..<levels {
+                                                                            let idx = rowBase &+ level
+                                                                            let sumDye = dyePtr[idx]
+                                                                            if any((sumDye .< .zero) .| (sumDye .> .one)) { cPtr[level] += w }
+                                                                            let prgb = printSampler.storedSample(LUT3D.clamp(sumDye, .zero, .one))
+                                                                            yPtr[idx] = min(max((prgb * Rec2020.luma).sum(), 0), 1)
+                                                                        }
+                                                                    }
+                                                                }
+
+                                                                var nTotal = Int32(chunkTotal)
+                                                                vvcbrtf(cbrtPtr, yPtr, &nTotal)
+
+                                                                for ci in 0..<chunkCount {
+                                                                    let dw = Double(wPtr[chunkStart &+ ci])
+                                                                    let rowBase = ci &* levels
+                                                                    for level in 0..<levels {
+                                                                        let idx = rowBase &+ level
+                                                                        let y = yPtr[idx]
+                                                                        let lightness = y > 0.008856 ? 116 * cbrtPtr[idx] - 16 : 903.3 * y
+                                                                        lPtr[level] += dw * Double(lightness)
+                                                                    }
+                                                                }
+
+                                                                chunkStart &+= chunkCount
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
