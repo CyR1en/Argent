@@ -4,6 +4,7 @@ import ast
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import shutil
 import stat
 import subprocess
@@ -324,10 +325,10 @@ class LayoutCheck(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         drawn = assigned(root / "design/dmg/background.py", {"W", "H", "APP", "APPLICATIONS"})
         drawn = {name: ast.literal_eval(value) for name, value in drawn.items()}
-        placed = assigned(root / "scripts/dmg/settings.py", {"window_rect", "icon_locations"})
-        self.assertEqual(ast.literal_eval(placed["window_rect"])[1], (drawn["W"], drawn["H"]))
-        self.assertEqual([ast.literal_eval(point) for point in placed["icon_locations"].values],
-                         [drawn["APP"], drawn["APPLICATIONS"]])
+        defines = {"app": "/stage/Argent.app", "background": "/background.png"}
+        placed = runpy.run_path(str(root / "scripts/dmg/settings.py"), {"defines": defines})
+        self.assertEqual(placed["window_rect"][1], (drawn["W"], drawn["H"]))
+        self.assertEqual(placed["icon_locations"], {"Argent.app": drawn["APP"], "Applications": drawn["APPLICATIONS"]})
 
 
 if __name__ == "__main__":
