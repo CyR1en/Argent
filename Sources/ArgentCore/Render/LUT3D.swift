@@ -781,7 +781,7 @@ public struct LUT3D: Sendable {
         @usableFromInline let domainMin: SIMD3<Float>
         @usableFromInline let domainMax: SIMD3<Float>
         @usableFromInline let domainSpan: SIMD3<Float>
-        @usableFromInline let isUnitDomain: Bool
+        @usableFromInline package let isUnitDomain: Bool
         @usableFromInline let maxIndexFloat: Float
         @usableFromInline let last: Int32
         @usableFromInline let strideY: Int
@@ -807,6 +807,181 @@ public struct LUT3D: Sendable {
             let input = LUT3D.clamp(encoded, domainMin, domainMax)
             let p = isUnitDomain ? (input * maxIndexFloat) : (((input - domainMin) / domainSpan) * maxIndexFloat)
             return LUT3D.tetrahedral(ptr, at: p, last: last, strideY: strideY, strideZ: strideZ, halfNodes: false)
+        }
+
+        @inline(__always)
+        package func sampleUnitFinite(_ address: SIMD3<Float>) -> SIMD3<Float> {
+            let p = simd_clamp(address, .zero, .one) * maxIndexFloat
+            let cell = simd_min(simd_int(p), SIMD3<Int32>(repeating: last))
+            let f = p - simd_float(cell)
+            let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ (Int(cell.x) &* 3)
+            let xy = f.x > f.y, yz = f.y > f.z, xz = f.x > f.z
+            let first = xy ? (xz ? 3 : strideZ) : (yz ? strideY : strideZ)
+            let lastStep = xy ? (yz ? strideZ : strideY) : (xz ? strideZ : 3)
+            let o1 = base &+ first
+            let o2 = (base &+ 3 &+ strideY &+ strideZ) &- lastStep
+            let hi = max(f.x, f.y), lo = min(f.x, f.y)
+            let v0 = max(hi, f.z)
+            let v2 = min(lo, f.z)
+            let v1 = max(lo, min(hi, f.z))
+            let raw = UnsafeRawPointer(ptr)
+            @inline(__always) func node(_ o: Int) -> SIMD4<Float> {
+                raw.loadUnaligned(fromByteOffset: o &* 4, as: SIMD4<Float>.self)
+            }
+            let far = raw.loadUnaligned(fromByteOffset: (base &+ 2 &+ strideY &+ strideZ) &* 4, as: SIMD4<Float>.self)
+            let c111 = SIMD4<Float>(far.y, far.z, far.w, 0)
+            let w0 = 1 - v0, w1 = v0 - v1, w2 = v1 - v2
+            let r = (w0 * node(base) + w1 * node(o1)) + (w2 * node(o2) + v2 * c111)
+            return SIMD3<Float>(r.x, r.y, r.z)
+        }
+
+        @inline(__always)
+        package func sampleWithJacobianUnitFinite(_ unitEncoded: SIMD3<Float>)
+            -> (value: SIMD3<Float>, dx: SIMD3<Float>, dy: SIMD3<Float>, dz: SIMD3<Float>) {
+            let p = simd_clamp(unitEncoded, .zero, .one) * maxIndexFloat
+            let cell = simd_min(simd_int(p), SIMD3<Int32>(repeating: last))
+            let f = p - simd_float(cell)
+            let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ (Int(cell.x) &* 3)
+            let raw = UnsafeRawPointer(ptr)
+            @inline(__always) func node(_ o: Int) -> SIMD4<Float> {
+                raw.loadUnaligned(fromByteOffset: o &* 4, as: SIMD4<Float>.self)
+            }
+            let c000 = node(base)
+            let far = raw.loadUnaligned(fromByteOffset: (base &+ 2 &+ strideY &+ strideZ) &* 4, as: SIMD4<Float>.self)
+            let c111 = SIMD4<Float>(far.y, far.z, far.w, 0)
+            let gx: SIMD4<Float>, gy: SIMD4<Float>, gz: SIMD4<Float>
+            if f.x > f.y {
+                if f.y > f.z {
+                    let c1 = node(base &+ 3)
+                    let c2 = node(base &+ 3 &+ strideY)
+                    gx = c1 - c000; gy = c2 - c1; gz = c111 - c2
+                } else if f.x > f.z {
+                    let c1 = node(base &+ 3)
+                    let c2 = node(base &+ 3 &+ strideZ)
+                    gx = c1 - c000; gz = c2 - c1; gy = c111 - c2
+                } else {
+                    let c1 = node(base &+ strideZ)
+                    let c2 = node(base &+ 3 &+ strideZ)
+                    gz = c1 - c000; gx = c2 - c1; gy = c111 - c2
+                }
+            } else {
+                if f.z > f.y {
+                    let c1 = node(base &+ strideZ)
+                    let c2 = node(base &+ strideY &+ strideZ)
+                    gz = c1 - c000; gy = c2 - c1; gx = c111 - c2
+                } else if f.z > f.x {
+                    let c1 = node(base &+ strideY)
+                    let c2 = node(base &+ strideY &+ strideZ)
+                    gy = c1 - c000; gz = c2 - c1; gx = c111 - c2
+                } else {
+                    let c1 = node(base &+ strideY)
+                    let c2 = node(base &+ 3 &+ strideY)
+                    gy = c1 - c000; gx = c2 - c1; gz = c111 - c2
+                }
+            }
+            let r = c000 + f.x * gx + f.y * gy + f.z * gz
+            let sx = (unitEncoded.x > 0 && unitEncoded.x < 1) ? maxIndexFloat : 0
+            let sy = (unitEncoded.y > 0 && unitEncoded.y < 1) ? maxIndexFloat : 0
+            let sz = (unitEncoded.z > 0 && unitEncoded.z < 1) ? maxIndexFloat : 0
+            return (
+                SIMD3<Float>(r.x, r.y, r.z),
+                SIMD3<Float>(gx.x, gx.y, gx.z) * sx,
+                SIMD3<Float>(gy.x, gy.y, gy.z) * sy,
+                SIMD3<Float>(gz.x, gz.y, gz.z) * sz
+            )
+        }
+
+        @inline(__always)
+        package func finiteDiffJacobianUnitFinite(at center: SIMD3<Float>, h: Float)
+            -> (c0: SIMD3<Float>, c1: SIMD3<Float>, c2: SIMD3<Float>) {
+            let vLast = SIMD3<Int32>(repeating: last)
+            let pC = simd_clamp(center, .zero, .one) * maxIndexFloat
+            let pP = simd_clamp(center + SIMD3<Float>(repeating: h), .zero, .one) * maxIndexFloat
+            let pM = simd_clamp(center - SIMD3<Float>(repeating: h), .zero, .one) * maxIndexFloat
+            let cC = simd_min(simd_int(pC), vLast)
+            let cP = simd_min(simd_int(pP), vLast)
+            let cM = simd_min(simd_int(pM), vLast)
+            let fC = pC - simd_float(cC)
+            let fP = pP - simd_float(cP)
+            let fM = pM - simd_float(cM)
+            let raw = UnsafeRawPointer(ptr)
+            let sY = strideY, sZ = strideZ, sXYZ = 3 &+ sY &+ sZ
+            let inv2H: Float = 0.5 / h
+
+            @inline(__always) func node(_ o: Int) -> SIMD4<Float> {
+                raw.loadUnaligned(fromByteOffset: o &* 4, as: SIMD4<Float>.self)
+            }
+            @inline(__always) func node111(_ base: Int) -> SIMD4<Float> {
+                let far = raw.loadUnaligned(fromByteOffset: (base &+ 2 &+ sY &+ sZ) &* 4, as: SIMD4<Float>.self)
+                return SIMD4<Float>(far.y, far.z, far.w, 0)
+            }
+            @inline(__always) func eval(_ base: Int, _ fx: Float, _ fy: Float, _ fz: Float) -> SIMD4<Float> {
+                let xy = fx > fy, yz = fy > fz, xz = fx > fz
+                let first = xy ? (xz ? 3 : sZ) : (yz ? sY : sZ)
+                let lastStep = xy ? (yz ? sZ : sY) : (xz ? sZ : 3)
+                let hi = max(fx, fy), lo = min(fx, fy)
+                let v0 = max(hi, fz), v2 = min(lo, fz), v1 = max(lo, min(hi, fz))
+                return ((1 - v0) * node(base) + (v0 - v1) * node(base &+ first))
+                    + ((v1 - v2) * node(base &+ sXYZ &- lastStep) + v2 * node111(base))
+            }
+
+            let yzBase = (Int(cC.z) &* sZ) &+ (Int(cC.y) &* sY)
+            let col0: SIMD4<Float>
+            if cP.x == cM.x && (fP.x > fC.y) == (fM.x > fC.y) && (fP.x > fC.z) == (fM.x > fC.z) {
+                let base = yzBase &+ Int(cP.x) &* 3
+                let edge: SIMD4<Float>
+                if fP.x > fC.y {
+                    if fP.x > fC.z { edge = node(base &+ 3) - node(base) }
+                    else { edge = node(base &+ 3 &+ sZ) - node(base &+ sZ) }
+                } else {
+                    if fC.z > fC.y || fC.z > fP.x { edge = node111(base) - node(base &+ sY &+ sZ) }
+                    else { edge = node(base &+ 3 &+ sY) - node(base &+ sY) }
+                }
+                col0 = edge * ((fP.x - fM.x) * inv2H)
+            } else {
+                col0 = (eval(yzBase &+ Int(cP.x) &* 3, fP.x, fC.y, fC.z)
+                      - eval(yzBase &+ Int(cM.x) &* 3, fM.x, fC.y, fC.z)) * inv2H
+            }
+
+            let xzBase = (Int(cC.z) &* sZ) &+ (Int(cC.x) &* 3)
+            let col1: SIMD4<Float>
+            if cP.y == cM.y && (fC.x > fP.y) == (fC.x > fM.y) && (fP.y > fC.z) == (fM.y > fC.z) {
+                let base = xzBase &+ Int(cP.y) &* sY
+                let edge: SIMD4<Float>
+                if fC.x > fP.y {
+                    if fP.y > fC.z { edge = node(base &+ 3 &+ sY) - node(base &+ 3) }
+                    else { edge = node111(base) - node(base &+ 3 &+ sZ) }
+                } else {
+                    if fC.z > fP.y { edge = node(base &+ sY &+ sZ) - node(base &+ sZ) }
+                    else { edge = node(base &+ sY) - node(base) }
+                }
+                col1 = edge * ((fP.y - fM.y) * inv2H)
+            } else {
+                col1 = (eval(xzBase &+ Int(cP.y) &* sY, fC.x, fP.y, fC.z)
+                      - eval(xzBase &+ Int(cM.y) &* sY, fC.x, fM.y, fC.z)) * inv2H
+            }
+
+            let xyBase = (Int(cC.y) &* sY) &+ (Int(cC.x) &* 3)
+            let col2: SIMD4<Float>
+            if cP.z == cM.z && (fC.y > fP.z) == (fC.y > fM.z) && (fC.x > fP.z) == (fC.x > fM.z) {
+                let base = xyBase &+ Int(cP.z) &* sZ
+                let edge: SIMD4<Float>
+                if fC.x > fC.y {
+                    if fC.y > fP.z { edge = node111(base) - node(base &+ 3 &+ sY) }
+                    else if fC.x > fP.z { edge = node(base &+ 3 &+ sZ) - node(base &+ 3) }
+                    else { edge = node(base &+ sZ) - node(base) }
+                } else {
+                    if fP.z > fC.y { edge = node(base &+ sZ) - node(base) }
+                    else if fP.z > fC.x { edge = node(base &+ sY &+ sZ) - node(base &+ sY) }
+                    else { edge = node111(base) - node(base &+ 3 &+ sY) }
+                }
+                col2 = edge * ((fP.z - fM.z) * inv2H)
+            } else {
+                col2 = (eval(xyBase &+ Int(cP.z) &* sZ, fC.x, fC.y, fP.z)
+                      - eval(xyBase &+ Int(cM.z) &* sZ, fC.x, fC.y, fM.z)) * inv2H
+            }
+
+            return (SIMD3(col0.x, col0.y, col0.z), SIMD3(col1.x, col1.y, col1.z), SIMD3(col2.x, col2.y, col2.z))
         }
 
         @inline(__always)

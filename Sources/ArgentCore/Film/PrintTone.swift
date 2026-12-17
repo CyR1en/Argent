@@ -177,9 +177,19 @@ public struct PrintTone: Sendable, Equatable, Hashable {
             let dy = SIMD3<Float>(0, h, 0)
             let dz = SIMD3<Float>(0, 0, h)
 
+            let printIsUnit = printSampler.isUnitDomain
+
             @inline(__always)
             func printed(_ amounts: SIMD3<Float>) -> SIMD3<Float> {
-                printSampler.sample(encoded: LUT3D.clamp(amounts, .zero, SIMD3(repeating: 1)))
+                printIsUnit ? printSampler.sampleUnitFinite(amounts)
+                    : printSampler.sample(encoded: LUT3D.clamp(amounts, .zero, SIMD3(repeating: 1)))
+            }
+
+            @inline(__always)
+            func sampleJac(_ amounts: SIMD3<Float>)
+                -> (value: SIMD3<Float>, dx: SIMD3<Float>, dy: SIMD3<Float>, dz: SIMD3<Float>) {
+                printIsUnit ? printSampler.sampleWithJacobianUnitFinite(amounts)
+                    : printSampler.sampleWithJacobian(unitEncoded: amounts)
             }
 
             @inline(__always)
@@ -205,7 +215,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                 }
                 let film = negative + offset
                 let unmoved = printed(film)
-                let s0 = printSampler.sampleWithJacobian(unitEncoded: film + plain)
+                let s0 = sampleJac(film + plain)
                 let movedPlain = s0.value
                 let wanted = dot(movedPlain, luma)
                 let base = dot(unmoved, luma)
@@ -248,9 +258,12 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                                 if c2.z * map.units.z <= whiteHold.slope { atWhite = true }
                             }
                         } else {
-                            let c0 = columnAt(delta, dx)
-                            let c1 = columnAt(delta, dy)
-                            let c2 = columnAt(delta, dz)
+                            let c0: SIMD3<Float>, c1: SIMD3<Float>, c2: SIMD3<Float>
+                            if printIsUnit {
+                                (c0, c1, c2) = printSampler.finiteDiffJacobianUnitFinite(at: film + delta, h: h)
+                            } else {
+                                c0 = columnAt(delta, dx); c1 = columnAt(delta, dy); c2 = columnAt(delta, dz)
+                            }
                             cachedCol0 = c0; cachedCol1 = c1; cachedCol2 = c2
                             if let ops = map.offsetPerStop {
                                 if nearX {
@@ -281,8 +294,9 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                 var best = delta
                 var bestErrSq = simd_length_squared(curError)
                 var c0 = s0.dx, c1 = s0.dy, c2 = s0.dz
+                var stale = 0
                 for _ in 0..<8 {
-                    if bestErrSq <= 1e-14 { break }
+                    if bestErrSq <= 1e-12 { break }
                     let r0 = simd_cross(c1, c2)
                     let det = simd_dot(c0, r0)
                     guard abs(det) > 1e-9 else { break }
@@ -295,35 +309,53 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                         simd_dot(r2, curError)
                     ) * invDet
                     guard step.x.isFinite, step.y.isFinite, step.z.isFinite else { break }
-                    let nextDelta = LUT3D.clamp(delta - step, lowBound, highBound)
+                    let nextDelta = simd_clamp(delta - step, lowBound, highBound)
                     if nextDelta == delta { break }
                     delta = nextDelta
-                    let sample = printSampler.sampleWithJacobian(unitEncoded: film + delta)
+                    let sample = sampleJac(film + delta)
                     c0 = sample.dx; c1 = sample.dy; c2 = sample.dz
                     curError = sample.value - target
                     let errSq = simd_length_squared(curError)
-                    if errSq < bestErrSq { best = delta; bestErrSq = errSq }
+                    if errSq < bestErrSq {
+                        best = delta; bestErrSq = errSq; stale = 0
+                    } else {
+                        stale &+= 1
+                        if stale >= 2 { break }
+                    }
                 }
                 if bestErrSq > 1e-12 {
                     delta = plain
                     curError = movedPlain - target
                     best = plain
-                    var bestError = simd_length(curError)
+                    var bestErrorSq = simd_length_squared(curError)
                     for iter in 0..<8 {
                         if curError == .zero { break }
-                        let fc0 = iter == 0 ? (cachedCol0 ?? columnAt(delta, dx)) : columnAt(delta, dx)
-                        let fc1 = iter == 0 ? (cachedCol1 ?? columnAt(delta, dy)) : columnAt(delta, dy)
-                        let fc2 = iter == 0 ? (cachedCol2 ?? columnAt(delta, dz)) : columnAt(delta, dz)
-                        let jacobian = simd_float3x3(fc0, fc1, fc2)
-                        guard abs(jacobian.determinant) > 1e-9 else { break }
-                        let step = jacobian.inverse * curError
+                        let fc0: SIMD3<Float>, fc1: SIMD3<Float>, fc2: SIMD3<Float>
+                        if printIsUnit && (iter > 0 || (cachedCol0 == nil && cachedCol1 == nil && cachedCol2 == nil)) {
+                            (fc0, fc1, fc2) = printSampler.finiteDiffJacobianUnitFinite(at: film + delta, h: h)
+                        } else {
+                            fc0 = iter == 0 ? (cachedCol0 ?? columnAt(delta, dx)) : columnAt(delta, dx)
+                            fc1 = iter == 0 ? (cachedCol1 ?? columnAt(delta, dy)) : columnAt(delta, dy)
+                            fc2 = iter == 0 ? (cachedCol2 ?? columnAt(delta, dz)) : columnAt(delta, dz)
+                        }
+                        let r0 = simd_cross(fc1, fc2)
+                        let det = simd_dot(fc0, r0)
+                        guard abs(det) > 1e-9 else { break }
+                        let invDet = 1.0 / det
+                        let r1 = simd_cross(fc2, fc0)
+                        let r2 = simd_cross(fc0, fc1)
+                        let step = SIMD3<Float>(
+                            simd_dot(r0, curError),
+                            simd_dot(r1, curError),
+                            simd_dot(r2, curError)
+                        ) * invDet
                         guard step.x.isFinite, step.y.isFinite, step.z.isFinite else { break }
-                        let nextDelta = LUT3D.clamp(delta - step, lowBound, highBound)
+                        let nextDelta = simd_clamp(delta - step, lowBound, highBound)
                         if nextDelta == delta { break }
                         delta = nextDelta
                         curError = printed(film + delta) - target
-                        let size = simd_length(curError)
-                        if size < bestError { best = delta; bestError = size }
+                        let errSq = simd_length_squared(curError)
+                        if errSq < bestErrorSq { best = delta; bestErrorSq = errSq }
                     }
                 }
                 return (SIMD4(best, colourShare), false, (best, plain), false, plain, lowBound, highBound, colourShare)
