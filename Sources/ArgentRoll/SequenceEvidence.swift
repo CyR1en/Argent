@@ -1512,8 +1512,6 @@ public enum SequenceEvidence {
     private static let refineScaleDown64: Float = exp2(-1.0 / 64)
 
     private static let refineScratchBytes = 256 * 8 * 3 + 64 * 8 * 4 + 64 * 6 * 4 + 64 * 64 * 4 * 2 + 256
-    private static let matchScratchBytes = max(refineScratchBytes, verifyCleanScratchBytes)
-
     private struct VerifyBlock {
         var shift: Float
         var correlation: Float
@@ -1521,11 +1519,18 @@ public enum SequenceEvidence {
         var pad: UInt32
     }
 
-    private static let verifyCleanScratchBytes =
-        8192 * 8 +                  // rbVals[4096], gmVals[4096] (Double)
+    private static let verifyLiteScratchBytes =
         256 * 16 +                  // blocks[256] (VerifyBlock)
         (4096 * 5 + 640) * 4 +      // bPtr, shiftScratch, matchedW, wmVals, wmWts, structShifts, columnQ, rowQ, cW, rW, rowBuf0, rowBuf1 (Float)
-        (4096 * 3 + 768) * 4        // matchedXY, rbIdx, gmIdx, cLow, cHigh, rLow, rHigh, colDet, rowDet, colTile, rowTile, colStart, colEnd, rowStart, rowEnd (Int32)
+        (4096 + 768) * 4            // matchedXY, cLow, cHigh, rLow, rHigh, colDet, rowDet, colTile, rowTile, colStart, colEnd, rowStart, rowEnd (Int32)
+
+    private static let verifyCleanScratchBytes =
+        verifyLiteScratchBytes +
+        8192 * 8 +                  // rbVals[4096], gmVals[4096] (Double)
+        8192 * 4                    // rbIdx[4096], gmIdx[4096] (Int32)
+
+    private static let matchScratchBytes = max(refineScratchBytes, verifyCleanScratchBytes)
+    private static let matchLiteScratchBytes = max(refineScratchBytes, verifyLiteScratchBytes)
 
     @inline(__always)
     private static func medianFinite(_ values: UnsafeMutablePointer<Float>, count: Int) -> Float {
@@ -2098,7 +2103,8 @@ public enum SequenceEvidence {
         }
     }
 
-    static func match(_ earlier: Pyramid, _ later: Pyramid, parameters: SequenceAims.Parameters, tuning: Tuning, focalRatio: Float? = nil) -> Match? {
+    static func match(_ earlier: Pyramid, _ later: Pyramid, parameters: SequenceAims.Parameters, tuning: Tuning,
+                      focalRatio: Float? = nil, needDetails: Bool = true) -> Match? {
         var level = 0
         while level < 2, level + 1 < min(earlier.levels.count, later.levels.count),
               max(earlier.levels[level + 1].width, earlier.levels[level + 1].height) >= 12,
@@ -2154,7 +2160,7 @@ public enum SequenceEvidence {
         var seen: [(Bool, Int, Float, Float, Float)] = []
         seen.reserveCapacity(kept.count)
         let maxScale: Float = focalRatio == nil ? 2.1 : 4.01
-        withUnsafeTemporaryAllocation(byteCount: matchScratchBytes, alignment: 16) { matchScratch in
+        withUnsafeTemporaryAllocation(byteCount: needDetails ? matchScratchBytes : matchLiteScratchBytes, alignment: 16) { matchScratch in
             let scratchPtr = matchScratch.baseAddress!
             for candidate in kept {
                 let cEarlier = candidate.earlierIsSource
@@ -2168,7 +2174,7 @@ public enum SequenceEvidence {
                 let bestHint: (agreeingBlocks: Int, correlation: Float)? = best.map { ($0.agreeingBlocks, $0.correlation) }
                 guard let match = verify(alignment, source: source, target: target, earlierIsSource: cEarlier,
                                          parameters: parameters, tuning: tuning, bestSoFar: bestHint,
-                                         scratch: scratchPtr) else { continue }
+                                         scratch: scratchPtr, needDetails: needDetails) else { continue }
                 if best.map({ (match.agreeingBlocks, match.correlation) > ($0.agreeingBlocks, $0.correlation) }) ?? true { best = match }
             }
         }
@@ -2369,7 +2375,8 @@ public enum SequenceEvidence {
                                               earlierIsSource: Bool, overlap: Float, targetLevel l: Int,
                                               parameters: SequenceAims.Parameters, tuning: Tuning,
                                               bestSoFar: (agreeingBlocks: Int, correlation: Float)?,
-                                              scratch: UnsafeMutableRawPointer) -> Match? {
+                                              scratch: UnsafeMutableRawPointer,
+                                              needDetails: Bool) -> Match? {
         let map = target.levels[l], base = source.levels[0]
         let invUnit = 1.0 / Float(1 << l), baseColumns = base.width, baseRows = base.height
         let mapWidth = map.width, mapHeight = map.height
@@ -2377,9 +2384,7 @@ public enum SequenceEvidence {
         let checksValid = map.hasInvalid
         let hasAnyInv = checksValid || base.hasInvalid
 
-        let rbVals = scratch.bindMemory(to: Double.self, capacity: 8192)
-        let gmVals = rbVals + 4096
-        let blocks = UnsafeMutableRawPointer(gmVals + 4096).bindMemory(to: VerifyBlock.self, capacity: 256)
+        let blocks = scratch.bindMemory(to: VerifyBlock.self, capacity: 256)
         let bPtr = UnsafeMutableRawPointer(blocks + 256).bindMemory(to: Float.self, capacity: 4096 * 5 + 640)
         let shiftScratch = bPtr + 4096
         let matchedW = shiftScratch + 4096
@@ -2392,10 +2397,8 @@ public enum SequenceEvidence {
         let rW = cW + 64
         var rowBuf0 = rW + 64
         var rowBuf1 = rowBuf0 + 64
-        let matchedXY = UnsafeMutableRawPointer(rowBuf1 + 64).bindMemory(to: Int32.self, capacity: 4096 * 3 + 768)
-        let rbIdx = matchedXY + 4096
-        let gmIdx = rbIdx + 4096
-        let cLow = gmIdx + 4096
+        let matchedXY = UnsafeMutableRawPointer(rowBuf1 + 64).bindMemory(to: Int32.self, capacity: 4096 + 768)
+        let cLow = matchedXY + 4096
         let cHigh = cLow + 64
         let rLow = cHigh + 64
         let rHigh = rLow + 64
@@ -2407,6 +2410,7 @@ public enum SequenceEvidence {
         let colEnd = colStart + 64
         let rowStart = colEnd + 64
         let rowEnd = rowStart + 64
+        let detailTail = scratch.advanced(by: verifyLiteScratchBytes)
 
         _ = mapped(alignment, width: source.width, height: source.height, levelScale: base.scale,
                    columns: baseColumns, rows: baseRows, intoColumns: columnQ, intoRows: rowQ)
@@ -2959,6 +2963,51 @@ public enum SequenceEvidence {
         var totalChromaWeight: Double = 0
         var fallbackLogs = false
 
+        if !needDetails {
+            let hasChroma: Bool = base.rgb.withUnsafeBufferPointer { bRgbBuf in
+                map.rgb.withUnsafeBufferPointer { mRgbBuf in
+                    let bRgb = bRgbBuf.baseAddress!, mRgb = mRgbBuf.baseAddress!
+                    var prevV = -1, r0 = 0, r1 = 0, rTile = 0
+                    var wy: Float = 0
+                    for m in 0..<matchedCount {
+                        let xy = matchedXY[m]
+                        let u = Int(xy & 0xFF), v = Int(xy &>> 8)
+                        if v != prevV {
+                            prevV = v
+                            r0 = Int(rLow[v]) &* mapWidth
+                            r1 = Int(rHigh[v]) &* mapWidth
+                            wy = rW[v]
+                            rTile = Int(rowTile[v])
+                        }
+                        let bit = UInt16(1) &<< UInt16(rTile &+ Int(colTile[u]))
+                        if (chromaTiles & bit) != 0 { continue }
+                        let cIdx = u &- firstCol
+                        let p = bRgb[v &* baseColumns &+ u]
+                        guard p.min() > 0, p.max().isFinite else { continue }
+                        let q = checksValid
+                            ? readRGBSafe(mRgb, x0: Int(cLow[cIdx]), x1: Int(cHigh[cIdx]), wx: cW[cIdx], r0: r0, r1: r1, wy: wy)
+                            : readRGBClean(mRgb, width: mapWidth, x0: Int(cLow[cIdx]), x1: Int(cHigh[cIdx]), wx: cW[cIdx], r0: r0, r1: r1, wy: wy)
+                        guard q.min() > 0, q.max().isFinite else { continue }
+                        chromaTiles |= bit
+                        if chromaTiles.nonzeroBitCount >= 2 { return true }
+                    }
+                    return false
+                }
+            }
+            guard hasChroma else { return nil }
+            let sign: Float = earlierIsSource ? 1 : -1
+            return Match(alignment: alignment, earlierIsSource: earlierIsSource, overlap: min(overlap, 1),
+                         shift: region * sign, correlation: matchCorrelation,
+                         structuredBlocks: structuredCount, agreeingBlocks: agreeing,
+                         detailCorrelation: detailCorrelation, colour: .zero,
+                         cells: [], targetLevel: l)
+        }
+
+        let rbVals = detailTail.bindMemory(to: Double.self, capacity: 8192)
+        let gmVals = rbVals + 4096
+        let rbIdx = UnsafeMutableRawPointer(gmVals + 4096).bindMemory(to: Int32.self, capacity: 8192)
+        let gmIdx = rbIdx + 4096
+
         let colourOpt: SIMD2<Float>? = base.rgb.withUnsafeBufferPointer { bRgbBuf in
             map.rgb.withUnsafeBufferPointer { mRgbBuf in
                 let bRgb = bRgbBuf.baseAddress!, mRgb = mRgbBuf.baseAddress!
@@ -3060,7 +3109,8 @@ public enum SequenceEvidence {
     static func verify(_ alignment: Alignment, source: Pyramid, target: Pyramid, earlierIsSource: Bool,
                        parameters: SequenceAims.Parameters, tuning: Tuning,
                        bestSoFar: (agreeingBlocks: Int, correlation: Float)? = nil,
-                       scratch: UnsafeMutableRawPointer? = nil) -> Match? {
+                       scratch: UnsafeMutableRawPointer? = nil,
+                       needDetails: Bool = true) -> Match? {
         let overlap = alignment.overlap(source: (source.width, source.height), target: (target.width, target.height))
         guard overlap >= parameters.minimumOverlap else { return nil }
         let l = level(for: alignment.scale, in: target, above: 0)
@@ -3078,13 +3128,13 @@ public enum SequenceEvidence {
                     return verifyFastWithScratch(alignment, source: source, target: target,
                                                  earlierIsSource: earlierIsSource, overlap: overlap, targetLevel: l,
                                                  parameters: parameters, tuning: tuning, bestSoFar: bestSoFar,
-                                                 scratch: scratch)
+                                                 scratch: scratch, needDetails: needDetails)
                 }
-                return withUnsafeTemporaryAllocation(byteCount: verifyCleanScratchBytes, alignment: 16) { raw in
+                return withUnsafeTemporaryAllocation(byteCount: needDetails ? verifyCleanScratchBytes : verifyLiteScratchBytes, alignment: 16) { raw in
                     verifyFastWithScratch(alignment, source: source, target: target,
                                           earlierIsSource: earlierIsSource, overlap: overlap, targetLevel: l,
                                           parameters: parameters, tuning: tuning, bestSoFar: bestSoFar,
-                                          scratch: raw.baseAddress!)
+                                          scratch: raw.baseAddress!, needDetails: needDetails)
                 }
             }
         }
@@ -4983,7 +5033,8 @@ extension SequenceEvidence {
                                     let pair = pairsRef.value[p]
                                     guard let a = sidesRef.value[pair.i], let b = sidesRef.value[pair.j] else { return }
                                     let ratio = focalRatio(a.info, b.info)
-                                    let candidate = match(a.pyramid, b.pyramid, parameters: parameters, tuning: .standard, focalRatio: ratio)
+                                    let candidate = match(a.pyramid, b.pyramid, parameters: parameters, tuning: .standard,
+                                                          focalRatio: ratio, needDetails: false)
                                     guard !Task.isCancelled else { return }
                                     if let candidate, let r = denseRegistration(candidate, a: a.pyramid, b: b.pyramid),
                                        !Task.isCancelled,
