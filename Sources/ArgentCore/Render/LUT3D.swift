@@ -1051,11 +1051,8 @@ public struct LUT3D: Sendable {
         }
 
         @inline(__always)
-        package func storedUnitLumaFinite4(_ d0: SIMD3<Float>, _ d1: SIMD3<Float>,
-                                           _ d2: SIMD3<Float>, _ d3: SIMD3<Float>) -> (y: SIMD4<Float>, oob: SIMDMask<SIMD4<Int32>>) {
-            let rx = SIMD4<Float>(d0.x, d1.x, d2.x, d3.x)
-            let gx = SIMD4<Float>(d0.y, d1.y, d2.y, d3.y)
-            let bx = SIMD4<Float>(d0.z, d1.z, d2.z, d3.z)
+        package func storedUnitLumaSoA4(_ rx: SIMD4<Float>, _ gx: SIMD4<Float>,
+                                        _ bx: SIMD4<Float>) -> (y: SIMD4<Float>, oob: SIMDMask<SIMD4<Int32>>) {
             let zero = SIMD4<Float>.zero
             let one = SIMD4<Float>.one
             let oob = (rx .< zero) .| (rx .> one) .| (gx .< zero) .| (gx .> one) .| (bx .< zero) .| (bx .> one)
@@ -1114,6 +1111,15 @@ public struct LUT3D: Sendable {
             return (simd_clamp(yv, zero, one), oob)
         }
 
+        @inline(__always)
+        package func storedUnitLumaFinite4(_ d0: SIMD3<Float>, _ d1: SIMD3<Float>,
+                                           _ d2: SIMD3<Float>, _ d3: SIMD3<Float>) -> (y: SIMD4<Float>, oob: SIMDMask<SIMD4<Int32>>) {
+            let rx = SIMD4<Float>(d0.x, d1.x, d2.x, d3.x)
+            let gx = SIMD4<Float>(d0.y, d1.y, d2.y, d3.y)
+            let bx = SIMD4<Float>(d0.z, d1.z, d2.z, d3.z)
+            return storedUnitLumaSoA4(rx, gx, bx)
+        }
+
         package struct TetCache {
             var base: Int = -1
             var o1: Int = -1
@@ -1152,6 +1158,36 @@ public struct LUT3D: Sendable {
                 let w0 = 1 - v0, w1 = v0 - v1, w2 = v1 - v2
                 let h = LUT3D.half((w0 * c0 + w1 * c1) + (w2 * c2 + v2 * c3))
                 return SIMD3<Float>(h.x, h.y, h.z)
+            }
+
+            @inline(__always)
+            package mutating func sampleRawWithTet(_ address: SIMD3<Float>, from s: HalfSampler)
+                -> (raw: SIMD3<Float>, base: Int, o1: Int, o2: Int) {
+                let input = simd_clamp(address, s.domainMin, s.domainMax)
+                let p = s.isUnitDomain ? (input * s.maxIndexFloat) : ((input - s.domainMin) * s.domainScale)
+                let cell = simd_min(simd_int(p), SIMD3<Int32>(repeating: s.last))
+                let f = p - simd_float(cell)
+                let base = (Int(cell.z) &* s.strideZ) &+ (Int(cell.y) &* s.strideY) &+ Int(cell.x)
+                let xy = f.x > f.y, yz = f.y > f.z, xz = f.x > f.z
+                let first = xy ? (xz ? 1 : s.strideZ) : (yz ? s.strideY : s.strideZ)
+                let lastStep = xy ? (yz ? s.strideZ : s.strideY) : (xz ? s.strideZ : 1)
+                let o1 = base &+ first
+                let o3 = base &+ s.strideXYZ
+                let o2 = o3 &- lastStep
+                if _slowPath(base != self.base || o1 != self.o1 || o2 != self.o2) {
+                    self.base = base; self.o1 = o1; self.o2 = o2
+                    c0 = simd_float(s.ptr[base])
+                    c1 = simd_float(s.ptr[o1])
+                    c2 = simd_float(s.ptr[o2])
+                    c3 = simd_float(s.ptr[o3])
+                }
+                let hi = max(f.x, f.y), lo = min(f.x, f.y)
+                let v0 = max(hi, f.z)
+                let v2 = min(lo, f.z)
+                let v1 = max(lo, min(hi, f.z))
+                let w0 = 1 - v0, w1 = v0 - v1, w2 = v1 - v2
+                let raw = (w0 * c0 + w1 * c1) + (w2 * c2 + v2 * c3)
+                return (SIMD3<Float>(raw.x, raw.y, raw.z), base, o1, o2)
             }
         }
     }

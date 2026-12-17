@@ -296,6 +296,8 @@ extension SequenceAims {
             var toneSlotOffset: Int = -1
             var toneEntryBase: Int = 0
             var firstBurnEntry: Int = 0
+            var firstBurnFallEntry: Int = 0
+            var tonesIncludeOffset: Bool = false
             var evalPlan: PrintPatchBatch.FastEvalPlan? = nil
         }
 
@@ -341,6 +343,7 @@ extension SequenceAims {
                 let toneSlotOffset: Int
                 let toneEntryBase: Int
                 let toneEntryLimit: Int
+                let tonesIncludeOffset: Bool
             }
             struct ChunkJob: Sendable {
                 let planIndex: Int
@@ -447,11 +450,15 @@ extension SequenceAims {
                 let fastEval = PrintPatchBatch.FastEvalPlan(resolvedStock: resolved, baseSettings: baseSettings, burn: aim.burn)
                 let staysPastBatch = remaining[index] > batchUseCount[index]
                 let needsMaterialize = staysPastBatch || fastEval == nil
+                let tonesIncludeOffset = !needsMaterialize
                 let firstBurnEntry = writer?.firstBurnEntry(minReferenceStops: grid[first]) ?? entries
+                let firstBurnFallEntry = writer?.firstBurnFallEntry(minReferenceStops: grid[first]) ?? entries
                 if let fastEval {
                     directSlots[index] = DirectSlot(active: true, stockIndex: stockIndex, first: first, count: count,
                                                     workOffset: totalWork, toneSlotOffset: toneSlotOffset,
                                                     toneEntryBase: toneEntryBase, firstBurnEntry: firstBurnEntry,
+                                                    firstBurnFallEntry: firstBurnFallEntry,
+                                                    tonesIncludeOffset: tonesIncludeOffset,
                                                     evalPlan: fastEval)
                 }
                 setups.append(FrameSetup(frameIndex: index, resolved: resolved, baseSettings: baseSettings,
@@ -463,7 +470,8 @@ extension SequenceAims {
                                            negOffset: negOffset, mask: mask, first: first, count: count,
                                            workOffset: totalWork, toneSlotOffset: toneSlotOffset,
                                            toneEntryBase: toneEntryBase,
-                                           toneEntryLimit: toneEntryBase + toneEntrySpan))
+                                           toneEntryLimit: toneEntryBase + toneEntrySpan,
+                                           tonesIncludeOffset: tonesIncludeOffset))
                 totalWork += count
             }
             if Task.isCancelled { return [] }
@@ -534,6 +542,7 @@ extension SequenceAims {
                                             let toneSlot = plan.toneSlotOffset
                                             let entryBase = plan.toneEntryBase
                                             let entryLimit = plan.toneEntryLimit
+                                            let bakeOffset = plan.tonesIncludeOffset
                                             for lo in job.loStart..<job.loEnd {
                                                 let level = ctx.grid[first &+ lo]
                                                 let resolvedLevel = levelPlan.resolve(level: level, negative: sp.negative, print: sp.print)
@@ -552,6 +561,7 @@ extension SequenceAims {
                                                                               entryBase: entryBase,
                                                                               entryLimit: entryLimit,
                                                                               entryStride: count,
+                                                                              addPrintOffset: bakeOffset ? resolvedLevel.printOffset : .zero,
                                                                               into: dest)
                                                     } catch {
                                                         ctx.outFail[job.planIndex] = true
@@ -668,6 +678,8 @@ extension SequenceAims {
                                                                                 offsets: offsetsPtr + slot.workOffset, toneTables: tonePtr,
                                                                                 toneEntryBase: slot.toneEntryBase,
                                                                                 firstBurnEntry: slot.firstBurnEntry,
+                                                                                firstBurnFallEntry: slot.firstBurnFallEntry,
+                                                                                tonesIncludeOffset: slot.tonesIncludeOffset,
                                                                                 levels: slot.count, samples: sBuf.baseAddress!, weights: wBuf.baseAddress!,
                                                                                 bases: sbBuf.baseAddress, sampleCount: cap,
                                                                                 totalWeight: totalWeight, first: slot.first,
@@ -707,6 +719,8 @@ extension SequenceAims {
                                                                                 offsets: offsetsPtr + slot.workOffset, toneTables: tonePtr,
                                                                                 toneEntryBase: slot.toneEntryBase,
                                                                                 firstBurnEntry: slot.firstBurnEntry,
+                                                                                firstBurnFallEntry: slot.firstBurnFallEntry,
+                                                                                tonesIncludeOffset: slot.tonesIncludeOffset,
                                                                                 levels: slot.count, samples: pBuf.baseAddress!, weights: wp.baseAddress!,
                                                                                 bases: bBuf.baseAddress, sampleCount: points.weights.count,
                                                                                 totalWeight: tw, first: slot.first, totalLevels: totalLevels

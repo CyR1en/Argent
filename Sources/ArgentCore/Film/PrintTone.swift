@@ -128,6 +128,13 @@ public struct PrintTone: Sendable, Equatable, Hashable {
             let rawIdx = Int(floor((thresholdScene - PrintToneTableInfo.firstStops) / PrintToneTableInfo.stepStops)) + 1
             return max(0, min(PrintToneTableInfo.entries, rawIdx))
         }
+        @inline(__always)
+        package func firstBurnFallEntry(minReferenceStops: Float) -> Int {
+            guard burn > 0, !isMonochrome else { return PrintToneTableInfo.entries }
+            let thresholdScene = minReferenceStops + min(shape.burnRise.upperBound, shape.burnFall.lowerBound)
+            let rawIdx = Int(floor((thresholdScene - PrintToneTableInfo.firstStops) / PrintToneTableInfo.stepStops)) + 1
+            return max(0, min(PrintToneTableInfo.entries, rawIdx))
+        }
         let burnColour: Float
         let whiteHold: WhiteHold?
         let usesNeutralOffset: Bool
@@ -146,6 +153,7 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                                 entryBase: Int = 0,
                                 entryLimit: Int = PrintToneTableInfo.entries,
                                 entryStride: Int = 1,
+                                addPrintOffset: SIMD3<Float> = .zero,
                                 into destPtr: UnsafeMutablePointer<SIMD4<Float>>) throws {
             guard referenceStops.isFinite else { throw PrintToneError.invalidValues }
             let luma = SIMD3<Float>(0.2627, 0.6780, 0.0593)
@@ -335,7 +343,12 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                 @inline(__always) func store(_ index: Int, _ value: SIMD4<Float>, _ held: Bool,
                                              _ answered: (value: SIMD3<Float>, plain: SIMD3<Float>)?) {
                     if index >= entryBase && index < entryLimit {
-                        destPtr[(index &- entryBase) &* entryStride] = value
+                        destPtr[(index &- entryBase) &* entryStride] = SIMD4(
+                            value.x + addPrintOffset.x,
+                            value.y + addPrintOffset.y,
+                            value.z + addPrintOffset.z,
+                            value.w
+                        )
                     }
                     if held { setBit(&heldLo, &heldHi, index) }
                     if let answered {
