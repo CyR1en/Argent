@@ -30,6 +30,15 @@ import Testing
         #expect(encoding.encode(0) == 0)
         #expect(encoding.encode(1000) == 1)
     }
+
+    @Test func defaultsMatchTheBakesEncoding() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("bake/argent_bake/encoding.py"), encoding: .utf8)
+        let encoding = LogEncoding()
+        #expect(source.contains("\n    stops_below_mid_gray: float = \(encoding.stopsBelowMidGray)\n"))
+        #expect(source.contains("\n    stops_above_mid_gray: float = \(encoding.stopsAboveMidGray)\n"))
+        #expect(source.contains("\n    mid_gray: float = \(encoding.midGray)\n"))
+    }
 }
 
 @Suite struct LUT3DTests {

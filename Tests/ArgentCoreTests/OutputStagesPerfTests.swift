@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreImage
+import CryptoKit
 import Foundation
 import Metal
 import QuartzCore
@@ -365,6 +366,13 @@ struct OutputStagesBenchTests {
         return (try #require(gpu.ciContext.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: space.colorSpace, deferred: false)),
                 try encoder.surfacePicture(image, space: space),
                 try encoder.memoryPicture(image, format: .tiff16, space: space))
+    }
+
+    @Test func mainsKernelsAreAsFrozen() {
+        func digest(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
+        #expect(digest(MainOutputStages.resizeSource) == "0c9304c30e21a888ae262ea0759470a9a51066d0f7a04f215e4b35a27583c84d")
+        #expect(digest(MainOutputStages.gamutSource) == "5c01c9f9655ec5035ea76034d829555a2dc7801dc13f938b4a8851474c0d8ec5")
+        #expect(digest(MainOutputStages.defringeSource) == "5073ea5f57c00dce0f6b1abef6b706b8736b1aacdf55e0f661eb9e957d394459")
     }
 
     @Test func theStageMapsAsMainsKernel() throws {
