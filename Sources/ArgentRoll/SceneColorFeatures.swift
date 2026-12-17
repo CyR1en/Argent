@@ -81,18 +81,20 @@ struct SceneColorFeatures: Sendable {
         let maxW = max(base.width, 1)
         let maxH = max(base.height, 1)
         let halfCap = max(2 * maxN, maxN + 12 * maxW)
-        let floatCount = 2 * halfCap + 104
+        let floatCount = 2 * halfCap + 2 * maxN + 188
         let byteCount = floatCount * MemoryLayout<Float>.stride + 2 * maxN + maxW + maxH
         let raw = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 16)
         defer { raw.deallocate() }
         let gxBuf = raw.assumingMemoryBound(to: Float.self)
         let gyBuf = gxBuf + maxN
         let polarBuf = UnsafeMutableRawPointer(gxBuf).assumingMemoryBound(to: SIMD2<Float>.self)
-        let mag0Buf = gxBuf + halfCap
-        let mag1Buf = mag0Buf + maxN
-        let orientScratch = mag0Buf + halfCap
-        let rowHist = orientScratch + 72
-        let u8Base = UnsafeMutableRawPointer(rowHist + 32).assumingMemoryBound(to: UInt8.self)
+        let angBuf = gxBuf + halfCap
+        let lenBuf = angBuf + maxN
+        let mag01Base = angBuf + halfCap
+        let mag01Buf = UnsafeMutableRawPointer(mag01Base).assumingMemoryBound(to: SIMD2<Float>.self)
+        let orientScratch = mag01Base + 2 * maxN
+        let rowHist = orientScratch + 108
+        let u8Base = UnsafeMutableRawPointer(rowHist + 80).assumingMemoryBound(to: UInt8.self)
         let orientBinBuf = u8Base
         let bin0Buf = orientBinBuf + maxN
         let xCellBuf = bin0Buf + maxN
@@ -127,23 +129,23 @@ struct SceneColorFeatures: Sendable {
                             level.computeGradients(gx: gxBuf, gy: gyBuf)
                             cornersOut.removeAll(keepingCapacity: true)
                             level.computeCorners(gx: gxBuf, gy: gyBuf, limit: limit, gridLimit: gridLimit,
-                                                 res: mag0Buf, occ: orientBinBuf,
+                                                 res: angBuf, occ: orientBinBuf,
                                                  xCell: xCellBuf, yCell: yCellBuf,
                                                  candidateKeys: &candidateKeys, out: &cornersOut)
                             guard !cornersOut.isEmpty else { continue }
                             Self.computePolar(width: w, height: h, gx: gxBuf, gy: gyBuf,
-                                              angAndMag0: mag0Buf, lenAndMag1: mag1Buf, polar: polarBuf,
-                                              orientBin: orientBinBuf, bin0: bin0Buf)
+                                              ang: angBuf, len: lenBuf, polar: polarBuf,
+                                              mag01: mag01Buf, orientBin: orientBinBuf, bin0: bin0Buf)
                             for corner in cornersOut {
                                 if stopped() { break outer }
                                 guard let angle = Level.computeOrientation(corner, width: w, orientBin: orientBinBuf,
-                                                                           polar: polarBuf, weights: wts, scratch: orientScratch)
+                                                                           len: lenBuf, weights: wts, scratch: orientScratch)
                                 else { continue }
                                 let dstOri = oriBase + written &* Self.bins
                                 let dstUp = upBase + written &* Self.bins
                                 guard Level.computeDescriptorRotated(corner, width: w, polar: polarBuf, angle: angle,
                                                                      yTaps: yTaps, rowHist: rowHist, out: dstOri),
-                                      Level.computeDescriptorUpright(corner, width: w, bin0: bin0Buf, mag0: mag0Buf, mag1: mag1Buf,
+                                      Level.computeDescriptorUpright(corner, width: w, bin0: bin0Buf, mag01: mag01Buf,
                                                                      yTaps: yTaps, rowHist: rowHist, out: dstUp)
                                 else { continue }
                                 outPoints.append(Point(position: (SIMD2(Float(corner % w), Float(corner / w))
@@ -599,16 +601,17 @@ struct SceneColorFeatures: Sendable {
 
     private static func computePolar(width w: Int, height h: Int,
                                      gx: UnsafePointer<Float>, gy: UnsafePointer<Float>,
-                                     angAndMag0: UnsafeMutablePointer<Float>,
-                                     lenAndMag1: UnsafeMutablePointer<Float>,
+                                     ang: UnsafeMutablePointer<Float>,
+                                     len: UnsafeMutablePointer<Float>,
                                      polar: UnsafeMutablePointer<SIMD2<Float>>,
+                                     mag01: UnsafeMutablePointer<SIMD2<Float>>,
                                      orientBin: UnsafeMutablePointer<UInt8>,
                                      bin0: UnsafeMutablePointer<UInt8>) {
         let start = 2 &* w
         let innerN = (h &- 4) &* w
         var count = Int32(innerN)
-        vvatan2f(angAndMag0 + start, gy + start, gx + start, &count)
-        vDSP_vdist(gx + start, 1, gy + start, 1, lenAndMag1 + start, 1, vDSP_Length(innerN))
+        vvatan2f(ang + start, gy + start, gx + start, &count)
+        vDSP_vdist(gx + start, 1, gy + start, 1, len + start, 1, vDSP_Length(innerN))
         let twoPi = 2 * Float.pi
         let invBinSize = 36 / (2 * Float.pi)
         let scaleBin: Float = 4 / Float.pi
@@ -618,58 +621,56 @@ struct SceneColorFeatures: Sendable {
         let vZero = SIMD4<Float>.zero
         let vOne = SIMD4<Float>(repeating: 1)
         let vEight = SIMD4<Float>(repeating: 8)
-        let vMagic = SIMD4<Float>(repeating: 12582912.0)
-        let vBias = SIMD4<Int32>(repeating: 0x4B40_0000)
         let v36 = SIMD4<Int32>(repeating: 36)
         let vI0 = SIMD4<Int32>.zero
         let v7 = SIMD4<Int32>(repeating: 7)
         var i = start
         let end = start &+ innerN
         while i &+ 4 <= end {
-            let a = UnsafeRawPointer(angAndMag0 + i).loadUnaligned(as: SIMD4<Float>.self)
-            let lv = UnsafeRawPointer(lenAndMag1 + i).loadUnaligned(as: SIMD4<Float>.self)
-            let bF = ((a + vTwoPi) * vInvBin).rounded(.towardZero)
-            var b = unsafeBitCast(bF + vMagic, to: SIMD4<Int32>.self) &- vBias
-            b = b.replacing(with: b &- v36, where: b .>= v36)
-            b = b.replacing(with: b &- v36, where: b .>= v36)
-            b = b.replacing(with: vI0, where: b .< vI0)
+            let a = UnsafeRawPointer(ang + i).loadUnaligned(as: SIMD4<Float>.self)
+            let lv = UnsafeRawPointer(len + i).loadUnaligned(as: SIMD4<Float>.self)
+            let ap = a.replacing(with: a + vTwoPi, where: a .< vZero)
+            var b = simd_int(ap * vInvBin)
+            b = b.replacing(with: vI0, where: b .>= v36)
             orientBin[i] = UInt8(truncatingIfNeeded: b[0])
             orientBin[i &+ 1] = UInt8(truncatingIfNeeded: b[1])
             orientBin[i &+ 2] = UInt8(truncatingIfNeeded: b[2])
             orientBin[i &+ 3] = UInt8(truncatingIfNeeded: b[3])
-            var o8 = a * vScale8
-            o8 = o8.replacing(with: o8 + vEight, where: o8 .< vZero)
-            o8 = o8.replacing(with: o8 - vEight, where: o8 .>= vEight)
+            var o8 = ap * vScale8
+            o8 = o8.replacing(with: vZero, where: o8 .>= vEight)
             polar[i] = SIMD2(o8[0], lv[0])
             polar[i &+ 1] = SIMD2(o8[1], lv[1])
             polar[i &+ 2] = SIMD2(o8[2], lv[2])
             polar[i &+ 3] = SIMD2(o8[3], lv[3])
-            let f8 = o8.rounded(.towardZero)
-            let b0v = unsafeBitCast(f8 + vMagic, to: SIMD4<Int32>.self) & v7
+            let f8 = simd_int(o8)
+            let b0v = f8 & v7
             bin0[i] = UInt8(truncatingIfNeeded: b0v[0])
             bin0[i &+ 1] = UInt8(truncatingIfNeeded: b0v[1])
             bin0[i &+ 2] = UInt8(truncatingIfNeeded: b0v[2])
             bin0[i &+ 3] = UInt8(truncatingIfNeeded: b0v[3])
-            let t = o8 - f8
-            UnsafeMutableRawPointer(angAndMag0 + i).storeBytes(of: lv * (vOne - t), as: SIMD4<Float>.self)
-            UnsafeMutableRawPointer(lenAndMag1 + i).storeBytes(of: lv * t, as: SIMD4<Float>.self)
+            let t = o8 - simd_float(f8)
+            let m0 = lv * (vOne - t)
+            let m1 = lv * t
+            mag01[i] = SIMD2(m0[0], m1[0])
+            mag01[i &+ 1] = SIMD2(m0[1], m1[1])
+            mag01[i &+ 2] = SIMD2(m0[2], m1[2])
+            mag01[i &+ 3] = SIMD2(m0[3], m1[3])
             i &+= 4
         }
         while i < end {
-            let a = angAndMag0[i]
-            let lv = lenAndMag1[i]
-            var b = Int((a + twoPi) * invBinSize)
-            if b >= 36 { b &-= 36; if b >= 36 { b %= 36 } }
+            let a = ang[i]
+            let lv = len[i]
+            let ap = a < 0 ? a + twoPi : a
+            var b = Int(ap * invBinSize)
+            if b >= 36 { b = 0 }
             orientBin[i] = UInt8(b)
-            var o8 = a * scaleBin
-            if o8 < 0 { o8 += 8 }
-            if o8 >= 8 { o8 -= 8 }
+            var o8 = ap * scaleBin
+            if o8 >= 8 { o8 = 0 }
             polar[i] = SIMD2(o8, lv)
             let b0 = Int(o8) & 7
             bin0[i] = UInt8(b0)
             let t = o8 - Float(b0)
-            angAndMag0[i] = lv * (1 - t)
-            lenAndMag1[i] = lv * t
+            mag01[i] = SIMD2(lv * (1 - t), lv * t)
             i &+= 1
         }
     }
@@ -967,25 +968,37 @@ struct SceneColorFeatures: Sendable {
 
         static func computeOrientation(_ index: Int, width w: Int,
                                        orientBin oBin: UnsafePointer<UInt8>,
-                                       polar: UnsafePointer<SIMD2<Float>>,
+                                       len: UnsafePointer<Float>,
                                        weights wts: UnsafePointer<Float>,
                                        scratch dirs: UnsafeMutablePointer<Float>) -> Float? {
             let binSize = 2 * Float.pi / 36
-            let sm = dirs + 36
+            let dirsB = dirs + 36
+            let sm = dirs + 72
             let z8 = SIMD8<Float>.zero
-            UnsafeMutableRawPointer(dirs).storeBytes(of: z8, as: SIMD8<Float>.self)
-            UnsafeMutableRawPointer(dirs + 8).storeBytes(of: z8, as: SIMD8<Float>.self)
-            UnsafeMutableRawPointer(dirs + 16).storeBytes(of: z8, as: SIMD8<Float>.self)
-            UnsafeMutableRawPointer(dirs + 24).storeBytes(of: z8, as: SIMD8<Float>.self)
-            UnsafeMutableRawPointer(dirs + 32).storeBytes(of: SIMD4<Float>.zero, as: SIMD4<Float>.self)
+            for v in 0..<9 { UnsafeMutableRawPointer(dirs + v &* 8).storeBytes(of: z8, as: SIMD8<Float>.self) }
             var k = 0
             for y in -8...8 {
-                let row = index &+ y &* w
-                for x in -8...8 {
-                    let p = row &+ x
-                    dirs[Int(oBin[p])] += polar[p].y * wts[k]
-                    k &+= 1
+                let row = index &+ y &* w &- 8
+                for q in 0..<4 {
+                    let p = row &+ (q &<< 2)
+                    let lv = UnsafeRawPointer(len + p).loadUnaligned(as: SIMD4<Float>.self)
+                    let wv = UnsafeRawPointer(wts + k).loadUnaligned(as: SIMD4<Float>.self)
+                    let prod = lv * wv
+                    dirs[Int(oBin[p])] += prod[0]
+                    dirsB[Int(oBin[p &+ 1])] += prod[1]
+                    dirs[Int(oBin[p &+ 2])] += prod[2]
+                    dirsB[Int(oBin[p &+ 3])] += prod[3]
+                    k &+= 4
                 }
+                let p16 = row &+ 16
+                dirs[Int(oBin[p16])] += len[p16] * wts[k]
+                k &+= 1
+            }
+            for v in 0..<9 {
+                let off = v &* 4
+                let a = UnsafeRawPointer(dirs + off).loadUnaligned(as: SIMD4<Float>.self)
+                let b = UnsafeRawPointer(dirsB + off).loadUnaligned(as: SIMD4<Float>.self)
+                UnsafeMutableRawPointer(dirs + off).storeBytes(of: a + b, as: SIMD4<Float>.self)
             }
             var bestPeak = 0
             var bestVal: Float = -Float.infinity
@@ -1005,25 +1018,72 @@ struct SceneColorFeatures: Sendable {
         }
 
         @inline(__always)
-        private static func foldAndNormalize(rowHist rh: UnsafeMutablePointer<Float>,
-                                             out: UnsafeMutablePointer<Float>,
-                                             yt: SeparableTap) {
+        private static func add2(_ ptr: UnsafeMutablePointer<Float>, _ b: Int, _ v: SIMD2<Float>) {
+            let p = UnsafeMutableRawPointer(ptr + b)
+            p.storeBytes(of: p.loadUnaligned(as: SIMD2<Float>.self) + v, as: SIMD2<Float>.self)
+        }
+
+        @inline(__always)
+        private static func fold9Single(rowHist rh: UnsafePointer<Float>,
+                                        out: UnsafeMutablePointer<Float>,
+                                        yt: SeparableTap) {
             let w0 = SIMD8<Float>(repeating: yt.weight0)
             let dst0 = out + yt.base0
-            for v in 0..<4 {
-                let off = v &* 8
-                let r = UnsafeRawPointer(rh + off).loadUnaligned(as: SIMD8<Float>.self)
-                let c = UnsafeRawPointer(dst0 + off).loadUnaligned(as: SIMD8<Float>.self)
-                UnsafeMutableRawPointer(dst0 + off).storeBytes(of: c + r * w0, as: SIMD8<Float>.self)
-            }
             if yt.hasSecond {
                 let w1 = SIMD8<Float>(repeating: yt.weight1)
                 let dst1 = out + yt.base1
-                for v in 0..<4 {
-                    let off = v &* 8
-                    let r = UnsafeRawPointer(rh + off).loadUnaligned(as: SIMD8<Float>.self)
-                    let c = UnsafeRawPointer(dst1 + off).loadUnaligned(as: SIMD8<Float>.self)
-                    UnsafeMutableRawPointer(dst1 + off).storeBytes(of: c + r * w1, as: SIMD8<Float>.self)
+                for cell in 0..<4 {
+                    let s = rh + cell &* 10
+                    var r = UnsafeRawPointer(s).loadUnaligned(as: SIMD8<Float>.self)
+                    r[0] += s[8]
+                    let off = cell &* 8
+                    let c0 = UnsafeRawPointer(dst0 + off).loadUnaligned(as: SIMD8<Float>.self)
+                    let c1 = UnsafeRawPointer(dst1 + off).loadUnaligned(as: SIMD8<Float>.self)
+                    UnsafeMutableRawPointer(dst0 + off).storeBytes(of: c0 + r * w0, as: SIMD8<Float>.self)
+                    UnsafeMutableRawPointer(dst1 + off).storeBytes(of: c1 + r * w1, as: SIMD8<Float>.self)
+                }
+            } else {
+                for cell in 0..<4 {
+                    let s = rh + cell &* 10
+                    var r = UnsafeRawPointer(s).loadUnaligned(as: SIMD8<Float>.self)
+                    r[0] += s[8]
+                    let off = cell &* 8
+                    let c0 = UnsafeRawPointer(dst0 + off).loadUnaligned(as: SIMD8<Float>.self)
+                    UnsafeMutableRawPointer(dst0 + off).storeBytes(of: c0 + r * w0, as: SIMD8<Float>.self)
+                }
+            }
+        }
+
+        @inline(__always)
+        private static func fold9Dual(rowHistA rhA: UnsafePointer<Float>,
+                                      rowHistB rhB: UnsafePointer<Float>,
+                                      out: UnsafeMutablePointer<Float>,
+                                      yt: SeparableTap) {
+            let w0 = SIMD8<Float>(repeating: yt.weight0)
+            let dst0 = out + yt.base0
+            if yt.hasSecond {
+                let w1 = SIMD8<Float>(repeating: yt.weight1)
+                let dst1 = out + yt.base1
+                for cell in 0..<4 {
+                    let sA = rhA + cell &* 10, sB = rhB + cell &* 10
+                    var r = UnsafeRawPointer(sA).loadUnaligned(as: SIMD8<Float>.self)
+                        + UnsafeRawPointer(sB).loadUnaligned(as: SIMD8<Float>.self)
+                    r[0] += sA[8] + sB[8]
+                    let off = cell &* 8
+                    let c0 = UnsafeRawPointer(dst0 + off).loadUnaligned(as: SIMD8<Float>.self)
+                    let c1 = UnsafeRawPointer(dst1 + off).loadUnaligned(as: SIMD8<Float>.self)
+                    UnsafeMutableRawPointer(dst0 + off).storeBytes(of: c0 + r * w0, as: SIMD8<Float>.self)
+                    UnsafeMutableRawPointer(dst1 + off).storeBytes(of: c1 + r * w1, as: SIMD8<Float>.self)
+                }
+            } else {
+                for cell in 0..<4 {
+                    let sA = rhA + cell &* 10, sB = rhB + cell &* 10
+                    var r = UnsafeRawPointer(sA).loadUnaligned(as: SIMD8<Float>.self)
+                        + UnsafeRawPointer(sB).loadUnaligned(as: SIMD8<Float>.self)
+                    r[0] += sA[8] + sB[8]
+                    let off = cell &* 8
+                    let c0 = UnsafeRawPointer(dst0 + off).loadUnaligned(as: SIMD8<Float>.self)
+                    UnsafeMutableRawPointer(dst0 + off).storeBytes(of: c0 + r * w0, as: SIMD8<Float>.self)
                 }
             }
         }
@@ -1047,13 +1107,13 @@ struct SceneColorFeatures: Sendable {
 
         static func computeDescriptorUpright(_ index: Int, width w: Int,
                                              bin0: UnsafePointer<UInt8>,
-                                             mag0: UnsafePointer<Float>,
-                                             mag1: UnsafePointer<Float>,
+                                             mag01: UnsafePointer<SIMD2<Float>>,
                                              yTaps: UnsafePointer<SeparableTap>,
-                                             rowHist rh: UnsafeMutablePointer<Float>,
+                                             rowHist rhA: UnsafeMutablePointer<Float>,
                                              out: UnsafeMutablePointer<Float>) -> Bool {
             let z8 = SIMD8<Float>.zero
             for v in 0..<16 { UnsafeMutableRawPointer(out + v &* 8).storeBytes(of: z8, as: SIMD8<Float>.self) }
+            let rhB = rhA + 40
             let centerY = index / w, centerX = index &- centerY &* w
             let w0_0 = SceneColorFeatures.xW0_0
             let w0_1 = SceneColorFeatures.xW0_1, w1_1 = SceneColorFeatures.xW1_1
@@ -1062,48 +1122,37 @@ struct SceneColorFeatures: Sendable {
             let w0_3 = SceneColorFeatures.xW0_3, w1_3 = SceneColorFeatures.xW1_3
             let w0_4 = SceneColorFeatures.xW0_4
 
-            @inline(__always) func accumSingle(_ p: Int, _ w0v: SIMD4<Float>, _ dst: UnsafeMutablePointer<Float>) {
-                let m0 = UnsafeRawPointer(mag0 + p).loadUnaligned(as: SIMD4<Float>.self) * w0v
-                let m1 = UnsafeRawPointer(mag1 + p).loadUnaligned(as: SIMD4<Float>.self) * w0v
-                let b0 = Int(bin0[p]); dst[b0] += m0[0]; dst[(b0 &+ 1) & 7] += m1[0]
-                let b1 = Int(bin0[p &+ 1]); dst[b1] += m0[1]; dst[(b1 &+ 1) & 7] += m1[1]
-                let b2 = Int(bin0[p &+ 2]); dst[b2] += m0[2]; dst[(b2 &+ 1) & 7] += m1[2]
-                let b3 = Int(bin0[p &+ 3]); dst[b3] += m0[3]; dst[(b3 &+ 1) & 7] += m1[3]
+            @inline(__always) func accumSingle(_ p: Int, _ w0v: SIMD4<Float>, _ off: Int) {
+                add2(rhA + off, Int(bin0[p]), mag01[p] * w0v[0])
+                add2(rhB + off, Int(bin0[p &+ 1]), mag01[p &+ 1] * w0v[1])
+                add2(rhA + off, Int(bin0[p &+ 2]), mag01[p &+ 2] * w0v[2])
+                add2(rhB + off, Int(bin0[p &+ 3]), mag01[p &+ 3] * w0v[3])
             }
             @inline(__always) func accumPair(_ p: Int, _ w0v: SIMD4<Float>, _ w1v: SIMD4<Float>,
-                                             _ d0: UnsafeMutablePointer<Float>, _ d1: UnsafeMutablePointer<Float>) {
-                let mv0 = UnsafeRawPointer(mag0 + p).loadUnaligned(as: SIMD4<Float>.self)
-                let mv1 = UnsafeRawPointer(mag1 + p).loadUnaligned(as: SIMD4<Float>.self)
-                let a0 = mv0 * w0v, a1 = mv1 * w0v
-                let c0 = mv0 * w1v, c1 = mv1 * w1v
-                let b0 = Int(bin0[p]), n0 = (b0 &+ 1) & 7
-                d0[b0] += a0[0]; d0[n0] += a1[0]; d1[b0] += c0[0]; d1[n0] += c1[0]
-                let b1 = Int(bin0[p &+ 1]), n1 = (b1 &+ 1) & 7
-                d0[b1] += a0[1]; d0[n1] += a1[1]; d1[b1] += c0[1]; d1[n1] += c1[1]
-                let b2 = Int(bin0[p &+ 2]), n2 = (b2 &+ 1) & 7
-                d0[b2] += a0[2]; d0[n2] += a1[2]; d1[b2] += c0[2]; d1[n2] += c1[2]
-                let b3 = Int(bin0[p &+ 3]), n3 = (b3 &+ 1) & 7
-                d0[b3] += a0[3]; d0[n3] += a1[3]; d1[b3] += c0[3]; d1[n3] += c1[3]
+                                             _ off0: Int, _ off1: Int) {
+                let b0 = Int(bin0[p]), m0 = mag01[p]
+                add2(rhA + off0, b0, m0 * w0v[0]); add2(rhA + off1, b0, m0 * w1v[0])
+                let b1 = Int(bin0[p &+ 1]), m1 = mag01[p &+ 1]
+                add2(rhB + off0, b1, m1 * w0v[1]); add2(rhB + off1, b1, m1 * w1v[1])
+                let b2 = Int(bin0[p &+ 2]), m2 = mag01[p &+ 2]
+                add2(rhA + off0, b2, m2 * w0v[2]); add2(rhA + off1, b2, m2 * w1v[2])
+                let b3 = Int(bin0[p &+ 3]), m3 = mag01[p &+ 3]
+                add2(rhB + off0, b3, m3 * w0v[3]); add2(rhB + off1, b3, m3 * w1v[3])
             }
 
             for yi in 0..<21 {
-                UnsafeMutableRawPointer(rh).storeBytes(of: z8, as: SIMD8<Float>.self)
-                UnsafeMutableRawPointer(rh + 8).storeBytes(of: z8, as: SIMD8<Float>.self)
-                UnsafeMutableRawPointer(rh + 16).storeBytes(of: z8, as: SIMD8<Float>.self)
-                UnsafeMutableRawPointer(rh + 24).storeBytes(of: z8, as: SIMD8<Float>.self)
+                for v in 0..<10 { UnsafeMutableRawPointer(rhA + v &* 8).storeBytes(of: z8, as: SIMD8<Float>.self) }
                 let yt = yTaps[yi]
                 let rowBase = (centerY &+ yt.coord) &* w &+ centerX
-                accumSingle(rowBase &- 10, w0_0, rh)
-                accumPair(rowBase &- 6, w0_1, w1_1, rh, rh + 8)
-                accumPair(rowBase &- 2, w0_2, w1_2, rh + 8, rh + 16)
+                accumSingle(rowBase &- 10, w0_0, 0)
+                accumPair(rowBase &- 6, w0_1, w1_1, 0, 10)
+                accumPair(rowBase &- 2, w0_2, w1_2, 10, 20)
                 let p12 = rowBase &+ 2
-                let b12 = Int(bin0[p12]), n12 = (b12 &+ 1) & 7
-                let m0_12 = mag0[p12], m1_12 = mag1[p12]
-                rh[8 &+ b12] += m0_12 * w0_12; rh[8 &+ n12] += m1_12 * w0_12
-                rh[16 &+ b12] += m0_12 * w1_12; rh[16 &+ n12] += m1_12 * w1_12
-                accumPair(rowBase &+ 3, w0_3, w1_3, rh + 16, rh + 24)
-                accumSingle(rowBase &+ 7, w0_4, rh + 24)
-                foldAndNormalize(rowHist: rh, out: out, yt: yt)
+                let b12 = Int(bin0[p12]), m12 = mag01[p12]
+                add2(rhA + 10, b12, m12 * w0_12); add2(rhA + 20, b12, m12 * w1_12)
+                accumPair(rowBase &+ 3, w0_3, w1_3, 20, 30)
+                accumSingle(rowBase &+ 7, w0_4, 30)
+                fold9Dual(rowHistA: rhA, rowHistB: rhB, out: out, yt: yt)
             }
             return normalizeDescriptor(out)
         }
@@ -1121,18 +1170,17 @@ struct SceneColorFeatures: Sendable {
             let fcx = Float(centerX), fcy = Float(centerY)
             let rawOff = angle * (4 / Float.pi)
             let angleOff = rawOff - 8 * floor(rawOff * 0.125)
+            let shift8 = max(8.0 - angleOff, 0.0)
             let vA = SIMD4<Float>(repeating: a), vB = SIMD4<Float>(repeating: b)
             let vW = SIMD4<Int32>(repeating: Int32(w))
-            let vAngleOff = SIMD4<Float>(repeating: angleOff)
-            let v0 = SIMD4<Float>.zero, v1 = SIMD4<Float>(repeating: 1), v8 = SIMD4<Float>(repeating: 8)
-            let vMagic = SIMD4<Float>(repeating: 12582912.0)
-            let vBias = SIMD4<Int32>(repeating: 0x4B40_0000)
+            let vShift = SIMD4<Float>(repeating: shift8)
+            let v1 = SIMD4<Float>(repeating: 1)
             let v7 = SIMD4<Int32>(repeating: 7)
-            let u0 = SIMD4<Float>(-10, -9, -8, -7)
-            let u1 = SIMD4<Float>(-6, -5, -4, -3)
-            let u2 = SIMD4<Float>(-2, -1, 0, 1)
-            let u3 = SIMD4<Float>(3, 4, 5, 6)
-            let u4 = SIMD4<Float>(7, 8, 9, 10)
+            let au0 = vA * SIMD4<Float>(-10, -9, -8, -7), bu0 = vB * SIMD4<Float>(-10, -9, -8, -7)
+            let au1 = vA * SIMD4<Float>(-6, -5, -4, -3), bu1 = vB * SIMD4<Float>(-6, -5, -4, -3)
+            let au2 = vA * SIMD4<Float>(-2, -1, 0, 1), bu2 = vB * SIMD4<Float>(-2, -1, 0, 1)
+            let au3 = vA * SIMD4<Float>(3, 4, 5, 6), bu3 = vB * SIMD4<Float>(3, 4, 5, 6)
+            let au4 = vA * SIMD4<Float>(7, 8, 9, 10), bu4 = vB * SIMD4<Float>(7, 8, 9, 10)
             let w0_0 = SceneColorFeatures.xW0_0
             let w0_1 = SceneColorFeatures.xW0_1, w1_1 = SceneColorFeatures.xW1_1
             let w0_2 = SceneColorFeatures.xW0_2, w1_2 = SceneColorFeatures.xW1_2
@@ -1141,80 +1189,64 @@ struct SceneColorFeatures: Sendable {
             let w0_4 = SceneColorFeatures.xW0_4
 
             for yi in 0..<21 {
-                UnsafeMutableRawPointer(rh).storeBytes(of: z8, as: SIMD8<Float>.self)
-                UnsafeMutableRawPointer(rh + 8).storeBytes(of: z8, as: SIMD8<Float>.self)
-                UnsafeMutableRawPointer(rh + 16).storeBytes(of: z8, as: SIMD8<Float>.self)
-                UnsafeMutableRawPointer(rh + 24).storeBytes(of: z8, as: SIMD8<Float>.self)
+                for v in 0..<5 { UnsafeMutableRawPointer(rh + v &* 8).storeBytes(of: z8, as: SIMD8<Float>.self) }
                 let yt = yTaps[yi]
                 let v = yt.fcoord
                 let bx = fcx - b * v, by = fcy + a * v
                 let vBx = SIMD4<Float>(repeating: bx), vBy = SIMD4<Float>(repeating: by)
 
-                @inline(__always) func accumSingle(_ uv: SIMD4<Float>, _ w0v: SIMD4<Float>, _ dst: UnsafeMutablePointer<Float>) {
-                    let fx = (vBx + vA * uv).rounded(.toNearestOrAwayFromZero)
-                    let fy = (vBy + vB * uv).rounded(.toNearestOrAwayFromZero)
-                    let rx = unsafeBitCast(fx + vMagic, to: SIMD4<Int32>.self) &- vBias
-                    let ry = unsafeBitCast(fy + vMagic, to: SIMD4<Int32>.self) &- vBias
+                @inline(__always) func accumSingle(_ au: SIMD4<Float>, _ bu: SIMD4<Float>, _ w0v: SIMD4<Float>,
+                                                   _ dst: UnsafeMutablePointer<Float>) {
+                    let rx = simd_int((vBx + au).rounded(.toNearestOrAwayFromZero))
+                    let ry = simd_int((vBy + bu).rounded(.toNearestOrAwayFromZero))
                     let idx = ry &* vW &+ rx
                     let p0 = polar[Int(idx[0])], p1 = polar[Int(idx[1])], p2 = polar[Int(idx[2])], p3 = polar[Int(idx[3])]
-                    var o = SIMD4<Float>(p0.x, p1.x, p2.x, p3.x) - vAngleOff
-                    o = o.replacing(with: o + v8, where: o .< v0)
-                    o = o.replacing(with: o - v8, where: o .>= v8)
-                    let f = o.rounded(.towardZero)
-                    let b0v = unsafeBitCast(f + vMagic, to: SIMD4<Int32>.self) & v7
-                    let b1v = (b0v &+ 1) & v7
-                    let t = o - f
+                    let o = SIMD4<Float>(p0.x, p1.x, p2.x, p3.x) + vShift
+                    let fi = simd_int(o)
+                    let b0v = fi & v7
+                    let t = o - simd_float(fi)
                     let mw = SIMD4<Float>(p0.y, p1.y, p2.y, p3.y) * w0v
                     let m0 = mw * (v1 - t)
                     let m1 = mw * t
-                    dst[Int(b0v[0])] += m0[0]; dst[Int(b1v[0])] += m1[0]
-                    dst[Int(b0v[1])] += m0[1]; dst[Int(b1v[1])] += m1[1]
-                    dst[Int(b0v[2])] += m0[2]; dst[Int(b1v[2])] += m1[2]
-                    dst[Int(b0v[3])] += m0[3]; dst[Int(b1v[3])] += m1[3]
+                    add2(dst, Int(b0v[0]), SIMD2(m0[0], m1[0]))
+                    add2(dst, Int(b0v[1]), SIMD2(m0[1], m1[1]))
+                    add2(dst, Int(b0v[2]), SIMD2(m0[2], m1[2]))
+                    add2(dst, Int(b0v[3]), SIMD2(m0[3], m1[3]))
                 }
 
-                @inline(__always) func accumPair(_ uv: SIMD4<Float>, _ w0v: SIMD4<Float>, _ w1v: SIMD4<Float>,
+                @inline(__always) func accumPair(_ au: SIMD4<Float>, _ bu: SIMD4<Float>,
+                                                 _ w0v: SIMD4<Float>, _ w1v: SIMD4<Float>,
                                                  _ d0: UnsafeMutablePointer<Float>, _ d1: UnsafeMutablePointer<Float>) {
-                    let fx = (vBx + vA * uv).rounded(.toNearestOrAwayFromZero)
-                    let fy = (vBy + vB * uv).rounded(.toNearestOrAwayFromZero)
-                    let rx = unsafeBitCast(fx + vMagic, to: SIMD4<Int32>.self) &- vBias
-                    let ry = unsafeBitCast(fy + vMagic, to: SIMD4<Int32>.self) &- vBias
+                    let rx = simd_int((vBx + au).rounded(.toNearestOrAwayFromZero))
+                    let ry = simd_int((vBy + bu).rounded(.toNearestOrAwayFromZero))
                     let idx = ry &* vW &+ rx
                     let p0 = polar[Int(idx[0])], p1 = polar[Int(idx[1])], p2 = polar[Int(idx[2])], p3 = polar[Int(idx[3])]
-                    var o = SIMD4<Float>(p0.x, p1.x, p2.x, p3.x) - vAngleOff
-                    o = o.replacing(with: o + v8, where: o .< v0)
-                    o = o.replacing(with: o - v8, where: o .>= v8)
-                    let f = o.rounded(.towardZero)
-                    let b0v = unsafeBitCast(f + vMagic, to: SIMD4<Int32>.self) & v7
-                    let b1v = (b0v &+ 1) & v7
-                    let t = o - f
+                    let o = SIMD4<Float>(p0.x, p1.x, p2.x, p3.x) + vShift
+                    let fi = simd_int(o)
+                    let b0v = fi & v7
+                    let t = o - simd_float(fi)
                     let mag = SIMD4<Float>(p0.y, p1.y, p2.y, p3.y)
                     let m0 = mag * (v1 - t)
                     let m1 = mag * t
-                    let a0 = m0 * w0v, a1 = m1 * w0v
-                    let c0 = m0 * w1v, c1 = m1 * w1v
-                    let k0 = Int(b0v[0]), n0 = Int(b1v[0]); d0[k0] += a0[0]; d0[n0] += a1[0]; d1[k0] += c0[0]; d1[n0] += c1[0]
-                    let k1 = Int(b0v[1]), n1 = Int(b1v[1]); d0[k1] += a0[1]; d0[n1] += a1[1]; d1[k1] += c0[1]; d1[n1] += c1[1]
-                    let k2 = Int(b0v[2]), n2 = Int(b1v[2]); d0[k2] += a0[2]; d0[n2] += a1[2]; d1[k2] += c0[2]; d1[n2] += c1[2]
-                    let k3 = Int(b0v[3]), n3 = Int(b1v[3]); d0[k3] += a0[3]; d0[n3] += a1[3]; d1[k3] += c0[3]; d1[n3] += c1[3]
+                    let k0 = Int(b0v[0]), v00 = SIMD2(m0[0], m1[0]); add2(d0, k0, v00 * w0v[0]); add2(d1, k0, v00 * w1v[0])
+                    let k1 = Int(b0v[1]), v01 = SIMD2(m0[1], m1[1]); add2(d0, k1, v01 * w0v[1]); add2(d1, k1, v01 * w1v[1])
+                    let k2 = Int(b0v[2]), v02 = SIMD2(m0[2], m1[2]); add2(d0, k2, v02 * w0v[2]); add2(d1, k2, v02 * w1v[2])
+                    let k3 = Int(b0v[3]), v03 = SIMD2(m0[3], m1[3]); add2(d0, k3, v03 * w0v[3]); add2(d1, k3, v03 * w1v[3])
                 }
 
-                accumSingle(u0, w0_0, rh)
-                accumPair(u1, w0_1, w1_1, rh, rh + 8)
-                accumPair(u2, w0_2, w1_2, rh + 8, rh + 16)
+                accumSingle(au0, bu0, w0_0, rh)
+                accumPair(au1, bu1, w0_1, w1_1, rh, rh + 10)
+                accumPair(au2, bu2, w0_2, w1_2, rh + 10, rh + 20)
                 let p12 = Int((by + b * 2).rounded()) &* w &+ Int((bx + a * 2).rounded())
                 let pol12 = polar[p12]
-                var o12 = pol12.x - angleOff
-                if o12 < 0 { o12 += 8 }
-                if o12 >= 8 { o12 -= 8 }
-                let b12 = Int(o12) & 7, n12 = (b12 &+ 1) & 7
-                let t12 = o12 - Float(b12)
-                let m0_12 = pol12.y * (1 - t12), m1_12 = pol12.y * t12
-                rh[8 &+ b12] += m0_12 * w0_12; rh[8 &+ n12] += m1_12 * w0_12
-                rh[16 &+ b12] += m0_12 * w1_12; rh[16 &+ n12] += m1_12 * w1_12
-                accumPair(u3, w0_3, w1_3, rh + 16, rh + 24)
-                accumSingle(u4, w0_4, rh + 24)
-                foldAndNormalize(rowHist: rh, out: out, yt: yt)
+                let o12 = pol12.x + shift8
+                let f12 = Int(o12), b12 = f12 & 7
+                let t12 = o12 - Float(f12)
+                let m12 = SIMD2(pol12.y * (1 - t12), pol12.y * t12)
+                add2(rh + 10, b12, m12 * w0_12); add2(rh + 20, b12, m12 * w1_12)
+                accumPair(au3, bu3, w0_3, w1_3, rh + 20, rh + 30)
+                accumSingle(au4, bu4, w0_4, rh + 30)
+                fold9Single(rowHist: rh, out: out, yt: yt)
             }
             return normalizeDescriptor(out)
         }
