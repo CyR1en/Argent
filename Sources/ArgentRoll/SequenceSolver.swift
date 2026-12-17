@@ -692,25 +692,24 @@ extension SequenceAims {
                                        count: Int, reader: BalancedReader<Placing>, scratch: UnsafeMutablePointer<Double>,
                                        prunes: Bool) -> Double {
         let boundShift = Double(AutoPrint.bound)
+        let perStep = reader.perStep
+        let lo = limits.lowerBound, hi = limits.upperBound
+
         if count == 1 {
             let side = sides[0]
             let cBase = side.curveBase
             let maxK = side.count &- 2
             let scale01 = side.sign * 0.1
-            return balancedScreenedMinimum(current, limits, prunes: prunes, screen: { x in
-                let d = x - own
-                let ev = side.evBase + side.evSlope * x
-                let t = Placing.place(x + boundShift, step: reader.step, perStep: reader.perStep)
-                let k = min(max(0, Int(t)), maxK)
-                let light = Double(cBase[k]) + (t - Double(k)) * Double(cBase[k &+ 1] - cBase[k])
-                let l = (light - side.otherLight) * scale01
-                return d * d + BalancedLoss.lowerTermAB(side.weight, side.wLW, ev * ev, l * l)
-            }) { x, bound in
+            let w2 = 2.0 * side.weight, v2 = 2.0 * side.wLW
+            let slE = side.evSlope
+
+            @inline(__always)
+            func evalLoss1(_ x: Double, _ bound: Double) -> Double {
                 let d = x - own
                 let cost = d * d
                 if cost >= bound { return cost }
-                let ev = side.evBase + side.evSlope * x
-                let t = Placing.place(x + boundShift, step: reader.step, perStep: reader.perStep)
+                let ev = side.evBase + slE * x
+                let t = Placing.place(x + boundShift, step: reader.step, perStep: perStep)
                 let k = min(max(0, Int(t)), maxK)
                 let light = Double(cBase[k]) + (t - Double(k)) * Double(cBase[k &+ 1] - cBase[k])
                 let l = (light - side.otherLight) * scale01
@@ -718,8 +717,73 @@ extension SequenceAims {
                 let lower = cost + BalancedLoss.lowerTermAB(side.weight, side.wLW, a, b)
                 if lower >= bound * BalancedLoss.margin { return lower }
                 return cost + side.weight * log1p(a) + side.wLW * log1p(b)
-            }.0
+            }
+
+            @inline(__always)
+            func newton1(_ start: Double, _ wLo: Double, _ wHi: Double) -> (Double, Bool) {
+                var x = min(wHi, max(wLo, start))
+                for _ in 0..<8 {
+                    let t = Placing.place(x + boundShift, step: reader.step, perStep: perStep)
+                    let k = min(max(0, Int(t)), maxK)
+                    let c0 = cBase[k]
+                    let dy = Double(cBase[k &+ 1] - c0) * scale01
+                    let l = (Double(c0) - side.otherLight) * scale01 + (t - Double(k)) * dy
+                    let slL = dy * perStep
+                    let ev = side.evBase + slE * x
+                    let ev2 = ev * ev, invE = 1.0 / (1.0 + ev2)
+                    let l2 = l * l, invL = 1.0 / (1.0 + l2)
+                    let g = 2.0 * (x - own) + w2 * slE * ev * invE + v2 * slL * l * invL
+                    if abs(g) <= 1e-11 { return (x, true) }
+                    let h = 2.0 + w2 * slE * slE * (1.0 - ev2) * (invE * invE) + v2 * slL * slL * (1.0 - l2) * (invL * invL)
+                    if h <= 1e-9 { return (x, false) }
+                    let next = min(wHi, max(wLo, x - g / h))
+                    let dx = abs(next - x)
+                    x = next
+                    if dx <= 1e-8 { return (x, true) }
+                }
+                return (x, false)
+            }
+
+            var best = current
+            var cost = evalLoss1(current, .nan)
+            if cost == 0 { return best }
+            var (xN, conv) = newton1(current, lo, hi)
+            if xN != current {
+                let cN = evalLoss1(xN, prunes ? cost : .nan)
+                if cN < cost { best = xN; cost = cN }
+            }
+            let coarseStep = (hi - lo) / 12.0
+            var coarseBeat = false
+            for idx in 0...12 {
+                let x = min(hi, lo + Double(idx) * coarseStep)
+                let c = evalLoss1(x, prunes ? cost : .nan)
+                if c < cost { best = x; cost = c; coarseBeat = true }
+            }
+            if coarseBeat {
+                let wLo = max(lo, best - coarseStep), wHi = min(hi, best + coarseStep)
+                (xN, conv) = newton1(best, wLo, wHi)
+                if xN != best {
+                    let cN = evalLoss1(xN, prunes ? cost : .nan)
+                    if cN < cost { best = xN; cost = cN }
+                }
+            }
+            if !conv {
+                var st = coarseStep
+                while st > 1.0 / 65536 {
+                    st /= 4
+                    let center = best
+                    for k in -3...3 where k != 0 {
+                        let x = center + Double(k) * st
+                        if limits.contains(x) {
+                            let c = evalLoss1(x, prunes ? cost : .nan)
+                            if c < cost { best = x; cost = c }
+                        }
+                    }
+                }
+            }
+            return best
         }
+
         var uniformCount = sides[0].count
         for n in 1..<count {
             if sides[n].count != uniformCount { uniformCount = -1; break }
@@ -731,13 +795,9 @@ extension SequenceAims {
             let y0Buf = bBuf + count
             let dyBuf = y0Buf + count
             var cachedK = -1
-            return balancedMinimum(current, limits, prunes: prunes) { x, bound in
-                let d = x - own
-                var cost = d * d
-                if cost >= bound { return cost }
-                let t = Placing.place(x + boundShift, step: reader.step, perStep: reader.perStep)
-                let k = min(max(0, Int(t)), maxK)
-                let frac = t - Double(k)
+
+            @inline(__always)
+            func loadSeg(_ k: Int) {
                 if k != cachedK {
                     cachedK = k
                     for n in 0..<count {
@@ -749,6 +809,17 @@ extension SequenceAims {
                         dyBuf[n] = Double(cBase[k &+ 1] - c0) * sc
                     }
                 }
+            }
+
+            @inline(__always)
+            func evalLoss(_ x: Double, _ bound: Double) -> Double {
+                let d = x - own
+                var cost = d * d
+                if cost >= bound { return cost }
+                let t = Placing.place(x + boundShift, step: reader.step, perStep: perStep)
+                let k = min(max(0, Int(t)), maxK)
+                let frac = t - Double(k)
+                loadSeg(k)
                 let limit = bound * BalancedLoss.margin
                 var lower = cost
                 for n in 0..<count {
@@ -767,6 +838,83 @@ extension SequenceAims {
                 }
                 return cost
             }
+
+            @inline(__always)
+            func newtonU(_ start: Double, _ wLo: Double, _ wHi: Double) -> (Double, Bool) {
+                var x = min(wHi, max(wLo, start))
+                for _ in 0..<8 {
+                    let t = Placing.place(x + boundShift, step: reader.step, perStep: perStep)
+                    let k = min(max(0, Int(t)), maxK)
+                    let frac = t - Double(k)
+                    loadSeg(k)
+                    var g = 2.0 * (x - own)
+                    var h = 2.0
+                    for n in 0..<count {
+                        let s = sides[n]
+                        let ev = s.evBase + s.evSlope * x
+                        let ev2 = ev * ev
+                        let invE = 1.0 / (1.0 + ev2)
+                        let slE = s.evSlope
+                        let w2 = 2.0 * s.weight
+                        g += w2 * slE * ev * invE
+                        h += w2 * slE * slE * (1.0 - ev2) * (invE * invE)
+
+                        let l = y0Buf[n] + frac * dyBuf[n]
+                        let slL = dyBuf[n] * perStep
+                        let l2 = l * l
+                        let invL = 1.0 / (1.0 + l2)
+                        let v2 = 2.0 * s.wLW
+                        g += v2 * slL * l * invL
+                        h += v2 * slL * slL * (1.0 - l2) * (invL * invL)
+                    }
+                    if abs(g) <= 1e-11 { return (x, true) }
+                    if h <= 1e-9 { return (x, false) }
+                    let next = min(wHi, max(wLo, x - g / h))
+                    let dx = abs(next - x)
+                    x = next
+                    if dx <= 1e-8 { return (x, true) }
+                }
+                return (x, false)
+            }
+
+            var best = current
+            var cost = evalLoss(current, .nan)
+            if cost == 0 { return best }
+            var (xN, conv) = newtonU(current, lo, hi)
+            if xN != current {
+                let cN = evalLoss(xN, prunes ? cost : .nan)
+                if cN < cost { best = xN; cost = cN }
+            }
+            let coarseStep = (hi - lo) / 12.0
+            var coarseBeat = false
+            for idx in 0...12 {
+                let x = min(hi, lo + Double(idx) * coarseStep)
+                let c = evalLoss(x, prunes ? cost : .nan)
+                if c < cost { best = x; cost = c; coarseBeat = true }
+            }
+            if coarseBeat {
+                let wLo = max(lo, best - coarseStep), wHi = min(hi, best + coarseStep)
+                (xN, conv) = newtonU(best, wLo, wHi)
+                if xN != best {
+                    let cN = evalLoss(xN, prunes ? cost : .nan)
+                    if cN < cost { best = xN; cost = cN }
+                }
+            }
+            if !conv {
+                var st = coarseStep
+                while st > 1.0 / 65536 {
+                    st /= 4
+                    let center = best
+                    for k in -3...3 where k != 0 {
+                        let x = center + Double(k) * st
+                        if limits.contains(x) {
+                            let c = evalLoss(x, prunes ? cost : .nan)
+                            if c < cost { best = x; cost = c }
+                        }
+                    }
+                }
+            }
+            return best
         }
         return balancedMinimum(current, limits, prunes: prunes) { x, bound in
             let d = x - own
@@ -843,11 +991,15 @@ extension SequenceAims {
 
         if uniformCount >= 2 {
             let maxK = uniformCount &- 2
-            return balancedMinimumWithCost(0, limits, prunes: prunes) { offset, bound in
+            let lo = limits.lowerBound, hi = limits.upperBound
+            let perStep = reader.perStep
+
+            @inline(__always)
+            func evalOffset(_ offset: Double, _ bound: Double) -> Double {
                 var sum = priorA + offset * (priorB + offset * priorC) + evCostSum
                 if sum >= bound { return sum }
                 for i in 0..<m {
-                    let t = Placing.place(p[i] + offset + boundShift, step: reader.step, perStep: reader.perStep)
+                    let t = Placing.place(p[i] + offset + boundShift, step: reader.step, perStep: perStep)
                     let k = min(max(0, Int(t)), maxK)
                     frameK[i] = Int32(k)
                     frameFrac[i] = t - Double(k)
@@ -873,6 +1025,80 @@ extension SequenceAims {
                 }
                 return sum
             }
+
+            @inline(__always)
+            func newtonOffset(_ start: Double, _ wLo: Double, _ wHi: Double) -> (Double, Bool) {
+                var x = min(wHi, max(wLo, start))
+                for _ in 0..<8 {
+                    for i in 0..<m {
+                        let t = Placing.place(p[i] + x + boundShift, step: reader.step, perStep: perStep)
+                        let k = min(max(0, Int(t)), maxK)
+                        frameK[i] = Int32(k)
+                        frameFrac[i] = t - Double(k)
+                    }
+                    var g = priorB + 2.0 * priorC * x
+                    var h = 2.0 * priorC
+                    for n in 0..<edgeCount {
+                        let e = terms[n]
+                        let kj = Int(frameK[e.j]), fj = frameFrac[e.j]
+                        let ki = Int(frameK[e.i]), fi = frameFrac[e.i]
+                        let cj0 = curve[e.later &+ kj], dlj = Double(curve[e.later &+ kj &+ 1] - cj0)
+                        let ci0 = curve[e.earlier &+ ki], dli = Double(curve[e.earlier &+ ki &+ 1] - ci0)
+                        let l = ((Double(cj0) + fj * dlj) - (Double(ci0) + fi * dli)) * 0.1
+                        let sl = (dlj - dli) * (0.1 * perStep)
+                        let l2 = l * l
+                        let inv = 1.0 / (1.0 + l2)
+                        let v2 = 2.0 * e.weight * e.lightnessWeight
+                        g += v2 * sl * l * inv
+                        h += v2 * sl * sl * (1.0 - l2) * (inv * inv)
+                    }
+                    if abs(g) <= 1e-11 { return (x, true) }
+                    if h <= 1e-9 { return (x, false) }
+                    let next = min(wHi, max(wLo, x - g / h))
+                    let dx = abs(next - x)
+                    x = next
+                    if dx <= 1e-8 { return (x, true) }
+                }
+                return (x, false)
+            }
+
+            var best = 0.0
+            var cost = evalOffset(0.0, .nan)
+            var (xN, conv) = newtonOffset(0.0, lo, hi)
+            if xN != 0.0 {
+                let cN = evalOffset(xN, prunes ? cost : .nan)
+                if cN < cost { best = xN; cost = cN }
+            }
+            let coarseStep = (hi - lo) / 12.0
+            var coarseBeat = false
+            for idx in 0...12 {
+                let x = min(hi, lo + Double(idx) * coarseStep)
+                let c = evalOffset(x, prunes ? cost : .nan)
+                if c < cost { best = x; cost = c; coarseBeat = true }
+            }
+            if coarseBeat {
+                let wLo = max(lo, best - coarseStep), wHi = min(hi, best + coarseStep)
+                (xN, conv) = newtonOffset(best, wLo, wHi)
+                if xN != best {
+                    let cN = evalOffset(xN, prunes ? cost : .nan)
+                    if cN < cost { best = xN; cost = cN }
+                }
+            }
+            if !conv {
+                var st = coarseStep
+                while st > 1.0 / 65536 {
+                    st /= 4
+                    let center = best
+                    for k in -3...3 where k != 0 {
+                        let x = center + Double(k) * st
+                        if limits.contains(x) {
+                            let c = evalOffset(x, prunes ? cost : .nan)
+                            if c < cost { best = x; cost = c }
+                        }
+                    }
+                }
+            }
+            return (best, cost)
         }
 
         return balancedMinimumWithCost(0, limits, prunes: prunes) { offset, bound in
