@@ -120,6 +120,11 @@ public enum SequenceEvidence {
     static func clamp(_ x: Float) -> Float { x.isNaN ? 0 : min(max(x, 0), 1) }
 
     struct Pyramid: Sendable {
+        struct DenseFeatures: Sendable {
+            var points: [SIMD2<Float>]
+            var descriptors: [Float]
+        }
+
         struct Level: Sendable {
             var width: Int
             var height: Int
@@ -134,12 +139,14 @@ public enum SequenceEvidence {
             var firstCell: [Int32]
             var prefixLog: [Double]
             var prefixLogSquared: [Double]
+            var corners: [SIMD2<Float>]
         }
 
         var levels: [Level]
         var structured: [Bool]
         var detail: [Float]
         var logDetail: [Double]
+        var baseFeatures: DenseFeatures
 
         var width: Int { levels[0].width }
         var height: Int { levels[0].height }
@@ -213,6 +220,7 @@ public enum SequenceEvidence {
                 }
                 levels.append(Self.level(width: w, height: h, log: coarseLog, rgb: coarseRGB, scale: Float(1 << levels.count)))
             }
+            baseFeatures = SequenceEvidence.denseFeatures(levels[0], level: 0, turns: 0, scale: 1, onTarget: false)
         }
 
         static func level(width: Int, height: Int, log: [Float], rgb: [SIMD3<Float>], scale: Float) -> Level {
@@ -248,9 +256,10 @@ public enum SequenceEvidence {
                 prefixLog[rowBase + width] = rowSum
                 prefixLogSquared[rowBase + width] = rowSqSum
             }
+            let levelCorners = SequenceEvidence.corners(width: width, height: height, log: log, unit: scale)
             return Level(width: width, height: height, log: log, rgb: rgb, cells: cells, scale: scale, hasInvalid: hasInvalid,
                          cellColumn: column, cellLog: logs, cellLogSquared: squares, firstCell: firstCell,
-                         prefixLog: prefixLog, prefixLogSquared: prefixLogSquared)
+                         prefixLog: prefixLog, prefixLogSquared: prefixLogSquared, corners: levelCorners)
         }
 
         var isPortrait: Bool { height > width }
@@ -1321,30 +1330,62 @@ extension SequenceEvidence {
     }
 
     static func fit(_ pairs: [Correspondence], projective: Bool) -> Warp? {
-        guard pairs.count >= (projective ? 4 : 3) else { return nil }
-        func normalization(_ p: [XY]) -> simd_double3x3? {
-            let mean = p.reduce(.zero, +) / Double(p.count)
-            let radius = p.reduce(0) { $0 + simd_length_squared($1 - mean) } / Double(p.count)
-            guard radius > 1e-8 else { return nil }
-            let s = sqrt(2 / radius)
-            return simd_double3x3(rows: [SIMD3(s, 0, -mean.x*s), SIMD3(0, s, -mean.y*s), SIMD3(0, 0, 1)])
+        let count = pairs.count
+        guard count >= (projective ? 4 : 3) else { return nil }
+        var meanA = XY.zero, meanB = XY.zero
+        for (p, q) in pairs { meanA += p; meanB += q }
+        let invCount = 1.0 / Double(count)
+        meanA *= invCount; meanB *= invCount
+        var radA = 0.0, radB = 0.0
+        for (p, q) in pairs {
+            radA += simd_length_squared(p - meanA)
+            radB += simd_length_squared(q - meanB)
         }
-        guard let a = normalization(pairs.map(\.a)), let b = normalization(pairs.map(\.b)) else { return nil }
+        radA *= invCount; radB *= invCount
+        guard radA > 1e-8, radB > 1e-8 else { return nil }
+        let sA = sqrt(2 / radA), sB = sqrt(2 / radB)
+        let a = simd_double3x3(rows: [SIMD3(sA, 0, -meanA.x * sA), SIMD3(0, sA, -meanA.y * sA), SIMD3(0, 0, 1)])
+        let b = simd_double3x3(rows: [SIMD3(sB, 0, -meanB.x * sB), SIMD3(0, sB, -meanB.y * sB), SIMD3(0, 0, 1)])
         let n = projective ? 8 : 6
-        var normal = [Double](repeating: 0, count: n*n), rhs = [Double](repeating: 0, count: n)
-        func add(_ row: [Double], _ value: Double) {
-            for j in 0..<n {
-                rhs[j] += row[j] * value
-                for k in 0..<n { normal[j*n+k] += row[j] * row[k] }
+        var normal = [Double](repeating: 0, count: n * n), rhs = [Double](repeating: 0, count: n)
+        normal.withUnsafeMutableBufferPointer { normBuf in
+            rhs.withUnsafeMutableBufferPointer { rhsBuf in
+                let norm = normBuf.baseAddress!, r = rhsBuf.baseAddress!
+                for (p, q) in pairs {
+                    let x = a * SIMD3(p.x, p.y, 1), y = b * SIMD3(q.x, q.y, 1)
+                    let xx = x.x, xy = x.y, yx = y.x, yy = y.y
+                    if projective {
+                        let c6 = -yx * xx, c7 = -yx * xy
+                        r[0] += xx * yx; r[1] += xy * yx; r[2] += yx; r[6] += c6 * yx; r[7] += c7 * yx
+                        norm[0] += xx * xx; norm[1] += xx * xy; norm[2] += xx; norm[6] += xx * c6; norm[7] += xx * c7
+                        norm[8] += xy * xx; norm[9] += xy * xy; norm[10] += xy; norm[14] += xy * c6; norm[15] += xy * c7
+                        norm[16] += xx; norm[17] += xy; norm[18] += 1; norm[22] += c6; norm[23] += c7
+                        norm[48] += c6 * xx; norm[49] += c6 * xy; norm[50] += c6; norm[54] += c6 * c6; norm[55] += c6 * c7
+                        norm[56] += c7 * xx; norm[57] += c7 * xy; norm[58] += c7; norm[62] += c7 * c6; norm[63] += c7 * c7
+
+                        let d6 = -yy * xx, d7 = -yy * xy
+                        r[3] += xx * yy; r[4] += xy * yy; r[5] += yy; r[6] += d6 * yy; r[7] += d7 * yy
+                        norm[27] += xx * xx; norm[28] += xx * xy; norm[29] += xx; norm[30] += xx * d6; norm[31] += xx * d7
+                        norm[35] += xy * xx; norm[36] += xy * xy; norm[37] += xy; norm[38] += xy * d6; norm[39] += xy * d7
+                        norm[43] += xx; norm[44] += xy; norm[45] += 1; norm[46] += d6; norm[47] += d7
+                        norm[51] += d6 * xx; norm[52] += d6 * xy; norm[53] += d6; norm[54] += d6 * d6; norm[55] += d6 * d7
+                        norm[59] += d7 * xx; norm[60] += d7 * xy; norm[61] += d7; norm[62] += d7 * d6; norm[63] += d7 * d7
+                    } else {
+                        r[0] += xx * yx; r[1] += xy * yx; r[2] += yx
+                        norm[0] += xx * xx; norm[1] += xx * xy; norm[2] += xx
+                        norm[6] += xy * xx; norm[7] += xy * xy; norm[8] += xy
+                        norm[12] += xx; norm[13] += xy; norm[14] += 1
+
+                        r[3] += xx * yy; r[4] += xy * yy; r[5] += yy
+                        norm[21] += xx * xx; norm[22] += xx * xy; norm[23] += xx
+                        norm[27] += xy * xx; norm[28] += xy * xy; norm[29] += xy
+                        norm[33] += xx; norm[34] += xy; norm[35] += 1
+                    }
+                }
             }
         }
-        for (p, q) in pairs {
-            let x = a * SIMD3(p.x, p.y, 1), y = b * SIMD3(q.x, q.y, 1)
-            add([x.x,x.y,1,0,0,0,-y.x*x.x,-y.x*x.y], y.x)
-            add([0,0,0,x.x,x.y,1,-y.y*x.x,-y.y*x.y], y.y)
-        }
         guard let c = BracketRegistration.solve(normal, rhs), c.allSatisfy(\.isFinite) else { return nil }
-        let h = simd_double3x3(rows: [SIMD3(c[0],c[1],c[2]), SIMD3(c[3],c[4],c[5]),
+        let h = simd_double3x3(rows: [SIMD3(c[0], c[1], c[2]), SIMD3(c[3], c[4], c[5]),
                                       SIMD3(projective ? c[6] : 0, projective ? c[7] : 0, 1)])
         let m = b.inverse * h * a
         return abs(m.determinant) > 1e-8 ? Warp(m) : nil
@@ -1363,52 +1404,114 @@ extension SequenceEvidence {
             BracketRegistration.Similarity(ps.map { (SIMD2<Float>($0.a), SIMD2<Float>($0.b)) })
                 .map { Warp(similarity: $0, scale: 1) }
         }
+        @inline(__always)
+        func similarity2(_ first: Correspondence, _ second: Correspondence) -> Warp? {
+            let a0 = SIMD2<Float>(first.a), b0 = SIMD2<Float>(first.b)
+            let a1 = SIMD2<Float>(second.a), b1 = SIMD2<Float>(second.b)
+            let ca = (a0 + a1) / 2, cb = (b0 + b1) / 2
+            let p0 = a0 - ca, q0 = b0 - cb
+            let p1 = a1 - ca, q1 = b1 - cb
+            let dot = simd_dot(p0, q0) + simd_dot(p1, q1)
+            let cross = (p0.x * q0.y - p0.y * q0.x) + (p1.x * q1.y - p1.y * q1.x)
+            let energy = simd_length_squared(p0) + simd_length_squared(p1)
+            guard energy > 1 else { return nil }
+            let rot = SIMD2(dot, cross) / energy
+            let trans = cb - SIMD2(rot.x * ca.x - rot.y * ca.y, rot.y * ca.x + rot.x * ca.y)
+            let r = SIMD2<Double>(rot), t = SIMD2<Double>(trans)
+            return Warp(simd_double3x3(rows: [SIMD3(r.x, -r.y, t.x), SIMD3(r.y, r.x, t.y), SIMD3(0, 0, 1)]))
+        }
         func errors(_ warp: Warp, _ ps: [Correspondence]) -> [Double] {
             let inv = Warp(warp.m.inverse)
             return ps.map { p, q in
                 sqrt(0.5 * (simd_distance_squared(warp.apply(p), q) + simd_distance_squared(inv.apply(q), p)))
             }
         }
-        var best: [Correspondence] = [], bestCost = Double.infinity
         let preliminary = seed ?? similarity(pairs)
         let tightB = preliminary.flatMap { coverage($0, a: sizeA, b: sizeB)?.tightB } ?? true
         func region(_ pair: Correspondence) -> Int { tile(tightB ? pair.b : pair.a, size: tightB ? sizeB : sizeA) }
         let tiles = Set(pairs.map(region)).sorted(), holdout = Set(tiles.enumerated().compactMap { $0.offset % 3 == 0 ? $0.element : nil })
         let train = pairs.filter { !holdout.contains(region($0)) }, valid = pairs.filter { holdout.contains(region($0)) }
         guard train.count >= 4, valid.count >= 3 else { return nil }
-        var e = [Double](repeating: 0, count: train.count)
-        func consider(_ model: Warp) {
+        var bestCount = 0
+        var bestCost = Double.infinity
+        var bestModel: Warp? = nil
+        let trainCount = train.count
+        @inline(__always)
+        func consider(_ model: Warp, _ bestCount: inout Int, _ bestCost: inout Double, _ bestModel: inout Warp?) {
             let inv = Warp(model.m.inverse)
+            let isAffine = model.m.columns.0.z == 0 && model.m.columns.1.z == 0 && model.m.columns.2.z == 1
+                && inv.m.columns.0.z == 0 && inv.m.columns.1.z == 0 && inv.m.columns.2.z == 1
             var count = 0, cost = 0.0
-            for (k, (p, q)) in train.enumerated() {
-                let error = sqrt(0.5 * (simd_distance_squared(model.apply(p), q) + simd_distance_squared(inv.apply(q), p)))
-                e[k] = error
-                if error <= 6 { count += 1; cost += error }
+            if isAffine {
+                let m0x = model.m.columns.0.x, m0y = model.m.columns.0.y
+                let m1x = model.m.columns.1.x, m1y = model.m.columns.1.y
+                let m2x = model.m.columns.2.x, m2y = model.m.columns.2.y
+                let i0x = inv.m.columns.0.x, i0y = inv.m.columns.0.y
+                let i1x = inv.m.columns.1.x, i1y = inv.m.columns.1.y
+                let i2x = inv.m.columns.2.x, i2y = inv.m.columns.2.y
+                for k in 0..<trainCount {
+                    let (p, q) = train[k]
+                    let fpX = m0x * p.x + m1x * p.y + m2x - q.x
+                    let fpY = m0y * p.x + m1y * p.y + m2y - q.y
+                    let iqX = i0x * q.x + i1x * q.y + i2x - p.x
+                    let iqY = i0y * q.x + i1y * q.y + i2y - p.y
+                    let sq = fpX * fpX + fpY * fpY + iqX * iqX + iqY * iqY
+                    if sq <= 72.0 {
+                        let error = sqrt(0.5 * sq)
+                        if error <= 6 { count &+= 1; cost += error }
+                    }
+                }
+            } else {
+                for k in 0..<trainCount {
+                    let (p, q) = train[k]
+                    let sq = simd_distance_squared(model.apply(p), q) + simd_distance_squared(inv.apply(q), p)
+                    if sq <= 72.0 {
+                        let error = sqrt(0.5 * sq)
+                        if error <= 6 { count &+= 1; cost += error }
+                    }
+                }
             }
-            if count > best.count || (count == best.count && cost < bestCost) {
-                best = train.indices.compactMap { e[$0] <= 6 ? train[$0] : nil }; bestCost = cost
+            if count > bestCount || (count == bestCount && cost < bestCost) {
+                bestCount = count; bestCost = cost; bestModel = model
             }
         }
-        if let seed { consider(seed) }
-        for i in 0..<min(24, train.count) {
-            for j in (i+1)..<min(32, train.count) where simd_distance(train[i].a, train[j].a) > 5 {
-                if let model = similarity([train[i], train[j]]) { consider(model) }
+        if let seed { consider(seed, &bestCount, &bestCost, &bestModel) }
+        let iLimit = min(24, trainCount), jLimit = min(32, trainCount)
+        for i in 0..<iLimit {
+            let ti = train[i]
+            for j in (i + 1)..<jLimit {
+                let tj = train[j]
+                if simd_distance_squared(ti.a, tj.a) > 25 {
+                    if let model = similarity2(ti, tj) { consider(model, &bestCount, &bestCost, &bestModel) }
+                }
             }
+        }
+        guard let winningModel = bestModel, bestCount >= 4 else { return nil }
+        let winInv = Warp(winningModel.m.inverse)
+        var best: [Correspondence] = []
+        best.reserveCapacity(bestCount)
+        for (p, q) in train {
+            let error = sqrt(0.5 * (simd_distance_squared(winningModel.apply(p), q) + simd_distance_squared(winInv.apply(q), p)))
+            if error <= 6 { best.append((p, q)) }
         }
         guard best.count >= 4, var model = similarity(best) else { return nil }
         enum Model { case similarity, affine, projective }
         var kind = Model.similarity
         func score(_ m: Warp) -> Double {
             let sorted = errors(m, valid).sorted()
-            return sorted[sorted.count/2]
+            return sorted[sorted.count / 2]
         }
+        var baseline = score(model)
         for projective in [false, true] {
             guard let candidate = fit(best, projective: projective) else { continue }
-            let baseline = score(model)
-            if baseline > 1e-5, score(candidate) <= 0.75 * baseline {
-                model = candidate
-                kind = projective ? .projective : .affine
-                best = zip(train, errors(model, train)).compactMap { $1 <= 6 ? $0 : nil }
+            if baseline > 1e-5 {
+                let candScore = score(candidate)
+                if candScore <= 0.75 * baseline {
+                    model = candidate
+                    kind = projective ? .projective : .affine
+                    best = zip(train, errors(model, train)).compactMap { $1 <= 6 ? $0 : nil }
+                    baseline = candScore
+                }
             }
         }
         let support = zip(pairs, errors(model, pairs)).compactMap { $1 <= 3 ? $0 : nil }
@@ -1424,7 +1527,7 @@ extension SequenceEvidence {
         let ratio = Float(ids.count) / Float(pairs.count)
         guard ids.count >= 12, ratio >= 0.55 else { return nil }
         let sorted = ids.map { error[$0] }.sorted()
-        guard sorted[sorted.count/2] <= 1.25, sorted[Int(ceil(0.9 * Double(sorted.count))) - 1] <= 2.5 else { return nil }
+        guard sorted[sorted.count / 2] <= 1.25, sorted[Int(ceil(0.9 * Double(sorted.count))) - 1] <= 2.5 else { return nil }
         let points = ids.map { footprint.tightB ? pairs[$0].b : pairs[$0].a }, size = footprint.tightB ? sizeB : sizeA
         let projectedHull = hull(ids.map { pairs[$0].b })
         guard Set(points.map { tile($0, size: size) }).count >= 4,
@@ -1449,87 +1552,167 @@ extension SequenceEvidence {
         return Warp(match.earlierIsSource ? m : m.inverse)
     }
 
-    private static func corners(_ level: Pyramid.Level, unit: Float) -> [SIMD2<Float>] {
-        let w = level.width, h = level.height
+    static func corners(width w: Int, height h: Int, log: [Float], unit: Float) -> [SIMD2<Float>] {
         guard w >= 5, h >= 5 else { return [] }
-        var strength = [Float](repeating: 0, count: w*h)
-        for y in 1..<(h-1) {
-            for x in 1..<(w-1) {
-                let i = y*w+x, z = level.log[i]
-                let xx = level.log[i+1] + level.log[i-1] - 2*z
-                let yy = level.log[i+w] + level.log[i-w] - 2*z
-                let xy = (level.log[i+w+1] + level.log[i-w-1] - level.log[i+w-1] - level.log[i-w+1]) / 4
-                let determinant = xx*yy - xy*xy
-                if determinant.isFinite && determinant > 0.0001 { strength[i] = determinant }
-            }
-        }
         var result: [SIMD2<Float>] = []
-        for y in 2..<(h-2) {
-            for x in 2..<(w-2) {
-                let i = y*w+x, value = strength[i]
-                guard value > 0 else { continue }
-                let neighbors = [-w-1,-w,-w+1,-1,1,w-1,w,w+1]
-                guard neighbors.allSatisfy({ strength[i+$0] < value }) else { continue }
-                func peak(_ step: Int) -> Float {
-                    let lo = strength[i-step], hi = strength[i+step]
-                    return (lo - hi) / (2 * (lo + hi - 2*value))
+        withUnsafeTemporaryAllocation(of: Float.self, capacity: w * h) { strBuf in
+            strBuf.initialize(repeating: 0)
+            let s = strBuf.baseAddress!
+            log.withUnsafeBufferPointer { logBuf in
+                let lg = logBuf.baseAddress!
+                for y in 1..<(h - 1) {
+                    let row = y * w
+                    for x in 1..<(w - 1) {
+                        let i = row &+ x, z = lg[i]
+                        let xx = lg[i &+ 1] + lg[i &- 1] - 2 * z
+                        let yy = lg[i &+ w] + lg[i &- w] - 2 * z
+                        let xy = (lg[i &+ w &+ 1] + lg[i &- w &- 1] - lg[i &+ w &- 1] - lg[i &- w &+ 1]) * 0.25
+                        let determinant = xx * yy - xy * xy
+                        if determinant.isFinite && determinant > 0.0001 { s[i] = determinant }
+                    }
                 }
-                result.append((SIMD2(Float(x),Float(y)) + 0.5 + SIMD2(peak(1),peak(w))) * unit)
+            }
+            for y in 2..<(h - 2) {
+                let row = y * w
+                for x in 2..<(w - 2) {
+                    let i = row &+ x, value = s[i]
+                    guard value > 0 else { continue }
+                    let up = i &- w, dn = i &+ w
+                    if s[up &- 1] < value && s[up] < value && s[up &+ 1] < value
+                        && s[i &- 1] < value && s[i &+ 1] < value
+                        && s[dn &- 1] < value && s[dn] < value && s[dn &+ 1] < value {
+                        let lx = s[i &- 1], hx = s[i &+ 1]
+                        let px = (lx - hx) / (2 * (lx + hx - 2 * value))
+                        let ly = s[up], hy = s[dn]
+                        let py = (ly - hy) / (2 * (ly + hy - 2 * value))
+                        result.append((SIMD2(Float(x), Float(y)) + 0.5 + SIMD2(px, py)) * unit)
+                    }
+                }
             }
         }
         return result
     }
 
-    static func denseRegistration(_ match: Match, a: Pyramid, b: Pyramid) -> Registration? {
-        let (s, t) = match.earlierIsSource ? (a, b) : (b, a)
-        let base = s.levels[0], target = t.levels[match.targetLevel], alignment = match.alignment
-        let sScale = 240 / Double(max(s.width, s.height)), tScale = 240 / Double(max(t.width, t.height))
-        typealias P = SIMD2<Float>
-        typealias Feature = (at: P, descriptor: [Float])
-        func features(_ level: Pyramid.Level, at l: Int, onTarget: Bool) -> [Feature] {
-            corners(level, unit: Float(1 << l)).compactMap { p in
-                var sample: [Float] = []
-                for y in -2...2 {
-                    for x in -2...2 {
-                        let delta = P(Float(x),Float(y))
-                        let offset = onTarget ? Alignment.turned(delta, turns: alignment.turns, size: .zero) * alignment.scale : delta
-                        guard let v = sampledLog(level, level: l, at: p + offset) else { return nil }
-                        sample.append(v)
+    static func denseFeatures(_ level: Pyramid.Level, level l: Int, turns: Int, scale: Float, onTarget: Bool) -> Pyramid.DenseFeatures {
+        let pts = level.corners
+        guard !pts.isEmpty else { return Pyramid.DenseFeatures(points: [], descriptors: []) }
+        var outPoints: [SIMD2<Float>] = []
+        var outDesc: [Float] = []
+        outPoints.reserveCapacity(pts.count)
+        outDesc.reserveCapacity(pts.count * 25)
+        let unit = Float(1 << l), invUnit = 1 / unit
+        let w = level.width, h = level.height, checksValid = level.hasInvalid
+        withUnsafeTemporaryAllocation(of: SIMD2<Float>.self, capacity: 25) { offBuf in
+            var idx = 0
+            for y in -2...2 {
+                for x in -2...2 {
+                    let delta = SIMD2<Float>(Float(x), Float(y))
+                    offBuf[idx] = onTarget ? Alignment.turned(delta, turns: turns, size: .zero) * scale : delta
+                    idx &+= 1
+                }
+            }
+            let offs = offBuf.baseAddress!
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: 25) { sampleBuf in
+                let sample = sampleBuf.baseAddress!
+                level.log.withUnsafeBufferPointer { logBuf in
+                    let lg = logBuf.baseAddress!
+                    for p in pts {
+                        var sum: Float = 0
+                        var ok = true
+                        for k in 0..<25 {
+                            let q = p + offs[k]
+                            let tx = Tap(q.x * invUnit - 0.5, count: w)
+                            let ty = Tap(q.y * invUnit - 0.5, count: h)
+                            guard tx.valid, ty.valid,
+                                  let v = read(lg, width: w, x: tx, y: ty, checksValid: checksValid)
+                            else { ok = false; break }
+                            sample[k] = v
+                            sum += v
+                        }
+                        guard ok else { continue }
+                        let mean = sum / 25
+                        var sq: Float = 0
+                        for k in 0..<25 {
+                            let d = sample[k] - mean
+                            sample[k] = d
+                            sq += d * d
+                        }
+                        let norm = sqrt(sq)
+                        guard norm > 0.15 else { continue }
+                        outPoints.append(p)
+                        for k in 0..<25 { outDesc.append(sample[k] / norm) }
                     }
                 }
-                let mean = sample.reduce(0,+) / Float(sample.count)
-                sample = sample.map { $0 - mean }
-                let norm = sqrt(sample.reduce(0) { $0 + $1*$1 })
-                guard norm > 0.15 else { return nil }
-                return (p,sample.map { $0 / norm })
             }
         }
-        let first = features(base, at: 0, onTarget: false)
-        let second = features(target, at: match.targetLevel, onTarget: true)
+        return Pyramid.DenseFeatures(points: outPoints, descriptors: outDesc)
+    }
+
+    static func denseRegistration(_ match: Match, a: Pyramid, b: Pyramid) -> Registration? {
+        let (s, t) = match.earlierIsSource ? (a, b) : (b, a)
+        let target = t.levels[match.targetLevel], alignment = match.alignment
+        let sScale = 240 / Double(max(s.width, s.height)), tScale = 240 / Double(max(t.width, t.height))
+        let first = s.baseFeatures
+        let second = (match.targetLevel == 0 && alignment.turns == 0 && alignment.scale == 1)
+            ? t.baseFeatures
+            : denseFeatures(target, level: match.targetLevel, turns: alignment.turns, scale: alignment.scale, onTarget: true)
+        let nFirst = first.points.count, nSecond = second.points.count
+        guard nFirst > 0, nSecond > 0 else { return nil }
         struct Choice {
             var best = -1, distance = Float.infinity, runnerUp = Float.infinity
+            @inline(__always)
             mutating func offer(_ i: Int, _ d: Float) {
                 if d < distance { runnerUp = distance; best = i; distance = d }
                 else if d < runnerUp { runnerUp = d }
             }
-            var distinct: Bool { best >= 0 && distance < 0.15 && distance < 0.75*runnerUp }
+            var distinct: Bool { best >= 0 && distance < 0.15 && distance < 0.75 * runnerUp }
         }
-        var forward = [Choice](repeating: Choice(), count: first.count)
-        var backward = [Choice](repeating: Choice(), count: second.count)
-        let radius = 4 * alignment.scale
-        for (i, f) in first.enumerated() {
-            let at = alignment.map(f.at, width: s.width, height: s.height)
-            for (j, g) in second.enumerated() where simd_distance_squared(at,g.at) < radius*radius {
-                let distance = max(0, 1 - zip(f.descriptor,g.descriptor).reduce(0) { $0 + $1.0 * $1.1 })
-                forward[i].offer(j,distance)
-                backward[j].offer(i,distance)
+        var forward = [Choice](repeating: Choice(), count: nFirst)
+        var backward = [Choice](repeating: Choice(), count: nSecond)
+        let radius = 4 * alignment.scale, r2 = radius * radius
+        let sW = s.width, sH = s.height
+        first.points.withUnsafeBufferPointer { fPts in
+            first.descriptors.withUnsafeBufferPointer { fDesc in
+                second.points.withUnsafeBufferPointer { sPts in
+                    second.descriptors.withUnsafeBufferPointer { sDesc in
+                        forward.withUnsafeMutableBufferPointer { fwd in
+                            backward.withUnsafeMutableBufferPointer { bwd in
+                                let fp = fPts.baseAddress!, fd = fDesc.baseAddress!
+                                let sp = sPts.baseAddress!, sd = sDesc.baseAddress!
+                                let fb = fwd.baseAddress!, bb = bwd.baseAddress!
+                                for i in 0..<nFirst {
+                                    let at = alignment.map(fp[i], width: sW, height: sH)
+                                    let atX = at.x, atY = at.y
+                                    let fdRow = fd + i &* 25
+                                    for j in 0..<nSecond {
+                                        let g = sp[j]
+                                        let dx = atX - g.x
+                                        let dx2 = dx * dx
+                                        if dx2 < r2 {
+                                            let dy = atY - g.y
+                                            if dx2 + dy * dy < r2 {
+                                                let sdRow = sd + j &* 25
+                                                var dot: Float = 0
+                                                for k in 0..<25 { dot += fdRow[k] * sdRow[k] }
+                                                let distance = max(0, 1 - dot)
+                                                fb[i].offer(j, distance)
+                                                bb[j].offer(i, distance)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        let pairs: [Correspondence] = forward.indices.compactMap { i in
+        var pairs: [Correspondence] = []
+        for i in 0..<nFirst {
             let choice = forward[i], j = choice.best
-            guard choice.distinct, backward[j].distinct, backward[j].best == i else { return nil }
-            let p = XY(first[i].at) * sScale - 0.5, q = XY(second[j].at) * tScale - 0.5
-            return match.earlierIsSource ? (p,q) : (q,p)
+            guard choice.distinct, backward[j].distinct, backward[j].best == i else { continue }
+            let p = XY(first.points[i]) * sScale - 0.5, q = XY(second.points[j]) * tScale - 0.5
+            pairs.append(match.earlierIsSource ? (p, q) : (q, p))
         }
         return registration(pairs, sizeA: rasterSize(a), sizeB: rasterSize(b), seed: warp(match, a: a, b: b))
     }
