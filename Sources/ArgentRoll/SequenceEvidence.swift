@@ -1591,8 +1591,9 @@ public enum SequenceEvidence {
                         }
                     }
 
-                    return withUnsafeTemporaryAllocation(of: Int32.self, capacity: maxCells * 3) { cellBuf in
-                        withUnsafeTemporaryAllocation(of: Float.self, capacity: maxCells * 2) { valBuf in
+                    let span = swapped ? 0 : (lastCol - firstCol + 1)
+                    return withUnsafeTemporaryAllocation(of: Int32.self, capacity: maxCells * 3 + span * 2) { cellBuf in
+                        withUnsafeTemporaryAllocation(of: Float.self, capacity: maxCells * 2 + span * 3) { valBuf in
                             let cellsPtr = cellBuf.baseAddress!
                             let cellU = cellsPtr + maxCells
                             let cellV = cellU + maxCells
@@ -1608,34 +1609,132 @@ public enum SequenceEvidence {
                                 target.logDetail.withUnsafeBufferPointer { tDetBuf in
                                     map.log.withUnsafeBufferPointer { logBuf in
                                         let sDet = sDetBuf.baseAddress!, tDet = tDetBuf.baseAddress!, mLog = logBuf.baseAddress!
-                                        if !swapped && !checksValid && !base.hasInvalid {
+                                        if !swapped {
+                                            let cLow = cellV + maxCells
+                                            let cHigh = cLow + span
+                                            let cW = bPtr + maxCells
+                                            var rowBuf0 = cW + span
+                                            var rowBuf1 = rowBuf0 + span
+                                            for k in 0..<span {
+                                                let t = columnTap[firstCol &+ k]
+                                                cLow[k] = Int32(t.low)
+                                                cHigh[k] = Int32(t.weight == 0 ? t.low : t.high)
+                                                cW[k] = t.weight
+                                            }
+                                            var unitCol = false, unitBase = 0
+                                            var unitW: Float = 0
+                                            if span >= 4 {
+                                                let b0 = Int(cLow[0]), w0 = cW[0]
+                                                if w0 == 0 {
+                                                    if b0 &+ span <= mapWidth {
+                                                        unitCol = true
+                                                        for j in 1..<span where Int(cLow[j]) != b0 &+ j || cW[j] != 0 {
+                                                            unitCol = false; break
+                                                        }
+                                                        if unitCol { unitBase = b0; unitW = 0 }
+                                                    }
+                                                } else if Int(cHigh[0]) == b0 &+ 1 && b0 &+ span < mapWidth {
+                                                    unitCol = true
+                                                    for j in 1..<span where Int(cLow[j]) != b0 &+ j || Int(cHigh[j]) != b0 &+ j &+ 1 || abs(cW[j] - w0) > 1e-6 {
+                                                        unitCol = false; break
+                                                    }
+                                                    if unitCol { unitBase = b0; unitW = w0 }
+                                                }
+                                            }
                                             base.log.withUnsafeBufferPointer { bLogBuf in
                                                 let bLog = bLogBuf.baseAddress!
-                                                uMin = firstCol; uMax = lastCol
-                                                vMin = firstRow; vMax = lastRow
+                                                let hasAnyInv = checksValid || base.hasInvalid
+                                                var idx0 = -1, idx1 = -1
+                                                let fMask = base.rowInvalidMask
+                                                let mMask = map.rowInvalidMask
+                                                let masksValid = baseRows <= 64 && map.height <= 64
                                                 for y in firstRow...lastRow {
                                                     let row = rowTap[y]
-                                                    let wy = row.weight
-                                                    let r0 = mLog + (row.low &* mapWidth)
-                                                    let r1 = mLog + (row.high &* mapWidth)
+                                                    let loRow = row.low, hiRow = row.weight == 0 ? row.low : row.high
+                                                    if loRow == idx1 {
+                                                        swap(&rowBuf0, &rowBuf1); swap(&idx0, &idx1)
+                                                    } else if loRow != idx0 {
+                                                        fillRow(mLog, mapWidth, loRow, cLow, cHigh, cW, span, unitCol, unitBase, unitW, into: rowBuf0)
+                                                        idx0 = loRow
+                                                    }
+                                                    if hiRow != loRow && hiRow != idx1 {
+                                                        fillRow(mLog, mapWidth, hiRow, cLow, cHigh, cW, span, unitCol, unitBase, unitW, into: rowBuf1)
+                                                        idx1 = hiRow
+                                                    }
                                                     let baseRow = y &* baseColumns
                                                     let dr = rowDet[y]
-                                                    for x in firstCol...lastCol {
-                                                        let col = columnTap[x]
-                                                        let wx = col.weight
-                                                        let top = r0[col.low] + wx * (r0[col.high] - r0[col.low])
-                                                        let bot = r1[col.low] + wx * (r1[col.high] - r1[col.low])
-                                                        let val = top + wy * (bot - top)
-                                                        let idx = baseRow &+ x
-                                                        cellsPtr[cellCount] = Int32(idx)
-                                                        cellU[cellCount] = Int32(x)
-                                                        cellV[cellCount] = Int32(y)
-                                                        aPtr[cellCount] = bLog[idx]
-                                                        bPtr[cellCount] = val
-                                                        let sx = sDet[idx], ty = tDet[dr &+ colDet[x]]
-                                                        detail.n += 1; detail.x += sx; detail.y += ty
-                                                        detail.xx += sx * sx; detail.yy += ty * ty; detail.xy += sx * ty
-                                                        cellCount &+= 1
+                                                    let rowClean = !hasAnyInv || (masksValid
+                                                        && ((fMask & (UInt64(1) &<< UInt64(y))) == 0)
+                                                        && ((mMask & ((UInt64(1) &<< UInt64(loRow)) | (UInt64(1) &<< UInt64(hiRow)))) == 0))
+                                                    if rowClean {
+                                                        if firstCol < uMin { uMin = firstCol }
+                                                        if lastCol > uMax { uMax = lastCol }
+                                                        if y < vMin { vMin = y }
+                                                        if y > vMax { vMax = y }
+                                                        let bRowPtr = bLog + baseRow + firstCol
+                                                        let sRowPtr = sDet + baseRow + firstCol
+                                                        let tRowPtr = tDet + dr
+                                                        let colDetRow = colDet + firstCol
+                                                        let outStart = cellCount
+                                                        (aPtr + outStart).update(from: bRowPtr, count: span)
+                                                        if hiRow == loRow {
+                                                            (bPtr + outStart).update(from: rowBuf0, count: span)
+                                                        } else {
+                                                            let wy = row.weight
+                                                            let vWy = SIMD4<Float>(repeating: wy)
+                                                            var k = 0
+                                                            let bDst = bPtr + outStart
+                                                            while k &+ 4 <= span {
+                                                                let t0 = SIMD4<Float>(rowBuf0[k], rowBuf0[k &+ 1], rowBuf0[k &+ 2], rowBuf0[k &+ 3])
+                                                                let t1 = SIMD4<Float>(rowBuf1[k], rowBuf1[k &+ 1], rowBuf1[k &+ 2], rowBuf1[k &+ 3])
+                                                                let v = t0 + vWy * (t1 - t0)
+                                                                bDst[k] = v[0]; bDst[k &+ 1] = v[1]; bDst[k &+ 2] = v[2]; bDst[k &+ 3] = v[3]
+                                                                k &+= 4
+                                                            }
+                                                            while k < span {
+                                                                let top = rowBuf0[k]
+                                                                bDst[k] = top + wy * (rowBuf1[k] - top)
+                                                                k &+= 1
+                                                            }
+                                                        }
+                                                        let y32 = Int32(y)
+                                                        let baseIdx0 = Int32(baseRow &+ firstCol)
+                                                        let fc32 = Int32(firstCol)
+                                                        var dn = detail.n, dx = detail.x, dy = detail.y
+                                                        var dxx = detail.xx, dyy = detail.yy, dxy = detail.xy
+                                                        for k in 0..<span {
+                                                            let out = outStart &+ k
+                                                            cellsPtr[out] = baseIdx0 &+ Int32(k)
+                                                            cellU[out] = fc32 &+ Int32(k)
+                                                            cellV[out] = y32
+                                                            let sx = sRowPtr[k], ty = tRowPtr[colDetRow[k]]
+                                                            dn += 1; dx += sx; dy += ty
+                                                            dxx += sx * sx; dyy += ty * ty; dxy += sx * ty
+                                                        }
+                                                        detail = (dn, dx, dy, dxx, dyy, dxy)
+                                                        cellCount = outStart &+ span
+                                                    } else {
+                                                        let wy = row.weight
+                                                        let sameRow = hiRow == loRow
+                                                        for k in 0..<span {
+                                                            let x = firstCol &+ k
+                                                            let idx = baseRow &+ x
+                                                            let av = bLog[idx]
+                                                            guard av.isFinite else { continue }
+                                                            let bv = sameRow ? rowBuf0[k] : (rowBuf0[k] + wy * (rowBuf1[k] - rowBuf0[k]))
+                                                            guard bv.isFinite else { continue }
+                                                            cellsPtr[cellCount] = Int32(idx)
+                                                            cellU[cellCount] = Int32(x)
+                                                            cellV[cellCount] = Int32(y)
+                                                            aPtr[cellCount] = av
+                                                            bPtr[cellCount] = bv
+                                                            if x < uMin { uMin = x }; if x > uMax { uMax = x }
+                                                            if y < vMin { vMin = y }; if y > vMax { vMax = y }
+                                                            let sx = sDet[idx], ty = tDet[dr &+ colDet[x]]
+                                                            detail.n += 1; detail.x += sx; detail.y += ty
+                                                            detail.xx += sx * sx; detail.yy += ty * ty; detail.xy += sx * ty
+                                                            cellCount &+= 1
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1648,8 +1747,7 @@ public enum SequenceEvidence {
                                                         let u = Int(ccPtr[c]), v = cell.index / baseColumns
                                                         let column = columnTap[u], row = rowTap[v]
                                                         guard column.valid, row.valid,
-                                                              let value = swapped ? read(mLog, width: mapWidth, x: row, y: column, checksValid: checksValid)
-                                                                                  : read(mLog, width: mapWidth, x: column, y: row, checksValid: checksValid)
+                                                              let value = read(mLog, width: mapWidth, x: row, y: column, checksValid: checksValid)
                                                         else { continue }
                                                         cellsPtr[cellCount] = Int32(cell.index)
                                                         cellU[cellCount] = Int32(u)
@@ -1680,13 +1778,16 @@ public enum SequenceEvidence {
 
                             struct Block { var valid: Bool; var structured: Bool; var shift: Float; var correlation: Float }
 
-                            return withUnsafeTemporaryAllocation(of: Int32.self, capacity: baseColumns + baseRows + cellCount * 2 + (blockCount + 1) * 2) { blkIdxBuf in
+                            return withUnsafeTemporaryAllocation(of: Int32.self, capacity: baseColumns + baseRows + cellCount * 5 + (blockCount + 1) * 2) { blkIdxBuf in
                                 let colBlk = blkIdxBuf.baseAddress!
                                 let rowBlk = colBlk + baseColumns
                                 let blockOf = rowBlk + baseRows
                                 let memberList = blockOf + cellCount
                                 let memberStart = memberList + cellCount
                                 let filled = memberStart + blockCount + 1
+                                let matchedK = filled + blockCount + 1
+                                let rbIdx = matchedK + cellCount
+                                let gmIdx = rbIdx + cellCount
 
                                 for x in uMin...uMax { colBlk[x] = Int32((x - uMin) * columns / uSpan) }
                                 for y in vMin...vMax { rowBlk[y] = Int32(((y - vMin) * rows / vSpan) * columns) }
@@ -1707,9 +1808,12 @@ public enum SequenceEvidence {
 
                                 return withUnsafeTemporaryAllocation(of: Block.self, capacity: blockCount) { blkBuf in
                                     let blocks = blkBuf.baseAddress!
-                                    return withUnsafeTemporaryAllocation(of: Float.self, capacity: cellCount + blockCount) { tmpFloat in
+                                    return withUnsafeTemporaryAllocation(of: Float.self, capacity: cellCount * 4 + blockCount) { tmpFloat in
                                         let shiftScratch = tmpFloat.baseAddress!
                                         let structShifts = shiftScratch + cellCount
+                                        let matchedW = structShifts + blockCount
+                                        let wmVals = matchedW + cellCount
+                                        let wmWts = wmVals + cellCount
                                         var structuredCount = 0
                                         source.structured.withUnsafeBufferPointer { sStructBuf in
                                             let sStruct = sStructBuf.baseAddress!
@@ -1749,157 +1853,146 @@ public enum SequenceEvidence {
                                         var agreeing = 0
                                         var matchedCount = 0
 
-                                        return withUnsafeTemporaryAllocation(of: Int32.self, capacity: cellCount * 3) { mIdxBuf in
-                                            withUnsafeTemporaryAllocation(of: Float.self, capacity: cellCount * 3) { mValBuf in
-                                                let matchedK = mIdxBuf.baseAddress!
-                                                let rbIdx = matchedK + cellCount
-                                                let gmIdx = rbIdx + cellCount
-                                                let matchedW = mValBuf.baseAddress!
-                                                let wmVals = matchedW + cellCount
-                                                let wmWts = wmVals + cellCount
-
-                                                for pass in 0..<2 {
-                                                    agreeing = 0
-                                                    matchedCount = 0
-                                                    for index in 0..<blockCount {
-                                                        let block = blocks[index]
-                                                        guard block.valid, abs(block.shift - region) <= tuning.blockShift else { continue }
-                                                        let agrees = block.structured && block.correlation >= parameters.minimumCorrelation
-                                                        if agrees { agreeing &+= 1 } else if block.structured { continue }
-                                                        let w: Float = agrees ? 1 : 0.5
-                                                        let start = Int(memberStart[index]), end = Int(memberStart[index &+ 1])
-                                                        for m in start..<end {
-                                                            let k = Int(memberList[m])
-                                                            let diff = bPtr[k] - aPtr[k]
-                                                            if abs(diff - region) <= tuning.cellShift {
-                                                                matchedK[matchedCount] = Int32(k)
-                                                                matchedW[matchedCount] = w
-                                                                if pass == 0 {
-                                                                    wmVals[matchedCount] = diff
-                                                                    wmWts[matchedCount] = w
-                                                                }
-                                                                matchedCount &+= 1
-                                                            }
+                                        for pass in 0..<2 {
+                                            agreeing = 0
+                                            matchedCount = 0
+                                            for index in 0..<blockCount {
+                                                let block = blocks[index]
+                                                guard block.valid, abs(block.shift - region) <= tuning.blockShift else { continue }
+                                                let agrees = block.structured && block.correlation >= parameters.minimumCorrelation
+                                                if agrees { agreeing &+= 1 } else if block.structured { continue }
+                                                let w: Float = agrees ? 1 : 0.5
+                                                let start = Int(memberStart[index]), end = Int(memberStart[index &+ 1])
+                                                for m in start..<end {
+                                                    let k = Int(memberList[m])
+                                                    let diff = bPtr[k] - aPtr[k]
+                                                    if abs(diff - region) <= tuning.cellShift {
+                                                        matchedK[matchedCount] = Int32(k)
+                                                        matchedW[matchedCount] = w
+                                                        if pass == 0 {
+                                                            wmVals[matchedCount] = diff
+                                                            wmWts[matchedCount] = w
                                                         }
-                                                    }
-                                                    guard agreeing >= tuning.agreeingBlocks,
-                                                          Float(agreeing) >= tuning.agreeingShare * Float(structuredCount) else { return nil }
-                                                    if pass == 0 {
-                                                        region = weightedMedianInPlace(wmVals, wmWts, count: matchedCount)
+                                                        matchedCount &+= 1
                                                     }
                                                 }
-
-                                                var sums = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
-                                                var chromaTiles: UInt16 = 0
-                                                var chromaCount = 0
-                                                var totalChromaWeight: Double = 0
-                                                let invTW = 4 / Float(target.width), invTH = 4 / Float(target.height)
-                                                var fallbackLogs = false
-
-                                                let colourOpt: SIMD2<Float>? = withUnsafeTemporaryAllocation(of: Double.self, capacity: matchedCount * 2) { ratioBuf in
-                                                    let rbVals = ratioBuf.baseAddress!
-                                                    let gmVals = rbVals + matchedCount
-                                                    base.rgb.withUnsafeBufferPointer { bRgbBuf in
-                                                        map.rgb.withUnsafeBufferPointer { mRgbBuf in
-                                                            let bRgb = bRgbBuf.baseAddress!, mRgb = mRgbBuf.baseAddress!
-                                                            for m in 0..<matchedCount {
-                                                                let k = Int(matchedK[m]), weight = matchedW[m]
-                                                                let da = Double(aPtr[k]), db = Double(bPtr[k])
-                                                                sums.n += 1; sums.x += da; sums.y += db
-                                                                sums.xx += da * da; sums.yy += db * db; sums.xy += da * db
-                                                                let u = Int(cellU[k]), v = Int(cellV[k])
-                                                                let p = bRgb[Int(cellsPtr[k])]
-                                                                let q = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[v], y: columnTap[u])
-                                                                                : readRGB(mRgb, width: mapWidth, x: columnTap[u], y: rowTap[v])
-                                                                guard p.min() > 0, q.min() > 0, p.max().isFinite, q.max().isFinite else { continue }
-                                                                let px = swapped ? rowQ[v] : columnQ[u]
-                                                                let py = swapped ? columnQ[u] : rowQ[v]
-                                                                let col = min(3, Int(px * invTW))
-                                                                let row = min(3, Int(py * invTH))
-                                                                chromaTiles |= 1 << (4 &* row &+ col)
-                                                                let rb = (Double(q.x) * Double(p.z)) / (Double(p.x) * Double(q.z))
-                                                                let gm = (Double(q.y) * Double(q.y) * Double(p.x) * Double(p.z))
-                                                                    / (Double(p.y) * Double(p.y) * Double(q.x) * Double(q.z))
-                                                                if !rb.isFinite || rb <= 0 || !gm.isFinite || gm <= 0 {
-                                                                    fallbackLogs = true
-                                                                }
-                                                                rbVals[chromaCount] = rb
-                                                                gmVals[chromaCount] = gm
-                                                                rbIdx[chromaCount] = Int32(k)
-                                                                gmIdx[chromaCount] = Int32(k)
-                                                                wmWts[chromaCount] = weight
-                                                                totalChromaWeight += Double(weight)
-                                                                chromaCount &+= 1
-                                                            }
-                                                        }
-                                                    }
-                                                    guard chromaTiles.nonzeroBitCount >= 2, chromaCount > 0 else { return nil }
-                                                    if !fallbackLogs {
-                                                        let half = Float(totalChromaWeight) / 2
-                                                        wmVals.initialize(from: wmWts, count: chromaCount)
-                                                        let kRB = Int(weightedQuickselectIndex(rbVals, wmWts, rbIdx, count: chromaCount, half: half))
-                                                        let kGM = Int(weightedQuickselectIndex(gmVals, wmVals, gmIdx, count: chromaCount, half: half))
-                                                        return base.rgb.withUnsafeBufferPointer { bRgbBuf in
-                                                            map.rgb.withUnsafeBufferPointer { mRgbBuf in
-                                                                let bRgb = bRgbBuf.baseAddress!, mRgb = mRgbBuf.baseAddress!
-                                                                let uRB = Int(cellU[kRB]), vRB = Int(cellV[kRB])
-                                                                let pRB = bRgb[Int(cellsPtr[kRB])]
-                                                                let qRB = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[vRB], y: columnTap[uRB])
-                                                                                  : readRGB(mRgb, width: mapWidth, x: columnTap[uRB], y: rowTap[vRB])
-                                                                let dRB = SIMD3(log2(qRB.x), log2(qRB.y), log2(qRB.z)) - SIMD3(log2(pRB.x), log2(pRB.y), log2(pRB.z))
-                                                                let uGM = Int(cellU[kGM]), vGM = Int(cellV[kGM])
-                                                                let pGM = bRgb[Int(cellsPtr[kGM])]
-                                                                let qGM = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[vGM], y: columnTap[uGM])
-                                                                                  : readRGB(mRgb, width: mapWidth, x: columnTap[uGM], y: rowTap[vGM])
-                                                                let dGM = SIMD3(log2(qGM.x), log2(qGM.y), log2(qGM.z)) - SIMD3(log2(pGM.x), log2(pGM.y), log2(pGM.z))
-                                                                return SIMD2(dRB.x - dRB.z, dGM.y - (dGM.x + dGM.z) / 2)
-                                                            }
-                                                        }
-                                                    } else {
-                                                        var redBlue: [Float] = [], greenMagenta: [Float] = [], wts: [Float] = []
-                                                        redBlue.reserveCapacity(chromaCount); greenMagenta.reserveCapacity(chromaCount); wts.reserveCapacity(chromaCount)
-                                                        base.rgb.withUnsafeBufferPointer { bRgbBuf in
-                                                            map.rgb.withUnsafeBufferPointer { mRgbBuf in
-                                                                let bRgb = bRgbBuf.baseAddress!, mRgb = mRgbBuf.baseAddress!
-                                                                for i in 0..<chromaCount {
-                                                                    let k = Int(rbIdx[i])
-                                                                    let u = Int(cellU[k]), v = Int(cellV[k])
-                                                                    let p = bRgb[Int(cellsPtr[k])]
-                                                                    let q = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[v], y: columnTap[u])
-                                                                                    : readRGB(mRgb, width: mapWidth, x: columnTap[u], y: rowTap[v])
-                                                                    let d = SIMD3(log2(q.x), log2(q.y), log2(q.z)) - SIMD3(log2(p.x), log2(p.y), log2(p.z))
-                                                                    redBlue.append(d.x - d.z)
-                                                                    greenMagenta.append(d.y - (d.x + d.z) / 2)
-                                                                    wts.append(wmWts[i])
-                                                                }
-                                                            }
-                                                        }
-                                                        return SIMD2(weightedMedian(redBlue, wts), weightedMedian(greenMagenta, wts))
-                                                    }
-                                                }
-                                                guard let rawColour = colourOpt else { return nil }
-                                                let sign: Float = earlierIsSource ? 1 : -1
-                                                let colour = rawColour * sign
-                                                var outCells: [(cell: Int, at: SIMD2<Float>, weight: Float)] = []
-                                                outCells.reserveCapacity(matchedCount)
-                                                if swapped {
-                                                    for m in 0..<matchedCount {
-                                                        let k = Int(matchedK[m])
-                                                        outCells.append((Int(cellsPtr[k]), SIMD2(rowQ[Int(cellV[k])], columnQ[Int(cellU[k])]), matchedW[m]))
-                                                    }
-                                                } else {
-                                                    for m in 0..<matchedCount {
-                                                        let k = Int(matchedK[m])
-                                                        outCells.append((Int(cellsPtr[k]), SIMD2(columnQ[Int(cellU[k])], rowQ[Int(cellV[k])]), matchedW[m]))
-                                                    }
-                                                }
-                                                return Match(alignment: alignment, earlierIsSource: earlierIsSource, overlap: min(overlap, 1),
-                                                             shift: region * sign, correlation: correlation(sums),
-                                                             structuredBlocks: structuredCount, agreeingBlocks: agreeing,
-                                                             detailCorrelation: detailCorrelation, colour: colour,
-                                                             cells: outCells, targetLevel: l)
+                                            }
+                                            guard agreeing >= tuning.agreeingBlocks,
+                                                  Float(agreeing) >= tuning.agreeingShare * Float(structuredCount) else { return nil }
+                                            if pass == 0 {
+                                                region = weightedMedianInPlace(wmVals, wmWts, count: matchedCount)
                                             }
                                         }
+
+                                        var sums = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
+                                        var chromaTiles: UInt16 = 0
+                                        var chromaCount = 0
+                                        var totalChromaWeight: Double = 0
+                                        let invTW = 4 / Float(target.width), invTH = 4 / Float(target.height)
+                                        var fallbackLogs = false
+
+                                        let colourOpt: SIMD2<Float>? = withUnsafeTemporaryAllocation(of: Double.self, capacity: matchedCount * 2) { ratioBuf in
+                                            let rbVals = ratioBuf.baseAddress!
+                                            let gmVals = rbVals + matchedCount
+                                            base.rgb.withUnsafeBufferPointer { bRgbBuf in
+                                                map.rgb.withUnsafeBufferPointer { mRgbBuf in
+                                                    let bRgb = bRgbBuf.baseAddress!, mRgb = mRgbBuf.baseAddress!
+                                                    for m in 0..<matchedCount {
+                                                        let k = Int(matchedK[m]), weight = matchedW[m]
+                                                        let da = Double(aPtr[k]), db = Double(bPtr[k])
+                                                        sums.n += 1; sums.x += da; sums.y += db
+                                                        sums.xx += da * da; sums.yy += db * db; sums.xy += da * db
+                                                        let u = Int(cellU[k]), v = Int(cellV[k])
+                                                        let p = bRgb[Int(cellsPtr[k])]
+                                                        let q = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[v], y: columnTap[u])
+                                                                        : readRGB(mRgb, width: mapWidth, x: columnTap[u], y: rowTap[v])
+                                                        guard p.min() > 0, q.min() > 0, p.max().isFinite, q.max().isFinite else { continue }
+                                                        let px = swapped ? rowQ[v] : columnQ[u]
+                                                        let py = swapped ? columnQ[u] : rowQ[v]
+                                                        let col = min(3, Int(px * invTW))
+                                                        let row = min(3, Int(py * invTH))
+                                                        chromaTiles |= 1 << (4 &* row &+ col)
+                                                        let rb = (Double(q.x) * Double(p.z)) / (Double(p.x) * Double(q.z))
+                                                        let gm = (Double(q.y) * Double(q.y) * Double(p.x) * Double(p.z))
+                                                            / (Double(p.y) * Double(p.y) * Double(q.x) * Double(q.z))
+                                                        if !rb.isFinite || rb <= 0 || !gm.isFinite || gm <= 0 {
+                                                            fallbackLogs = true
+                                                        }
+                                                        rbVals[chromaCount] = rb
+                                                        gmVals[chromaCount] = gm
+                                                        rbIdx[chromaCount] = Int32(k)
+                                                        gmIdx[chromaCount] = Int32(k)
+                                                        wmWts[chromaCount] = weight
+                                                        totalChromaWeight += Double(weight)
+                                                        chromaCount &+= 1
+                                                    }
+                                                }
+                                            }
+                                            guard chromaTiles.nonzeroBitCount >= 2, chromaCount > 0 else { return nil }
+                                            if !fallbackLogs {
+                                                let half = Float(totalChromaWeight) / 2
+                                                wmVals.initialize(from: wmWts, count: chromaCount)
+                                                let kRB = Int(weightedQuickselectIndex(rbVals, wmWts, rbIdx, count: chromaCount, half: half))
+                                                let kGM = Int(weightedQuickselectIndex(gmVals, wmVals, gmIdx, count: chromaCount, half: half))
+                                                return base.rgb.withUnsafeBufferPointer { bRgbBuf in
+                                                    map.rgb.withUnsafeBufferPointer { mRgbBuf in
+                                                        let bRgb = bRgbBuf.baseAddress!, mRgb = mRgbBuf.baseAddress!
+                                                        let uRB = Int(cellU[kRB]), vRB = Int(cellV[kRB])
+                                                        let pRB = bRgb[Int(cellsPtr[kRB])]
+                                                        let qRB = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[vRB], y: columnTap[uRB])
+                                                                          : readRGB(mRgb, width: mapWidth, x: columnTap[uRB], y: rowTap[vRB])
+                                                        let dRB = SIMD3(log2(qRB.x), log2(qRB.y), log2(qRB.z)) - SIMD3(log2(pRB.x), log2(pRB.y), log2(pRB.z))
+                                                        let uGM = Int(cellU[kGM]), vGM = Int(cellV[kGM])
+                                                        let pGM = bRgb[Int(cellsPtr[kGM])]
+                                                        let qGM = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[vGM], y: columnTap[uGM])
+                                                                          : readRGB(mRgb, width: mapWidth, x: columnTap[uGM], y: rowTap[vGM])
+                                                        let dGM = SIMD3(log2(qGM.x), log2(qGM.y), log2(qGM.z)) - SIMD3(log2(pGM.x), log2(pGM.y), log2(pGM.z))
+                                                        return SIMD2(dRB.x - dRB.z, dGM.y - (dGM.x + dGM.z) / 2)
+                                                    }
+                                                }
+                                            } else {
+                                                var redBlue: [Float] = [], greenMagenta: [Float] = [], wts: [Float] = []
+                                                redBlue.reserveCapacity(chromaCount); greenMagenta.reserveCapacity(chromaCount); wts.reserveCapacity(chromaCount)
+                                                base.rgb.withUnsafeBufferPointer { bRgbBuf in
+                                                    map.rgb.withUnsafeBufferPointer { mRgbBuf in
+                                                        let bRgb = bRgbBuf.baseAddress!, mRgb = mRgbBuf.baseAddress!
+                                                        for i in 0..<chromaCount {
+                                                            let k = Int(rbIdx[i])
+                                                            let u = Int(cellU[k]), v = Int(cellV[k])
+                                                            let p = bRgb[Int(cellsPtr[k])]
+                                                            let q = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[v], y: columnTap[u])
+                                                                            : readRGB(mRgb, width: mapWidth, x: columnTap[u], y: rowTap[v])
+                                                            let d = SIMD3(log2(q.x), log2(q.y), log2(q.z)) - SIMD3(log2(p.x), log2(p.y), log2(p.z))
+                                                            redBlue.append(d.x - d.z)
+                                                            greenMagenta.append(d.y - (d.x + d.z) / 2)
+                                                            wts.append(wmWts[i])
+                                                        }
+                                                    }
+                                                }
+                                                return SIMD2(weightedMedian(redBlue, wts), weightedMedian(greenMagenta, wts))
+                                            }
+                                        }
+                                        guard let rawColour = colourOpt else { return nil }
+                                        let sign: Float = earlierIsSource ? 1 : -1
+                                        let colour = rawColour * sign
+                                        var outCells: [(cell: Int, at: SIMD2<Float>, weight: Float)] = []
+                                        outCells.reserveCapacity(matchedCount)
+                                        if swapped {
+                                            for m in 0..<matchedCount {
+                                                let k = Int(matchedK[m])
+                                                outCells.append((Int(cellsPtr[k]), SIMD2(rowQ[Int(cellV[k])], columnQ[Int(cellU[k])]), matchedW[m]))
+                                            }
+                                        } else {
+                                            for m in 0..<matchedCount {
+                                                let k = Int(matchedK[m])
+                                                outCells.append((Int(cellsPtr[k]), SIMD2(columnQ[Int(cellU[k])], rowQ[Int(cellV[k])]), matchedW[m]))
+                                            }
+                                        }
+                                        return Match(alignment: alignment, earlierIsSource: earlierIsSource, overlap: min(overlap, 1),
+                                                     shift: region * sign, correlation: correlation(sums),
+                                                     structuredBlocks: structuredCount, agreeingBlocks: agreeing,
+                                                     detailCorrelation: detailCorrelation, colour: colour,
+                                                     cells: outCells, targetLevel: l)
                                     }
                                 }
                             }
