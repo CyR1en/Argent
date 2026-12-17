@@ -4054,14 +4054,62 @@ extension SequenceEvidence {
 
     static func registration(_ pairs: [Correspondence], sizeA: XY, sizeB: XY, seed: Warp? = nil) -> Registration? {
         guard pairs.count >= 12 else { return nil }
+        @inline(__always)
         func similarity(_ ps: [Correspondence]) -> Warp? {
-            BracketRegistration.Similarity(ps.map { (SIMD2<Float>($0.a), SIMD2<Float>($0.b)) })
-                .map { Warp(similarity: $0, scale: 1) }
+            let count = ps.count
+            guard count >= 2 else { return nil }
+            var sumA = SIMD2<Float>.zero, sumB = SIMD2<Float>.zero
+            for (a, b) in ps {
+                sumA += SIMD2<Float>(a)
+                sumB += SIMD2<Float>(b)
+            }
+            let n = Float(count)
+            let ca = sumA / n, cb = sumB / n
+            var dot: Float = 0, cross: Float = 0, energy: Float = 0
+            for (a, b) in ps {
+                let p = SIMD2<Float>(a) - ca, q = SIMD2<Float>(b) - cb
+                dot += simd_dot(p, q)
+                cross += p.x * q.y - p.y * q.x
+                energy += simd_length_squared(p)
+            }
+            guard energy > 1 else { return nil }
+            let rot = SIMD2(dot, cross) / energy
+            let trans = cb - SIMD2(rot.x * ca.x - rot.y * ca.y, rot.y * ca.x + rot.x * ca.y)
+            return Warp(simd_double3x3(rows: [
+                SIMD3(Double(rot.x), Double(-rot.y), Double(trans.x)),
+                SIMD3(Double(rot.y), Double(rot.x), Double(trans.y)),
+                SIMD3(0, 0, 1),
+            ]))
         }
-        func errors(_ warp: Warp, _ ps: [Correspondence]) -> [Double] {
+        @inline(__always)
+        func computeErrors(_ warp: Warp, _ ps: [Correspondence], into out: UnsafeMutablePointer<Double>) {
             let inv = Warp(warp.m.inverse)
-            return ps.map { p, q in
-                sqrt(0.5 * (simd_distance_squared(warp.apply(p), q) + simd_distance_squared(inv.apply(q), p)))
+            let isAffine = warp.m.columns.0.z == 0 && warp.m.columns.1.z == 0 && warp.m.columns.2.z == 1
+                && inv.m.columns.0.z == 0 && inv.m.columns.1.z == 0 && inv.m.columns.2.z == 1
+            let n = ps.count
+            ps.withUnsafeBufferPointer { buf in
+                let src = buf.baseAddress!
+                if isAffine {
+                    let m0x = warp.m.columns.0.x, m0y = warp.m.columns.0.y
+                    let m1x = warp.m.columns.1.x, m1y = warp.m.columns.1.y
+                    let m2x = warp.m.columns.2.x, m2y = warp.m.columns.2.y
+                    let i0x = inv.m.columns.0.x, i0y = inv.m.columns.0.y
+                    let i1x = inv.m.columns.1.x, i1y = inv.m.columns.1.y
+                    let i2x = inv.m.columns.2.x, i2y = inv.m.columns.2.y
+                    for k in 0..<n {
+                        let p = src[k].a, q = src[k].b
+                        let fpX = m0x * p.x + m1x * p.y + m2x - q.x
+                        let fpY = m0y * p.x + m1y * p.y + m2y - q.y
+                        let iqX = i0x * q.x + i1x * q.y + i2x - p.x
+                        let iqY = i0y * q.x + i1y * q.y + i2y - p.y
+                        out[k] = sqrt(0.5 * (fpX * fpX + fpY * fpY + iqX * iqX + iqY * iqY))
+                    }
+                } else {
+                    for k in 0..<n {
+                        let p = src[k].a, q = src[k].b
+                        out[k] = sqrt(0.5 * (simd_distance_squared(warp.apply(p), q) + simd_distance_squared(inv.apply(q), p)))
+                    }
+                }
             }
         }
         let preliminary = seed ?? similarity(pairs)
@@ -4098,207 +4146,263 @@ extension SequenceEvidence {
         guard train.count >= 4, valid.count >= 3 else { return nil }
         let trainCount = train.count
         let (bestCount, bestModel): (Int, Warp?) = withUnsafeTemporaryAllocation(of: Double.self, capacity: trainCount &* 4) { soaBuf in
-            let tPx = soaBuf.baseAddress!
-            let tPy = tPx + trainCount
-            let tQx = tPy + trainCount
-            let tQy = tQx + trainCount
-            train.withUnsafeBufferPointer { trainBuf in
-                let src = trainBuf.baseAddress!
-                for k in 0..<trainCount {
-                    let pair = src[k]
-                    tPx[k] = pair.a.x; tPy[k] = pair.a.y
-                    tQx[k] = pair.b.x; tQy[k] = pair.b.y
-                }
-            }
-            var bestCount = 0
-            var bestCost = Double.infinity
-            var bestModel: Warp? = nil
-
-            @inline(__always)
-            func considerSimilarity(_ rx: Double, _ ry: Double, _ tx: Double, _ ty: Double, _ invDet: Double) {
-                let maxMisses = trainCount &- bestCount
-                let halfScale = 0.5 * (1.0 + invDet)
-                let threshSq = 36.0 / halfScale
-                let vRx = SIMD2<Double>(repeating: rx), vRy = SIMD2<Double>(repeating: ry)
-                let vTx = SIMD2<Double>(repeating: tx), vTy = SIMD2<Double>(repeating: ty)
-                var count = 0, misses = 0, cost = 0.0
-                var k = 0
-                while k &+ 2 <= trainCount {
-                    let px = UnsafeRawPointer(tPx + k).loadUnaligned(as: SIMD2<Double>.self)
-                    let py = UnsafeRawPointer(tPy + k).loadUnaligned(as: SIMD2<Double>.self)
-                    let qx = UnsafeRawPointer(tQx + k).loadUnaligned(as: SIMD2<Double>.self)
-                    let qy = UnsafeRawPointer(tQy + k).loadUnaligned(as: SIMD2<Double>.self)
-                    let fpX = vRx * px - vRy * py + vTx - qx
-                    let fpY = vRy * px + vRx * py + vTy - qy
-                    let fpSq = fpX * fpX + fpY * fpY
-                    if fpSq.x <= threshSq {
-                        let e0 = sqrt(fpSq.x * halfScale)
-                        if e0 <= 6 { count &+= 1; cost += e0 } else { misses &+= 1 }
-                    } else {
-                        misses &+= 1
-                    }
-                    if fpSq.y <= threshSq {
-                        let e1 = sqrt(fpSq.y * halfScale)
-                        if e1 <= 6 { count &+= 1; cost += e1 } else { misses &+= 1 }
-                    } else {
-                        misses &+= 1
-                    }
-                    if misses > maxMisses || (misses == maxMisses && cost >= bestCost) { return }
-                    k &+= 2
-                }
-                if k < trainCount {
-                    let px = tPx[k], py = tPy[k], qx = tQx[k], qy = tQy[k]
-                    let fpX = rx * px - ry * py + tx - qx
-                    let fpY = ry * px + rx * py + ty - qy
-                    let fpSq = fpX * fpX + fpY * fpY
-                    if fpSq <= threshSq {
-                        let e = sqrt(fpSq * halfScale)
-                        if e <= 6 { count &+= 1; cost += e } else { misses &+= 1 }
-                    } else {
-                        misses &+= 1
-                    }
-                    if misses > maxMisses { return }
-                }
-                if count > bestCount || (count == bestCount && cost < bestCost) {
-                    bestCount = count; bestCost = cost
-                    bestModel = Warp(simd_double3x3(rows: [SIMD3(rx, -ry, tx), SIMD3(ry, rx, ty), SIMD3(0, 0, 1)]))
-                }
-            }
-
-            @inline(__always)
-            func consider(_ model: Warp) {
-                let inv = Warp(model.m.inverse)
-                let isAffine = model.m.columns.0.z == 0 && model.m.columns.1.z == 0 && model.m.columns.2.z == 1
-                    && inv.m.columns.0.z == 0 && inv.m.columns.1.z == 0 && inv.m.columns.2.z == 1
-                let maxMisses = trainCount &- bestCount
-                var count = 0, misses = 0, cost = 0.0
-                if isAffine {
-                    let m0x = model.m.columns.0.x, m0y = model.m.columns.0.y
-                    let m1x = model.m.columns.1.x, m1y = model.m.columns.1.y
-                    let m2x = model.m.columns.2.x, m2y = model.m.columns.2.y
-                    let i0x = inv.m.columns.0.x, i0y = inv.m.columns.0.y
-                    let i1x = inv.m.columns.1.x, i1y = inv.m.columns.1.y
-                    let i2x = inv.m.columns.2.x, i2y = inv.m.columns.2.y
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: trainCount &* 4) { fSoaBuf in
+                let tPx = soaBuf.baseAddress!
+                let tPy = tPx + trainCount
+                let tQx = tPy + trainCount
+                let tQy = tQx + trainCount
+                let fPx = fSoaBuf.baseAddress!
+                let fPy = fPx + trainCount
+                let fQx = fPy + trainCount
+                let fQy = fQx + trainCount
+                train.withUnsafeBufferPointer { trainBuf in
+                    let src = trainBuf.baseAddress!
                     for k in 0..<trainCount {
+                        let pair = src[k]
+                        tPx[k] = pair.a.x; tPy[k] = pair.a.y
+                        tQx[k] = pair.b.x; tQy[k] = pair.b.y
+                        fPx[k] = Float(pair.a.x); fPy[k] = Float(pair.a.y)
+                        fQx[k] = Float(pair.b.x); fQy[k] = Float(pair.b.y)
+                    }
+                }
+                var bestCount = 0
+                var bestCost = Double.infinity
+                var bestModel: Warp? = nil
+                let vOne = SIMD4<Int32>(repeating: 1)
+                let vZeroI = SIMD4<Int32>.zero
+                let vZeroF = SIMD4<Float>.zero
+
+                @inline(__always)
+                func considerSimilarity(_ rotF: SIMD2<Float>, _ transF: SIMD2<Float>,
+                                        _ rx: Double, _ ry: Double, _ tx: Double, _ ty: Double, _ invDet: Double) {
+                    let maxMisses = trainCount &- bestCount
+                    let halfScale = 0.5 * (1.0 + invDet)
+                    let threshSq = 36.0 / halfScale
+                    let thHiF = Float(threshSq) * 1.0005 + 1e-3
+                    let thLoF = Float(threshSq) * 0.9995 - 1e-3
+                    let costLimitRaw = bestCost.isFinite ? (Float(bestCost / sqrt(halfScale)) * 1.001 + 1e-2) : Float.infinity
+                    let vRxF = SIMD4<Float>(repeating: rotF.x), vRyF = SIMD4<Float>(repeating: rotF.y)
+                    let vTxF = SIMD4<Float>(repeating: transF.x), vTyF = SIMD4<Float>(repeating: transF.y)
+                    let vThHi = SIMD4<Float>(repeating: thHiF), vThLo = SIMD4<Float>(repeating: thLoF)
+                    var misses = 0
+                    var vCost = vZeroF
+                    var k = 0
+                    while k &+ 4 <= trainCount {
+                        let px = UnsafeRawPointer(fPx + k).loadUnaligned(as: SIMD4<Float>.self)
+                        let py = UnsafeRawPointer(fPy + k).loadUnaligned(as: SIMD4<Float>.self)
+                        let qx = UnsafeRawPointer(fQx + k).loadUnaligned(as: SIMD4<Float>.self)
+                        let qy = UnsafeRawPointer(fQy + k).loadUnaligned(as: SIMD4<Float>.self)
+                        let fx = vRxF * px - vRyF * py + vTxF - qx
+                        let fy = vRyF * px + vRxF * py + vTyF - qy
+                        let fpSq = fx * fx + fy * fy
+                        misses &+= Int(vZeroI.replacing(with: vOne, where: fpSq .> vThHi).wrappedSum())
+                        if misses > maxMisses { return }
+                        vCost += vZeroF.replacing(with: fpSq.squareRoot(), where: fpSq .<= vThLo)
+                        if misses == maxMisses && vCost.sum() >= costLimitRaw { return }
+                        k &+= 4
+                    }
+                    var costRaw = vCost.sum()
+                    while k < trainCount {
+                        let fx = rotF.x * fPx[k] - rotF.y * fPy[k] + transF.x - fQx[k]
+                        let fy = rotF.y * fPx[k] + rotF.x * fPy[k] + transF.y - fQy[k]
+                        let fpSq = fx * fx + fy * fy
+                        if fpSq > thHiF {
+                            misses &+= 1
+                            if misses > maxMisses { return }
+                        } else if fpSq <= thLoF {
+                            costRaw += fpSq.squareRoot()
+                            if misses == maxMisses && costRaw >= costLimitRaw { return }
+                        }
+                        k &+= 1
+                    }
+                    let vRx = SIMD2<Double>(repeating: rx), vRy = SIMD2<Double>(repeating: ry)
+                    let vTx = SIMD2<Double>(repeating: tx), vTy = SIMD2<Double>(repeating: ty)
+                    var count = 0, exactMisses = 0, cost = 0.0
+                    k = 0
+                    while k &+ 2 <= trainCount {
+                        let px = UnsafeRawPointer(tPx + k).loadUnaligned(as: SIMD2<Double>.self)
+                        let py = UnsafeRawPointer(tPy + k).loadUnaligned(as: SIMD2<Double>.self)
+                        let qx = UnsafeRawPointer(tQx + k).loadUnaligned(as: SIMD2<Double>.self)
+                        let qy = UnsafeRawPointer(tQy + k).loadUnaligned(as: SIMD2<Double>.self)
+                        let fpX = vRx * px - vRy * py + vTx - qx
+                        let fpY = vRy * px + vRx * py + vTy - qy
+                        let fpSq = fpX * fpX + fpY * fpY
+                        if fpSq.x <= threshSq {
+                            let e0 = sqrt(fpSq.x * halfScale)
+                            if e0 <= 6 { count &+= 1; cost += e0 } else { exactMisses &+= 1 }
+                        } else { exactMisses &+= 1 }
+                        if fpSq.y <= threshSq {
+                            let e1 = sqrt(fpSq.y * halfScale)
+                            if e1 <= 6 { count &+= 1; cost += e1 } else { exactMisses &+= 1 }
+                        } else { exactMisses &+= 1 }
+                        if exactMisses > maxMisses || (exactMisses == maxMisses && cost >= bestCost) { return }
+                        k &+= 2
+                    }
+                    if k < trainCount {
                         let px = tPx[k], py = tPy[k], qx = tQx[k], qy = tQy[k]
-                        let fpX = m0x * px + m1x * py + m2x - qx
-                        let fpY = m0y * px + m1y * py + m2y - qy
-                        let iqX = i0x * qx + i1x * qy + i2x - px
-                        let iqY = i0y * qx + i1y * qy + i2y - py
-                        let sq = fpX * fpX + fpY * fpY + iqX * iqX + iqY * iqY
-                        if sq <= 72.0 {
-                            let error = sqrt(0.5 * sq)
-                            if error <= 6 {
-                                count &+= 1; cost += error
-                                if misses == maxMisses && cost >= bestCost { return }
-                                continue
-                            }
-                        }
-                        misses &+= 1
-                        if misses > maxMisses { return }
+                        let fpX = rx * px - ry * py + tx - qx
+                        let fpY = ry * px + rx * py + ty - qy
+                        let fpSq = fpX * fpX + fpY * fpY
+                        if fpSq <= threshSq {
+                            let e = sqrt(fpSq * halfScale)
+                            if e <= 6 { count &+= 1; cost += e } else { exactMisses &+= 1 }
+                        } else { exactMisses &+= 1 }
+                        if exactMisses > maxMisses { return }
                     }
-                } else {
-                    for k in 0..<trainCount {
-                        let p = XY(tPx[k], tPy[k]), q = XY(tQx[k], tQy[k])
-                        let sq = simd_distance_squared(model.apply(p), q) + simd_distance_squared(inv.apply(q), p)
-                        if sq <= 72.0 {
-                            let error = sqrt(0.5 * sq)
-                            if error <= 6 {
-                                count &+= 1; cost += error
-                                if misses == maxMisses && cost >= bestCost { return }
-                                continue
-                            }
-                        }
-                        misses &+= 1
-                        if misses > maxMisses { return }
+                    if count > bestCount || (count == bestCount && cost < bestCost) {
+                        bestCount = count; bestCost = cost
+                        bestModel = Warp(simd_double3x3(rows: [SIMD3(rx, -ry, tx), SIMD3(ry, rx, ty), SIMD3(0, 0, 1)]))
                     }
                 }
-                if count > bestCount || (count == bestCount && cost < bestCost) {
-                    bestCount = count; bestCost = cost; bestModel = model
-                }
-            }
 
-            if let seed { consider(seed) }
-            let iLimit = min(24, trainCount), jLimit = min(32, trainCount)
-            for i in 0..<iLimit {
-                let ax0 = tPx[i], ay0 = tPy[i], bx0 = tQx[i], by0 = tQy[i]
-                let a0 = SIMD2<Float>(Float(ax0), Float(ay0)), b0 = SIMD2<Float>(Float(bx0), Float(by0))
-                for j in (i &+ 1)..<jLimit {
-                    let dx = ax0 - tPx[j], dy = ay0 - tPy[j]
-                    if dx * dx + dy * dy > 25 {
-                        let a1 = SIMD2<Float>(Float(tPx[j]), Float(tPy[j])), b1 = SIMD2<Float>(Float(tQx[j]), Float(tQy[j]))
-                        let ca = (a0 + a1) * 0.5, cb = (b0 + b1) * 0.5
-                        let p0 = a0 - ca, q0 = b0 - cb
-                        let p1 = a1 - ca, q1 = b1 - cb
-                        let energy = simd_length_squared(p0) + simd_length_squared(p1)
-                        guard energy > 1 else { continue }
-                        let dot = simd_dot(p0, q0) + simd_dot(p1, q1)
-                        let cross = (p0.x * q0.y - p0.y * q0.x) + (p1.x * q1.y - p1.y * q1.x)
-                        let rot = SIMD2(dot, cross) / energy
-                        let trans = cb - SIMD2(rot.x * ca.x - rot.y * ca.y, rot.y * ca.x + rot.x * ca.y)
-                        let rx = Double(rot.x), ry = Double(rot.y), tx = Double(trans.x), ty = Double(trans.y)
-                        let det = rx * rx + ry * ry
-                        guard det > 0 else { continue }
-                        considerSimilarity(rx, ry, tx, ty, 1.0 / det)
+                @inline(__always)
+                func consider(_ model: Warp) {
+                    let inv = Warp(model.m.inverse)
+                    let isAffine = model.m.columns.0.z == 0 && model.m.columns.1.z == 0 && model.m.columns.2.z == 1
+                        && inv.m.columns.0.z == 0 && inv.m.columns.1.z == 0 && inv.m.columns.2.z == 1
+                    let maxMisses = trainCount &- bestCount
+                    var count = 0, misses = 0, cost = 0.0
+                    if isAffine {
+                        let m0x = model.m.columns.0.x, m0y = model.m.columns.0.y
+                        let m1x = model.m.columns.1.x, m1y = model.m.columns.1.y
+                        let m2x = model.m.columns.2.x, m2y = model.m.columns.2.y
+                        let i0x = inv.m.columns.0.x, i0y = inv.m.columns.0.y
+                        let i1x = inv.m.columns.1.x, i1y = inv.m.columns.1.y
+                        let i2x = inv.m.columns.2.x, i2y = inv.m.columns.2.y
+                        for k in 0..<trainCount {
+                            let px = tPx[k], py = tPy[k], qx = tQx[k], qy = tQy[k]
+                            let fpX = m0x * px + m1x * py + m2x - qx
+                            let fpY = m0y * px + m1y * py + m2y - qy
+                            let iqX = i0x * qx + i1x * qy + i2x - px
+                            let iqY = i0y * qx + i1y * qy + i2y - py
+                            let sq = fpX * fpX + fpY * fpY + iqX * iqX + iqY * iqY
+                            if sq <= 72.0 {
+                                let error = sqrt(0.5 * sq)
+                                if error <= 6 {
+                                    count &+= 1; cost += error
+                                    if misses == maxMisses && cost >= bestCost { return }
+                                    continue
+                                }
+                            }
+                            misses &+= 1
+                            if misses > maxMisses { return }
+                        }
+                    } else {
+                        for k in 0..<trainCount {
+                            let p = XY(tPx[k], tPy[k]), q = XY(tQx[k], tQy[k])
+                            let sq = simd_distance_squared(model.apply(p), q) + simd_distance_squared(inv.apply(q), p)
+                            if sq <= 72.0 {
+                                let error = sqrt(0.5 * sq)
+                                if error <= 6 {
+                                    count &+= 1; cost += error
+                                    if misses == maxMisses && cost >= bestCost { return }
+                                    continue
+                                }
+                            }
+                            misses &+= 1
+                            if misses > maxMisses { return }
+                        }
+                    }
+                    if count > bestCount || (count == bestCount && cost < bestCost) {
+                        bestCount = count; bestCost = cost; bestModel = model
                     }
                 }
+
+                if let seed { consider(seed) }
+                let iLimit = min(24, trainCount), jLimit = min(32, trainCount)
+                for i in 0..<iLimit {
+                    let ax0 = tPx[i], ay0 = tPy[i]
+                    let a0 = SIMD2<Float>(fPx[i], fPy[i]), b0 = SIMD2<Float>(fQx[i], fQy[i])
+                    for j in (i &+ 1)..<jLimit {
+                        let dx = ax0 - tPx[j], dy = ay0 - tPy[j]
+                        if dx * dx + dy * dy > 25 {
+                            let a1 = SIMD2<Float>(fPx[j], fPy[j]), b1 = SIMD2<Float>(fQx[j], fQy[j])
+                            let ca = (a0 + a1) * 0.5, cb = (b0 + b1) * 0.5
+                            let p0 = a0 - ca, q0 = b0 - cb
+                            let p1 = a1 - ca, q1 = b1 - cb
+                            let energy = simd_length_squared(p0) + simd_length_squared(p1)
+                            guard energy > 1 else { continue }
+                            let dot = simd_dot(p0, q0) + simd_dot(p1, q1)
+                            let cross = (p0.x * q0.y - p0.y * q0.x) + (p1.x * q1.y - p1.y * q1.x)
+                            let rot = SIMD2(dot, cross) / energy
+                            let trans = cb - SIMD2(rot.x * ca.x - rot.y * ca.y, rot.y * ca.x + rot.x * ca.y)
+                            let rx = Double(rot.x), ry = Double(rot.y), tx = Double(trans.x), ty = Double(trans.y)
+                            let det = rx * rx + ry * ry
+                            guard det > 0 else { continue }
+                            considerSimilarity(rot, trans, rx, ry, tx, ty, 1.0 / det)
+                        }
+                    }
+                }
+                return (bestCount, bestModel)
             }
-            return (bestCount, bestModel)
         }
         guard let winningModel = bestModel, bestCount >= 4 else { return nil }
-        let winInv = Warp(winningModel.m.inverse)
-        var best: [Correspondence] = []
-        best.reserveCapacity(bestCount)
-        for (p, q) in train {
-            let error = sqrt(0.5 * (simd_distance_squared(winningModel.apply(p), q) + simd_distance_squared(winInv.apply(q), p)))
-            if error <= 6 { best.append((p, q)) }
-        }
-        guard best.count >= 4, var model = similarity(best) else { return nil }
-        enum Model { case similarity, affine, projective }
-        var kind = Model.similarity
-        func score(_ m: Warp) -> Double {
-            let sorted = errors(m, valid).sorted()
-            return sorted[sorted.count / 2]
-        }
-        var baseline = score(model)
-        for projective in [false, true] {
-            guard baseline > 1e-5 else { break }
-            guard let candidate = fit(best, projective: projective) else { continue }
-            let candScore = score(candidate)
-            if candScore <= 0.75 * baseline {
-                model = candidate
-                kind = projective ? .projective : .affine
-                best = zip(train, errors(model, train)).compactMap { $1 <= 6 ? $0 : nil }
-                baseline = candScore
+        return withUnsafeTemporaryAllocation(of: Double.self, capacity: nPairs) { errBuf in
+            let errs = errBuf.baseAddress!
+            computeErrors(winningModel, train, into: errs)
+            var best: [Correspondence] = []
+            best.reserveCapacity(bestCount)
+            for k in 0..<trainCount where errs[k] <= 6 { best.append(train[k]) }
+            guard best.count >= 4, var model = similarity(best) else { return nil }
+            enum Model { case similarity, affine, projective }
+            var kind = Model.similarity
+            let validCount = valid.count
+            @inline(__always)
+            func score(_ m: Warp) -> Double {
+                computeErrors(m, valid, into: errs)
+                var slice = UnsafeMutableBufferPointer(start: errs, count: validCount)
+                slice.sort()
+                return errs[validCount / 2]
             }
+            var baseline = score(model)
+            for projective in [false, true] {
+                guard baseline > 1e-5 else { break }
+                guard let candidate = fit(best, projective: projective) else { continue }
+                let candScore = score(candidate)
+                if candScore <= 0.75 * baseline {
+                    model = candidate
+                    kind = projective ? .projective : .affine
+                    computeErrors(model, train, into: errs)
+                    best.removeAll(keepingCapacity: true)
+                    for k in 0..<trainCount where errs[k] <= 6 { best.append(train[k]) }
+                    baseline = candScore
+                }
+            }
+            computeErrors(model, pairs, into: errs)
+            var support: [Correspondence] = []
+            support.reserveCapacity(nPairs)
+            for k in 0..<nPairs where errs[k] <= 3 { support.append(pairs[k]) }
+            guard support.count >= 12 else { return nil }
+            let refit: Warp?
+            switch kind {
+            case .similarity: refit = similarity(support)
+            case .affine: refit = fit(support, projective: false)
+            case .projective: refit = fit(support, projective: true)
+            }
+            guard let refit, let footprint = coverage(refit, a: sizeA, b: sizeB), footprint.overlap >= 0.4 else { return nil }
+            computeErrors(refit, pairs, into: errs)
+            let size = footprint.tightB ? sizeB : sizeA
+            var coverMask: UInt16 = 0
+            var bPts: [XY] = []
+            bPts.reserveCapacity(nPairs)
+            var inlierCount = 0
+            for idx in 0..<nPairs where errs[idx] <= 3 {
+                errs[inlierCount] = errs[idx]
+                inlierCount &+= 1
+                let pt = footprint.tightB ? pairs[idx].b : pairs[idx].a
+                coverMask |= UInt16(1) &<< UInt16(tile(pt, size: size))
+                bPts.append(pairs[idx].b)
+            }
+            let ratio = Float(inlierCount) / Float(nPairs)
+            guard inlierCount >= 12, ratio >= 0.55 else { return nil }
+            var inlierSlice = UnsafeMutableBufferPointer(start: errs, count: inlierCount)
+            inlierSlice.sort()
+            guard errs[inlierCount / 2] <= 1.25, errs[Int(ceil(0.9 * Double(inlierCount))) - 1] <= 2.5 else { return nil }
+            guard coverMask.nonzeroBitCount >= 4 else { return nil }
+            let projectedHull = hull(bPts)
+            guard area(projectedHull) >= 0.18 * footprint.tightArea else { return nil }
+            return Registration(warp: refit, overlap: Float(footprint.overlap), confidence: ratio, tightB: footprint.tightB)
         }
-        let support = zip(pairs, errors(model, pairs)).compactMap { $1 <= 3 ? $0 : nil }
-        guard support.count >= 12 else { return nil }
-        let refit: Warp?
-        switch kind {
-        case .similarity: refit = similarity(support)
-        case .affine: refit = fit(support, projective: false)
-        case .projective: refit = fit(support, projective: true)
-        }
-        guard let refit, let footprint = coverage(refit, a: sizeA, b: sizeB), footprint.overlap >= 0.4 else { return nil }
-        let error = errors(refit, pairs), ids = error.indices.filter { error[$0] <= 3 }
-        let ratio = Float(ids.count) / Float(pairs.count)
-        guard ids.count >= 12, ratio >= 0.55 else { return nil }
-        let sorted = ids.map { error[$0] }.sorted()
-        guard sorted[sorted.count / 2] <= 1.25, sorted[Int(ceil(0.9 * Double(sorted.count))) - 1] <= 2.5 else { return nil }
-        let size = footprint.tightB ? sizeB : sizeA
-        var coverMask: UInt16 = 0
-        var bPts: [XY] = []
-        bPts.reserveCapacity(ids.count)
-        for idx in ids {
-            let pt = footprint.tightB ? pairs[idx].b : pairs[idx].a
-            coverMask |= UInt16(1) &<< UInt16(tile(pt, size: size))
-            bPts.append(pairs[idx].b)
-        }
-        guard coverMask.nonzeroBitCount >= 4 else { return nil }
-        let projectedHull = hull(bPts)
-        guard area(projectedHull) >= 0.18 * footprint.tightArea else { return nil }
-        return Registration(warp: refit, overlap: Float(footprint.overlap), confidence: ratio, tightB: footprint.tightB)
     }
 }
 
@@ -4581,42 +4685,62 @@ extension SequenceEvidence {
         }
         let radius = 4 * alignment.scale, r2 = radius * radius
         let sW = s.width, sH = s.height
-        let tH = target.height, tInvUnit = 1.0 / Float(1 << match.targetLevel)
+        let tH = target.height, tW = target.width
+        let tInvUnit = 1.0 / Float(1 << match.targetLevel)
+        let nBins = 16
+        let xBinScale = Float(nBins) * tInvUnit / Float(max(1, tW))
+        let totalCells = tH &* nBins
+        let srcSize = SIMD2(Float(sW), Float(sH))
+        let halfTurned = alignment.turnedSize(sW, sH) * 0.5
+        let alScale = alignment.scale, alCentre = alignment.centre, alTurns3 = alignment.turns & 3
         var pairs: [Correspondence] = []
         withUnsafeTemporaryAllocation(of: Choice.self, capacity: nFirst &+ nSecond) { choiceBuf in
-            withUnsafeTemporaryAllocation(of: Int32.self, capacity: tH &+ 1) { rowBuf in
+            withUnsafeTemporaryAllocation(of: Int32.self, capacity: totalCells &+ 1) { cellBuf in
                 let fb = choiceBuf.baseAddress!
                 let bb = fb + nFirst
                 for i in 0..<(nFirst &+ nSecond) { (fb + i).initialize(to: Choice()) }
-                let rowStart = rowBuf.baseAddress!
+                let cellStart = cellBuf.baseAddress!
                 first.points.withUnsafeBufferPointer { fPts in
                     first.descriptors.withUnsafeBufferPointer { fDesc in
                         second.points.withUnsafeBufferPointer { sPts in
                             second.descriptors.withUnsafeBufferPointer { sDesc in
                                 let fp = fPts.baseAddress!, fd = fDesc.baseAddress!
                                 let sp = sPts.baseAddress!, sd = sDesc.baseAddress!
-                                // second.points are ordered by strictly non-decreasing row = Int(y / unit)
-                                var curRow = 0
-                                rowStart[0] = 0
+                                // second.points are ordered by strictly non-decreasing (row, x)
+                                var curCell = 0
+                                cellStart[0] = 0
                                 for j in 0..<nSecond {
-                                    let r = min(tH &- 1, max(0, Int(sp[j].y * tInvUnit)))
-                                    while curRow < r {
-                                        curRow &+= 1
-                                        rowStart[curRow] = Int32(j)
+                                    let g = sp[j]
+                                    let r = min(tH &- 1, max(0, Int(g.y * tInvUnit)))
+                                    let bx = min(nBins &- 1, max(0, Int(g.x * xBinScale)))
+                                    let cell = r &* nBins &+ bx
+                                    while curCell < cell {
+                                        curCell &+= 1
+                                        cellStart[curCell] = Int32(j)
                                     }
                                 }
-                                while curRow < tH {
-                                    curRow &+= 1
-                                    rowStart[curRow] = Int32(nSecond)
+                                while curCell < totalCells {
+                                    curCell &+= 1
+                                    cellStart[curCell] = Int32(nSecond)
                                 }
                                 for i in 0..<nFirst {
-                                    let at = alignment.map(fp[i], width: sW, height: sH)
+                                    let p0 = fp[i]
+                                    let tp: SIMD2<Float>
+                                    switch alTurns3 {
+                                    case 1: tp = SIMD2(srcSize.y - p0.y, p0.x)
+                                    case 2: tp = SIMD2(srcSize.x - p0.x, srcSize.y - p0.y)
+                                    case 3: tp = SIMD2(p0.y, srcSize.x - p0.x)
+                                    default: tp = p0
+                                    }
+                                    let at = alCentre + alScale * (tp - halfTurned)
                                     let atX = at.x, atY = at.y
                                     let rLo = max(0, Int(floor((atY - radius) * tInvUnit)))
                                     let rHi = min(tH &- 1, Int(floor((atY + radius) * tInvUnit)))
                                     guard rLo <= rHi else { continue }
-                                    guard rowStart[rLo] < rowStart[rHi &+ 1] else { continue }
                                     let xMin = atX - radius, xMax = atX + radius
+                                    let bxLo = min(nBins &- 1, max(0, Int(floor(xMin * xBinScale))))
+                                    let bxHi = min(nBins &- 1, max(0, Int(floor(xMax * xBinScale))))
+                                    guard bxLo <= bxHi else { continue }
                                     let fdRow = fd + i &* 25
                                     let f0 = UnsafeRawPointer(fdRow).loadUnaligned(as: SIMD4<Float>.self)
                                     let f1 = UnsafeRawPointer(fdRow + 4).loadUnaligned(as: SIMD4<Float>.self)
@@ -4625,12 +4749,14 @@ extension SequenceEvidence {
                                     let f4 = UnsafeRawPointer(fdRow + 16).loadUnaligned(as: SIMD4<Float>.self)
                                     let f5 = UnsafeRawPointer(fdRow + 20).loadUnaligned(as: SIMD4<Float>.self)
                                     let f24 = fdRow[24]
+                                    var fBest = -1, fDist = Float.infinity, fRun = Float.infinity
                                     for r in rLo...rHi {
-                                        let rStart = Int(rowStart[r]), rEnd = Int(rowStart[r &+ 1])
+                                        let rowCell = r &* nBins
+                                        let rStart = Int(cellStart[rowCell &+ bxLo])
+                                        let rEnd = Int(cellStart[rowCell &+ bxHi &+ 1])
+                                        if rStart >= rEnd { continue }
                                         for j in rStart..<rEnd {
                                             let g = sp[j]
-                                            if g.x <= xMin { continue }
-                                            if g.x >= xMax { break }
                                             let dx = atX - g.x
                                             let dy = atY - g.y
                                             if dx * dx + dy * dy < r2 {
@@ -4643,11 +4769,13 @@ extension SequenceEvidence {
                                                     + f5 * UnsafeRawPointer(sdRow + 20).loadUnaligned(as: SIMD4<Float>.self)
                                                 let dot = (a0 + a1 + a2).sum() + f24 * sdRow[24]
                                                 let distance = max(0, 1 - dot)
-                                                fb[i].offer(j, distance)
+                                                if distance < fDist { fRun = fDist; fBest = j; fDist = distance }
+                                                else if distance < fRun { fRun = distance }
                                                 bb[j].offer(i, distance)
                                             }
                                         }
                                     }
+                                    fb[i] = Choice(best: fBest, distance: fDist, runnerUp: fRun)
                                 }
                                 for i in 0..<nFirst {
                                     let choice = fb[i], j = choice.best
