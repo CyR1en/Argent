@@ -113,8 +113,8 @@ public struct PrintTone: Sendable, Equatable, Hashable {
     }
 
     package struct BatchWriter: Sendable {
-        let burn: Float
-        let dodge: Float
+        package var burn: Float
+        package var dodge: Float
         let rated: Float
         let ratedGain: Float
         let map: PrintExposureMap

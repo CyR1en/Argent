@@ -109,6 +109,15 @@ private struct PatchTransform: Sendable {
     }
 
     @inline(__always)
+    func printed(_ sumDye: SIMD3<Float>, _ print: LUT3D.Sampler, _ printHalf: LUT3D.HalfSampler) -> (rgb: SIMD3<Float>, clamped: Bool) {
+        if monochromeWeights != nil {
+            let density = 0.5 + (sumDye.x - 0.5) * gradeContrast
+            return (print.storedMonochrome(density, diagonal: false), density < 0 || density > 1)
+        }
+        return colorPrint(sumDye, unitDomain: printHalf.isUnitDomain, read: printHalf.storedSample)
+    }
+
+    @inline(__always)
     func colorPrint(_ dye: SIMD3<Float>, unitDomain: Bool, read: (SIMD3<Float>) -> SIMD3<Float>)
         -> (rgb: SIMD3<Float>, clamped: Bool) {
         let address = unitDomain ? dye : LUT3D.clamp(dye, .zero, .one)
@@ -160,6 +169,22 @@ package struct PrintPatchResponse: Sendable {
         try self.init(resolvedStock: resolved, settings: settings, precomputedNegatives: nil)
     }
 
+    package init(resolvedStock resolved: Stock, settings: DevelopSettings,
+                 precomputedNegatives: PrintTone.NegativeTable?, neededMask: (UInt64, UInt64)) throws {
+        negative = resolved.negative
+        print = resolved.print
+        transform = PatchTransform(stock: resolved, settings: settings)
+        silverPaper = resolved.silverPaper.map { PatchSilverPaper($0, range: resolved.densityRange, grade: settings.paperGrade) }
+        offset = settings.printOffset(for: resolved)
+        if settings.tone.isActive {
+            tone = try settings.tone.table(resolvedStock: resolved, settings: settings,
+                                           precomputedNegatives: precomputedNegatives, neededMask: neededMask)
+        } else {
+            tone = []
+        }
+        precondition(tone.isEmpty || tone.count == PrintToneTableInfo.entries)
+    }
+
     package init(resolvedStock stock: Stock, settings: DevelopSettings, precomputedNegatives: PrintTone.NegativeTable? = nil) throws {
         negative = stock.negative
         print = stock.print
@@ -209,6 +234,78 @@ package struct PrintPatchResponse: Sendable {
                 body { rgb, base in transform.printed(dye(rgb, base), paper) }
             }
         }
+    }
+
+    @inline(__always)
+    package func negativeDye(_ rgb: SIMD3<Float>, negSampler: LUT3D.Sampler) -> SIMD3<Float> {
+        transform.dye(rgb, negSampler)
+    }
+
+    @inline(__always)
+    package func sampleFast(_ rgb: SIMD3<Float>, baseStops: Float, cachedNegativeDye: SIMD3<Float>? = nil,
+                            negSampler: LUT3D.Sampler, printSampler: LUT3D.Sampler,
+                            printHalfSampler: LUT3D.HalfSampler?) -> (rgb: SIMD3<Float>, clamped: Bool) {
+        let adjustment = tone.isEmpty ? SIMD4<Float>.zero : PatchTonePosition(baseStops).adjustment(tone)
+        let dye: SIMD3<Float>
+        if adjustment.w != 0 {
+            let scene = PrintTone.takingColour(from: rgb, share: adjustment.w, gray: adjustment.w > 0 ? transform.toneGray : nil)
+            dye = transform.dye(scene, negSampler) + offset + SIMD3(adjustment.x, adjustment.y, adjustment.z)
+        } else {
+            let neg = cachedNegativeDye ?? transform.dye(rgb, negSampler)
+            let base = neg + offset
+            dye = tone.isEmpty ? base : base + SIMD3(adjustment.x, adjustment.y, adjustment.z)
+        }
+        if let silverPaper {
+            return (SIMD3(repeating: silverPaper.light(dye.x)), false)
+        }
+        if let printHalfSampler {
+            return transform.printed(dye, printSampler, printHalfSampler)
+        }
+        return transform.printed(dye, printSampler)
+    }
+}
+
+package struct FastPatchEvaluator: Sendable {
+    private let transform: PatchTransform
+    private let silverPaper: PatchSilverPaper?
+    private let activeToneGray: SIMD3<Float>?
+
+    package init(resolvedStock resolved: Stock, settings: DevelopSettings) {
+        transform = PatchTransform(stock: resolved, settings: settings)
+        silverPaper = resolved.silverPaper.map { PatchSilverPaper($0, range: resolved.densityRange, grade: settings.paperGrade) }
+        activeToneGray = settings.tone.stockGray(stock: resolved, settings: settings)
+    }
+
+    @inline(__always)
+    package func negativeDye(_ rgb: SIMD3<Float>, negSampler: LUT3D.Sampler) -> SIMD3<Float> {
+        transform.dye(rgb, negSampler)
+    }
+
+    @inline(__always)
+    package func sample(_ rgb: SIMD3<Float>, baseStops: Float, offset: SIMD3<Float>,
+                        tone: UnsafePointer<SIMD4<Float>>?, cachedNegativeDye: SIMD3<Float>? = nil,
+                        negSampler: LUT3D.Sampler, printSampler: LUT3D.Sampler) -> (rgb: SIMD3<Float>, clamped: Bool) {
+        let adjustment: SIMD4<Float>
+        if let tone {
+            let pos = PatchTonePosition(baseStops)
+            let low = tone[pos.low]
+            adjustment = low + pos.fraction * (tone[pos.low &+ 1] - low)
+        } else {
+            adjustment = .zero
+        }
+        let dye: SIMD3<Float>
+        if adjustment.w != 0 {
+            let scene = PrintTone.takingColour(from: rgb, share: adjustment.w, gray: adjustment.w > 0 ? activeToneGray : nil)
+            dye = transform.dye(scene, negSampler) + offset + SIMD3(adjustment.x, adjustment.y, adjustment.z)
+        } else {
+            let neg = cachedNegativeDye ?? transform.dye(rgb, negSampler)
+            let base = neg + offset
+            dye = tone == nil ? base : base + SIMD3(adjustment.x, adjustment.y, adjustment.z)
+        }
+        if let silverPaper {
+            return (SIMD3(repeating: silverPaper.light(dye.x)), false)
+        }
+        return transform.printed(dye, printSampler)
     }
 }
 

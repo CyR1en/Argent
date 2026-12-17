@@ -672,66 +672,199 @@ extension SequenceAims {
 
     static func protectAll(in input: Input, aims: inout [URL: PrintAim], shadowContrasts: [URL: Float] = [:],
                            repeatLinks: [Link] = []) {
+        struct StockKey: Hashable {
+            let stockID: String
+            let processID: String?
+            let printMediumID: String?
+        }
+        struct EvalKey: Hashable {
+            let stockIndex: Int
+            let ratedStops: Int
+            let illuminantID: String?
+            let toneVersion: String
+            let monochromeFilter: MonochromeFilter
+            let paperGrade: PaperGrade
+        }
+        struct CachedEval {
+            let evaluator: FastPatchEvaluator
+            let writer: PrintTone.BatchWriter
+            let negOffset: Int
+        }
         struct Job {
             let index: Int
             let url: URL
             let prior: PrintAim
             let descriptor: SequenceDescriptor
             let analysis: ExposureAnalysis
-            let stock: Stock
-            let controls: RollControls
             let iso: Int?
+            let shadowContrast: Float
+            let stockIndex: Int
+            let evalIndex: Int
+            let levelPlan: RollControls.LevelPlan
         }
-        let jobs: [Job] = input.frames.enumerated().compactMap { index, frame in
-            guard let prior = aims[frame.url], let descriptor = input.descriptors[frame.url],
-                  let analysis = input.analyses[frame.url] else { return nil }
-            return Job(index: index, url: frame.url, prior: prior, descriptor: descriptor, analysis: analysis,
-                       stock: input.frameStocks[frame.url] ?? input.stock, controls: input.controls(for: frame.url),
-                       iso: frame.info.iso)
-        }
-        @Sendable func protect(_ job: Job, maximumLift: Float = .infinity) -> PrintAim {
-            AutoDetail.protect(job.prior, descriptor: job.descriptor, analysis: job.analysis, stock: job.stock,
-                               controls: job.controls, iso: job.iso, shadowContrast: shadowContrasts[job.url] ?? .infinity,
-                               maximumLift: maximumLift)
-        }
-        guard jobs.count > 1 else {
-            for job in jobs { aims[job.url] = protect(job) }
-            return
-        }
-        var results = [PrintAim](repeating: PrintAim(), count: jobs.count)
-        let readJobs = DetailBox(jobs)
-        results.withUnsafeMutableBufferPointer { buffer in
-            let out = DetailBox(buffer)
-            DispatchQueue.concurrentPerform(iterations: jobs.count) { k in
-                out.value[k] = protect(readJobs.value[k])
+
+        var uniqueResolved: [Stock] = []
+        var uniqueWhites: [SIMD3<Float>] = []
+        var stockCache: [StockKey: Int] = [:]
+        var cachedEvals: [CachedEval] = []
+        var evalCache: [EvalKey: Int] = [:]
+        var negSlab: [SIMD3<Float>] = []
+        var jobs: [Job] = []
+        jobs.reserveCapacity(input.frames.count)
+
+        for (index, frame) in input.frames.enumerated() {
+            let url = frame.url
+            guard let prior = aims[url], let descriptor = input.descriptors[url],
+                  let analysis = input.analyses[url] else { continue }
+            let stock = input.frameStocks[url] ?? input.stock
+            let controls = input.controls(for: url)
+            let look = controls.filmLook(for: stock)
+            let sKey = StockKey(stockID: stock.id, processID: look.processID, printMediumID: look.printMediumID)
+            let stockIdx: Int
+            if let existing = stockCache[sKey] {
+                stockIdx = existing
+            } else {
+                let r = look.resolvedStock(stock)
+                let idx = uniqueResolved.count
+                uniqueResolved.append(r)
+                uniqueWhites.append(r.print.sample(encoded: SIMD3(repeating: 1)))
+                stockCache[sKey] = idx
+                stockIdx = idx
             }
+            let resolved = uniqueResolved[stockIdx]
+            let mFilter = look.monochromeFilter ?? .none
+            let pGrade = look.paperGrade ?? .normal
+            let eKey = EvalKey(stockIndex: stockIdx, ratedStops: controls.ratedAt.stops,
+                               illuminantID: look.captureIlluminantID, toneVersion: prior.tone.version,
+                               monochromeFilter: mFilter, paperGrade: pGrade)
+            let evalIdx: Int
+            if let existing = evalCache[eKey] {
+                evalIdx = existing
+            } else {
+                let ratedISO = stock.boxSpeed * exp2(-Float(controls.ratedAt.stops))
+                var proto = DevelopSettings(ratedAt: controls.ratedAt == .boxSpeed ? nil : ratedISO,
+                                            tone: prior.tone,
+                                            monochromeFilter: mFilter,
+                                            paperGrade: pGrade)
+                proto.processID = look.processID
+                proto.printMediumID = look.printMediumID
+                proto.captureIlluminantID = look.captureIlluminantID
+                let evaluator = FastPatchEvaluator(resolvedStock: resolved, settings: proto)
+                guard let writer = try? proto.tone.makeBatchWriter(resolvedStock: resolved, settings: proto,
+                                                                   hasPrecomputedNegatives: resolved.monochrome == nil)
+                else { continue }
+                var negOff = -1
+                if resolved.monochrome == nil {
+                    let built = PrintTone.negativeTable(resolvedStock: resolved, settings: proto)
+                    if built.gray == writer.gray {
+                        negOff = negSlab.count
+                        negSlab.append(contentsOf: built.values)
+                    }
+                }
+                let idx = cachedEvals.count
+                cachedEvals.append(CachedEval(evaluator: evaluator, writer: writer, negOffset: negOff))
+                evalCache[eKey] = idx
+                evalIdx = idx
+            }
+            let levelPlan = controls.levelPlan(for: stock, resolved: resolved, aim: prior)
+            jobs.append(Job(index: index, url: url, prior: prior, descriptor: descriptor, analysis: analysis,
+                            iso: frame.info.iso, shadowContrast: shadowContrasts[url] ?? .infinity,
+                            stockIndex: stockIdx, evalIndex: evalIdx, levelPlan: levelPlan))
         }
-        if !repeatLinks.isEmpty {
-            var lifts = [Float](repeating: 0, count: input.frames.count)
-            for (k, job) in jobs.enumerated() { lifts[job.index] = results[k].dodge - job.prior.dodge }
-            let limits = AutoDetail.repeatLiftLimits(in: input, links: repeatLinks, lifts: lifts)
-            let tolerance = FittedTone.dodgeLimit.ulp
-            var retry: [(Int, Float)] = []
-            for (k, job) in jobs.enumerated() {
-                guard let cap = limits[job.index], lifts[job.index] - cap > tolerance else { continue }
-                if cap + tolerance < AutoDetail.minimumLift {
-                    results[k].dodge = job.prior.dodge
-                } else {
-                    retry.append((k, max(AutoDetail.minimumLift, cap)))
+        guard !jobs.isEmpty else { return }
+
+        struct StockSamplers: @unchecked Sendable {
+            let negative: LUT3D.Sampler
+            let print: LUT3D.Sampler
+            let white: SIMD3<Float>
+        }
+        func withAllSamplers(_ idx: Int, _ acc: inout [StockSamplers], _ body: (UnsafeBufferPointer<StockSamplers>) -> Void) {
+            if idx == uniqueResolved.count {
+                acc.withUnsafeBufferPointer(body)
+                return
+            }
+            let r = uniqueResolved[idx]
+            let white = uniqueWhites[idx]
+            r.negative.withSampler { neg in
+                r.print.withSampler { pr in
+                    acc.append(StockSamplers(negative: neg, print: pr, white: white))
+                    withAllSamplers(idx &+ 1, &acc, body)
+                    acc.removeLast()
                 }
             }
-            if !retry.isEmpty {
-                let trials = retry
-                results.withUnsafeMutableBufferPointer { buffer in
-                    let out = DetailBox(buffer)
-                    DispatchQueue.concurrentPerform(iterations: trials.count) { i in
-                        let (k, cap) = trials[i]
-                        out.value[k] = protect(readJobs.value[k], maximumLift: cap)
+        }
+
+        var samplerAcc: [StockSamplers] = []
+        samplerAcc.reserveCapacity(uniqueResolved.count)
+        withAllSamplers(0, &samplerAcc) { samplersBuf in
+            negSlab.withUnsafeBufferPointer { negSlabBuf in
+                cachedEvals.withUnsafeBufferPointer { evalsBuf in
+                    jobs.withUnsafeBufferPointer { jobsBuf in
+                        struct Ctx: @unchecked Sendable {
+                            let samplers: UnsafePointer<StockSamplers>
+                            let evals: UnsafePointer<CachedEval>
+                            let negSlab: UnsafePointer<SIMD3<Float>>?
+                            let jobs: UnsafePointer<Job>
+                        }
+                        let ctx = Ctx(samplers: samplersBuf.baseAddress!, evals: evalsBuf.baseAddress!,
+                                      negSlab: negSlabBuf.baseAddress, jobs: jobsBuf.baseAddress!)
+                        @Sendable func runJob(_ k: Int, maximumLift: Float = .infinity) -> PrintAim {
+                            let job = ctx.jobs[k]
+                            let sp = ctx.samplers[job.stockIndex]
+                            let ev = ctx.evals[job.evalIndex]
+                            let negPtr: UnsafePointer<SIMD3<Float>>? = (ev.negOffset >= 0 && ctx.negSlab != nil)
+                                ? (ctx.negSlab! + ev.negOffset) : nil
+                            let fctx = AutoDetail.FastProtectContext(
+                                evaluator: ev.evaluator, writer: ev.writer, levelPlan: job.levelPlan,
+                                white: sp.white, negSampler: sp.negative, printSampler: sp.print,
+                                negValues: negPtr
+                            )
+                            return AutoDetail.protectFast(job.prior, descriptor: job.descriptor, analysis: job.analysis,
+                                                          iso: job.iso, shadowContrast: job.shadowContrast,
+                                                          maximumLift: maximumLift, context: fctx)
+                        }
+
+                        if jobs.count == 1 {
+                            aims[jobs[0].url] = runJob(0)
+                            return
+                        }
+                        var results = [PrintAim](repeating: PrintAim(), count: jobs.count)
+                        results.withUnsafeMutableBufferPointer { buffer in
+                            let out = DetailBox(buffer.baseAddress!)
+                            DispatchQueue.concurrentPerform(iterations: jobs.count) { k in
+                                out.value[k] = runJob(k)
+                            }
+                        }
+                        if !repeatLinks.isEmpty {
+                            var lifts = [Float](repeating: 0, count: input.frames.count)
+                            for (k, job) in jobs.enumerated() { lifts[job.index] = results[k].dodge - job.prior.dodge }
+                            let limits = AutoDetail.repeatLiftLimits(in: input, links: repeatLinks, lifts: lifts)
+                            let tolerance = FittedTone.dodgeLimit.ulp
+                            var retry: [(Int, Float)] = []
+                            for (k, job) in jobs.enumerated() {
+                                guard let cap = limits[job.index], lifts[job.index] - cap > tolerance else { continue }
+                                if cap + tolerance < AutoDetail.minimumLift {
+                                    results[k].dodge = job.prior.dodge
+                                } else {
+                                    retry.append((k, max(AutoDetail.minimumLift, cap)))
+                                }
+                            }
+                            if !retry.isEmpty {
+                                let trials = retry
+                                results.withUnsafeMutableBufferPointer { buffer in
+                                    let out = DetailBox(buffer.baseAddress!)
+                                    DispatchQueue.concurrentPerform(iterations: trials.count) { i in
+                                        let (k, cap) = trials[i]
+                                        out.value[k] = runJob(k, maximumLift: cap)
+                                    }
+                                }
+                            }
+                        }
+                        for (k, job) in jobs.enumerated() { aims[job.url] = results[k] }
                     }
                 }
             }
         }
-        for (k, job) in jobs.enumerated() { aims[job.url] = results[k] }
     }
 
     static func restoreRepeatColor(_ input: Input, links: [Link], aims: inout [URL: PrintAim]) {
