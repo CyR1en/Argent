@@ -138,28 +138,66 @@ public enum AutoDecisions {
         return decide(snapshot, aims: resolved.aims, method: method, parameters: parameters)
     }
 
+    private struct HashWrite: @unchecked Sendable {
+        let ptr: UnsafeMutablePointer<String>
+        @inline(__always) func store(_ value: String, at index: Int) { ptr[index] = value }
+    }
+
+    private static func hashLines(_ header: [String], _ frameLines: [String]) -> String {
+        var hash = SHA256()
+        var first = true
+        let newline: UInt8 = 0x0A
+        @inline(__always)
+        func feed(_ line: String) {
+            if !first {
+                withUnsafeBytes(of: newline) { hash.update(bufferPointer: $0) }
+            }
+            first = false
+            var copy = line
+            copy.withUTF8 { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
+        }
+        for line in header { feed(line) }
+        for line in frameLines { feed(line) }
+        return hexString(hash.finalize())
+    }
+
     package static func linksFingerprint(of snapshot: Snapshot, method selection: SequenceAims.Method? = nil,
                                          parameters: SequenceAims.Parameters? = nil) -> String {
         let method = selection ?? Self.method(for: snapshot.input.controls)
         let parameters = parameters ?? Self.parameters(for: method)
         let input = snapshot.input
-        var lines = ["links \(method.rawValue) \(digest(of: parameters)) \(SequenceDescriptor.version)"]
+        var header = ["links \(method.rawValue) \(digest(of: parameters)) \(SequenceDescriptor.version)"]
         if let brackets = bracketNames(input.frames, input.confirmedBracketMembers, method) {
-            lines.append("brackets \(jsonText(brackets))")
+            header.append("brackets \(jsonText(brackets))")
         }
-        for frame in input.frames {
+        let frames = input.frames
+        let count = frames.count
+        var frameLines = [String](repeating: "", count: count)
+        @Sendable @inline(__always)
+        func buildLine(_ index: Int) -> String {
+            let frame = frames[index]
             let identity = snapshot.identities[frame.url] ?? Identity(frame, stamp: nil)
             let content = identity.stamp.map { "stamp \($0.inode) \($0.size) \($0.modified) \($0.changed)" }
                 ?? identity.sha256.map { "sha \($0)" } ?? "missing"
             let key = "\(identity.fileName) \(identity.byteCount) \(content)"
             if !snapshot.failed.contains(frame.url), input.analyses[frame.url] != nil {
                 let d = input.descriptors[frame.url].map { digest(of: $0, readsNoise: false) } ?? "none"
-                lines.append("frame \(key) \(d)")
+                return "frame \(key) \(d)"
             } else {
-                lines.append("frame \(key) failed")
+                return "frame \(key) failed"
             }
         }
-        return sha256(Data(lines.joined(separator: "\n").utf8))
+        if count >= 8 {
+            frameLines.withUnsafeMutableBufferPointer { buf in
+                let out = HashWrite(ptr: buf.baseAddress!)
+                DispatchQueue.concurrentPerform(iterations: count) { index in
+                    out.store(buildLine(index), at: index)
+                }
+            }
+        } else {
+            for index in 0..<count { frameLines[index] = buildLine(index) }
+        }
+        return hashLines(header, frameLines)
     }
 
     package static func decide(_ snapshot: Snapshot, aims resolved: [URL: PrintAim],
@@ -279,27 +317,44 @@ public enum AutoDecisions {
     public static func revision(of snapshot: Snapshot, method: SequenceAims.Method,
                                 parameters: SequenceAims.Parameters) -> String {
         let input = snapshot.input
-        var lines = ["camera.argent.auto-decision \(version(for: method))", "method \(method.rawValue)"]
-        if readsParameters(method) { lines[1] += " parameters \(digest(of: parameters))" }
+        var header = ["camera.argent.auto-decision \(version(for: method))", "method \(method.rawValue)"]
+        if readsParameters(method) { header[1] += " parameters \(digest(of: parameters))" }
         let stock = readsStock(method), descriptors = readsDescriptors(method)
-        if stock { lines.append("stock \(snapshot.stockDigest) roll \(jsonText(input.controls))") }
-        if method.readsFrameStocks { lines.append("descriptor-version \(SequenceDescriptor.version)") }
-        if let brackets = bracketNames(input.frames, input.confirmedBracketMembers, method) { lines.append("confirmed brackets \(jsonText(brackets))") }
+        let readsNoise = method.usesDetailPrior
+        let readsFrameStocks = method.readsFrameStocks
+        if stock { header.append("stock \(snapshot.stockDigest) roll \(jsonText(input.controls))") }
+        if readsFrameStocks { header.append("descriptor-version \(SequenceDescriptor.version)") }
+        if let brackets = bracketNames(input.frames, input.confirmedBracketMembers, method) { header.append("confirmed brackets \(jsonText(brackets))") }
         let own = ownControls(input.frames, input.frameControls, method: method)
-        for frame in input.frames {
+        let frames = input.frames
+        let count = frames.count
+        var frameLines = [String](repeating: "", count: count)
+        @Sendable @inline(__always)
+        func buildLine(_ index: Int) -> String {
+            let frame = frames[index]
             let identity = snapshot.identities[frame.url] ?? Identity(frame, stamp: nil)
             var line = "frame \(identity.fingerprint)"
             if !snapshot.failed.contains(frame.url), let analysis = input.analyses[frame.url] {
                 line += " analysis \(sha256(jsonData(analysis)))"
-                if descriptors { line += " descriptor \(input.descriptors[frame.url].map { digest(of: $0, readsNoise: method.usesDetailPrior) } ?? "none")" }
+                if descriptors { line += " descriptor \(input.descriptors[frame.url].map { digest(of: $0, readsNoise: readsNoise) } ?? "none")" }
             } else {
                 line += " failed"
             }
             if stock, let controls = own[identity.fileName] { line += " own \(jsonText(controls))" }
-            if method.readsFrameStocks, let digest = snapshot.frameStockDigests[frame.url] { line += " stock \(digest)" }
-            lines.append(line)
+            if readsFrameStocks, let digest = snapshot.frameStockDigests[frame.url] { line += " stock \(digest)" }
+            return line
         }
-        return sha256(Data(lines.joined(separator: "\n").utf8))
+        if count >= 8 {
+            frameLines.withUnsafeMutableBufferPointer { buf in
+                let out = HashWrite(ptr: buf.baseAddress!)
+                DispatchQueue.concurrentPerform(iterations: count) { index in
+                    out.store(buildLine(index), at: index)
+                }
+            }
+        } else {
+            for index in 0..<count { frameLines[index] = buildLine(index) }
+        }
+        return hashLines(header, frameLines)
     }
 
     public static func digest(of parameters: SequenceAims.Parameters) -> String { sha256(jsonData(parameters)) }
@@ -319,14 +374,14 @@ public enum AutoDecisions {
 
     private static func digest(of descriptor: SequenceDescriptor, readsNoise: Bool) -> String {
         var hash = SHA256()
-        [descriptor.width, descriptor.height].withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
-        for values in [descriptor.rgb, descriptor.unclipped, descriptor.detail] {
-            values.withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
-        }
+        let dims = (descriptor.width, descriptor.height)
+        withUnsafeBytes(of: dims) { hash.update(bufferPointer: $0) }
+        descriptor.rgb.withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
+        descriptor.unclipped.withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
+        descriptor.detail.withUnsafeBufferPointer { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
         if readsNoise, let noise = descriptor.noise {
-            [noise.read.x, noise.read.y, noise.read.z, noise.shot.x, noise.shot.y, noise.shot.z].withUnsafeBufferPointer {
-                hash.update(bufferPointer: UnsafeRawBufferPointer($0))
-            }
+            let values = (noise.read.x, noise.read.y, noise.read.z, noise.shot.x, noise.shot.y, noise.shot.z)
+            withUnsafeBytes(of: values) { hash.update(bufferPointer: $0) }
         }
         return hexString(hash.finalize())
     }
