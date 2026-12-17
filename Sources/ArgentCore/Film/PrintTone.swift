@@ -121,6 +121,13 @@ public struct PrintTone: Sendable, Equatable, Hashable {
         let uniformStop: SIMD3<Float>
         let encoding: LogEncoding
         let shape: Shape
+        @inline(__always)
+        package func firstBurnEntry(minReferenceStops: Float) -> Int {
+            guard burn > 0, !isMonochrome else { return PrintToneTableInfo.entries }
+            let thresholdScene = minReferenceStops + shape.burnRise.lowerBound
+            let rawIdx = Int(floor((thresholdScene - PrintToneTableInfo.firstStops) / PrintToneTableInfo.stepStops)) + 1
+            return max(0, min(PrintToneTableInfo.entries, rawIdx))
+        }
         let burnColour: Float
         let whiteHold: WhiteHold?
         let usesNeutralOffset: Bool

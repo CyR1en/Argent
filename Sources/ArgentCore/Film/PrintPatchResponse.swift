@@ -722,6 +722,7 @@ package struct PrintPatchBatch: Sendable {
             offsets offPtr: UnsafePointer<SIMD3<Float>>,
             toneTables tonePtr: UnsafePointer<SIMD4<Float>>?,
             toneEntryBase: Int = 0,
+            firstBurnEntry: Int = 0,
             levels: Int,
             samples sPtr: UnsafePointer<SIMD3<Float>>,
             weights wPtr: UnsafePointer<Float>,
@@ -795,7 +796,7 @@ package struct PrintPatchBatch: Sendable {
                         vvlog2f(logOutPtr, logInPtr, &nLogs)
                         for ci in 0..<chunkCount {
                             let o = ci &* 3
-                            let dye = negHalfSampler.storedSample(SIMD3<Float>(logOutPtr[o], logOutPtr[o &+ 1], logOutPtr[o &+ 2]))
+                            let dye = negHalfSampler.storedSampleFinite(SIMD3<Float>(logOutPtr[o], logOutPtr[o &+ 1], logOutPtr[o &+ 2]))
                             let w = wPtr[chunkStart &+ ci]
                             let dw = Double(w)
                             let vDW = SIMD4<Double>(repeating: dw)
@@ -811,10 +812,10 @@ package struct PrintPatchBatch: Sendable {
                                     if any((d2 .< .zero) .| (d2 .> .one)) { cPtr[level &+ 2] += w }
                                     if any((d3 .< .zero) .| (d3 .> .one)) { cPtr[level &+ 3] += w }
                                     let yv = simd_clamp(SIMD4<Float>(
-                                        printHalfSampler.storedUnitLuma(d0),
-                                        printHalfSampler.storedUnitLuma(d1),
-                                        printHalfSampler.storedUnitLuma(d2),
-                                        printHalfSampler.storedUnitLuma(d3)
+                                        printHalfSampler.storedUnitLumaFinite(d0),
+                                        printHalfSampler.storedUnitLumaFinite(d1),
+                                        printHalfSampler.storedUnitLumaFinite(d2),
+                                        printHalfSampler.storedUnitLumaFinite(d3)
                                     ), .zero, .one)
                                     accumY4(yv, level: level, vDW: vDW)
                                     level &+= 4
@@ -822,14 +823,14 @@ package struct PrintPatchBatch: Sendable {
                                 while level < levels {
                                     let sumDye = dye + offPtr[level]
                                     if any((sumDye .< .zero) .| (sumDye .> .one)) { cPtr[level] += w }
-                                    accumY1(min(max(printHalfSampler.storedUnitLuma(sumDye), 0), 1), level: level, dw: dw)
+                                    accumY1(min(max(printHalfSampler.storedUnitLumaFinite(sumDye), 0), 1), level: level, dw: dw)
                                     level &+= 1
                                 }
                             } else {
                                 while level < levels {
                                     let sumDye = dye + offPtr[level]
                                     if any((sumDye .< .zero) .| (sumDye .> .one)) { cPtr[level] += w }
-                                    let prgb = printHalfSampler.storedSample(LUT3D.clamp(sumDye, .zero, .one))
+                                    let prgb = printHalfSampler.storedSampleFinite(simd_clamp(sumDye, .zero, .one))
                                     accumY1(min(max((prgb * Rec2020.luma).sum(), 0), 1), level: level, dw: dw)
                                     level &+= 1
                                 }
@@ -848,7 +849,7 @@ package struct PrintPatchBatch: Sendable {
                         vvlog2f(logOutPtr, logInPtr, &nLogs)
                         for ci in 0..<chunkCount {
                             let o = ci &* 3
-                            let dye = negHalfSampler.storedSample(SIMD3<Float>(logOutPtr[o], logOutPtr[o &+ 1], logOutPtr[o &+ 2]))
+                            let dye = negHalfSampler.storedSampleFinite(SIMD3<Float>(logOutPtr[o], logOutPtr[o &+ 1], logOutPtr[o &+ 2]))
                             let i = chunkStart &+ ci
                             let pos = PatchTonePosition(bPtr[i])
                             let frac = pos.fraction
@@ -873,10 +874,10 @@ package struct PrintPatchBatch: Sendable {
                                     if any((d2 .< .zero) .| (d2 .> .one)) { cPtr[level &+ 2] += w }
                                     if any((d3 .< .zero) .| (d3 .> .one)) { cPtr[level &+ 3] += w }
                                     let yv = simd_clamp(SIMD4<Float>(
-                                        printHalfSampler.storedUnitLuma(d0),
-                                        printHalfSampler.storedUnitLuma(d1),
-                                        printHalfSampler.storedUnitLuma(d2),
-                                        printHalfSampler.storedUnitLuma(d3)
+                                        printHalfSampler.storedUnitLumaFinite(d0),
+                                        printHalfSampler.storedUnitLumaFinite(d1),
+                                        printHalfSampler.storedUnitLumaFinite(d2),
+                                        printHalfSampler.storedUnitLumaFinite(d3)
                                     ), .zero, .one)
                                     accumY4(yv, level: level, vDW: vDW)
                                     level &+= 4
@@ -886,7 +887,7 @@ package struct PrintPatchBatch: Sendable {
                                     let adj = a + frac * (row1[level] - a)
                                     let sumDye = dye + offPtr[level] + SIMD3<Float>(adj.x, adj.y, adj.z)
                                     if any((sumDye .< .zero) .| (sumDye .> .one)) { cPtr[level] += w }
-                                    accumY1(min(max(printHalfSampler.storedUnitLuma(sumDye), 0), 1), level: level, dw: dw)
+                                    accumY1(min(max(printHalfSampler.storedUnitLumaFinite(sumDye), 0), 1), level: level, dw: dw)
                                     level &+= 1
                                 }
                             } else {
@@ -895,7 +896,7 @@ package struct PrintPatchBatch: Sendable {
                                     let adj = a + frac * (row1[level] - a)
                                     let sumDye = dye + offPtr[level] + SIMD3<Float>(adj.x, adj.y, adj.z)
                                     if any((sumDye .< .zero) .| (sumDye .> .one)) { cPtr[level] += w }
-                                    let prgb = printHalfSampler.storedSample(LUT3D.clamp(sumDye, .zero, .one))
+                                    let prgb = printHalfSampler.storedSampleFinite(simd_clamp(sumDye, .zero, .one))
                                     accumY1(min(max((prgb * Rec2020.luma).sum(), 0), 1), level: level, dw: dw)
                                     level &+= 1
                                 }
@@ -913,6 +914,22 @@ package struct PrintPatchBatch: Sendable {
                             let row0 = tPtr + (pos.low &- toneEntryBase) &* levels
                             let row1 = row0 + levels
                             let rowBase = ci &* levels
+                            if pos.low &+ 1 < firstBurnEntry {
+                                let s = layer.fastLinearRatio(compressed: GamutCompression.compress(rgb),
+                                                              scaledMatrix: scaledMat, lumaScale: scaledLuma)
+                                let o = chunkU &* 3
+                                logInPtr[o] = s.x; logInPtr[o &+ 1] = s.y; logInPtr[o &+ 2] = s.z
+                                let uIdx = Int32(chunkU)
+                                chunkU &+= 1
+                                for level in 0..<levels {
+                                    let a = row0[level]
+                                    let adj = a + frac * (row1[level] - a)
+                                    let idx = rowBase &+ level
+                                    dyePtr[idx] = offPtr[level] + SIMD3<Float>(adj.x, adj.y, adj.z)
+                                    uIdxPtr[idx] = uIdx
+                                }
+                                continue
+                            }
                             let balanced = toneGray.map { rgb / $0 } ?? rgb
                             let y0 = (balanced * Rec2020.luma).sum()
                             let spread = (balanced.max() - balanced.min()) / max(y0, 1e-4)
@@ -990,9 +1007,11 @@ package struct PrintPatchBatch: Sendable {
                         }
                         var nLogs = Int32(chunkU &* 3)
                         vvlog2f(logOutPtr, logInPtr, &nLogs)
+                        var tetCache = LUT3D.HalfSampler.TetCache()
                         for u in 0..<chunkU {
                             let o = u &* 3
-                            negDyePtr[u] = negHalfSampler.storedSample(SIMD3<Float>(logOutPtr[o], logOutPtr[o &+ 1], logOutPtr[o &+ 2]))
+                            negDyePtr[u] = tetCache.sampleFinite(SIMD3<Float>(logOutPtr[o], logOutPtr[o &+ 1], logOutPtr[o &+ 2]),
+                                                                 from: negHalfSampler)
                         }
                         if printIsUnit {
                             for ci in 0..<chunkCount {
@@ -1012,10 +1031,10 @@ package struct PrintPatchBatch: Sendable {
                                     if any((d2 .< .zero) .| (d2 .> .one)) { cPtr[level &+ 2] += w }
                                     if any((d3 .< .zero) .| (d3 .> .one)) { cPtr[level &+ 3] += w }
                                     let yv = simd_clamp(SIMD4<Float>(
-                                        printHalfSampler.storedUnitLuma(d0),
-                                        printHalfSampler.storedUnitLuma(d1),
-                                        printHalfSampler.storedUnitLuma(d2),
-                                        printHalfSampler.storedUnitLuma(d3)
+                                        printHalfSampler.storedUnitLumaFinite(d0),
+                                        printHalfSampler.storedUnitLumaFinite(d1),
+                                        printHalfSampler.storedUnitLumaFinite(d2),
+                                        printHalfSampler.storedUnitLumaFinite(d3)
                                     ), .zero, .one)
                                     accumY4(yv, level: level, vDW: vDW)
                                     level &+= 4
@@ -1024,7 +1043,7 @@ package struct PrintPatchBatch: Sendable {
                                     let idx = rowBase &+ level
                                     let sumDye = dyePtr[idx] + negDyePtr[Int(uIdxPtr[idx])]
                                     if any((sumDye .< .zero) .| (sumDye .> .one)) { cPtr[level] += w }
-                                    accumY1(min(max(printHalfSampler.storedUnitLuma(sumDye), 0), 1), level: level, dw: dw)
+                                    accumY1(min(max(printHalfSampler.storedUnitLumaFinite(sumDye), 0), 1), level: level, dw: dw)
                                     level &+= 1
                                 }
                             }
@@ -1037,7 +1056,7 @@ package struct PrintPatchBatch: Sendable {
                                     let idx = rowBase &+ level
                                     let sumDye = dyePtr[idx] + negDyePtr[Int(uIdxPtr[idx])]
                                     if any((sumDye .< .zero) .| (sumDye .> .one)) { cPtr[level] += w }
-                                    let prgb = printHalfSampler.storedSample(LUT3D.clamp(sumDye, .zero, .one))
+                                    let prgb = printHalfSampler.storedSampleFinite(simd_clamp(sumDye, .zero, .one))
                                     accumY1(min(max((prgb * Rec2020.luma).sum(), 0), 1), level: level, dw: dw)
                                 }
                             }

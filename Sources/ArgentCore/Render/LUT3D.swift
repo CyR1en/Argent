@@ -973,6 +973,32 @@ public struct LUT3D: Sendable {
         }
 
         @inline(__always)
+        package func storedSampleFinite(_ address: SIMD3<Float>) -> SIMD3<Float> {
+            let input = simd_clamp(address, domainMin, domainMax)
+            let p = isUnitDomain ? (input * maxIndexFloat) : ((input - domainMin) * domainScale)
+            let cell = simd_min(simd_int(p), SIMD3<Int32>(repeating: last))
+            let f = p - simd_float(cell)
+            let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ Int(cell.x)
+            let xy = f.x > f.y, yz = f.y > f.z, xz = f.x > f.z
+            let first = xy ? (xz ? 1 : strideZ) : (yz ? strideY : strideZ)
+            let lastStep = xy ? (yz ? strideZ : strideY) : (xz ? strideZ : 1)
+            let o1 = base &+ first
+            let o3 = base &+ strideXYZ
+            let o2 = o3 &- lastStep
+            let c0 = simd_float(ptr[base])
+            let c1 = simd_float(ptr[o1])
+            let c2 = simd_float(ptr[o2])
+            let c3 = simd_float(ptr[o3])
+            let hi = max(f.x, f.y), lo = min(f.x, f.y)
+            let v0 = max(hi, f.z)
+            let v2 = min(lo, f.z)
+            let v1 = max(lo, min(hi, f.z))
+            let w0 = 1 - v0, w1 = v0 - v1, w2 = v1 - v2
+            let h = LUT3D.half((w0 * c0 + w1 * c1) + (w2 * c2 + v2 * c3))
+            return SIMD3<Float>(h.x, h.y, h.z)
+        }
+
+        @inline(__always)
         package func storedUnitLuma(_ address: SIMD3<Float>) -> Float {
             let input = LUT3D.clamp(address, .zero, .one)
             let p = input * maxIndexFloat
@@ -996,6 +1022,73 @@ public struct LUT3D: Sendable {
             let w0 = 1 - v0, w1 = v0 - v1, w2 = v1 - v2
             let h = LUT3D.half((w0 * c0 + w1 * c1) + (w2 * c2 + v2 * c3))
             return h.x * Rec2020.luma.x + h.y * Rec2020.luma.y + h.z * Rec2020.luma.z
+        }
+
+        @inline(__always)
+        package func storedUnitLumaFinite(_ address: SIMD3<Float>) -> Float {
+            let input = simd_clamp(address, .zero, .one)
+            let p = input * maxIndexFloat
+            let cell = simd_min(simd_int(p), SIMD3<Int32>(repeating: last))
+            let f = p - simd_float(cell)
+            let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ Int(cell.x)
+            let xy = f.x > f.y, yz = f.y > f.z, xz = f.x > f.z
+            let first = xy ? (xz ? 1 : strideZ) : (yz ? strideY : strideZ)
+            let lastStep = xy ? (yz ? strideZ : strideY) : (xz ? strideZ : 1)
+            let o1 = base &+ first
+            let o3 = base &+ strideXYZ
+            let o2 = o3 &- lastStep
+            let c0 = simd_float(ptr[base])
+            let c1 = simd_float(ptr[o1])
+            let c2 = simd_float(ptr[o2])
+            let c3 = simd_float(ptr[o3])
+            let hi = max(f.x, f.y), lo = min(f.x, f.y)
+            let v0 = max(hi, f.z)
+            let v2 = min(lo, f.z)
+            let v1 = max(lo, min(hi, f.z))
+            let w0 = 1 - v0, w1 = v0 - v1, w2 = v1 - v2
+            let h = LUT3D.half((w0 * c0 + w1 * c1) + (w2 * c2 + v2 * c3))
+            return h.x * Rec2020.luma.x + h.y * Rec2020.luma.y + h.z * Rec2020.luma.z
+        }
+
+        package struct TetCache {
+            var base: Int = -1
+            var o1: Int = -1
+            var o2: Int = -1
+            var c0: SIMD4<Float> = .zero
+            var c1: SIMD4<Float> = .zero
+            var c2: SIMD4<Float> = .zero
+            var c3: SIMD4<Float> = .zero
+
+            @inline(__always) package init() {}
+
+            @inline(__always)
+            package mutating func sampleFinite(_ address: SIMD3<Float>, from s: HalfSampler) -> SIMD3<Float> {
+                let input = simd_clamp(address, s.domainMin, s.domainMax)
+                let p = s.isUnitDomain ? (input * s.maxIndexFloat) : ((input - s.domainMin) * s.domainScale)
+                let cell = simd_min(simd_int(p), SIMD3<Int32>(repeating: s.last))
+                let f = p - simd_float(cell)
+                let base = (Int(cell.z) &* s.strideZ) &+ (Int(cell.y) &* s.strideY) &+ Int(cell.x)
+                let xy = f.x > f.y, yz = f.y > f.z, xz = f.x > f.z
+                let first = xy ? (xz ? 1 : s.strideZ) : (yz ? s.strideY : s.strideZ)
+                let lastStep = xy ? (yz ? s.strideZ : s.strideY) : (xz ? s.strideZ : 1)
+                let o1 = base &+ first
+                let o3 = base &+ s.strideXYZ
+                let o2 = o3 &- lastStep
+                if _slowPath(base != self.base || o1 != self.o1 || o2 != self.o2) {
+                    self.base = base; self.o1 = o1; self.o2 = o2
+                    c0 = simd_float(s.ptr[base])
+                    c1 = simd_float(s.ptr[o1])
+                    c2 = simd_float(s.ptr[o2])
+                    c3 = simd_float(s.ptr[o3])
+                }
+                let hi = max(f.x, f.y), lo = min(f.x, f.y)
+                let v0 = max(hi, f.z)
+                let v2 = min(lo, f.z)
+                let v1 = max(lo, min(hi, f.z))
+                let w0 = 1 - v0, w1 = v0 - v1, w2 = v1 - v2
+                let h = LUT3D.half((w0 * c0 + w1 * c1) + (w2 * c2 + v2 * c3))
+                return SIMD3<Float>(h.x, h.y, h.z)
+            }
         }
     }
 
