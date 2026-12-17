@@ -118,8 +118,4 @@ public enum AgentCatalogue {
     public static func tools(at stage: AgentStage = activeStage) -> [ToolDescriptor] {
         all.filter { $0.stage <= stage }.map { $0.form(at: stage) }
     }
-
-    public static func instructions(for stage: AgentStage, fallback: Void = ()) -> String? { nil }
-
-    static func addingMaskFields(to tool: ToolDescriptor, fallback: Void = ()) -> ToolDescriptor { tool }
 }

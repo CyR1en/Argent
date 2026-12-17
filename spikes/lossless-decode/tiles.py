@@ -19,8 +19,8 @@ def read_ifd(f, off, en, depth=0, name="IFD"):
         if tag == 0x14a: subs = vals
     keep = {k:v for k,v in out.items() if k != "SubIFDs"}
     if "TileWidth" in out or "Compression" in out: print("  "*depth + f"{name} @0x{off:x}: {keep}")
-    for s in subs: read_ifd(f, s, en, depth+1, "SubIFD")
     nxt = struct.unpack(en+"I", f.read(4))[0]
+    for s in subs: read_ifd(f, s, en, depth+1, "SubIFD")
     return nxt
 for p in sys.argv[1:]:
     print(p.split('/')[-1])

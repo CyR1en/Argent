@@ -25,7 +25,7 @@ done
 rm -rf "$stage"
 mkdir -p "$stage/Licences"
 for model in $models; do
-  cp -c -R "$models_dir/$model.aimodel" "$stage/" 2>/dev/null || { rm -rf "$stage/$model.aimodel"; cp -R "$models_dir/$model.aimodel" "$stage/" }
+  cp -c -R "$models_dir/$model.aimodel" "$stage/"
   cp "$models_dir/$model.manifest.json" "$stage/"
 done
 for licence in $licences; do
