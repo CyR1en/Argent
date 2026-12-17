@@ -143,9 +143,7 @@ package struct LayerExposureFast: Sendable {
     }
 
     @inline(__always)
-    package func fastLinearRatio(compressed v: SIMD3<Float>, scaledMatrix: simd_float3x3, lumaScale: SIMD3<Float>) -> SIMD3<Float> {
-        let e = scaledMatrix * v
-        let eb = max(0, simd_dot(v, Rec2020.luma)) * lumaScale
+    package func fastLinearRatioFromEB(e: SIMD3<Float>, eb: SIMD3<Float>) -> SIMD3<Float> {
         let hyp: SIMD3<Float>
         if _slowPath(any(abs(e) .> 1e18) || any(eb .> 1e18)) {
             hyp = SIMD3<Float>(hypot(e.x, eb.x), hypot(e.y, eb.y), hypot(e.z, eb.z))
@@ -159,6 +157,13 @@ package struct LayerExposureFast: Sendable {
         if clamped.y > maxExp.y { scale = min(scale, maxExp.y / clamped.y) }
         if clamped.z > maxExp.z { scale = min(scale, maxExp.z / clamped.z) }
         return max(ex * scale, minExp) * (1.0 / 0.18)
+    }
+
+    @inline(__always)
+    package func fastLinearRatio(compressed v: SIMD3<Float>, scaledMatrix: simd_float3x3, lumaScale: SIMD3<Float>) -> SIMD3<Float> {
+        let e = scaledMatrix * v
+        let eb = max(0, simd_dot(v, Rec2020.luma)) * lumaScale
+        return fastLinearRatioFromEB(e: e, eb: eb)
     }
 }
 
@@ -189,9 +194,35 @@ public enum LUTError: Error, CustomStringConvertible {
 }
 
 public struct LUT3D: Sendable {
+    private final class TableCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var half: [SIMD4<Float16>]?
+
+        func halfTable(for lut: LUT3D) -> [SIMD4<Float16>] {
+            lock.lock()
+            if let existing = half {
+                lock.unlock()
+                return existing
+            }
+            lock.unlock()
+            let built = lut.makeHalfTable()
+            lock.lock()
+            if let existing = half {
+                lock.unlock()
+                return existing
+            }
+            half = built
+            lock.unlock()
+            return built
+        }
+    }
+
     public let size: Int
     public let encoding: LogEncoding
-    public var values: [Float]
+    public var values: [Float] {
+        didSet { tableCache = TableCache() }
+    }
+    private var tableCache = TableCache()
     public private(set) var domainMin = SIMD3<Float>.zero {
         didSet { updateDomainCache() }
     }
@@ -930,12 +961,41 @@ public struct LUT3D: Sendable {
             let v0 = zFirst ? f.z : hi
             let v1 = zFirst ? hi : (zLast ? lo : f.z)
             let v2 = zLast ? f.z : lo
-            let r = (1 - v0) * simd_float(ptr[base])
-                + (v0 - v1) * simd_float(ptr[o1])
-                + (v1 - v2) * simd_float(ptr[o2])
-                + v2 * simd_float(ptr[o3])
+            let c0 = simd_float(ptr[base])
+            let c1 = simd_float(ptr[o1])
+            let c2 = simd_float(ptr[o2])
+            let c3 = simd_float(ptr[o3])
+            let r = c0 + v0 * (c1 - c0) + v1 * (c2 - c1) + v2 * (c3 - c2)
             let h = LUT3D.half(r)
             return SIMD3<Float>(h.x, h.y, h.z)
+        }
+
+        @inline(__always)
+        package func storedUnitLuma(_ address: SIMD3<Float>) -> Float {
+            let input = LUT3D.clamp(address, .zero, .one)
+            let p = input * maxIndexFloat
+            let cell = simd_clamp(simd_int(p), SIMD3<Int32>.zero, SIMD3<Int32>(repeating: last))
+            let f = p - simd_float(cell)
+            let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ Int(cell.x)
+            let xy = f.x > f.y, yz = f.y > f.z, xz = f.x > f.z
+            let zy = f.z > f.y, zx = f.z > f.x
+            let first = xy ? (xz ? 1 : strideZ) : (zy ? strideZ : strideY)
+            let lastStep = xy ? (yz ? strideZ : strideY) : (zx ? 1 : strideZ)
+            let o1 = base &+ first
+            let o3 = base &+ 1 &+ strideY &+ strideZ
+            let o2 = o3 &- lastStep
+            let hi = xy ? f.x : f.y, lo = xy ? f.y : f.x
+            let zFirst = xy ? !xz : zy
+            let zLast = xy ? yz : !zx
+            let v0 = zFirst ? f.z : hi
+            let v1 = zFirst ? hi : (zLast ? lo : f.z)
+            let v2 = zLast ? f.z : lo
+            let c0 = simd_float(ptr[base])
+            let c1 = simd_float(ptr[o1])
+            let c2 = simd_float(ptr[o2])
+            let c3 = simd_float(ptr[o3])
+            let h = LUT3D.half(c0 + v0 * (c1 - c0) + v1 * (c2 - c1) + v2 * (c3 - c2))
+            return h.x * Rec2020.luma.x + h.y * Rec2020.luma.y + h.z * Rec2020.luma.z
         }
     }
 
@@ -1006,6 +1066,10 @@ public struct LUT3D: Sendable {
             )
             return try body(sampler)
         }
+    }
+
+    package func cachedHalfTable() -> [SIMD4<Float16>] {
+        tableCache.halfTable(for: self)
     }
 
     @inline(__always)

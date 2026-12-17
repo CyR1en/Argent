@@ -228,6 +228,7 @@ extension SequenceAims {
         }
         var resolvedCache: [ResolvedKey: (stock: Stock, index: Int)] = [:]
         var uniqueResolved: [Stock] = []
+        var uniqueNegHalves: [[SIMD4<Float16>]] = []
         var uniquePrintHalves: [[SIMD4<Float16>]] = []
         var negCache: [NegKey: (offset: Int, gray: SIMD3<Float>?)] = [:]
         var negSlab: [SIMD3<Float>] = []
@@ -243,12 +244,13 @@ extension SequenceAims {
 
         struct StockSamplerPair: Sendable {
             let negative: LUT3D.Sampler
+            let negativeHalf: LUT3D.HalfSampler
             let print: LUT3D.Sampler
             let printHalf: LUT3D.HalfSampler
             let white: SIMD3<Float>
         }
-        func withStockSamplers(_ stocks: [Stock], _ halves: [[SIMD4<Float16>]], index: Int = 0,
-                               acc: inout [StockSamplerPair],
+        func withStockSamplers(_ stocks: [Stock], _ negHalves: [[SIMD4<Float16>]], _ printHalves: [[SIMD4<Float16>]],
+                               index: Int = 0, acc: inout [StockSamplerPair],
                                _ body: (UnsafeBufferPointer<StockSamplerPair>) -> Void) {
             if index == stocks.count {
                 acc.withUnsafeBufferPointer(body)
@@ -256,11 +258,13 @@ extension SequenceAims {
             }
             let s = stocks[index]
             s.negative.withSampler { neg in
-                s.print.withSampler { pr in
-                    s.print.withHalfSampler(halves[index]) { prHalf in
-                        let white = pr.sample(encoded: SIMD3(repeating: 1))
-                        acc.append(StockSamplerPair(negative: neg, print: pr, printHalf: prHalf, white: white))
-                        withStockSamplers(stocks, halves, index: index + 1, acc: &acc, body)
+                s.negative.withHalfSampler(negHalves[index]) { negHalf in
+                    s.print.withSampler { pr in
+                        s.print.withHalfSampler(printHalves[index]) { prHalf in
+                            let white = pr.sample(encoded: SIMD3(repeating: 1))
+                            acc.append(StockSamplerPair(negative: neg, negativeHalf: negHalf, print: pr, printHalf: prHalf, white: white))
+                            withStockSamplers(stocks, negHalves, printHalves, index: index + 1, acc: &acc, body)
+                        }
                     }
                 }
             }
@@ -353,7 +357,8 @@ extension SequenceAims {
                     let r = (try? stock.resolved(processID: baseSettings.processID, printMediumID: baseSettings.printMediumID)) ?? stock
                     let idx = uniqueResolved.count
                     uniqueResolved.append(r)
-                    uniquePrintHalves.append(r.print.makeHalfTable())
+                    uniqueNegHalves.append(r.negative.cachedHalfTable())
+                    uniquePrintHalves.append(r.print.cachedHalfTable())
                     resolvedCache[rKey] = (r, idx)
                     resolved = r
                     stockIndex = idx
@@ -411,8 +416,14 @@ extension SequenceAims {
             }
             if Task.isCancelled { return [] }
 
-            var workOffsets = [SIMD3<Float>](repeating: .zero, count: totalWork)
-            var workTones = [SIMD4<Float>](repeating: .zero, count: totalToneLevels * entries)
+            let workOffsetsPtr = UnsafeMutablePointer<SIMD3<Float>>.allocate(capacity: max(1, totalWork))
+            defer { workOffsetsPtr.deallocate() }
+            let totalToneSlots = totalToneLevels * entries
+            let workTonesPtr = UnsafeMutablePointer<SIMD4<Float>>.allocate(capacity: max(1, totalToneSlots))
+            defer { workTonesPtr.deallocate() }
+            for s in setups where s.needsPrintMaterialize && s.toneOffset >= 0 {
+                (workTonesPtr + s.toneOffset * entries).initialize(repeating: .zero, count: s.count * entries)
+            }
             var workFailed = [Bool](repeating: false, count: setups.count)
             var chunks: [ChunkJob] = []
             if !setups.isEmpty {
@@ -430,225 +441,221 @@ extension SequenceAims {
 
             var samplerAcc: [StockSamplerPair] = []
             samplerAcc.reserveCapacity(uniqueResolved.count)
-            withStockSamplers(uniqueResolved, uniquePrintHalves, acc: &samplerAcc) { samplersBuf in
+            withStockSamplers(uniqueResolved, uniqueNegHalves, uniquePrintHalves, acc: &samplerAcc) { samplersBuf in
                 negSlab.withUnsafeBufferPointer { negSlabBuf in
                     grid.withUnsafeBufferPointer { gridBuf in
                         plans.withUnsafeBufferPointer { plansBuf in
                             chunks.withUnsafeBufferPointer { chunksBuf in
-                                workOffsets.withUnsafeMutableBufferPointer { offBuf in
-                                    workTones.withUnsafeMutableBufferPointer { toneBuf in
-                                        workFailed.withUnsafeMutableBufferPointer { failBuf in
-                                            if !chunksBuf.isEmpty {
-                                                struct ParallelCtx: @unchecked Sendable {
-                                                    let samplers: UnsafePointer<StockSamplerPair>
-                                                    let negSlab: UnsafePointer<SIMD3<Float>>?
-                                                    let grid: UnsafePointer<Float>
-                                                    let plans: UnsafePointer<FrameWorkPlan>
-                                                    let chunks: UnsafePointer<ChunkJob>
-                                                    let outOff: UnsafeMutablePointer<SIMD3<Float>>
-                                                    let outTone: UnsafeMutablePointer<SIMD4<Float>>?
-                                                    let outFail: UnsafeMutablePointer<Bool>
+                                workFailed.withUnsafeMutableBufferPointer { failBuf in
+                                    let offBase = workOffsetsPtr
+                                    let toneBase: UnsafeMutablePointer<SIMD4<Float>>? = totalToneSlots > 0 ? workTonesPtr : nil
+                                    if !chunksBuf.isEmpty {
+                                        struct ParallelCtx: @unchecked Sendable {
+                                            let samplers: UnsafePointer<StockSamplerPair>
+                                            let negSlab: UnsafePointer<SIMD3<Float>>?
+                                            let grid: UnsafePointer<Float>
+                                            let plans: UnsafePointer<FrameWorkPlan>
+                                            let chunks: UnsafePointer<ChunkJob>
+                                            let outOff: UnsafeMutablePointer<SIMD3<Float>>
+                                            let outTone: UnsafeMutablePointer<SIMD4<Float>>?
+                                            let outFail: UnsafeMutablePointer<Bool>
+                                        }
+                                        let ctx = ParallelCtx(
+                                            samplers: samplersBuf.baseAddress!,
+                                            negSlab: negSlabBuf.baseAddress,
+                                            grid: gridBuf.baseAddress!,
+                                            plans: plansBuf.baseAddress!,
+                                            chunks: chunksBuf.baseAddress!,
+                                            outOff: offBase,
+                                            outTone: toneBase,
+                                            outFail: failBuf.baseAddress!
+                                        )
+                                        let chunkCount = chunksBuf.count
+                                        DispatchQueue.concurrentPerform(iterations: chunkCount) { ci in
+                                            let job = ctx.chunks[ci]
+                                            let plan = ctx.plans[job.planIndex]
+                                            let sp = ctx.samplers[plan.stockIndex]
+                                            let negPtr: UnsafePointer<SIMD3<Float>>? = (plan.negOffset >= 0 && ctx.negSlab != nil)
+                                                ? (ctx.negSlab! + plan.negOffset) : nil
+                                            let levelPlan = plan.levelPlan
+                                            let writer = plan.toneWriter
+                                            let mask = plan.mask
+                                            let first = plan.first
+                                            let workBase = plan.workOffset
+                                            let toneBase = plan.toneOffset
+                                            for lo in job.loStart..<job.loEnd {
+                                                let level = ctx.grid[first &+ lo]
+                                                let resolvedLevel = levelPlan.resolve(level: level, negative: sp.negative, print: sp.print)
+                                                ctx.outOff[workBase &+ lo] = resolvedLevel.printOffset
+                                                if let writer, let toneOutBase = ctx.outTone {
+                                                    let dest = toneOutBase + (toneBase &+ lo) &* entries
+                                                    do {
+                                                        try writer.writeTable(referenceStops: level,
+                                                                              labBalance: resolvedLevel.labBalance,
+                                                                              printExposure: 0,
+                                                                              white: sp.white,
+                                                                              negSampler: sp.negative,
+                                                                              printSampler: sp.print,
+                                                                              negValues: negPtr,
+                                                                              neededMask: mask,
+                                                                              into: dest)
+                                                    } catch {
+                                                        ctx.outFail[job.planIndex] = true
+                                                    }
                                                 }
-                                                let ctx = ParallelCtx(
-                                                    samplers: samplersBuf.baseAddress!,
-                                                    negSlab: negSlabBuf.baseAddress,
-                                                    grid: gridBuf.baseAddress!,
-                                                    plans: plansBuf.baseAddress!,
-                                                    chunks: chunksBuf.baseAddress!,
-                                                    outOff: offBuf.baseAddress!,
-                                                    outTone: toneBuf.baseAddress,
-                                                    outFail: failBuf.baseAddress!
+                                            }
+                                        }
+                                    }
+
+                                    if Task.isCancelled { return }
+                                    for (si, s) in setups.enumerated() {
+                                        if failBuf[si] {
+                                            failedPrints[s.frameIndex] = true
+                                            directSlots[s.frameIndex].active = false
+                                        } else if s.needsPrintMaterialize {
+                                            let start = s.workOffset
+                                            let end = start + s.count
+                                            let offs = Array(UnsafeBufferPointer(start: offBase + start, count: end - start))
+                                            let flatTones: [SIMD4<Float>]
+                                            if s.toneOffset >= 0, let toneBase {
+                                                let tStart = s.toneOffset * entries
+                                                flatTones = Array(UnsafeBufferPointer(start: toneBase + tStart, count: s.count * entries))
+                                            } else {
+                                                flatTones = []
+                                            }
+                                            prints[s.frameIndex] = FramePrint(resolved: s.resolved, baseSettings: s.baseSettings,
+                                                                              burn: s.burn, first: s.first, offsets: offs,
+                                                                              toneTables: flatTones)
+                                        }
+                                    }
+
+                                    let readBatch = ParallelRead(value: batch)
+                                    let readPrints = ParallelRead(value: prints)
+                                    let samplersBase = samplersBuf.baseAddress
+                                    let sideCount = batch.count &* 2
+                                    var sideOrder = [Int](repeating: 0, count: sideCount)
+                                    var burnCursor = 0
+                                    var nonBurnCursor = sideCount
+                                    for k in 0..<batch.count {
+                                        let link = batch[k]
+                                        let eBurn = directSlots[link.earlier].evalPlan?.hasBurn == true
+                                        if eBurn { sideOrder[burnCursor] = k &* 2; burnCursor &+= 1 }
+                                        else { nonBurnCursor &-= 1; sideOrder[nonBurnCursor] = k &* 2 }
+                                        let lBurn = directSlots[link.later].evalPlan?.hasBurn == true
+                                        if lBurn { sideOrder[burnCursor] = k &* 2 &+ 1; burnCursor &+= 1 }
+                                        else { nonBurnCursor &-= 1; sideOrder[nonBurnCursor] = k &* 2 &+ 1 }
+                                    }
+                                    var sideResponses = [Response?](repeating: nil, count: sideCount)
+                                    directSlots.withUnsafeBufferPointer { slotsBuf in
+                                        sideOrder.withUnsafeBufferPointer { orderBuf in
+                                            sideResponses.withUnsafeMutableBufferPointer { sideOutBuf in
+                                                struct EvalCtx: @unchecked Sendable {
+                                                    let samplers: UnsafePointer<StockSamplerPair>?
+                                                    let slots: UnsafePointer<DirectSlot>
+                                                    let order: UnsafePointer<Int>
+                                                    let offBase: UnsafePointer<SIMD3<Float>>?
+                                                    let toneBase: UnsafePointer<SIMD4<Float>>?
+                                                    let sideOut: UnsafeMutablePointer<Response?>
+                                                }
+                                                let ectx = EvalCtx(
+                                                    samplers: samplersBase,
+                                                    slots: slotsBuf.baseAddress!,
+                                                    order: orderBuf.baseAddress!,
+                                                    offBase: offBase,
+                                                    toneBase: toneBase,
+                                                    sideOut: sideOutBuf.baseAddress!
                                                 )
-                                                let chunkCount = chunksBuf.count
-                                                DispatchQueue.concurrentPerform(iterations: chunkCount) { ci in
-                                                    let job = ctx.chunks[ci]
-                                                    let plan = ctx.plans[job.planIndex]
-                                                    let sp = ctx.samplers[plan.stockIndex]
-                                                    let negPtr: UnsafePointer<SIMD3<Float>>? = (plan.negOffset >= 0 && ctx.negSlab != nil)
-                                                        ? (ctx.negSlab! + plan.negOffset) : nil
-                                                    let levelPlan = plan.levelPlan
-                                                    let writer = plan.toneWriter
-                                                    let mask = plan.mask
-                                                    let first = plan.first
-                                                    let workBase = plan.workOffset
-                                                    let toneBase = plan.toneOffset
-                                                    for lo in job.loStart..<job.loEnd {
-                                                        let level = ctx.grid[first &+ lo]
-                                                        let resolvedLevel = levelPlan.resolve(level: level, negative: sp.negative, print: sp.print)
-                                                        ctx.outOff[workBase &+ lo] = resolvedLevel.printOffset
-                                                        if let writer, let toneOutBase = ctx.outTone {
-                                                            let dest = toneOutBase + (toneBase &+ lo) &* entries
-                                                            do {
-                                                                try writer.writeTable(referenceStops: level,
-                                                                                      labBalance: resolvedLevel.labBalance,
-                                                                                      printExposure: 0,
-                                                                                      white: sp.white,
-                                                                                      negSampler: sp.negative,
-                                                                                      printSampler: sp.print,
-                                                                                      negValues: negPtr,
-                                                                                      neededMask: mask,
-                                                                                      into: dest)
-                                                            } catch {
-                                                                ctx.outFail[job.planIndex] = true
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            if Task.isCancelled { return }
-                                            for (si, s) in setups.enumerated() {
-                                                if failBuf[si] {
-                                                    failedPrints[s.frameIndex] = true
-                                                    directSlots[s.frameIndex].active = false
-                                                } else if s.needsPrintMaterialize {
-                                                    let start = s.workOffset
-                                                    let end = start + s.count
-                                                    let offs = Array(UnsafeBufferPointer(start: offBuf.baseAddress! + start, count: end - start))
-                                                    let flatTones: [SIMD4<Float>]
-                                                    if s.toneOffset >= 0 {
-                                                        let tStart = s.toneOffset * entries
-                                                        flatTones = Array(UnsafeBufferPointer(start: toneBuf.baseAddress! + tStart, count: s.count * entries))
-                                                    } else {
-                                                        flatTones = []
-                                                    }
-                                                    prints[s.frameIndex] = FramePrint(resolved: s.resolved, baseSettings: s.baseSettings,
-                                                                                      burn: s.burn, first: s.first, offsets: offs,
-                                                                                      toneTables: flatTones)
-                                                }
-                                            }
-
-                                            let readBatch = ParallelRead(value: batch)
-                                            let readPrints = ParallelRead(value: prints)
-                                            let offBase = offBuf.baseAddress
-                                            let toneBase = toneBuf.baseAddress
-                                            let samplersBase = samplersBuf.baseAddress
-                                            let sideCount = batch.count &* 2
-                                            var sideOrder = [Int](repeating: 0, count: sideCount)
-                                            var burnCursor = 0
-                                            var nonBurnCursor = sideCount
-                                            for k in 0..<batch.count {
-                                                let link = batch[k]
-                                                let eBurn = directSlots[link.earlier].evalPlan?.hasBurn == true
-                                                if eBurn { sideOrder[burnCursor] = k &* 2; burnCursor &+= 1 }
-                                                else { nonBurnCursor &-= 1; sideOrder[nonBurnCursor] = k &* 2 }
-                                                let lBurn = directSlots[link.later].evalPlan?.hasBurn == true
-                                                if lBurn { sideOrder[burnCursor] = k &* 2 &+ 1; burnCursor &+= 1 }
-                                                else { nonBurnCursor &-= 1; sideOrder[nonBurnCursor] = k &* 2 &+ 1 }
-                                            }
-                                            var sideResponses = [Response?](repeating: nil, count: sideCount)
-                                            directSlots.withUnsafeBufferPointer { slotsBuf in
-                                                sideOrder.withUnsafeBufferPointer { orderBuf in
-                                                    sideResponses.withUnsafeMutableBufferPointer { sideOutBuf in
-                                                        struct EvalCtx: @unchecked Sendable {
-                                                            let samplers: UnsafePointer<StockSamplerPair>?
-                                                            let slots: UnsafePointer<DirectSlot>
-                                                            let order: UnsafePointer<Int>
-                                                            let offBase: UnsafePointer<SIMD3<Float>>?
-                                                            let toneBase: UnsafePointer<SIMD4<Float>>?
-                                                            let sideOut: UnsafeMutablePointer<Response?>
-                                                        }
-                                                        let ectx = EvalCtx(
-                                                            samplers: samplersBase,
-                                                            slots: slotsBuf.baseAddress!,
-                                                            order: orderBuf.baseAddress!,
-                                                            offBase: offBase,
-                                                            toneBase: toneBase,
-                                                            sideOut: sideOutBuf.baseAddress!
-                                                        )
-                                                        DispatchQueue.concurrentPerform(iterations: sideCount) { taskIdx in
-                                                            guard !Task.isCancelled else { return }
-                                                            let sideId = ectx.order[taskIdx]
-                                                            let k = sideId >> 1
-                                                            let isLater = (sideId & 1) != 0
-                                                            let link = readBatch.value[k]
-                                                            let frameIdx = isLater ? link.later : link.earlier
-                                                            let slot = ectx.slots[frameIdx]
-                                                            if slot.active, let plan = slot.evalPlan,
-                                                               let samplersPtr = ectx.samplers, let offsetsPtr = ectx.offBase {
-                                                                let cap = min(link.weights.count, min(link.earlierSamples.count, link.laterSamples.count))
-                                                                guard cap > 0 else { return }
-                                                                let sideSamples = isLater ? link.laterSamples : link.earlierSamples
-                                                                let otherSamples = isLater ? link.earlierSamples : link.laterSamples
-                                                                let sideBases = isLater ? link.laterBaseStops : link.earlierBaseStops
-                                                                var allValid = sideBases.count >= cap
-                                                                var totalWeight: Float = 0
-                                                                link.weights.withUnsafeBufferPointer { wBuf in
-                                                                    sideSamples.withUnsafeBufferPointer { sBuf in
-                                                                        otherSamples.withUnsafeBufferPointer { oBuf in
-                                                                            let wP = wBuf.baseAddress!, sP = sBuf.baseAddress!, oP = oBuf.baseAddress!
-                                                                            if allValid {
-                                                                                sideBases.withUnsafeBufferPointer { sbBuf in
-                                                                                    let sbP = sbBuf.baseAddress!
-                                                                                    for i in 0..<cap {
-                                                                                        let w = wP[i], s = sP[i], o = oP[i]
-                                                                                        if !(w > 0 && w.isFinite && finite3(s) && finite3(o) && sbP[i].isFinite) {
-                                                                                            allValid = false
-                                                                                            break
-                                                                                        }
-                                                                                        totalWeight += w
-                                                                                    }
+                                                DispatchQueue.concurrentPerform(iterations: sideCount) { taskIdx in
+                                                    guard !Task.isCancelled else { return }
+                                                    let sideId = ectx.order[taskIdx]
+                                                    let k = sideId >> 1
+                                                    let isLater = (sideId & 1) != 0
+                                                    let link = readBatch.value[k]
+                                                    let frameIdx = isLater ? link.later : link.earlier
+                                                    let slot = ectx.slots[frameIdx]
+                                                    if slot.active, let plan = slot.evalPlan,
+                                                       let samplersPtr = ectx.samplers, let offsetsPtr = ectx.offBase {
+                                                        let cap = min(link.weights.count, min(link.earlierSamples.count, link.laterSamples.count))
+                                                        guard cap > 0 else { return }
+                                                        let sideSamples = isLater ? link.laterSamples : link.earlierSamples
+                                                        let otherSamples = isLater ? link.earlierSamples : link.laterSamples
+                                                        let sideBases = isLater ? link.laterBaseStops : link.earlierBaseStops
+                                                        var allValid = sideBases.count >= cap
+                                                        var totalWeight: Float = 0
+                                                        link.weights.withUnsafeBufferPointer { wBuf in
+                                                            sideSamples.withUnsafeBufferPointer { sBuf in
+                                                                otherSamples.withUnsafeBufferPointer { oBuf in
+                                                                    let wP = wBuf.baseAddress!, sP = sBuf.baseAddress!, oP = oBuf.baseAddress!
+                                                                    if allValid {
+                                                                        sideBases.withUnsafeBufferPointer { sbBuf in
+                                                                            let sbP = sbBuf.baseAddress!
+                                                                            for i in 0..<cap {
+                                                                                let w = wP[i], s = sP[i], o = oP[i]
+                                                                                if !(w > 0 && w.isFinite && finite3(s) && finite3(o) && sbP[i].isFinite) {
+                                                                                    allValid = false
+                                                                                    break
                                                                                 }
+                                                                                totalWeight += w
                                                                             }
-                                                                            if allValid && totalWeight > 0 && totalWeight.isFinite {
-                                                                                let sp = samplersPtr[slot.stockIndex]
-                                                                                let tonePtr = (slot.toneOffset >= 0 && ectx.toneBase != nil)
-                                                                                    ? (ectx.toneBase! + slot.toneOffset &* entries) : nil
-                                                                                sideBases.withUnsafeBufferPointer { sbBuf in
-                                                                                    let res = plan.evaluate(
-                                                                                        negSampler: sp.negative, printHalfSampler: sp.printHalf,
-                                                                                        offsets: offsetsPtr + slot.workOffset, toneTables: tonePtr,
-                                                                                        levels: slot.count, samples: sP, weights: wP,
-                                                                                        bases: sbBuf.baseAddress, sampleCount: cap,
-                                                                                        totalWeight: totalWeight, first: slot.first,
-                                                                                        totalLevels: totalLevels
-                                                                                    )
-                                                                                    ectx.sideOut[sideId] = Response(lightness: res.lightness, clipped: res.clipped)
-                                                                                }
-                                                                                return
-                                                                            }
-                                                                            guard let points = RenderedLink.points(link) else { return }
-                                                                            var tw: Float = 0
-                                                                            for w in points.weights { tw += w }
-                                                                            let sp = samplersPtr[slot.stockIndex]
-                                                                            let tonePtr = (slot.toneOffset >= 0 && ectx.toneBase != nil)
-                                                                                ? (ectx.toneBase! + slot.toneOffset &* entries) : nil
-                                                                            let pts = isLater ? points.later : points.earlier
-                                                                            let bs = isLater ? points.laterBases : points.earlierBases
-                                                                            pts.withUnsafeBufferPointer { pBuf in
-                                                                                points.weights.withUnsafeBufferPointer { wp in
-                                                                                    bs.withUnsafeBufferPointer { bBuf in
-                                                                                        let res = plan.evaluate(
-                                                                                            negSampler: sp.negative, printHalfSampler: sp.printHalf,
-                                                                                            offsets: offsetsPtr + slot.workOffset, toneTables: tonePtr,
-                                                                                            levels: slot.count, samples: pBuf.baseAddress!, weights: wp.baseAddress!,
-                                                                                            bases: bBuf.baseAddress, sampleCount: points.weights.count,
-                                                                                            totalWeight: tw, first: slot.first, totalLevels: totalLevels
-                                                                                        )
-                                                                                        ectx.sideOut[sideId] = Response(lightness: res.lightness, clipped: res.clipped)
-                                                                                    }
-                                                                                }
+                                                                        }
+                                                                    }
+                                                                    if allValid && totalWeight > 0 && totalWeight.isFinite {
+                                                                        let sp = samplersPtr[slot.stockIndex]
+                                                                        let tonePtr = (slot.toneOffset >= 0 && ectx.toneBase != nil)
+                                                                            ? (ectx.toneBase! + slot.toneOffset &* entries) : nil
+                                                                        sideBases.withUnsafeBufferPointer { sbBuf in
+                                                                            let res = plan.evaluate(
+                                                                                negHalfSampler: sp.negativeHalf, printHalfSampler: sp.printHalf,
+                                                                                offsets: offsetsPtr + slot.workOffset, toneTables: tonePtr,
+                                                                                levels: slot.count, samples: sP, weights: wP,
+                                                                                bases: sbBuf.baseAddress, sampleCount: cap,
+                                                                                totalWeight: totalWeight, first: slot.first,
+                                                                                totalLevels: totalLevels
+                                                                            )
+                                                                            ectx.sideOut[sideId] = Response(lightness: res.lightness, clipped: res.clipped)
+                                                                        }
+                                                                        return
+                                                                    }
+                                                                    guard let points = RenderedLink.points(link) else { return }
+                                                                    var tw: Float = 0
+                                                                    for w in points.weights { tw += w }
+                                                                    let sp = samplersPtr[slot.stockIndex]
+                                                                    let tonePtr = (slot.toneOffset >= 0 && ectx.toneBase != nil)
+                                                                        ? (ectx.toneBase! + slot.toneOffset &* entries) : nil
+                                                                    let pts = isLater ? points.later : points.earlier
+                                                                    let bs = isLater ? points.laterBases : points.earlierBases
+                                                                    pts.withUnsafeBufferPointer { pBuf in
+                                                                        points.weights.withUnsafeBufferPointer { wp in
+                                                                            bs.withUnsafeBufferPointer { bBuf in
+                                                                                let res = plan.evaluate(
+                                                                                    negHalfSampler: sp.negativeHalf, printHalfSampler: sp.printHalf,
+                                                                                    offsets: offsetsPtr + slot.workOffset, toneTables: tonePtr,
+                                                                                    levels: slot.count, samples: pBuf.baseAddress!, weights: wp.baseAddress!,
+                                                                                    bases: bBuf.baseAddress, sampleCount: points.weights.count,
+                                                                                    totalWeight: tw, first: slot.first, totalLevels: totalLevels
+                                                                                )
+                                                                                ectx.sideOut[sideId] = Response(lightness: res.lightness, clipped: res.clipped)
                                                                             }
                                                                         }
                                                                     }
                                                                 }
-                                                                return
                                                             }
-                                                            guard let points = RenderedLink.points(link),
-                                                                  let pr = readPrints.value[frameIdx] else { return }
-                                                            let pts = isLater ? points.later : points.earlier
-                                                            let bs = isLater ? points.laterBases : points.earlierBases
-                                                            ectx.sideOut[sideId] = Response(samples: pts, weights: points.weights, print: pr, baseStops: bs)
                                                         }
+                                                        return
                                                     }
+                                                    guard let points = RenderedLink.points(link),
+                                                          let pr = readPrints.value[frameIdx] else { return }
+                                                    let pts = isLater ? points.later : points.earlier
+                                                    let bs = isLater ? points.laterBases : points.earlierBases
+                                                    ectx.sideOut[sideId] = Response(samples: pts, weights: points.weights, print: pr, baseStops: bs)
                                                 }
                                             }
-                                            if Task.isCancelled { return }
-                                            for k in 0..<batch.count {
-                                                if let e = sideResponses[k &* 2], let l = sideResponses[k &* 2 &+ 1] {
-                                                    rendered[k] = RenderedLink(link: batch[k], earlier: e, later: l)
-                                                }
-                                            }
+                                        }
+                                    }
+                                    if Task.isCancelled { return }
+                                    for k in 0..<batch.count {
+                                        if let e = sideResponses[k &* 2], let l = sideResponses[k &* 2 &+ 1] {
+                                            rendered[k] = RenderedLink(link: batch[k], earlier: e, later: l)
                                         }
                                     }
                                 }
