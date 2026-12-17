@@ -1047,7 +1047,8 @@ public struct LUT3D: Sendable {
             let v1 = max(lo, min(hi, f.z))
             let w0 = 1 - v0, w1 = v0 - v1, w2 = v1 - v2
             let h = LUT3D.half((w0 * c0 + w1 * c1) + (w2 * c2 + v2 * c3))
-            return h.x * Rec2020.luma.x + h.y * Rec2020.luma.y + h.z * Rec2020.luma.z
+            let luma4 = SIMD4<Float>(Rec2020.luma.x, Rec2020.luma.y, Rec2020.luma.z, 0)
+            return (h * luma4).sum()
         }
 
         @inline(__always)
@@ -1092,22 +1093,17 @@ public struct LUT3D: Sendable {
             let w0 = one - v0
             let w1 = v0 - v1
             let w2 = v1 - v2
+            let luma4 = SIMD4<Float>(Rec2020.luma.x, Rec2020.luma.y, Rec2020.luma.z, 0)
 
-            @inline(__always) func evalLane(_ k: Int) -> SIMD4<Float> {
+            @inline(__always) func evalLane(_ k: Int) -> Float {
                 let c0 = simd_float(ptr[Int(base[k])])
                 let c1 = simd_float(ptr[Int(o1[k])])
                 let c2 = simd_float(ptr[Int(o2[k])])
                 let c3 = simd_float(ptr[Int(o3[k])])
-                return LUT3D.half((w0[k] * c0 + w1[k] * c1) + (w2[k] * c2 + v2[k] * c3))
+                let h = LUT3D.half((w0[k] * c0 + w1[k] * c1) + (w2[k] * c2 + v2[k] * c3))
+                return (h * luma4).sum()
             }
-            let h0 = evalLane(0)
-            let h1 = evalLane(1)
-            let h2 = evalLane(2)
-            let h3 = evalLane(3)
-            let hr = SIMD4<Float>(h0.x, h1.x, h2.x, h3.x)
-            let hg = SIMD4<Float>(h0.y, h1.y, h2.y, h3.y)
-            let hb = SIMD4<Float>(h0.z, h1.z, h2.z, h3.z)
-            let yv = hr * Rec2020.luma.x + hg * Rec2020.luma.y + hb * Rec2020.luma.z
+            let yv = SIMD4<Float>(evalLane(0), evalLane(1), evalLane(2), evalLane(3))
             return (simd_clamp(yv, zero, one), oob)
         }
 
