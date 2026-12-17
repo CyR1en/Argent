@@ -396,9 +396,14 @@ package struct PrintPatchBatch: Sendable {
     @inline(__always)
     package static func markToneMask(_ baseStops: Float, into mask: inout (UInt64, UInt64)) {
         let low = PatchTonePosition(baseStops).low
-        if low < 64 { mask.0 |= UInt64(1) << UInt64(low) } else { mask.1 |= UInt64(1) << UInt64(low &- 64) }
-        let next = low &+ 1
-        if next < 64 { mask.0 |= UInt64(1) << UInt64(next) } else { mask.1 |= UInt64(1) << UInt64(next &- 64) }
+        if low < 63 {
+            mask.0 |= UInt64(3) &<< UInt64(low)
+        } else if low == 63 {
+            mask.0 |= UInt64(1) &<< 63
+            mask.1 |= 1
+        } else {
+            mask.1 |= UInt64(3) &<< UInt64(low &- 64)
+        }
     }
 
     package func evaluate(samples: [SIMD3<Float>], weights: [Float], bases: [Float]) -> (sumL: [Float], sumC: [Float]) {
@@ -745,6 +750,25 @@ package struct PrintPatchBatch: Sendable {
             toneGray = xform.toneGray
             hasTone = baseSettings.tone.isActive
             hasBurn = burn != 0
+        }
+
+        private init(layer: LayerExposureFast, scaledLayerMatrix: simd_float3x3,
+                     scaledLayerLuma: SIMD3<Float>, toneGray: SIMD3<Float>?,
+                     hasTone: Bool, hasBurn: Bool) {
+            self.layer = layer
+            self.scaledLayerMatrix = scaledLayerMatrix
+            self.scaledLayerLuma = scaledLayerLuma
+            self.toneGray = toneGray
+            self.hasTone = hasTone
+            self.hasBurn = hasBurn
+        }
+
+        @inline(__always)
+        package func with(hasTone: Bool, hasBurn: Bool) -> Self {
+            Self(layer: layer, scaledLayerMatrix: scaledLayerMatrix,
+                 scaledLayerLuma: scaledLayerLuma,
+                 toneGray: hasTone ? toneGray : nil,
+                 hasTone: hasTone, hasBurn: hasBurn)
         }
 
         @inline(__always)

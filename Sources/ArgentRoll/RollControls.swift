@@ -439,6 +439,100 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
                          needsSafeFiltration: false, fixedFiltration: AutoBalance.luminanceNormalized(rawFiltration),
                          rb: rb, floorRB: floorRB, locusShare: 0, duv: 0, sceneWarm: .zero)
     }
+
+    struct StockLevelContext: Sendable {
+        let look: RollControls
+        let resolved: Stock
+        let ratedISO: Float
+        let ratedStops: Float
+        let isMonochrome: Bool
+        let isNeutral: Bool
+        let layer: LayerExposure?
+        let atBox: SIMD3<Float>
+        let map: PrintExposureMap
+        let encoding: LogEncoding
+        let negDomainMin: SIMD3<Float>
+        let negDomainMax: SIMD3<Float>
+        let stockReference: SIMD3<Float>
+        let labPrintBalance: SIMD3<Float>
+
+        init(controls: RollControls, stock: Stock, resolved: Stock) {
+            let look = controls.filmLook(for: stock)
+            let light = look.captureIlluminantID
+            self.look = look
+            self.resolved = resolved
+            self.ratedISO = stock.boxSpeed * exp2(-Float(controls.ratedAt.stops))
+            self.ratedStops = Float(controls.ratedAt.stops)
+            self.isMonochrome = stock.monochrome != nil
+            self.isNeutral = NeutralAuto.isNeutral(stock)
+            let layer = LayerExposure(stock: resolved, captureIlluminantID: light)
+            self.layer = layer
+            self.atBox = RollControls.boxDye(resolved.negative, layer: layer)
+            self.map = resolved.printExposureMap
+            self.encoding = resolved.negative.encoding
+            self.negDomainMin = resolved.negative.domainMin
+            self.negDomainMax = resolved.negative.domainMax
+            self.stockReference = isMonochrome ? .zero : RollControls.referenceCast(for: resolved, captureIlluminantID: light)
+            self.labPrintBalance = isMonochrome ? .zero : look.labBalance.printBalance
+        }
+
+        @inline(__always)
+        func fastBaseSettings(aim: PrintAim) -> DevelopSettings {
+            var settings: DevelopSettings
+            if isMonochrome {
+                settings = DevelopSettings(ratedAt: look.ratedAt == .boxSpeed ? nil : ratedISO,
+                                           labBalance: .zero,
+                                           tone: aim.tone,
+                                           monochromeFilter: look.monochromeFilter ?? .none,
+                                           paperGrade: look.paperGrade ?? .normal)
+            } else {
+                settings = DevelopSettings(ratedAt: look.ratedAt == .boxSpeed ? nil : ratedISO,
+                                           labBalance: .zero,
+                                           tone: aim.tone)
+            }
+            look.applyFilmLook(to: &settings)
+            return settings
+        }
+
+        @inline(__always)
+        func levelPlan(aim: PrintAim) -> LevelPlan {
+            if isMonochrome {
+                return LevelPlan(isMonochrome: true, ratedStops: ratedStops, labPrintBalance: .zero,
+                                 map: map, encoding: encoding, layer: layer,
+                                 negDomainMin: negDomainMin, negDomainMax: negDomainMax, atBox: atBox,
+                                 needsSafeFiltration: false, fixedFiltration: .zero,
+                                 rb: 0, floorRB: 0, locusShare: 0, duv: 0, sceneWarm: .zero)
+            }
+            let rawFiltration: SIMD3<Float>
+            let balance = look.labBalance
+            if balance == .auto || balance == .warm || balance == .cool {
+                rawFiltration = isNeutral
+                    ? NeutralAuto.whiteBalanceCorrection(for: aim.cast, indoor: aim.indoorBalance)
+                    : stockReference + AutoBalance.correction(for: aim.cast - stockReference, indoor: aim.indoorBalance)
+            } else {
+                rawFiltration = stockReference
+            }
+            let checkSafe = (balance == .auto || balance == .warm || balance == .cool) && !isNeutral
+            let (rb, gm) = AutoBalance.axes(rawFiltration)
+            let floorRB = max(stockReference.x - stockReference.z, AutoBalance.redBlueLimit)
+            if checkSafe && rb > floorRB {
+                let locus = GrayGamut.locusGreenMagenta(redBlue: rb)
+                let locusShare: Float = locus > 0 ? min(max(gm, 0), locus) : 0
+                let duv = gm - locusShare
+                let sceneWarm = AutoBalance.luminanceNormalized(AutoBalance.axes(aim.cast).redBlue > rb ? aim.cast : rawFiltration)
+                return LevelPlan(isMonochrome: false, ratedStops: ratedStops, labPrintBalance: labPrintBalance,
+                                 map: map, encoding: encoding, layer: layer,
+                                 negDomainMin: negDomainMin, negDomainMax: negDomainMax, atBox: atBox,
+                                 needsSafeFiltration: true, fixedFiltration: .zero,
+                                 rb: rb, floorRB: floorRB, locusShare: locusShare, duv: duv, sceneWarm: sceneWarm)
+            }
+            return LevelPlan(isMonochrome: false, ratedStops: ratedStops, labPrintBalance: labPrintBalance,
+                             map: map, encoding: encoding, layer: layer,
+                             negDomainMin: negDomainMin, negDomainMax: negDomainMax, atBox: atBox,
+                             needsSafeFiltration: false, fixedFiltration: AutoBalance.luminanceNormalized(rawFiltration),
+                             rb: rb, floorRB: floorRB, locusShare: 0, duv: 0, sceneWarm: .zero)
+        }
+    }
 }
 
 extension RollControls {
