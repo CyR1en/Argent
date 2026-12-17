@@ -1,3 +1,4 @@
+import Accelerate
 import ArgentCore
 import Foundation
 import simd
@@ -234,99 +235,210 @@ extension SequenceAims {
 
     static func sharedColor(_ input: Input, links: [Link], own: [URL: PrintAim]) -> [URL: PrintAim] {
         typealias Vote = (cast: SIMD2<Float>, indoor: Float, weight: Float)
-        var accepted: [(edge: Link, vote: Vote)] = []
-        accepted.reserveCapacity(links.count)
-        var incident: [Int: [SIMD2<Float>]] = [:]
-        var tileX = [[Float]](repeating: [], count: 16)
-        var tileY = [[Float]](repeating: [], count: 16)
-        var anchorX = [Float](repeating: 0, count: 16)
-        var anchorY = [Float](repeating: 0, count: 16)
-        var castXBuf = [Float](repeating: 0, count: 16)
-        var castYBuf = [Float](repeating: 0, count: 16)
-        var dirtyTiles: UInt16 = 0
-        for link in links {
-            let a = input.frames[link.earlier].url, b = input.frames[link.later].url
-            guard let pa = own[a], let pb = own[b], let aa = input.analyses[a], let ab = input.analyses[b],
-                  link.regions.count == link.weights.count else { continue }
-            @inline(__always)
-            func axes(_ rgb: SIMD3<Float>) -> SIMD2<Float>? {
-                guard rgb.min() > 0, rgb.max().isFinite else { return nil }
-                let r = log2(rgb.x), b = log2(rgb.z)
-                return SIMD2(r - b, log2(rgb.y) - (r + b) / 2)
+        let frameCount = input.frames.count
+        var frameAims = [PrintAim?](repeating: nil, count: frameCount)
+        var frameAnalyses = [ExposureAnalysis?](repeating: nil, count: frameCount)
+        var frameAxes = [SIMD2<Float>](repeating: .zero, count: frameCount)
+        var frameHasSkin = [Bool](repeating: false, count: frameCount)
+        var frameEVs = [Float?](repeating: nil, count: frameCount)
+        for i in 0..<frameCount {
+            let f = input.frames[i]
+            let url = f.url
+            frameAims[i] = own[url]
+            frameAnalyses[i] = input.analyses[url]
+            if let p = frameAims[i] {
+                let ax = AutoBalance.axes(p.cast)
+                frameAxes[i] = SIMD2(ax.redBlue, ax.greenMagenta)
             }
-            let ca = AutoBalance.axes(pa.cast), cb = AutoBalance.axes(pb.cast)
-            let center = (SIMD2(ca.redBlue, ca.greenMagenta) + SIMD2(cb.redBlue, cb.greenMagenta)) / 2
-            var clearBits = dirtyTiles
-            while clearBits != 0 {
-                let r = clearBits.trailingZeroBitCount
-                clearBits &= clearBits &- 1
-                tileX[r].removeAll(keepingCapacity: true)
-                tileY[r].removeAll(keepingCapacity: true)
+            if let a = frameAnalyses[i] {
+                frameHasSkin[i] = a.faces.contains { $0.skin != nil && ($0.skinArea ?? 0) > 0 }
             }
-            var tileMask: UInt16 = 0
-            var quadMask: UInt8 = 0
+            frameEVs[i] = f.info.sceneEV100.map(Float.init)
+        }
+
+        let linkCount = links.count
+        var rawVotes = [Vote?](repeating: nil, count: linkCount)
+
+        @Sendable
+        func evaluateLink(_ linkIdx: Int,
+                          links: [Link],
+                          frameAims: [PrintAim?],
+                          frameAnalyses: [ExposureAnalysis?],
+                          frameAxes: [SIMD2<Float>],
+                          frameHasSkin: [Bool],
+                          frameEVs: [Float?]) -> Vote? {
+            let link = links[linkIdx]
+            let ei = link.earlier, li = link.later
+            guard frameAims[ei] != nil, frameAims[li] != nil,
+                  let aa = frameAnalyses[ei], let ab = frameAnalyses[li],
+                  link.regions.count == link.weights.count else { return nil }
+            let ca = frameAxes[ei], cb = frameAxes[li]
+            let center = (ca + cb) * 0.5
             let weights = link.weights, earlierSamples = link.earlierSamples, laterSamples = link.laterSamples, regions = link.regions
             let count = min(weights.count, min(earlierSamples.count, laterSamples.count))
-            for k in 0..<count {
-                let w = weights[k]
-                guard w > 0 && w.isFinite else { continue }
-                guard let x = axes(earlierSamples[k]), let y = axes(laterSamples[k]) else { continue }
-                let surface = (x + y) / 2, distance = surface - center
-                if abs(distance.x) <= 0.45, abs(distance.y) <= 0.30 {
-                    let r = regions[k]
-                    if r >= 0 && r < 16 {
-                        tileX[r].append(surface.x)
-                        tileY[r].append(surface.y)
-                        tileMask |= 1 << r
-                        quadMask |= 1 << ((r / 8) * 2 + (r % 4) / 2)
+            guard count >= 4 else { return nil }
+
+            let result: Vote? = withUnsafeTemporaryAllocation(of: Float.self, capacity: count &* 12 &+ count &* 4 &+ 64) { fBuf in
+                withUnsafeTemporaryAllocation(of: Int32.self, capacity: count &+ 32) { iBuf in
+                    let logIn = fBuf.baseAddress!
+                    let logOut = logIn + count &* 6
+                    let keepX = logOut + count &* 6
+                    let keepY = keepX + count
+                    let grpX = keepY + count
+                    let grpY = grpX + count
+                    let anchorX = grpY + count
+                    let anchorY = anchorX + 16
+                    let castXBuf = anchorY + 16
+                    let castYBuf = castXBuf + 16
+
+                    let keepReg = iBuf.baseAddress!
+                    let tileCounts = keepReg + count
+                    let tileCursor = tileCounts + 16
+                    for r in 0..<16 { tileCounts[r] = 0 }
+
+                    var validCount = 0
+                    weights.withUnsafeBufferPointer { wBuf in
+                        earlierSamples.withUnsafeBufferPointer { eBuf in
+                            laterSamples.withUnsafeBufferPointer { lBuf in
+                                regions.withUnsafeBufferPointer { rBuf in
+                                    let wP = wBuf.baseAddress!, eP = eBuf.baseAddress!, lP = lBuf.baseAddress!, rP = rBuf.baseAddress!
+                                    for k in 0..<count {
+                                        let w = wP[k]
+                                        guard w > 0 && w.isFinite else { continue }
+                                        let es = eP[k], ls = lP[k]
+                                        guard es.min() > 0 && es.max().isFinite && ls.min() > 0 && ls.max().isFinite else { continue }
+                                        let base = validCount &* 6
+                                        logIn[base] = es.x
+                                        logIn[base &+ 1] = es.y
+                                        logIn[base &+ 2] = es.z
+                                        logIn[base &+ 3] = ls.x
+                                        logIn[base &+ 4] = ls.y
+                                        logIn[base &+ 5] = ls.z
+                                        keepReg[validCount] = Int32(rP[k])
+                                        validCount &+= 1
+                                    }
+                                }
+                            }
+                        }
                     }
+                    guard validCount >= 4 else { return nil }
+                    var nLogs = Int32(validCount &* 6)
+                    vvlog2f(logOut, logIn, &nLogs)
+
+                    var tileMask: UInt16 = 0
+                    var quadMask: UInt8 = 0
+                    var kept = 0
+                    let cx = center.x, cy = center.y
+                    for k in 0..<validCount {
+                        let base = k &* 6
+                        let er = logOut[base], eg = logOut[base &+ 1], eb = logOut[base &+ 2]
+                        let lr = logOut[base &+ 3], lg = logOut[base &+ 4], lb = logOut[base &+ 5]
+                        let xx = er - eb, xy = eg - (er + eb) * 0.5
+                        let yx = lr - lb, yy = lg - (lr + lb) * 0.5
+                        let sx = (xx + yx) * 0.5
+                        let sy = (xy + yy) * 0.5
+                        if abs(sx - cx) <= 0.45 && abs(sy - cy) <= 0.30 {
+                            let r = Int(keepReg[k])
+                            if r >= 0 && r < 16 {
+                                keepX[kept] = sx
+                                keepY[kept] = sy
+                                keepReg[kept] = Int32(r)
+                                kept &+= 1
+                                tileCounts[r] &+= 1
+                                tileMask |= UInt16(1) &<< UInt16(r)
+                                quadMask |= UInt8(1) &<< UInt8((r >> 3) &* 2 &+ ((r & 3) >> 1))
+                            }
+                        }
+                    }
+                    let tileCount = tileMask.nonzeroBitCount
+                    guard tileCount >= 4, quadMask.nonzeroBitCount >= 3 else { return nil }
+
+                    var off: Int32 = 0
+                    for r in 0..<16 {
+                        tileCursor[r] = off
+                        off &+= tileCounts[r]
+                    }
+                    for k in 0..<kept {
+                        let r = Int(keepReg[k])
+                        let pos = Int(tileCursor[r])
+                        grpX[pos] = keepX[k]
+                        grpY[pos] = keepY[k]
+                        tileCursor[r] = Int32(pos &+ 1)
+                    }
+
+                    var aIdx = 0
+                    var start = 0
+                    for r in 0..<16 {
+                        let cnt = Int(tileCounts[r])
+                        if cnt > 0 {
+                            let mx = SequenceEvidence.median(of: UnsafeMutableBufferPointer(start: grpX + start, count: cnt))
+                            let my = SequenceEvidence.median(of: UnsafeMutableBufferPointer(start: grpY + start, count: cnt))
+                            anchorX[aIdx] = mx
+                            anchorY[aIdx] = my
+                            castXBuf[aIdx] = mx
+                            castYBuf[aIdx] = my
+                            aIdx &+= 1
+                            start &+= cnt
+                        }
+                    }
+                    let castX = SequenceEvidence.median(of: UnsafeMutableBufferPointer(start: castXBuf, count: tileCount))
+                    let castY = SequenceEvidence.median(of: UnsafeMutableBufferPointer(start: castYBuf, count: tileCount))
+                    for k in 0..<tileCount {
+                        if abs(anchorX[k] - castX) > 0.12 || abs(anchorY[k] - castY) > 0.10 {
+                            return nil
+                        }
+                    }
+                    if frameHasSkin[ei] && (abs(castX - ca.x) > 0.12 || abs(castY - ca.y) > 0.10) { return nil }
+                    if frameHasSkin[li] && (abs(castX - cb.x) > 0.12 || abs(castY - cb.y) > 0.10) { return nil }
+
+                    let neutral = AutoBalance.cast(redBlue: castX, greenMagenta: castY)
+                    let neutralArr = [neutral.x, neutral.y, neutral.z]
+                    var anchoredA = aa
+                    anchoredA.grayEstimate = neutralArr
+                    let indoorA = AutoBalance.indoorWeight(anchoredA, sceneEV100: frameEVs[ei])
+                    var anchoredB = ab
+                    anchoredB.grayEstimate = neutralArr
+                    let indoorB = AutoBalance.indoorWeight(anchoredB, sceneEV100: frameEVs[li])
+                    let sharedIndoor = (indoorA + indoorB) * 0.5
+                    return (SIMD2(castX, castY), sharedIndoor, Float(tileCount) * link.confidence)
                 }
             }
-            dirtyTiles = tileMask
-            let tileCount = tileMask.nonzeroBitCount
-            guard tileCount >= 4, quadMask.nonzeroBitCount >= 3 else { continue }
-            var aIdx = 0
-            var bits = tileMask
-            while bits != 0 {
-                let r = bits.trailingZeroBitCount
-                bits &= bits &- 1
-                anchorX[aIdx] = tileX[r].withUnsafeMutableBufferPointer { SequenceEvidence.median(of: $0) }
-                anchorY[aIdx] = tileY[r].withUnsafeMutableBufferPointer { SequenceEvidence.median(of: $0) }
-                castXBuf[aIdx] = anchorX[aIdx]
-                castYBuf[aIdx] = anchorY[aIdx]
-                aIdx &+= 1
-            }
-            let castX = castXBuf.withUnsafeMutableBufferPointer {
-                SequenceEvidence.median(of: UnsafeMutableBufferPointer(rebasing: $0[0..<tileCount]))
-            }
-            let castY = castYBuf.withUnsafeMutableBufferPointer {
-                SequenceEvidence.median(of: UnsafeMutableBufferPointer(rebasing: $0[0..<tileCount]))
-            }
-            let cast = SIMD2(castX, castY)
-            var consistent = true
-            for k in 0..<tileCount {
-                if abs(anchorX[k] - cast.x) > 0.12 || abs(anchorY[k] - cast.y) > 0.10 {
-                    consistent = false
-                    break
+            return result
+        }
+
+        if linkCount >= 8 {
+            let linksBox = DetailBox(links)
+            let aimsBox = DetailBox(frameAims)
+            let anBox = DetailBox(frameAnalyses)
+            let axBox = DetailBox(frameAxes)
+            let skinBox = DetailBox(frameHasSkin)
+            let evBox = DetailBox(frameEVs)
+            rawVotes.withUnsafeMutableBufferPointer { vBuf in
+                let out = DetailBox(vBuf)
+                DispatchQueue.concurrentPerform(iterations: linkCount) { idx in
+                    out.value[idx] = evaluateLink(idx, links: linksBox.value, frameAims: aimsBox.value,
+                                                  frameAnalyses: anBox.value, frameAxes: axBox.value,
+                                                  frameHasSkin: skinBox.value, frameEVs: evBox.value)
                 }
             }
-            guard consistent else { continue }
-            func holdsSkin(_ analysis: ExposureAnalysis, _ previous: (redBlue: Float, greenMagenta: Float)) -> Bool {
-                !analysis.faces.contains { $0.skin != nil && ($0.skinArea ?? 0) > 0 }
-                    || (abs(cast.x - previous.redBlue) <= 0.12 && abs(cast.y - previous.greenMagenta) <= 0.10)
+        } else {
+            for idx in 0..<linkCount {
+                rawVotes[idx] = evaluateLink(idx, links: links, frameAims: frameAims,
+                                             frameAnalyses: frameAnalyses, frameAxes: frameAxes,
+                                             frameHasSkin: frameHasSkin, frameEVs: frameEVs)
             }
-            guard holdsSkin(aa, ca), holdsSkin(ab, cb) else { continue }
-            let neutral = AutoBalance.cast(redBlue: cast.x, greenMagenta: cast.y)
-            func indoor(_ analysis: ExposureAnalysis, _ frame: Frame) -> Float {
-                var anchored = analysis
-                anchored.grayEstimate = [neutral.x, neutral.y, neutral.z]
-                return AutoBalance.indoorWeight(anchored, sceneEV100: frame.info.sceneEV100.map(Float.init))
+        }
+
+        var accepted: [(edge: Link, vote: Vote)] = []
+        accepted.reserveCapacity(linkCount)
+        var incident: [Int: [SIMD2<Float>]] = [:]
+        for idx in 0..<linkCount {
+            if let vote = rawVotes[idx] {
+                let link = links[idx]
+                accepted.append((link, vote))
+                incident[link.earlier, default: []].append(vote.cast)
+                incident[link.later, default: []].append(vote.cast)
             }
-            let sharedIndoor = (indoor(aa, input.frames[link.earlier]) + indoor(ab, input.frames[link.later])) / 2
-            let vote = (cast, sharedIndoor, Float(tileCount) * link.confidence)
-            accepted.append((link,vote))
-            incident[link.earlier, default: []].append(cast)
-            incident[link.later, default: []].append(cast)
         }
         let divided = Set(incident.compactMap { i, casts -> Int? in
             let rb = casts.map(\.x), gm = casts.map(\.y)
@@ -367,6 +479,28 @@ extension SequenceAims {
             return table
         }
 
+        struct GroupPlan {
+            let group: [Int]
+            let cast: SIMD3<Float>
+            let indoor: Float
+            let checkStart: Int
+            let checkEnd: Int
+            var valid: Bool
+        }
+        struct SkinCheck: Sendable {
+            let skin: [SIMD3<Float>]
+            let bases: [Float]
+            let unchanged: Bool
+            let resolvedBase: Stock
+            let baseSettings: DevelopSettings
+            let baseNeg: PrintTone.NegativeTable?
+            let resolvedCand: Stock?
+            let candSettings: DevelopSettings?
+            let candNeg: PrintTone.NegativeTable?
+        }
+
+        var groupPlans: [GroupPlan] = []
+        var skinChecks: [SkinCheck] = []
         for group in groups(uniform.map(\.edge), count: input.frames.count) {
             let samples = group.flatMap { samplesByFrame[$0] ?? [] }, weights = samples.map(\.weight)
             let rb = SequenceEvidence.weightedMedian(samples.map { $0.cast.x }, weights)
@@ -376,15 +510,14 @@ extension SequenceAims {
             var measuredLow = SIMD2<Float>(repeating: .infinity), measuredHigh = -measuredLow
             var firstCast: SIMD3<Float>?
             for i in group {
-                let url = input.frames[i].url
-                guard let analysis = input.analyses[url], analysis.grayEstimate.count == 3,
-                      analysis.grayEstimate.allSatisfy(\.isFinite), let aim = own[url] else { continue }
+                guard let analysis = frameAnalyses[i], analysis.grayEstimate.count == 3,
+                      analysis.grayEstimate.allSatisfy(\.isFinite), let aim = frameAims[i] else { continue }
                 let measured = AutoBalance.axes(AutoBalance.cast(analysis))
                 let direct = SIMD2(measured.redBlue, measured.greenMagenta)
                 measuredLow = simd_min(measuredLow, direct)
                 measuredHigh = simd_max(measuredHigh, direct)
-                let axes = AutoBalance.axes(aim.cast)
-                let estimate = SIMD3(axes.redBlue, axes.greenMagenta, aim.indoorBalance)
+                let axes = frameAxes[i]
+                let estimate = SIMD3(axes.x, axes.y, aim.indoorBalance)
                 low = simd_min(low, estimate)
                 high = simd_max(high, estimate)
                 if firstCast == nil { firstCast = aim.cast }
@@ -404,15 +537,20 @@ extension SequenceAims {
                 cast = AutoBalance.cast(redBlue: target.x, greenMagenta: target.y)
             }
             let indoor = target.z
-            let keepsSkin = group.allSatisfy { i in
+            let checkStart = skinChecks.count
+            var groupValid = true
+            for i in group {
                 let url = input.frames[i].url
-                guard let a = input.analyses[url], let baseline = own[url] else { return false }
+                guard let a = frameAnalyses[i], let baseline = frameAims[i] else {
+                    groupValid = false
+                    break
+                }
                 let skin = a.faces.compactMap { face -> SIMD3<Float>? in
                     guard let rgb = face.skin, rgb.count == 3, rgb.allSatisfy({ $0.isFinite && $0 > 0 }),
                           (face.skinArea ?? 0) > 0 else { return nil }
-                    return SIMD3(rgb[0],rgb[1],rgb[2])
+                    return SIMD3(rgb[0], rgb[1], rgb[2])
                 }
-                guard !skin.isEmpty else { return true }
+                guard !skin.isEmpty else { continue }
                 var candidate = baseline
                 candidate.cast = cast
                 candidate.indoorBalance = indoor
@@ -422,35 +560,71 @@ extension SequenceAims {
                 let baseSettings = controls.settings(for: stock, aim: baseline)
                 let (resolvedBase, baseKey) = resolvedStock(for: stock, settings: baseSettings)
                 let baseNeg = negativeTable(for: resolvedBase, key: baseKey, settings: baseSettings)
-                guard let before = try? PrintPatchResponse(resolvedStock: resolvedBase, settings: baseSettings,
-                                                           precomputedNegatives: baseNeg, neededBaseStops: bases)
-                else { return false }
                 if unchanged {
-                    return zip(skin, bases).allSatisfy { rgb, base in
-                        let x = before.sample(rgb, baseStops: base)
-                        return simd_dot(x.rgb, Rec2020.luma) > 0
-                    }
-                }
-                let candSettings = controls.settings(for: stock, aim: candidate)
-                let (resolvedCand, candKey) = resolvedStock(for: stock, settings: candSettings)
-                let candNeg = negativeTable(for: resolvedCand, key: candKey, settings: candSettings)
-                guard let after = try? PrintPatchResponse(resolvedStock: resolvedCand, settings: candSettings,
-                                                          precomputedNegatives: candNeg, neededBaseStops: bases)
-                else { return false }
-                return zip(skin, bases).allSatisfy { rgb, base in
-                    let x = before.sample(rgb, baseStops: base), y = after.sample(rgb, baseStops: base)
-                    let lx = simd_dot(x.rgb, Rec2020.luma), ly = simd_dot(y.rgb, Rec2020.luma)
-                    guard lx > 0, ly > 0, !y.clamped || x.clamped else { return false }
-                    return abs(lightness(lx) - lightness(ly)) <= 1 &&
-                        simd_distance(SceneColor.chroma(x.rgb, atY: 0.281),
-                                      SceneColor.chroma(y.rgb, atY: 0.281)) <= 1
+                    skinChecks.append(SkinCheck(skin: skin, bases: bases, unchanged: true,
+                                                resolvedBase: resolvedBase, baseSettings: baseSettings, baseNeg: baseNeg,
+                                                resolvedCand: nil, candSettings: nil, candNeg: nil))
+                } else {
+                    let candSettings = controls.settings(for: stock, aim: candidate)
+                    let (resolvedCand, candKey) = resolvedStock(for: stock, settings: candSettings)
+                    let candNeg = negativeTable(for: resolvedCand, key: candKey, settings: candSettings)
+                    skinChecks.append(SkinCheck(skin: skin, bases: bases, unchanged: false,
+                                                resolvedBase: resolvedBase, baseSettings: baseSettings, baseNeg: baseNeg,
+                                                resolvedCand: resolvedCand, candSettings: candSettings, candNeg: candNeg))
                 }
             }
-            guard keepsSkin else { continue }
-            for i in group {
+            groupPlans.append(GroupPlan(group: group, cast: cast, indoor: indoor,
+                                        checkStart: checkStart, checkEnd: skinChecks.count, valid: groupValid))
+        }
+
+        @Sendable
+        func runSkinCheck(_ c: SkinCheck) -> Bool {
+            guard let before = try? PrintPatchResponse(resolvedStock: c.resolvedBase, settings: c.baseSettings,
+                                                       precomputedNegatives: c.baseNeg, neededBaseStops: c.bases)
+            else { return false }
+            if c.unchanged {
+                return zip(c.skin, c.bases).allSatisfy { rgb, base in
+                    let x = before.sample(rgb, baseStops: base)
+                    return simd_dot(x.rgb, Rec2020.luma) > 0
+                }
+            }
+            guard let resolvedCand = c.resolvedCand, let candSettings = c.candSettings,
+                  let after = try? PrintPatchResponse(resolvedStock: resolvedCand, settings: candSettings,
+                                                      precomputedNegatives: c.candNeg, neededBaseStops: c.bases)
+            else { return false }
+            return zip(c.skin, c.bases).allSatisfy { rgb, base in
+                let x = before.sample(rgb, baseStops: base), y = after.sample(rgb, baseStops: base)
+                let lx = simd_dot(x.rgb, Rec2020.luma), ly = simd_dot(y.rgb, Rec2020.luma)
+                guard lx > 0, ly > 0, !y.clamped || x.clamped else { return false }
+                return abs(lightness(lx) - lightness(ly)) <= 1 &&
+                    simd_distance(SceneColor.chroma(x.rgb, atY: 0.281),
+                                  SceneColor.chroma(y.rgb, atY: 0.281)) <= 1
+            }
+        }
+
+        var checkResults = [Bool](repeating: false, count: skinChecks.count)
+        if skinChecks.count > 1 {
+            let checksBox = DetailBox(skinChecks)
+            checkResults.withUnsafeMutableBufferPointer { rBuf in
+                let out = DetailBox(rBuf)
+                DispatchQueue.concurrentPerform(iterations: checksBox.value.count) { ci in
+                    out.value[ci] = runSkinCheck(checksBox.value[ci])
+                }
+            }
+        } else if skinChecks.count == 1 {
+            checkResults[0] = runSkinCheck(skinChecks[0])
+        }
+
+        for plan in groupPlans where plan.valid {
+            var ok = true
+            for ci in plan.checkStart..<plan.checkEnd {
+                if !checkResults[ci] { ok = false; break }
+            }
+            guard ok else { continue }
+            for i in plan.group {
                 let url = input.frames[i].url
-                aims[url]?.cast = cast
-                aims[url]?.indoorBalance = indoor
+                aims[url]?.cast = plan.cast
+                aims[url]?.indoorBalance = plan.indoor
             }
         }
         return aims
