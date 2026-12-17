@@ -77,14 +77,6 @@ class PrintTone:
     max_lstar_gamma_paper: float
     dmax_status_a: np.ndarray
 
-    @property
-    def rms_to_fig2(self) -> float:
-        return self.rms
-
-    @property
-    def rms_to_fig2_shifted(self) -> float:
-        return self.rms_shifted
-
 
 def _lstar(y):
     y = np.asarray(y, dtype=float)

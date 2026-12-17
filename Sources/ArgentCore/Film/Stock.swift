@@ -639,37 +639,41 @@ public struct Stock: Sendable {
         return data.withUnsafeBytes { raw -> Int? in
             let n = raw.count
             guard n >= 12, let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            let quote = UInt8(ascii: "\""), backslash = UInt8(ascii: "\\"), openBrace = UInt8(ascii: "{"), closeBrace = UInt8(ascii: "}")
+            let colon = UInt8(ascii: ":"), comma = UInt8(ascii: ","), zero = UInt8(ascii: "0"), nine = UInt8(ascii: "9")
+            let space = UInt8(ascii: " "), tab = UInt8(ascii: "\t"), lineFeed = UInt8(ascii: "\n"), carriageReturn = UInt8(ascii: "\r")
+            let key = Array("schema".utf8)
             var i = 0
             var depth = 0
             var inString = false
             while i < n {
                 let b = ptr[i]
                 if inString {
-                    if b == 0x5C { i &+= 2; continue }
-                    if b == 0x22 { inString = false }
+                    if b == backslash { i &+= 2; continue }
+                    if b == quote { inString = false }
                     i &+= 1
                     continue
                 }
-                if b == 0x7B { depth &+= 1; i &+= 1; continue }
-                if b == 0x7D { depth &-= 1; i &+= 1; continue }
-                if b == 0x22 {
+                if b == openBrace { depth &+= 1; i &+= 1; continue }
+                if b == closeBrace { depth &-= 1; i &+= 1; continue }
+                if b == quote {
                     if depth == 1 && i &+ 9 < n &&
-                       ptr[i &+ 1] == 0x73 && ptr[i &+ 2] == 0x63 && ptr[i &+ 3] == 0x68 &&
-                       ptr[i &+ 4] == 0x65 && ptr[i &+ 5] == 0x6D && ptr[i &+ 6] == 0x61 &&
-                       ptr[i &+ 7] == 0x22 {
+                       ptr[i &+ 1] == key[0] && ptr[i &+ 2] == key[1] && ptr[i &+ 3] == key[2] &&
+                       ptr[i &+ 4] == key[3] && ptr[i &+ 5] == key[4] && ptr[i &+ 6] == key[5] &&
+                       ptr[i &+ 7] == quote {
                         var j = i &+ 8
-                        while j < n && (ptr[j] == 0x20 || ptr[j] == 0x09 || ptr[j] == 0x0A || ptr[j] == 0x0D) { j &+= 1 }
-                        if j < n && ptr[j] == 0x3A {
+                        while j < n && (ptr[j] == space || ptr[j] == tab || ptr[j] == lineFeed || ptr[j] == carriageReturn) { j &+= 1 }
+                        if j < n && ptr[j] == colon {
                             j &+= 1
-                            while j < n && (ptr[j] == 0x20 || ptr[j] == 0x09 || ptr[j] == 0x0A || ptr[j] == 0x0D) { j &+= 1 }
-                            if j < n && ptr[j] >= 0x30 && ptr[j] <= 0x39 {
+                            while j < n && (ptr[j] == space || ptr[j] == tab || ptr[j] == lineFeed || ptr[j] == carriageReturn) { j &+= 1 }
+                            if j < n && ptr[j] >= zero && ptr[j] <= nine {
                                 var val = 0
-                                while j < n && ptr[j] >= 0x30 && ptr[j] <= 0x39 {
+                                while j < n && ptr[j] >= zero && ptr[j] <= nine {
                                     guard val < 100_000_000_000_000_000 else { return nil }
-                                    val = val * 10 + Int(ptr[j] - 0x30)
+                                    val = val * 10 + Int(ptr[j] - zero)
                                     j &+= 1
                                 }
-                                if j < n && (ptr[j] == 0x2C || ptr[j] == 0x7D || ptr[j] == 0x20 || ptr[j] == 0x09 || ptr[j] == 0x0A || ptr[j] == 0x0D) {
+                                if j < n && (ptr[j] == comma || ptr[j] == closeBrace || ptr[j] == space || ptr[j] == tab || ptr[j] == lineFeed || ptr[j] == carriageReturn) {
                                     return val
                                 }
                             }
@@ -762,26 +766,9 @@ public struct Stock: Sendable {
     }
 
     private static func readRegularFileData(named name: String, in directory: URL, dirFD: Int32 = -1) throws -> Data {
-        try validatePlainFileName(name)
-        let ownFD = dirFD < 0
-        let activeDirFD = ownFD ? open(directory.path, O_RDONLY | O_DIRECTORY) : dirFD
-        guard activeDirFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT) }
-        defer { if ownFD { close(activeDirFD) } }
-        // Not blocking, so a FIFO opens at once, with no writer, and is refused below as not a regular file rather than waited on.
-        // A regular file reads as it would without it.
-        let fd = openat(activeDirFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard fd >= 0 else {
-            if errno == ELOOP {
-                throw StockError.badValue("\(name) must be a regular file inside the stock folder, not a symbolic link")
-            }
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT)
-        }
-        defer { close(fd) }
-        var st = stat()
-        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
-            throw StockError.badValue("\(name) must be a regular file inside the stock folder")
-        }
-        return try readAll(fd: fd, size: Int(st.st_size))
+        let file = try openRegularFile(named: name, in: directory, dirFD: dirFD)
+        defer { close(file.fd) }
+        return try readAll(fd: file.fd, size: file.size)
     }
 
     private static func openRegularFile(named name: String, in directory: URL, dirFD: Int32 = -1) throws -> (fd: Int32, size: Int) {

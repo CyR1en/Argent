@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 
+import ast
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import shutil
 import stat
 import subprocess
@@ -306,6 +308,27 @@ class DiskImageCheck(unittest.TestCase):
         ):
             with self.subTest(case=case):
                 self.run_case(case, status, events, message)
+
+
+def assigned(path, names):
+    found = {}
+    for node in ast.parse(path.read_text()).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+            pairs = zip(target.elts, value.elts) if isinstance(target, ast.Tuple) else [(target, value)]
+            found.update({name.id: part for name, part in pairs if isinstance(name, ast.Name) and name.id in names})
+    return found
+
+
+class LayoutCheck(unittest.TestCase):
+    def test_icons_sit_on_the_marks_the_background_draws(self):
+        root = Path(__file__).resolve().parents[1]
+        drawn = assigned(root / "design/dmg/background.py", {"W", "H", "APP", "APPLICATIONS"})
+        drawn = {name: ast.literal_eval(value) for name, value in drawn.items()}
+        defines = {"app": "/stage/Argent.app", "background": "/background.png"}
+        placed = runpy.run_path(str(root / "scripts/dmg/settings.py"), {"defines": defines})
+        self.assertEqual(placed["window_rect"][1], (drawn["W"], drawn["H"]))
+        self.assertEqual(placed["icon_locations"], {"Argent.app": drawn["APP"], "Applications": drawn["APPLICATIONS"]})
 
 
 if __name__ == "__main__":

@@ -132,7 +132,7 @@ public struct ARWFrameInfo: Sendable, Equatable {
         var count = 0, value = 0, digits = 0
         var plain = true
         for byte in text.utf8 {
-            if byte == 0x3A || byte == 0x20 {
+            if byte == UInt8(ascii: ":") || byte == UInt8(ascii: " ") {
                 guard digits > 0 else { plain = false; break }
                 switch count {
                 case 0: fields.0 = value

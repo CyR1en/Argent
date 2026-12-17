@@ -31,7 +31,7 @@ done
 rm -rf "$stage"
 mkdir -p "$stage/Remove Licences"
 for graph in $graphs; do
-  cp -c -R "$models_dir/$graph.aimodel" "$stage/" 2>/dev/null || { rm -rf "$stage/$graph.aimodel"; cp -R "$models_dir/$graph.aimodel" "$stage/" }
+  cp -c -R "$models_dir/$graph.aimodel" "$stage/"
   cp "$models_dir/$graph.manifest.json" "$stage/"
 done
 for file in $states; do
