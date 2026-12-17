@@ -344,8 +344,8 @@ struct SceneColorFeatures: Sendable {
 
         init(_ gradients: Gradients) {
             let n = gradients.gx.count
-            var angle = [Float](repeating: 0, count: n)
-            var length = [Float](repeating: 0, count: n)
+            var angle = [Float](unsafeUninitializedCapacity: n) { _, c in c = n }
+            var length = [Float](unsafeUninitializedCapacity: n) { _, c in c = n }
             var count = Int32(n)
             gradients.gx.withUnsafeBufferPointer { gx in
                 gradients.gy.withUnsafeBufferPointer { gy in
@@ -370,16 +370,6 @@ struct SceneColorFeatures: Sendable {
         let u: Float, v: Float
         let count: Int
         let cells: (Cell, Cell, Cell, Cell)
-
-        @inline(__always)
-        func cell(_ c: Int) -> Cell {
-            switch c {
-            case 0: cells.0
-            case 1: cells.1
-            case 2: cells.2
-            default: cells.3
-            }
-        }
     }
 
     private static let descriptorTaps: [DescriptorTap] = (-10...10).flatMap { y in
@@ -408,27 +398,79 @@ struct SceneColorFeatures: Sendable {
         let light: [Float]
 
         func smaller(by factor: Float) -> Self {
-            let w = Int(Float(width) * factor), h = Int(Float(height) * factor)
-            var input = light
-            var blurred = [Float](repeating: 0, count: light.count)
-            var output = [Float](repeating: 0, count: w * h)
-            input.withUnsafeMutableBufferPointer { source in
-                blurred.withUnsafeMutableBufferPointer { intermediate in
-                    output.withUnsafeMutableBufferPointer { target in
-                        var src = vImage_Buffer(data: source.baseAddress, height: UInt(height), width: UInt(width), rowBytes: width * 4)
-                        var smooth = vImage_Buffer(data: intermediate.baseAddress, height: UInt(height), width: UInt(width), rowBytes: width * 4)
-                        var dst = vImage_Buffer(data: target.baseAddress, height: UInt(h), width: UInt(w), rowBytes: w * 4)
-                        let kernel: [Float] = [
-                            1 / 16, 2 / 16, 1 / 16,
-                            2 / 16, 4 / 16, 2 / 16,
-                            1 / 16, 2 / 16, 1 / 16,
-                        ]
-                        vImageConvolve_PlanarF(&src, &smooth, nil, 0, 0, kernel, 3, 3, 0, vImage_Flags(kvImageEdgeExtend))
-                        vImageScale_PlanarF(&smooth, &dst, nil, vImage_Flags(kvImageNoFlags))
+            let nw = Int(Float(width) * factor), nh = Int(Float(height) * factor)
+            let w = width, h = height, n = w * h
+            let output = [Float](unsafeUninitializedCapacity: nw * nh) { target, initCount in
+                light.withUnsafeBufferPointer { source in
+                    withUnsafeTemporaryAllocation(of: Float.self, capacity: n + w * 3) { scratch in
+                        let src = source.baseAddress!
+                        let smooth = scratch.baseAddress!
+                        let hRow0 = smooth + n
+                        let hRow1 = hRow0 + w
+                        let hRow2 = hRow1 + w
+                        @inline(__always) func horiz(_ y: Int, _ dst: UnsafeMutablePointer<Float>) {
+                            let row = src + y &* w
+                            dst[0] = (3 * row[0] + row[1]) * 0.25
+                            var x = 1
+                            let simdEnd = w - 4
+                            while x < simdEnd {
+                                let l = UnsafeRawPointer(row + x - 1).loadUnaligned(as: SIMD4<Float>.self)
+                                let m = UnsafeRawPointer(row + x).loadUnaligned(as: SIMD4<Float>.self)
+                                let r = UnsafeRawPointer(row + x + 1).loadUnaligned(as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(dst + x).storeBytes(of: (l + 2 * m + r) * 0.25, as: SIMD4<Float>.self)
+                                x &+= 4
+                            }
+                            while x < w - 1 {
+                                dst[x] = (row[x &- 1] + 2 * row[x] + row[x &+ 1]) * 0.25
+                                x &+= 1
+                            }
+                            dst[w &- 1] = (row[w &- 2] + 3 * row[w &- 1]) * 0.25
+                        }
+                        horiz(0, hRow1)
+                        if h > 1 { horiz(1, hRow2) }
+                        var rPrev = hRow1, rCur = hRow1, rNext = (h > 1) ? hRow2 : hRow1
+                        var rFree = hRow0
+                        for y in 0..<h {
+                            let outRow = smooth + y &* w
+                            var x = 0
+                            while x + 4 <= w {
+                                let a = UnsafeRawPointer(rPrev + x).loadUnaligned(as: SIMD4<Float>.self)
+                                let b = UnsafeRawPointer(rCur + x).loadUnaligned(as: SIMD4<Float>.self)
+                                let c = UnsafeRawPointer(rNext + x).loadUnaligned(as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(outRow + x).storeBytes(of: (a + 2 * b + c) * 0.25, as: SIMD4<Float>.self)
+                                x &+= 4
+                            }
+                            while x < w {
+                                outRow[x] = (rPrev[x] + 2 * rCur[x] + rNext[x]) * 0.25
+                                x &+= 1
+                            }
+                            let nextY = y &+ 2
+                            if y == 0 {
+                                rPrev = hRow1
+                                rCur = rNext
+                                if nextY < h {
+                                    horiz(nextY, rFree)
+                                    rNext = rFree
+                                    rFree = hRow0 // replaced on next step
+                                }
+                            } else {
+                                let recycle = rPrev
+                                rPrev = rCur
+                                rCur = rNext
+                                if nextY < h {
+                                    horiz(nextY, recycle)
+                                    rNext = recycle
+                                }
+                            }
+                        }
+                        var smoothBuf = vImage_Buffer(data: smooth, height: UInt(h), width: UInt(w), rowBytes: w * 4)
+                        var dstBuf = vImage_Buffer(data: target.baseAddress, height: UInt(nh), width: UInt(nw), rowBytes: nw * 4)
+                        vImageScale_PlanarF(&smoothBuf, &dstBuf, nil, vImage_Flags(kvImageNoFlags))
                     }
                 }
+                initCount = nw * nh
             }
-            return Self(width: w, height: h, light: output)
+            return Self(width: nw, height: nh, light: output)
         }
 
         func gradients() -> Gradients {
@@ -440,12 +482,25 @@ struct SceneColorFeatures: Sendable {
                 gx.withUnsafeMutableBufferPointer { gxBuf in
                     gy.withUnsafeMutableBufferPointer { gyBuf in
                         let l = lBuf.baseAddress!, ox = gxBuf.baseAddress!, oy = gyBuf.baseAddress!
+                        let simdEnd = w - 4
                         for y in 1..<(h - 1) {
                             let row = y &* w
-                            for x in 1..<(w - 1) {
+                            var x = 1
+                            while x < simdEnd {
+                                let i = row &+ x
+                                let lx = UnsafeRawPointer(l + i + 1).loadUnaligned(as: SIMD4<Float>.self)
+                                       - UnsafeRawPointer(l + i - 1).loadUnaligned(as: SIMD4<Float>.self)
+                                let ly = UnsafeRawPointer(l + i + w).loadUnaligned(as: SIMD4<Float>.self)
+                                       - UnsafeRawPointer(l + i - w).loadUnaligned(as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(ox + i).storeBytes(of: lx, as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(oy + i).storeBytes(of: ly, as: SIMD4<Float>.self)
+                                x &+= 4
+                            }
+                            while x < w - 1 {
                                 let i = row &+ x
                                 ox[i] = l[i &+ 1] - l[i &- 1]
                                 oy[i] = l[i &+ w] - l[i &- w]
+                                x &+= 1
                             }
                         }
                     }
@@ -457,72 +512,168 @@ struct SceneColorFeatures: Sendable {
         func corners(_ gradients: Gradients, limit: Int, gridLimit: Int) -> [Int] {
             let w = width, h = height, n = light.count
             guard h > 36, w > 36 else { return [] }
-            var responses = [Float](repeating: 0, count: n)
-            var candidates: [Int] = []
-            withUnsafeTemporaryAllocation(of: SIMD3<Float>.self, capacity: w * 2) { rowBuf in
-                rowBuf.initialize(repeating: .zero)
-                let previous = rowBuf.baseAddress!, current = previous + w
+            let innerCount = w - 32
+            let hStart = 17, hEnd = w - 17
+            var candidateKeys: [UInt64] = []
+            candidateKeys.reserveCapacity(512)
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: n + 12 * w) { scratch in
+                let res = scratch.baseAddress!
+                // 3 raw tensor buffers (xx, yy, xy) + 3 ring-buffer rows x 3 channels (prev, cur, next)
+                let rawXX = res + n
+                let rawYY = rawXX + w
+                let rawXY = rawYY + w
+                var prevXX = rawXY + w, prevYY = prevXX + w, prevXY = prevYY + w
+                var curXX = prevXY + w, curYY = curXX + w, curXY = curYY + w
+                var nxtXX = curXY + w, nxtYY = nxtXX + w, nxtXY = nxtYY + w
                 gradients.gx.withUnsafeBufferPointer { gxBuf in
                     gradients.gy.withUnsafeBufferPointer { gyBuf in
-                        responses.withUnsafeMutableBufferPointer { resBuf in
-                            let gx = gxBuf.baseAddress!, gy = gyBuf.baseAddress!, res = resBuf.baseAddress!
-                            @inline(__always) func t(_ idx: Int) -> SIMD3<Float> {
-                                let x = gx[idx], y = gy[idx]
-                                return SIMD3(x * x, y * y, x * y)
+                        let gx = gxBuf.baseAddress!, gy = gyBuf.baseAddress!
+                        let scale = SIMD4<Float>(repeating: 0.0625)
+                        let kHarris = SIMD4<Float>(repeating: 0.05)
+                        for y in 16..<(h - 16) {
+                            let row = y &* w
+                            // 1. Raw structure tensor on x in 16..<(w-16)
+                            var x = 16
+                            let rawEnd = 16 + innerCount
+                            while x + 4 <= rawEnd {
+                                let vx = UnsafeRawPointer(gx + row + x).loadUnaligned(as: SIMD4<Float>.self)
+                                let vy = UnsafeRawPointer(gy + row + x).loadUnaligned(as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(rawXX + x).storeBytes(of: vx * vx, as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(rawYY + x).storeBytes(of: vy * vy, as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(rawXY + x).storeBytes(of: vx * vy, as: SIMD4<Float>.self)
+                                x &+= 4
                             }
-                            for y in 16..<(h - 16) {
-                                let row = y &* w
-                                let startX = 17
-                                var l = t(row &+ startX &- 1), m = t(row &+ startX)
-                                if y >= 18 {
-                                    let outRow = row &- w
-                                    for x in startX..<(w - 17) {
-                                        let r = t(row &+ x &+ 1)
-                                        let next = l + 2 * m + r
-                                        let cov = (previous[x] + 2 * current[x] + next) * 0.0625
-                                        let trace = cov.x + cov.y
-                                        res[outRow &+ x] = cov.x * cov.y - cov.z * cov.z - 0.05 * trace * trace
-                                        previous[x] = current[x]
-                                        current[x] = next
-                                        l = m; m = r
-                                    }
-                                } else {
-                                    for x in startX..<(w - 17) {
-                                        let r = t(row &+ x &+ 1)
-                                        let next = l + 2 * m + r
-                                        previous[x] = current[x]
-                                        current[x] = next
-                                        l = m; m = r
-                                    }
+                            while x < rawEnd {
+                                let vx = gx[row &+ x], vy = gy[row &+ x]
+                                rawXX[x] = vx * vx; rawYY[x] = vy * vy; rawXY[x] = vx * vy
+                                x &+= 1
+                            }
+                            // 2. Horizontal [1, 2, 1] into nxt + optional vertical [1, 2, 1] + Harris response
+                            if y >= 18 {
+                                let outRow = res + (row &- w)
+                                x = hStart
+                                while x + 4 <= hEnd {
+                                    let hxx = UnsafeRawPointer(rawXX + x - 1).loadUnaligned(as: SIMD4<Float>.self)
+                                            + 2 * UnsafeRawPointer(rawXX + x).loadUnaligned(as: SIMD4<Float>.self)
+                                            + UnsafeRawPointer(rawXX + x + 1).loadUnaligned(as: SIMD4<Float>.self)
+                                    let hyy = UnsafeRawPointer(rawYY + x - 1).loadUnaligned(as: SIMD4<Float>.self)
+                                            + 2 * UnsafeRawPointer(rawYY + x).loadUnaligned(as: SIMD4<Float>.self)
+                                            + UnsafeRawPointer(rawYY + x + 1).loadUnaligned(as: SIMD4<Float>.self)
+                                    let hxy = UnsafeRawPointer(rawXY + x - 1).loadUnaligned(as: SIMD4<Float>.self)
+                                            + 2 * UnsafeRawPointer(rawXY + x).loadUnaligned(as: SIMD4<Float>.self)
+                                            + UnsafeRawPointer(rawXY + x + 1).loadUnaligned(as: SIMD4<Float>.self)
+                                    UnsafeMutableRawPointer(nxtXX + x).storeBytes(of: hxx, as: SIMD4<Float>.self)
+                                    UnsafeMutableRawPointer(nxtYY + x).storeBytes(of: hyy, as: SIMD4<Float>.self)
+                                    UnsafeMutableRawPointer(nxtXY + x).storeBytes(of: hxy, as: SIMD4<Float>.self)
+                                    let cxx = (UnsafeRawPointer(prevXX + x).loadUnaligned(as: SIMD4<Float>.self)
+                                             + 2 * UnsafeRawPointer(curXX + x).loadUnaligned(as: SIMD4<Float>.self) + hxx) * scale
+                                    let cyy = (UnsafeRawPointer(prevYY + x).loadUnaligned(as: SIMD4<Float>.self)
+                                             + 2 * UnsafeRawPointer(curYY + x).loadUnaligned(as: SIMD4<Float>.self) + hyy) * scale
+                                    let cxy = (UnsafeRawPointer(prevXY + x).loadUnaligned(as: SIMD4<Float>.self)
+                                             + 2 * UnsafeRawPointer(curXY + x).loadUnaligned(as: SIMD4<Float>.self) + hxy) * scale
+                                    let tr = cxx + cyy
+                                    let rv = cxx * cyy - cxy * cxy - kHarris * tr * tr
+                                    UnsafeMutableRawPointer(outRow + x).storeBytes(of: rv, as: SIMD4<Float>.self)
+                                    x &+= 4
+                                }
+                                while x < hEnd {
+                                    let hxx = rawXX[x &- 1] + 2 * rawXX[x] + rawXX[x &+ 1]
+                                    let hyy = rawYY[x &- 1] + 2 * rawYY[x] + rawYY[x &+ 1]
+                                    let hxy = rawXY[x &- 1] + 2 * rawXY[x] + rawXY[x &+ 1]
+                                    nxtXX[x] = hxx; nxtYY[x] = hyy; nxtXY[x] = hxy
+                                    let cxx = (prevXX[x] + 2 * curXX[x] + hxx) * 0.0625
+                                    let cyy = (prevYY[x] + 2 * curYY[x] + hyy) * 0.0625
+                                    let cxy = (prevXY[x] + 2 * curXY[x] + hxy) * 0.0625
+                                    let tr = cxx + cyy
+                                    outRow[x] = cxx * cyy - cxy * cxy - 0.05 * tr * tr
+                                    x &+= 1
+                                }
+                            } else {
+                                x = hStart
+                                while x + 4 <= hEnd {
+                                    let hxx = UnsafeRawPointer(rawXX + x - 1).loadUnaligned(as: SIMD4<Float>.self)
+                                            + 2 * UnsafeRawPointer(rawXX + x).loadUnaligned(as: SIMD4<Float>.self)
+                                            + UnsafeRawPointer(rawXX + x + 1).loadUnaligned(as: SIMD4<Float>.self)
+                                    let hyy = UnsafeRawPointer(rawYY + x - 1).loadUnaligned(as: SIMD4<Float>.self)
+                                            + 2 * UnsafeRawPointer(rawYY + x).loadUnaligned(as: SIMD4<Float>.self)
+                                            + UnsafeRawPointer(rawYY + x + 1).loadUnaligned(as: SIMD4<Float>.self)
+                                    let hxy = UnsafeRawPointer(rawXY + x - 1).loadUnaligned(as: SIMD4<Float>.self)
+                                            + 2 * UnsafeRawPointer(rawXY + x).loadUnaligned(as: SIMD4<Float>.self)
+                                            + UnsafeRawPointer(rawXY + x + 1).loadUnaligned(as: SIMD4<Float>.self)
+                                    UnsafeMutableRawPointer(nxtXX + x).storeBytes(of: hxx, as: SIMD4<Float>.self)
+                                    UnsafeMutableRawPointer(nxtYY + x).storeBytes(of: hyy, as: SIMD4<Float>.self)
+                                    UnsafeMutableRawPointer(nxtXY + x).storeBytes(of: hxy, as: SIMD4<Float>.self)
+                                    x &+= 4
+                                }
+                                while x < hEnd {
+                                    nxtXX[x] = rawXX[x &- 1] + 2 * rawXX[x] + rawXX[x &+ 1]
+                                    nxtYY[x] = rawYY[x &- 1] + 2 * rawYY[x] + rawYY[x &+ 1]
+                                    nxtXY[x] = rawXY[x &- 1] + 2 * rawXY[x] + rawXY[x &+ 1]
+                                    x &+= 1
                                 }
                             }
-                            for y in 18..<(h - 18) {
-                                let row = y &* w
-                                for x in 18..<(w - 18) {
-                                    let i = row &+ x, response = res[i]
-                                    if response > 0.00002,
-                                       response > res[i &- 1], response > res[i &+ 1],
-                                       response > res[i &- w], response > res[i &+ w],
-                                       response > res[i &- w &- 1], response > res[i &- w &+ 1],
-                                       response > res[i &+ w &- 1], response > res[i &+ w &+ 1] {
-                                        candidates.append(i)
+                            let tmpXX = prevXX, tmpYY = prevYY, tmpXY = prevXY
+                            prevXX = curXX; prevYY = curYY; prevXY = curXY
+                            curXX = nxtXX; curYY = nxtYY; curXY = nxtXY
+                            nxtXX = tmpXX; nxtYY = tmpYY; nxtXY = tmpXY
+                        }
+                        let thresh = SIMD4<Float>(repeating: 0.00002)
+                        let nmsEnd = w - 18
+                        for y in 18..<(h - 18) {
+                            let row = y &* w
+                            var x = 18
+                            while x + 4 <= nmsEnd {
+                                let i = row &+ x
+                                let c = UnsafeRawPointer(res + i).loadUnaligned(as: SIMD4<Float>.self)
+                                let above = c .> thresh
+                                if any(above) {
+                                    let maxH = simd_max(UnsafeRawPointer(res + i - 1).loadUnaligned(as: SIMD4<Float>.self),
+                                                        UnsafeRawPointer(res + i + 1).loadUnaligned(as: SIMD4<Float>.self))
+                                    let maxU = simd_max(simd_max(UnsafeRawPointer(res + i - w - 1).loadUnaligned(as: SIMD4<Float>.self),
+                                                                 UnsafeRawPointer(res + i - w).loadUnaligned(as: SIMD4<Float>.self)),
+                                                        UnsafeRawPointer(res + i - w + 1).loadUnaligned(as: SIMD4<Float>.self))
+                                    let maxD = simd_max(simd_max(UnsafeRawPointer(res + i + w - 1).loadUnaligned(as: SIMD4<Float>.self),
+                                                                 UnsafeRawPointer(res + i + w).loadUnaligned(as: SIMD4<Float>.self)),
+                                                        UnsafeRawPointer(res + i + w + 1).loadUnaligned(as: SIMD4<Float>.self))
+                                    let mask = above .& (c .> simd_max(maxH, simd_max(maxU, maxD)))
+                                    if any(mask) {
+                                        for lane in 0..<4 where mask[lane] {
+                                            let idx = i &+ lane
+                                            let key = (UInt64(c[lane].bitPattern) << 32) | UInt64(UInt32(0xFFFF_FFFF) &- UInt32(idx))
+                                            candidateKeys.append(key)
+                                        }
                                     }
                                 }
+                                x &+= 4
+                            }
+                            while x < nmsEnd {
+                                let i = row &+ x, response = res[i]
+                                if response > 0.00002,
+                                   response > res[i &- 1], response > res[i &+ 1],
+                                   response > res[i &- w], response > res[i &+ w],
+                                   response > res[i &- w &- 1], response > res[i &- w &+ 1],
+                                   response > res[i &+ w &- 1], response > res[i &+ w &+ 1] {
+                                    let key = (UInt64(response.bitPattern) << 32) | UInt64(UInt32(0xFFFF_FFFF) &- UInt32(i))
+                                    candidateKeys.append(key)
+                                }
+                                x &+= 1
                             }
                         }
                     }
                 }
             }
-            candidates.sort { responses[$0] > responses[$1] }
+            candidateKeys.sort(by: >)
             var chosen: [Int] = []
-            chosen.reserveCapacity(min(limit, candidates.count))
+            chosen.reserveCapacity(min(limit, candidateKeys.count))
             withUnsafeTemporaryAllocation(of: UInt8.self, capacity: n) { occBuf in
                 occBuf.initialize(repeating: 0)
                 let occ = occBuf.baseAddress!
                 withUnsafeTemporaryAllocation(of: Int.self, capacity: 48) { gridBuf in
                     gridBuf.initialize(repeating: 0)
                     let grid = gridBuf.baseAddress!
-                    for i in candidates where occ[i] == 0 {
+                    for key in candidateKeys {
+                        let i = Int(UInt32(0xFFFF_FFFF) &- UInt32(truncatingIfNeeded: key))
+                        guard occ[i] == 0 else { continue }
                         let x = i % w, y = i / w
                         let cell = (y * 6 / h) * 8 + x * 8 / w
                         guard grid[cell] < gridLimit else { continue }
@@ -543,9 +694,10 @@ struct SceneColorFeatures: Sendable {
             let binSize = 2 * Float.pi / 36
             let twoPi = 2 * Float.pi
             let w = width
-            return withUnsafeTemporaryAllocation(of: Float.self, capacity: 36) { dirBuf in
-                dirBuf.initialize(repeating: 0)
-                let dirs = dirBuf.baseAddress!
+            return withUnsafeTemporaryAllocation(of: Float.self, capacity: 72) { buf in
+                let dirs = buf.baseAddress!
+                let sm = dirs + 36
+                for i in 0..<36 { dirs[i] = 0 }
                 polar.angle.withUnsafeBufferPointer { angleBuf in
                     polar.length.withUnsafeBufferPointer { lengthBuf in
                         SceneColorFeatures.orientationWeights.withUnsafeBufferPointer { weightBuf in
@@ -556,7 +708,10 @@ struct SceneColorFeatures: Sendable {
                                 for x in -8...8 {
                                     let p = row &+ x
                                     var bin = Int((ang[p] + twoPi) / binSize)
-                                    if bin >= 36 { bin %= 36 }
+                                    if bin >= 36 {
+                                        bin &-= 36
+                                        if bin >= 36 { bin %= 36 }
+                                    }
                                     dirs[bin] += len[p] * wts[k]
                                     k &+= 1
                                 }
@@ -566,24 +721,19 @@ struct SceneColorFeatures: Sendable {
                 }
                 var bestPeak = 0
                 var bestVal: Float = -Float.infinity
-                var smoothPrev: Float = 0, smoothPeak: Float = 0, smoothNext: Float = 0
-                return withUnsafeTemporaryAllocation(of: Float.self, capacity: 36) { smBuf in
-                    let sm = smBuf.baseAddress!
-                    for i in 0..<36 {
-                        let prev = i == 0 ? 35 : i &- 1
-                        let next = i == 35 ? 0 : i &+ 1
-                        let v = dirs[prev] + 2 * dirs[i] + dirs[next]
-                        sm[i] = v
-                        if v > bestVal { bestVal = v; bestPeak = i }
-                    }
-                    guard bestVal > 0 else { return nil }
-                    smoothPrev = sm[bestPeak == 0 ? 35 : bestPeak &- 1]
-                    smoothPeak = bestVal
-                    smoothNext = sm[bestPeak == 35 ? 0 : bestPeak &+ 1]
-                    let curvature = smoothPrev - 2 * smoothPeak + smoothNext
-                    let fraction = curvature == 0 ? 0 : 0.5 * (smoothPrev - smoothNext) / curvature
-                    return (Float(bestPeak) + 0.5 + fraction) * binSize
+                for i in 0..<36 {
+                    let prev = i == 0 ? 35 : i &- 1
+                    let next = i == 35 ? 0 : i &+ 1
+                    let v = dirs[prev] + 2 * dirs[i] + dirs[next]
+                    sm[i] = v
+                    if v > bestVal { bestVal = v; bestPeak = i }
                 }
+                guard bestVal > 0 else { return nil }
+                let smoothPrev = sm[bestPeak == 0 ? 35 : bestPeak &- 1]
+                let smoothNext = sm[bestPeak == 35 ? 0 : bestPeak &+ 1]
+                let curvature = smoothPrev - 2 * bestVal + smoothNext
+                let fraction = curvature == 0 ? 0 : 0.5 * (smoothPrev - smoothNext) / curvature
+                return (Float(bestPeak) + 0.5 + fraction) * binSize
             }
         }
 
@@ -609,27 +759,23 @@ struct SceneColorFeatures: Sendable {
                                     let orientationBin = Int(orientation) & 7
                                     let nextBin = (orientationBin &+ 1) & 7
                                     let t = orientation - Float(orientationBin)
-                                    let oneT = 1 - t
                                     let mag = len[p]
+                                    let m0 = mag * (1 - t), m1 = mag * t
                                     let c0 = tap.cells.0
-                                    let v0 = mag * c0.weight
-                                    out[c0.base &+ orientationBin] += v0 * oneT
-                                    out[c0.base &+ nextBin] += v0 * t
+                                    out[c0.base &+ orientationBin] += m0 * c0.weight
+                                    out[c0.base &+ nextBin] += m1 * c0.weight
                                     if tap.count > 1 {
                                         let c1 = tap.cells.1
-                                        let v1 = mag * c1.weight
-                                        out[c1.base &+ orientationBin] += v1 * oneT
-                                        out[c1.base &+ nextBin] += v1 * t
+                                        out[c1.base &+ orientationBin] += m0 * c1.weight
+                                        out[c1.base &+ nextBin] += m1 * c1.weight
                                         if tap.count > 2 {
                                             let c2 = tap.cells.2
-                                            let v2 = mag * c2.weight
-                                            out[c2.base &+ orientationBin] += v2 * oneT
-                                            out[c2.base &+ nextBin] += v2 * t
+                                            out[c2.base &+ orientationBin] += m0 * c2.weight
+                                            out[c2.base &+ nextBin] += m1 * c2.weight
                                             if tap.count > 3 {
                                                 let c3 = tap.cells.3
-                                                let v3 = mag * c3.weight
-                                                out[c3.base &+ orientationBin] += v3 * oneT
-                                                out[c3.base &+ nextBin] += v3 * t
+                                                out[c3.base &+ orientationBin] += m0 * c3.weight
+                                                out[c3.base &+ nextBin] += m1 * c3.weight
                                             }
                                         }
                                     }
@@ -648,36 +794,40 @@ struct SceneColorFeatures: Sendable {
                                     let orientationBin = Int(orientation) & 7
                                     let nextBin = (orientationBin &+ 1) & 7
                                     let t = orientation - Float(orientationBin)
-                                    let oneT = 1 - t
                                     let mag = len[p]
+                                    let m0 = mag * (1 - t), m1 = mag * t
                                     let c0 = tap.cells.0
-                                    let v0 = mag * c0.weight
-                                    out[c0.base &+ orientationBin] += v0 * oneT
-                                    out[c0.base &+ nextBin] += v0 * t
+                                    out[c0.base &+ orientationBin] += m0 * c0.weight
+                                    out[c0.base &+ nextBin] += m1 * c0.weight
                                     if tap.count > 1 {
                                         let c1 = tap.cells.1
-                                        let v1 = mag * c1.weight
-                                        out[c1.base &+ orientationBin] += v1 * oneT
-                                        out[c1.base &+ nextBin] += v1 * t
+                                        out[c1.base &+ orientationBin] += m0 * c1.weight
+                                        out[c1.base &+ nextBin] += m1 * c1.weight
                                         if tap.count > 2 {
                                             let c2 = tap.cells.2
-                                            let v2 = mag * c2.weight
-                                            out[c2.base &+ orientationBin] += v2 * oneT
-                                            out[c2.base &+ nextBin] += v2 * t
+                                            out[c2.base &+ orientationBin] += m0 * c2.weight
+                                            out[c2.base &+ nextBin] += m1 * c2.weight
                                             if tap.count > 3 {
                                                 let c3 = tap.cells.3
-                                                let v3 = mag * c3.weight
-                                                out[c3.base &+ orientationBin] += v3 * oneT
-                                                out[c3.base &+ nextBin] += v3 * t
+                                                out[c3.base &+ orientationBin] += m0 * c3.weight
+                                                out[c3.base &+ nextBin] += m1 * c3.weight
                                             }
                                         }
                                     }
                                 }
                             }
-                            var total: Float = 0
-                            for i in 0..<resBuf.count { total += out[i] }
+                            var totalVec = SIMD4<Float>.zero
+                            for v in 0..<32 {
+                                totalVec += UnsafeRawPointer(out + v &* 4).loadUnaligned(as: SIMD4<Float>.self)
+                            }
+                            let total = totalVec.sum()
                             guard total > 0 else { return false }
-                            for i in 0..<resBuf.count { out[i] = (out[i] / total).squareRoot() }
+                            let invTotal = SIMD4<Float>(repeating: 1 / total)
+                            for v in 0..<32 {
+                                let off = v &* 4
+                                let val = UnsafeRawPointer(out + off).loadUnaligned(as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(out + off).storeBytes(of: (val * invTotal).squareRoot(), as: SIMD4<Float>.self)
+                            }
                             return true
                         }
                     }
