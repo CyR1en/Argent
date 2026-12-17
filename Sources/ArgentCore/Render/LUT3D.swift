@@ -881,6 +881,133 @@ public struct LUT3D: Sendable {
         }
     }
 
+    /// Zero-ARC raw-pointer view over a pre-rounded `SIMD4<Float16>` table (`size^3` entries, 8 bytes/node).
+    /// Bit-exact with `Sampler.storedSample`, eliminating 4 Float32->Float16 node conversions and the `far` lane shuffle
+    /// per lookup while shrinking the LUT footprint by 33%.
+    package struct HalfSampler: @unchecked Sendable {
+        @usableFromInline let ptr: UnsafePointer<SIMD4<Float16>>
+        @usableFromInline let domainMin: SIMD3<Float>
+        @usableFromInline let domainMax: SIMD3<Float>
+        @usableFromInline let domainSpan: SIMD3<Float>
+        @usableFromInline let isUnitDomain: Bool
+        @usableFromInline let maxIndexFloat: Float
+        @usableFromInline let last: Int32
+        @usableFromInline let strideY: Int
+        @usableFromInline let strideZ: Int
+
+        @inline(__always)
+        @usableFromInline init(ptr: UnsafePointer<SIMD4<Float16>>, domainMin: SIMD3<Float>, domainMax: SIMD3<Float>,
+                               domainSpan: SIMD3<Float>, isUnitDomain: Bool, maxIndexFloat: Float,
+                               last: Int32, strideY: Int, strideZ: Int) {
+            self.ptr = ptr
+            self.domainMin = domainMin
+            self.domainMax = domainMax
+            self.domainSpan = domainSpan
+            self.isUnitDomain = isUnitDomain
+            self.maxIndexFloat = maxIndexFloat
+            self.last = last
+            self.strideY = strideY
+            self.strideZ = strideZ
+        }
+
+        @inline(__always)
+        package func storedSample(_ address: SIMD3<Float>) -> SIMD3<Float> {
+            let input = LUT3D.clamp(address, domainMin, domainMax)
+            let p = isUnitDomain ? (input * maxIndexFloat) : (((input - domainMin) / domainSpan) * maxIndexFloat)
+            let cell = simd_clamp(simd_int(p), SIMD3<Int32>.zero, SIMD3<Int32>(repeating: last))
+            let f = p - simd_float(cell)
+            let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ Int(cell.x)
+            let xy = f.x > f.y, yz = f.y > f.z, xz = f.x > f.z
+            let zy = f.z > f.y, zx = f.z > f.x
+            let first = xy ? (xz ? 1 : strideZ) : (zy ? strideZ : strideY)
+            let lastStep = xy ? (yz ? strideZ : strideY) : (zx ? 1 : strideZ)
+            let o1 = base &+ first
+            let o3 = base &+ 1 &+ strideY &+ strideZ
+            let o2 = o3 &- lastStep
+            let hi = xy ? f.x : f.y, lo = xy ? f.y : f.x
+            let zFirst = xy ? !xz : zy
+            let zLast = xy ? yz : !zx
+            let v0 = zFirst ? f.z : hi
+            let v1 = zFirst ? hi : (zLast ? lo : f.z)
+            let v2 = zLast ? f.z : lo
+            let r = (1 - v0) * simd_float(ptr[base])
+                + (v0 - v1) * simd_float(ptr[o1])
+                + (v1 - v2) * simd_float(ptr[o2])
+                + v2 * simd_float(ptr[o3])
+            let h = LUT3D.half(r)
+            return SIMD3<Float>(h.x, h.y, h.z)
+        }
+    }
+
+    package func makeHalfTable() -> [SIMD4<Float16>] {
+        let n = size &* size &* size
+        precondition(values.count == n &* 3)
+        return [SIMD4<Float16>](unsafeUninitializedCapacity: n) { dst, initCount in
+            values.withUnsafeBufferPointer { srcBuf in
+                let srcPtr = srcBuf.baseAddress!
+                let dstPtr = dst.baseAddress!
+                if n >= 65_536 {
+                    let workers = 16
+                    let chunk = (n &+ workers &- 1) / workers
+                    struct SliceCtx: @unchecked Sendable {
+                        let src: UnsafePointer<Float>
+                        let dst: UnsafeMutablePointer<SIMD4<Float16>>
+                    }
+                    let ctx = SliceCtx(src: srcPtr, dst: dstPtr)
+                    DispatchQueue.concurrentPerform(iterations: workers) { w in
+                        let lo = w &* chunk
+                        let hi = min(n, lo &+ chunk)
+                        if lo >= hi { return }
+                        let raw = UnsafeRawPointer(ctx.src)
+                        let out = ctx.dst
+                        let safeEnd = min(hi, n &- 1)
+                        var i = lo
+                        while i < safeEnd {
+                            let v = raw.loadUnaligned(fromByteOffset: i &* 12, as: SIMD4<Float>.self)
+                            out[i] = simd_half(SIMD4<Float>(v.x, v.y, v.z, 0))
+                            i &+= 1
+                        }
+                        if hi == n {
+                            let last = n &- 1
+                            let o = last &* 3
+                            out[last] = simd_half(SIMD4<Float>(ctx.src[o], ctx.src[o &+ 1], ctx.src[o &+ 2], 0))
+                        }
+                    }
+                } else {
+                    let raw = UnsafeRawPointer(srcPtr)
+                    let last = n &- 1
+                    for i in 0..<last {
+                        let v = raw.loadUnaligned(fromByteOffset: i &* 12, as: SIMD4<Float>.self)
+                        dstPtr[i] = simd_half(SIMD4<Float>(v.x, v.y, v.z, 0))
+                    }
+                    let o = last &* 3
+                    dstPtr[last] = simd_half(SIMD4<Float>(srcPtr[o], srcPtr[o &+ 1], srcPtr[o &+ 2], 0))
+                }
+            }
+            initCount = n
+        }
+    }
+
+    @inline(__always)
+    package func withHalfSampler<R>(_ halfTable: [SIMD4<Float16>], _ body: (HalfSampler) throws -> R) rethrows -> R {
+        let s2 = size &* size
+        precondition(halfTable.count == s2 &* size)
+        return try halfTable.withUnsafeBufferPointer { buf in
+            let sampler = HalfSampler(
+                ptr: buf.baseAddress!,
+                domainMin: domainMin,
+                domainMax: domainMax,
+                domainSpan: domainSpan,
+                isUnitDomain: isUnitDomain,
+                maxIndexFloat: maxIndexFloat,
+                last: Int32(truncatingIfNeeded: maxIndexInt),
+                strideY: size,
+                strideZ: s2
+            )
+            return try body(sampler)
+        }
+    }
+
     @inline(__always)
     package func withSampler<R>(_ body: (Sampler) throws -> R) rethrows -> R {
         precondition(values.count == strideZ &* size)
