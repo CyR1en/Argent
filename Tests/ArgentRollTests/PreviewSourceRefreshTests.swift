@@ -63,7 +63,6 @@ private func previewPixel(_ image: CGImage) -> [UInt8] {
         try writePreviewRaw(url, width: 80, height: 20, orientation: 6, padding: 211, blue: true, iso: 6400)
         #expect(loader.cached(opened, maxPixelSize: 96) == nil)
         #expect(loader.cachedFullSize(opened, maxPixelSize: 256) == nil)
-        // Keep passing the original immutable Frame: the loader must obtain the new header.
         for image in [try #require(await loader.thumbnail(for: opened, maxPixelSize: 96)),
                       try #require(await loader.fullSize(for: opened, maxPixelSize: 256))] {
             #expect(image.width == 20 && image.height == 80)
@@ -170,7 +169,6 @@ private func previewPixel(_ image: CGImage) -> [UInt8] {
         films.decodeQueue.isSuspended = false
         #expect(await task.value == nil)
         #expect(films.cachedMeasurement(frame) == nil && !films.hasLinearPreview(frame, lens: .default))
-        // A request made after invalidation can still reuse the persisted decode.
         #expect(await films.measurement(frame) != nil)
         #expect(films.hasLinearPreview(frame, lens: .default) && films.cachedMeasurement(frame) != nil)
         #expect(films.decodeCount == 0 && films.diskHitCount == 1)
@@ -207,8 +205,6 @@ private func previewPixel(_ image: CGImage) -> [UInt8] {
         films.decodeQueue.isSuspended = true
         defer { films.decodeQueue.isSuspended = false }
         let picture = Task { await films.frameNeutral(frame, lens: .default, pixels: 1200) }
-        // A measurement no longer waits for the frame view's decode to scale it: it is the sheet's own
-        // decode, queued beside the frame view's (docs/research/auto/sequence-consistency.md, stage 4).
         let measurement = Task { await films.measurement(frame) }
         let deadline = ContinuousClock.now + .seconds(2)
         while films.decodeQueue.operationCount < 2, ContinuousClock.now < deadline {

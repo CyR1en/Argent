@@ -3,15 +3,10 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// `PresenceScene.applying` against the fits' own prototypes on recorded pixels (`PresenceSceneFitFixture`): `fit_dehaze.py`'s `dehaze`
-/// and `fit_texture_clarity.py`'s stage, run by the fixture's script on the CC0 probe raw with the constants' own inputs. The block comes
-/// from `PresenceScene.inputs`, so the laws at each value, the airlight, the fade, each side's strength and table and where the weights
-/// are read are the ones a render takes.
 @Suite struct PresenceSceneFitTests {
     typealias Fixture = PresenceSceneFitFixture
     static let constants = PresenceConstants.named(Presence.currentVersion)!
 
-    /// One pixel of the fixture: its light, and the coefficients each field holds at it.
     struct Pixel {
         let rgb: SIMD3<Float>
         let dehaze: SIMD2<Float>, clarityPositive: SIMD2<Float>, clarityNegative: SIMD2<Float>, texture: SIMD2<Float>
@@ -23,20 +18,16 @@ import Testing
                      clarityNegative: SIMD2(p[7], p[8]), texture: SIMD2(p[9], p[10]))
     }
 
-    /// Dehaze's floor cases: each one's light and the coefficients stated for it.
     static let floorCases: [(rgb: SIMD3<Float>, dehaze: SIMD2<Float>)] = (0..<Fixture.floorCount).map { i in
         let p = Array(Fixture.floorCases[(i * 5)..<(i * 5 + 5)])
         return (SIMD3(p[0], p[1], p[2]), SIMD2(p[3], p[4]))
     }
 
-    /// What the prototype's Dehaze made of the recorded pixel `i`, or of the floor case `i`, at `Fixture.dehazeValues[value]`.
     static func fitsDehaze(_ i: Int, value: Int, floor: Bool) -> SIMD3<Float> {
         let made = floor ? Fixture.floorDehazed : Fixture.dehazed, at = (i * Fixture.dehazeValues.count + value) * 3
         return SIMD3(made[at], made[at + 1], made[at + 2])
     }
 
-    /// An analysis whose textures are never read, `applying` taking the coefficients from the fixture, but for Dehaze's `transmission`
-    /// when a kernel reads it.
     static func analysis(_ gpu: GPU, transmission: MTLTexture? = nil) throws -> PresenceAnalysis {
         func field() throws -> MTLTexture { try GPU.makeTexture(device: gpu.device, width: 1, height: 1, usage: .shaderRead, pixelFormat: .rg32Float) }
         let frame = try LightCompilerBaselineTests.frame(gpu)
@@ -49,7 +40,6 @@ import Testing
         try ManualRenderSettings(adjustments: ManualAdjustments(exposureEV: exposure, presence: try Presence(values)), referenceStops: 0)
     }
 
-    /// The error scale of `A + (I - A) G`: its terms, which cancel where the light lands near 0.
     static func terms(_ expected: SIMD3<Float>) -> Float {
         (0..<3).map { abs(Fixture.airlight[$0]) + abs(expected[$0] - Fixture.airlight[$0]) }.max()!
     }
@@ -59,14 +49,11 @@ import Testing
         MaskRender.report("Dehaze against fit_dehaze.py: \(Self.pixels.count) pixels at \(Fixture.dehazeValues.count) values, worst \(worst) of its terms")
     }
 
-    /// Light no photograph reaches: luminance below 0, at 0 and within four stops of the floor of the guide the field was fitted under,
-    /// where Light's guide reads another level. The field is read at the pixel's own guide as `Field.transmission` reads it.
     @Test func dehazeIsTheFitsDehazeAtAndBelowTheGuidesFloor() throws {
         let worst = try Self.worstDehaze(Self.floorCases, floor: true)
         MaskRender.report("Dehaze against fit_dehaze.py: \(Self.floorCases.count) floor cases at \(Fixture.dehazeValues.count) values, worst \(worst) of its terms")
     }
 
-    /// `applying` with Dehaze alone and Light left out against the prototype on `cases` at every value; the worst error, of its terms.
     static func worstDehaze(_ cases: [(rgb: SIMD3<Float>, dehaze: SIMD2<Float>)], floor: Bool) throws -> Float {
         let analysis = try analysis(try GPU())
         var worst: Float = 0
@@ -83,9 +70,6 @@ import Testing
         return worst
     }
 
-    /// `scene_at`, which every Negative kernel and the halation source map light by, against the prototype's own numbers on every recorded
-    /// pixel and floor case, and against `applying` on the same pixels. With Light at rest it leaves the light Dehaze leaves. Each case's
-    /// coefficients sit in a texel of their own, read at its centre.
     @Test func theKernelIsTheFitsDehazeOnEveryRecordedPixelAndFloorCase() throws {
         let gpu = try GPU()
         let rig = try PresenceSceneRig(gpu)
@@ -112,21 +96,15 @@ import Testing
         MaskRender.report("scene_at's Dehaze on \(cases.count) cases at \(Fixture.dehazeValues.count) values: worst \(worst.fit) of its terms from fit_dehaze.py, \(worst.reference) from applying")
     }
 
-    /// Auto's tone step's cases (`PresenceDehazedBaseFixture`): each one's base and the coefficients of Dehaze's field at it.
     static let baseCases: [(base: Float, dehaze: SIMD2<Float>)] = stride(from: 0, to: PresenceDehazedBaseFixture.cases.count, by: 3).map { i in
         let c = PresenceDehazedBaseFixture.cases
         return (c[i], SIMD2(c[i + 1], c[i + 2]))
     }
 
-    /// Two dehazed bases apart, by the luminance each is the guide of, against that luminance's terms, A_Y and (y - A_Y) G, which cancel
-    /// where it lands near 0: together they are at most 2 A_Y + |Y|.
     static func basesApart(_ a: Float, _ b: Float) -> Float {
         abs(exp2(a) - exp2(b)) / (2 * ToneBaseField.luminance(Fixture.airlight) + exp2(b))
     }
 
-    /// `dehazedBase` against the fit's Dehaze of a grey at the base, its transmission read at the grey's own level, on every case of
-    /// `PresenceDehazedBaseFixture` at every value: the recorded pixels and the floor cases at the guide of their light, bases past the
-    /// floor of the guide Dehaze's field is read under, and bases whose dehazed luminance cancels to 0.
     @Test func theDehazedBaseIsTheFitsDehazeOfAGreyAtThatBase() throws {
         let analysis = try Self.analysis(try GPU())
         #expect(Self.baseCases.count == PresenceDehazedBaseFixture.recordedCount + PresenceDehazedBaseFixture.floorCount
@@ -147,9 +125,6 @@ import Testing
         MaskRender.report("dehazedBase against fit_dehaze.py: \(Self.baseCases.count) cases at \(Fixture.dehazeValues.count) values, worst \(worst) of its terms; \(moved) moved")
     }
 
-    /// `presence_dehazed_base`, which the toned kernels take Auto's tone step's base through, against `dehazedBase` and the fit's numbers
-    /// on every case of `PresenceDehazedBaseFixture`. Each case's coefficients sit in a texel of their own, read at its centre. With
-    /// Dehaze at 0 it returns the base.
     @Test func theKernelsDehazedBaseIsTheReferenceAndTheFitsOnEveryCase() throws {
         let gpu = try GPU()
         let rig = try PresenceSceneRig(gpu)
@@ -175,10 +150,6 @@ import Testing
         MaskRender.report("presence_dehazed_base on \(placed.count) cases at \(Fixture.dehazeValues.count) values: worst \(worst.fit) of its terms from fit_dehaze.py, \(worst.reference) from dehazedBase")
     }
 
-    /// Light Dehaze takes below black is the darkest base. For each case whose grey Dehaze takes below 0 at a positive value, up to +100,
-    /// `dehazedBase` and `presence_dehazed_base` return the floor of Dehaze's own guide, log2(hazeGuideFloor), and never more than they
-    /// return for that base at Dehaze 0. A base under that floor is the exception: Dehaze reads it at the floor, as its transmission does.
-    /// A guide of the light's magnitude would read it brighter the further below black it falls.
     @Test func lightTakenBelowBlackIsTheDarkestBase() throws {
         let gpu = try GPU()
         let rig = try PresenceSceneRig(gpu)
@@ -214,8 +185,6 @@ import Testing
         MaskRender.report("below black: \(below) case-values at the floor, \(underTheFloor) of them under it, the kernel worst \(worst) stops from it")
     }
 
-    /// Exposure multiplies the dehazed light, which is Dehaze with `2^E A`: the prototype run on the exposed decode, its field and airlight
-    /// made from it, is the stage on the untouched decode with Exposure after it.
     @Test func exposureAfterDehazeIsTheFitsDehazeOfTheExposedFrame() throws {
         let analysis = try Self.analysis(try GPU())
         for (index, (exposure, value)) in Fixture.exposed.enumerated() {
@@ -233,8 +202,6 @@ import Testing
         }
     }
 
-    /// Clarity and Texture: `k(v) m(L*(base)) (g - base)` stops on all three channels, the weights read through the fixture's transfer
-    /// line from tables that hold the constants' `ToneWeight` at each sample.
     @Test func clarityAndTextureAreTheFitsStageAtEveryValue() throws {
         let gpu = try GPU()
         let analysis = try Self.analysis(gpu)
@@ -271,8 +238,6 @@ import Testing
         MaskRender.report("Clarity and Texture against fit_texture_clarity.py: \(Self.pixels.count) pixels at \(Fixture.detailValues.count) values each, worst \(worst)")
     }
 
-    /// The pixels reach what the stage branches on: light past the airlight's luminance on both sides of the fade's end, both signs'
-    /// fields, and stops that move a pixel visibly.
     @Test func theRecordedPixelsReachTheFadeAndBothSides() {
         let airlight = ToneBaseField.luminance(Fixture.airlight)
         let levels = Self.pixels.map { ToneBaseField.luminance($0.rgb) / airlight }
@@ -280,8 +245,6 @@ import Testing
         #expect(Fixture.clarityStops.map(abs).max()! > 1 && Fixture.textureStops.map(abs).max()! > 0.3)
     }
 
-    /// The floor cases reach where Dehaze's guide and Light's part, under fields sloped both ways: luminance below 0, the review's case
-    /// first, and luminance above 0 within four stops of the floor the field was fitted under.
     @Test func theFloorCasesReachBelowZeroAndTheFloor() {
         let levels = Self.floorCases.map { ToneBaseField.luminance($0.rgb) }
         #expect(levels.filter { $0 < 0 }.count >= 16 && levels.filter { $0 > 0 && $0 <= 16 * PresenceAnalysisBuilder.hazeGuideFloor }.count >= 16)

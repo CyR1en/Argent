@@ -3,7 +3,6 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The dock's sample shelf; the parent owns the shell, settings and dismissal.
 struct StockShelf: View {
     let isExpanded: Bool
     @Environment(RollModel.self) private var model
@@ -72,7 +71,6 @@ struct StockShelf: View {
                     }
                 }
                 .onChange(of: layout) {
-                    // A resize can change the samples' widths even when the scroll offset is unchanged.
                     revealSelection(layout: layout)
                 }
                 if layout.showsPaging { pageButton(forward: true, layout: layout) }
@@ -228,7 +226,6 @@ struct StockShelf: View {
     }
 }
 
-/// Horizontal layout shared by sizing, paging and selection reveal, including room for the arrows.
 struct StockShelfLayout: Equatable {
     static let gap: CGFloat = 4
     static let pagingGap: CGFloat = 3
@@ -249,7 +246,6 @@ struct StockShelfLayout: Equatable {
         let gaps = CGFloat(max(0, count - 1)) * Self.gap
         showsPaging = count > 0 && CGFloat(count) * Self.minimumSampleWidth + gaps > max(0, width)
         viewportWidth = max(0, width - (showsPaging ? 2 * (Self.pagingWidth + Self.pagingGap) : 0))
-        // Divide the viewport into whole samples, including after paging with the keyboard.
         let slots = max(1, min(count, Int((viewportWidth + Self.gap) / (Self.minimumSampleWidth + Self.gap))))
         sampleWidth = max(Self.minimumSampleWidth, floor((viewportWidth + Self.gap) / CGFloat(slots)) - Self.gap)
     }
@@ -275,7 +271,6 @@ struct StockShelfLayout: Equatable {
     private func clamped(_ offset: CGFloat) -> CGFloat { min(max(0, offset), maximumOffset) }
 }
 
-/// Moving a shelf under the pointer (opening, scrolling to a keyboard choice) isn't a request to try a film.
 @MainActor @Observable
 final class StockShelfHover {
     private(set) var stockID: String?
@@ -296,7 +291,6 @@ final class StockShelfHover {
         if stockID == id { stockID = nil }
     }
 
-    /// One dwell for the shelf, including its gaps. A pass between samples never restores the saved film in between.
     func previewWhenSettled(in model: RollModel) async {
         let target = stockID
         guard target != nil || model.stockPreview?.source == .pointer else { return }
@@ -326,7 +320,6 @@ private struct StockSample: View {
         let hovered = hover.stockID == stock.id
         let previewed = model.stockPreview?.index == index
         let scope = model.shownFrame == nil ? "the whole roll" : "this frame"
-        // In the frame view, the roll's own stock is marked, so a frame given another can find its way back.
         let isRollsOwn = model.shownFrame != nil && model.stockIndex == index
         let name = stock.displayName
         let key = model.stockDigit(for: index).map { String($0) }
@@ -389,7 +382,6 @@ private struct StockSample: View {
         let pictureWidth = width - 8
         return Group {
             if let frame {
-                // FrameCell fits portraits inside a 3:2 bed. Enlarge that bed to fill the swatch before cropping.
                 let renderWidth = frame.info.isPortrait ? pictureWidth * 9 / 4 : pictureWidth
                 FrameCell(frame: frame, width: renderWidth, stock: index, priority: .high, isStockSample: true, isActive: isExpanded)
             } else {
@@ -409,7 +401,6 @@ private struct StockSampleStyle: ButtonStyle {
     }
 }
 
-/// Keycaps remain legible over both light and dark photographs.
 private struct StockKeycap: View {
     let text: String
     @Environment(\.colorSchemeContrast) private var contrast
@@ -427,9 +418,6 @@ private struct StockKeycap: View {
     }
 }
 
-/// What each stock is like, in the words of the spec's film library: the character its model
-/// is built to reproduce, without the film's name, which only the stock's descriptive line
-/// gives (spec, Naming policy). Keyed by stock id; a stock without a line shows its name alone.
 enum StockCharacter {
     static func line(for stock: Stock?) -> String? {
         if let custom = stock?.characterLine, !custom.isEmpty { return custom }
@@ -441,8 +429,6 @@ enum StockCharacter {
         return lines[id]
     }
 
-    /// The current stock's description in the command bar, starting with a capital: "Warm
-    /// neutral skin, soft highlight roll-off".
     static func sentence(forStock stock: Stock?) -> String? {
         guard let line = line(for: stock), let first = line.first else { return nil }
         return first.uppercased() + line.dropFirst()

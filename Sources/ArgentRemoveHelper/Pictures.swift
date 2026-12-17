@@ -3,10 +3,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// The job folder's pictures: 8-bit PNGs, red, green and blue or gray, read and written as `FolderEngine` writes and reads them,
-/// from and to the image's own buffer, so no colour conversion touches a value.
 enum Pictures {
-    /// An 8-bit PNG of exactly `width` by `height`: gray for one channel, red, green and blue for three. Row 0 is the top.
     static func png(_ bytes: [UInt8], width: Int, height: Int, channels: Int) throws -> Data {
         let space = channels == 1 ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB()
         let out = NSMutableData()
@@ -23,7 +20,6 @@ enum Pictures {
         return out as Data
     }
 
-    /// The bytes of an 8-bit PNG of that size and that many channels, as stored; `nil` for anything else.
     static func pixels(of url: URL, width: Int, height: Int, channels: Int) -> [UInt8]? {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
@@ -59,7 +55,6 @@ enum Pictures {
         return bytes
     }
 
-    /// The width and height of a picture file, without decoding it.
     static func size(of url: URL) -> (width: Int, height: Int)? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

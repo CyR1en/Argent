@@ -42,19 +42,12 @@ from argent_bake.negative import MID_GRAY  # noqa: E402
 from argent_bake.profile import load_profile  # noqa: E402
 from capture_reference import FOREARMS, NATURAL_OBJECTS, Film, sets  # noqa: E402, F401
 
-CHROMATIC = 10.0  # C*ab of the truth above which a sample's hue is compared
+CHROMATIC = 10.0
 
-# Limits per stock, light and set: the median CIEDE2000 within two just-noticeable differences, 2 x 2.3 (the JND
-# for a median print CIEDE2000 that package G's rule and the M3 gate use, docs/research/film-sim/matrix.md), and
-# skin's median hue shift within 12 degrees. Measured here 2026-12-08 with each stock's native matrix under every
-# light: medians up to 4.19 (skin, Superia 400 under FL2) and 3.38 (natural objects), skin's hue from -5.8 to
-# +11.0 degrees. The simplex matrices they replaced (colour audit A1) miss the gate in 87 of 146 rows and on
-# every stock: skin medians to 7.66, skin's hue to +21.3 degrees.
 GATE = {"skin": dict(median=4.6, hue=12.0), "natural": dict(median=4.6, hue=None)}
 
 
 def soft_exposure(v, matrix, camera_gray, target_gain, epsilon=EPSILON):
-    """Shaders.swift `layer_exposure`, at zero exposure stops, on gamut-compressed linear Rec. 2020 (n, 3)."""
     luminance = spectral.rgb_to_xyz_matrix()[1]
     e = target_gain * ((v / camera_gray) @ np.asarray(matrix).T)
     b = target_gain * (np.maximum(v @ luminance, 0)[:, None] / max(camera_gray @ luminance, 1e-12))
@@ -62,7 +55,6 @@ def soft_exposure(v, matrix, camera_gray, target_gain, epsilon=EPSILON):
 
 
 def hue_shift(test, truth):
-    """Hue angle of `test` minus `truth`, degrees, in (-180, 180]."""
     return (np.degrees(np.arctan2(test[:, 2], test[:, 1]) - np.arctan2(truth[:, 2], truth[:, 1])) + 180) % 360 - 180
 
 
@@ -79,7 +71,6 @@ def statistics(test, truth) -> dict:
 
 
 def predictions(profile, reflectances, response, film, *, time_gray=True):
-    """Yield one pair of Lab arrays per light and reflectance set, from the app and spectral routes."""
     spectra = lights(profile)
     every = np.vstack(list(reflectances.values()))
     edges = np.cumsum([0] + [len(r) for r in reflectances.values()])
@@ -89,8 +80,6 @@ def predictions(profile, reflectances, response, film, *, time_gray=True):
         v = compress(decode_rgb(every * (light / D55)))
         truth_exposure = gain * (((every * film_light) @ profile.sensitivity) / (film_light @ profile.sensitivity))
         route_exposure = soft_exposure(v, matrix, gray, gain)
-        # Timing: a gray card under the light (record exposure 0.18 gain, on the route and in truth alike) back on
-        # the mid-gray dye amounts it gets at box speed under the native light.
         offset = film.amounts(np.full(3, MID_GRAY)) - film.amounts(MID_GRAY * gain) if time_gray else np.zeros(3)
         truth = film.lab(film.amounts(truth_exposure), offset)
         test = film.lab(film.amounts(route_exposure), offset)
@@ -106,11 +95,8 @@ class Trial:
 
 
 def pooled(profile, trials, film=None, *, time_gray=True) -> list:
-    """Score each held-out patch once. Disable gray timing to keep the light's cast in both prints."""
     groups = {}
     for trial in trials:
-        # The inhibitor layer recovers RGB with the negative's inverse matrix.
-        # Keep the requested paper and coupling, but use only this fold's fit.
         if trial.exposure_matrix is not None:
             stock = replace(profile, exposure_matrix=trial.exposure_matrix)
             scoring_film = Film(stock)
@@ -128,7 +114,6 @@ def pooled(profile, trials, film=None, *, time_gray=True) -> list:
 
 
 def measure(profile, reflectances=None, response=None, film=None) -> list:
-    """Rows of {light, set, median, p90, max, hue, hue_p90, chroma} for each light of the response."""
     if reflectances is None:
         reflectances = sets()
     if response is None:
@@ -141,16 +126,13 @@ def measure(profile, reflectances=None, response=None, film=None) -> list:
 
 
 def native_response(profile):
-    """The 2026-12-08 response, retaining the physical layer gains, filter and camera white."""
     entries = profile.capture_response["illuminants"]
     matrix = native_matrix(profile)
     return dict(profile.capture_response, illuminants={k: dict(e, matrix=matrix) for k, e in entries.items()})
 
 
 def refit_native(name, profile, train):
-    """Reproduce the negative's original fit using only the training reflectances."""
     if name == "portra160natural":
-        # The creative variant shares the negative and differs in its coupling.
         name = "portra160"
         profile = load_profile(STOCKS / "portra160.json")
     original = name in {"colorplus200", "ektar100", "gold200", "portra160", "portra400", "portra800", "ultramax400"}
@@ -161,7 +143,6 @@ def refit_native(name, profile, train):
 
 
 def held_out(profile, reflectances, *, refit_name=None, native=False):
-    """Without a refit name, isolate the alternate-light fit with the shipped negative fixed."""
     trials = []
     for train, held in folds(reflectances):
         base = refit_native(refit_name, profile, train) if refit_name else profile
@@ -171,7 +152,6 @@ def held_out(profile, reflectances, *, refit_name=None, native=False):
 
 
 def failures(rows, gate=GATE) -> list:
-    """The rows outside the gate, with what each misses."""
     out = []
     for r in rows:
         limit = gate[r["set"]]
@@ -181,7 +161,6 @@ def failures(rows, gate=GATE) -> list:
 
 
 def measurements(reflectances, requested, cross_validate, native):
-    """Fit each negative at most once per fold, then measure all its requested prints."""
     for path in sorted(STOCKS.glob("*.json")):
         profile = load_profile(path)
         if not profile.capture_response:

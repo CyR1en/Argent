@@ -1,14 +1,3 @@
-"""A ColorChecker through a stock and the print, for checks against what Kodak says of each stock.
-
-The 24 patches are BabelColor's published averages (CIELAB under D50; the same source
-`tools/skin_locus.py` uses for the skin patches), adapted to D65 by Bradford and taken into
-white-balanced linear Rec. 2020 with the neutral 5 patch at the metered mid-gray, which is what
-a D55-pinned decode of a daylight scene gives a gray. `render` takes them through a stock's
-negative model and its print (its paper and, if it names one, its tone stage) at the daylight reference filtration (mid-gray prints at 0.18) and
-reads the print back as CIELAB under D65 with paper white at 100. `tools/checker_through_stocks.py`
-prints the numbers; docs/research/film.md section 4.2 discusses them.
-"""
-
 import numpy as np
 
 from .negative import MID_GRAY, dye_amounts
@@ -73,14 +62,12 @@ def delta_e_2000(lab1: np.ndarray, lab2: np.ndarray) -> np.ndarray:
 
 
 def scene() -> tuple[np.ndarray, np.ndarray]:
-    """(linear Rec. 2020 with neutral 5 at mid-gray, the scene's CIELAB under D65 on the same scale)."""
     xyz = lab_to_xyz(BABELCOLOR_D50, D50) @ adaptation_matrix(D50, D65).T
     xyz = xyz * (MID_GRAY / xyz[NEUTRAL_5, 1])
     return xyz @ np.linalg.inv(TO_XYZ).T, xyz_to_lab(xyz, D65)
 
 
 def render(profile, rgb: np.ndarray) -> np.ndarray:
-    """CIELAB under D65 of the print, paper white at L* 100."""
     from .print_stage import stage_for
     paper = paper_named(profile.paper)
     printer = Printer(paper, profile.dyes, profile.base, stage=stage_for(profile, paper))

@@ -1,17 +1,3 @@
-"""The Presence probe's charts, for Texture, Clarity, Dehaze, Vibrance and Saturation (`make_charts.py presence`).
-
-Every chart is a linear DNG, which Lightroom renders as a raw (Embedded profile, no look). The colour grid is
-also a 16-bit TIFF, which Lightroom renders as a finished picture. One is a photograph, not a synthetic chart:
-r-sky-matrix is the spike's decode of a raw (DECODED), so it rebuilds only where the main checkout's spike runs. A
-value is linear light with white 1.0 (65535) and middle grey 0.18. "Stops" are log2 of a value over middle grey
-unless a field says otherwise.
-
-A chart's layout names every region with its pixel box [x0, y0, x1, y1] (x1 and y1 exclusive, the export's own
-pixels, since Lightroom exports a chart at its size) and the region's ground truth. CHARTS maps each chart's name
-to the function that builds it, so a fit agent can rebuild the exact input:
-
-    import presence_charts; chart = presence_charts.CHARTS["p-grating-0"]()   # chart.img, chart.layout()
-"""
 import numpy as np
 
 import make_charts
@@ -34,15 +20,9 @@ def stops(s):
 
 
 def sinusoid(x, x0, period):
-    """sin(2 pi (x - x0 + 0.5) / period) at column x: zero at the cell's left border, and at period 2 it
-    alternates +1 and -1 from pixel to pixel instead of sampling the zeros."""
     return np.sin(2 * np.pi * (np.asarray(x, dtype=np.float64) - x0 + 0.5) / period)
 
-
-# MARK: Colour
-
 def lab_to_rgb(lab):
-    """Linear Rec. 2020 of CIELAB with a D65 white of luminance 1 (the chart's white), shape (..., 3)."""
     lab = np.asarray(lab, dtype=np.float64)
     fy = (lab[..., 0] + 16) / 116
     f = np.stack([fy + lab[..., 1] / 500, fy, fy - lab[..., 2] / 200], axis=-1)
@@ -62,7 +42,6 @@ def lch(L, C, h):
 
 
 def edge_chroma(L, h):
-    """The largest CIELAB chroma at lightness L and hue h (degrees) inside Rec. 2020's [0, 1] cube."""
     L, h = np.broadcast_arrays(np.asarray(L, float), np.asarray(h, float))
     lo, hi = np.zeros(L.shape), np.full(L.shape, 250.0)
     for _ in range(40):
@@ -74,16 +53,12 @@ def edge_chroma(L, h):
 
 
 def truth(rgb):
-    """A colour's ground truth: linear Rec. 2020, CIELAB (D65, white luminance 1) and luminance."""
     rgb = np.asarray(rgb, dtype=np.float64)
     lab = rgb_to_lab(rgb)
     return {"rgb": [round(float(v), 6) for v in rgb], "lab": [round(float(v), 3) for v in lab],
             "lch": [round(float(lab[0]), 3), round(float(np.hypot(lab[1], lab[2])), 3),
                     round(float(np.degrees(np.arctan2(lab[2], lab[1])) % 360), 3)],
             "luminance": round(float(rgb @ REC2020_Y), 6)}
-
-
-# MARK: The chart
 
 class Chart:
     def __init__(self, name, width, height, fill, description, questions, controls, primaries="Rec. 2020", tiff=False):
@@ -118,18 +93,12 @@ class Chart:
                 "description": self.description, "questions": self.questions, "controls": self.controls,
                 "background": self.background, "regions": self.regions}
 
-
-# MARK: Texture and Clarity: gratings, steps, colour and noise
-
-PERIODS = [2 * 2 ** (k / 2) for k in range(19)]  # 2 to 1024 pixels in half-octave steps
+PERIODS = [2 * 2 ** (k / 2) for k in range(19)]
 AMPLITUDES = [0.05, 0.2, 0.8]
 GRATING_MEANS = {"m4": -4.0, "m2": -2.0, "0": 0.0, "p1.5": 1.5}
 
 
 def grating_cells():
-    """(period, x0, x1) at full size. Periods to 256 pixels sit in the top half, 384-pixel cells to 128 and two
-    or three periods beyond; the longer ones in the bottom half, two periods each. A whole period's cell ends
-    where it starts, at the mean."""
     top, bottom, x = [], [], 0
     for p in (p for p in PERIODS if p <= 256):
         width = 384 if p <= 128 else round(p * (3 if p < 200 else 2))
@@ -255,9 +224,6 @@ def colour_texture():
               value=value, rng="numpy.random.default_rng(seed).standard_normal, drawn as in presence_charts.colour_texture")
     return c
 
-
-# MARK: Dehaze
-
 def flat_grey():
     c = Chart("p-flat-grey", 3000, 2000, stops(0.0), "One flat field at middle grey: Dehaze with no structure at all.",
               [6], ["dehaze"])
@@ -266,7 +232,6 @@ def flat_grey():
 
 
 def ramp_row(width, low=-12.0):
-    """A smooth ramp from `low` stops under white to white, as the older charts' ramps."""
     return np.exp2(low * (1 - (np.arange(width) + 0.5) / width))
 
 
@@ -291,8 +256,6 @@ AIRLIGHT = {"neutral": [0.72, 0.72, 0.72], "blue": [0.55, 0.70, 0.90], "warm": [
 
 
 def haze_texture(width, height, seed=11):
-    """A haze-free scene: pink-noise log luminance (standard deviation 1.4 stops around middle grey) with smoother
-    per-channel colour, so it has dark pixels, bright ones and colour at every scale."""
     rng = np.random.default_rng(seed)
     f = np.hypot(np.fft.rfftfreq(width)[None, :], np.fft.fftfreq(height)[:, None])
     f[0, 0] = 1.0
@@ -333,8 +296,6 @@ def haze(kind):
 
 
 def locality(scale=1.0):
-    """The 2026-10-29 locality chart (make_charts.locality), squares 8 to 512 pixels on three surrounds, as its own
-    Presence chart so Dehaze's locality can be read beside the Light controls'. In linear sRGB like the original."""
     pixels, old = make_charts.locality(scale)
     name = "p-locality" + ("-half" if scale != 1.0 else "")
     h, w, _ = pixels.shape
@@ -352,9 +313,6 @@ def locality(scale=1.0):
         c.regions.append({"box": sq["box"], "kind": "square", "row": sq["row"], "sizePx": sq["size"],
                           "stopsUnderWhite": sq["stops"], "surroundStopsUnderWhite": sq["surroundStops"]})
     return c
-
-
-# MARK: Vibrance and Saturation
 
 GRID_L = [20.0, 35.0, 50.0, 65.0, 80.0]
 GRID_HUES = [15.0 * k for k in range(24)]
@@ -433,9 +391,6 @@ def itu2020_encode(linear):
     linear = np.clip(linear, 0, 1)
     return np.where(linear >= cc * d, (np.power(linear, 1 / g) - b) / a, linear / cc)
 
-
-# MARK: The composite chart for the combinations
-
 def combo():
     W, H = 3584, 2400
     c = Chart("p-combo", W, H, stops(0.0),
@@ -475,9 +430,6 @@ def combo():
           seed=12, transmission="1 - 0.8 * (x + 0.5) / width", value="haze_texture(3584, 720, seed=12) * t + airlight * (1 - t)")
     return c
 
-
-# MARK: Round 2: Clarity's frame adaptation, and detail beside a strong edge
-
 TONE_SIZE = (6144, 3072)
 TONE_MEANS = [-4.0, -2.0, 0.0, 1.5]
 TONE_PERIOD, TONE_AMPLITUDE, TONE_CELL = 64, 0.05, (1280, 512)
@@ -485,8 +437,6 @@ TONE_GROUNDS = {"dark": -6.0, "bright": 2.0}
 
 
 def tone_box(slot):
-    """The grating cell of slot 0 to 3, left to right: 1280 x 512 (20 periods) in the middle of its quarter of the
-    width and of the height. The alone-frames keep slot 2's box, so their grating is the four-chart's 0-stop one."""
     W, H = TONE_SIZE
     w, h = TONE_CELL
     x0, y0 = slot * (W // 4) + (W // 4 - w) // 2, (H - h) // 2
@@ -502,8 +452,6 @@ def tone_grating(c, slot, mean):
 
 
 def tone(ground):
-    """F1's request 1: the 0.05-stop, 64-pixel grating at four mean levels in one frame (`four`), and its 0-stop cell
-    alone on a frame that is otherwise all dark, all bright or a 12-stop ramp."""
     W, H = TONE_SIZE
     name = f"q-tone-{ground}"
     questions, controls = ["Clarity's frame adaptation against tone (F1 request 1)"], ["clarity"]
@@ -544,8 +492,6 @@ EDGE_STEP, EDGE_AMPLITUDE, EDGE_PERIODS = 3.0, 0.25, [8, 32]
 
 
 def edge():
-    """F1's request 2: 0.25-stop gratings at 8 and 32 pixels riding a 3-stop bar at 0 stops, so each grating borders
-    the bar's two edges on their dark and bright sides; a third band holds the bar alone, the edge's own halo."""
     W, H = EDGE_SIZE
     band = H // 3
     xa, xb = W // 3, 2 * W // 3
@@ -570,15 +516,10 @@ def edge():
     c.put((0, 2 * band, W, H), stops(bar)[None, :, None], kind="bar", ground="middle", **fields)
     return c
 
-
-# MARK: Round 3: a white object brighter than the haze, and a photograph rendered with no colour table
-
 WHITE_BOX, WHITE_VALUE = (4600, 1600, 4664, 1664), 0.95
 
 
 def haze_white():
-    """F2's request 4: p-haze-neutral with a 64 x 64 patch of 0.95 on every channel in its haziest strip, brighter than
-    the airlight (0.72) and than the hazy scene around it."""
     c = haze("neutral")
     x0, y0, x1, y1 = WHITE_BOX
     t = 1 - 0.8 * (np.arange(x0, x1) + 0.5) / HAZE_SIZE[0]
@@ -600,11 +541,10 @@ SKY_DECODE = ("--no-lens", "--nr", 0, "--luma-nr", 0)
 
 
 def sky_matrix():
-    """F2's request 3 with no colour table: p-photo-sky's raw decoded by argent-spike into linear Rec. 2020, scaled by
-    SKY_SCALE and written as a LinearRaw DNG. Lightroom renders it as it renders the charts, through the Embedded
+    """
+    Lightroom renders it as it renders the charts, through the Embedded
     profile, a matrix with no hue map and no look table, at the level it renders the ARW. Every profile Lightroom
     ships for the a7 IV has a look table, so a camera raw cannot be rendered without one."""
-    # The main checkout's spike, stock and corpus, imported here because presence_plan imports this module.
     import presence_plan
     import scene_io
     raw = presence_plan.CORPUS / presence_plan.PHOTOS["sky"][0]
@@ -644,13 +584,11 @@ CHARTS = {
     "r-haze-white": haze_white,
     "r-sky-matrix": sky_matrix,
 }
-# Charts made from a photograph's decode, which needs the main checkout's spike: the tests build every other chart.
 DECODED = {"r-sky-matrix"}
 MATRICES = {"Rec. 2020": [round(float(v), 7) for v in (XYZ_TO_REC2020).ravel()], "sRGB": make_charts.XYZ_TO_SRGB}
 
 
 def write(name, out):
-    """Writes chart `name` into `out` (its DNG, and its TIFF for the colour grid) and returns its layout."""
     chart = CHARTS[name]()
     pixels = chart.pixels()
     make_charts.write_dng(out / f"{name}.dng", pixels, MATRICES[chart.primaries])

@@ -2,14 +2,6 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-// Remove on the photograph (docs/remove-plan.md, section 4.8): whose a press is while its tab shows, where a selection and a
-// stroke land on the picture as drawn, and the view that draws them. The model's part is `RollModel+Remove.swift`; what both
-// read is `RemoveState.swift`.
-
-// MARK: - What the tab asks of the model
-
-/// What the Remove tab asks of the model, by the model's own names (`RollModel+Remove.swift`). A protocol so a test can stand
-/// in for the model and see what a press and each control call; in the app it is always the model.
 @MainActor protocol RemoveCommands: AnyObject {
     func removeBrush(_ event: MaskCanvasEvent, on frame: Frame)
     func setRemoveSnapsToObject(_ snaps: Bool)
@@ -25,24 +17,15 @@ import SwiftUI
 
 extension RollModel: RemoveCommands {}
 
-// MARK: - The brush in hand
-
-/// The Remove brush on the photograph. It is in hand for as long as its tab shows, with nothing to arm, so the canvas, the frame
-/// view's keys and the overlay all ask here whether it is.
 @MainActor enum RemovePhotograph {
-    /// The frame the Remove tab works on: the open frame, while the inspector shows the Remove tab beside it.
     static func frame(_ model: RollModel) -> Frame? {
         model.workspacePage == .roll && model.isAdjustmentsShown && model.openAdjustSection == .remove ? model.shownFrame : nil
     }
 
-    /// Whether Return and the Remove button remove what is selected on `frame`: something is selected and has snapped, on a frame
-    /// that can take an edit.
     static func canRemove(on frame: Frame, model: RollModel) -> Bool {
         model.remove.selection.canRemove && model.canAdjust(frame)
     }
 
-    /// Escape on the photograph while the Remove tab shows: whether Remove took it, before it goes on to close the frame. What
-    /// is in hand goes first, the stroke and the selection, as a mask's press and tool do; then the frame's newest run.
     static func escape(_ model: RollModel) -> Bool {
         guard let frame = frame(model) else { return false }
         let selection = model.remove.selection
@@ -53,8 +36,6 @@ extension RollModel: RemoveCommands {}
         return model.cancelNewestRemoval(on: frame)
     }
 
-    /// The brush's radius in long sides of the picture, from its size, a diameter in hundredths of one, inside the range the
-    /// masks' brush keeps to (`MaskBrushSettings.radius`).
     nonisolated static func brushRadius(size: Double) -> CGFloat {
         let range = MaskSpace.brushRadiusRange
         return CGFloat(min(Double(range.upperBound), max(Double(range.lowerBound), size / 200)))
@@ -67,7 +48,6 @@ extension RollModel: RemoveCommands {}
 }
 
 extension AdjustmentSliderSpec {
-    /// The Remove brush's one number: the masks' Size by its range, its steps and its keys, starting at the session's own 4.
     static let removeBrushSize: AdjustmentSliderSpec = {
         var spec = AdjustmentSliderSpec.brushSize
         spec.defaultValue = 4
@@ -75,66 +55,41 @@ extension AdjustmentSliderSpec {
     }()
 }
 
-// MARK: - A removal's arrival
-
-/// A removal changing the frame's picture: one arriving, or its eye, its shadow switch, a delete or an undo. The frame view fades
-/// the new film in over the old one, so the object is seen to go (plan section 4.8, step 5), where any other film that replaces
-/// one on a frame with adjustments takes its place at once.
 enum RemovalArrival {
-    /// How long the object takes to go.
     static let seconds = 0.15
 
     static var animation: Animation { Graphite.Motion.ease(seconds) }
 
-    /// Whether the film of `new` replacing the film of `old` is one: what the lens stage composites of the frame's removals
-    /// differs between them (`[Removal].renderDigest`). A first film is none.
     static func isOne(from old: DevelopSettings?, to new: DevelopSettings) -> Bool {
         guard let old else { return false }
         return old.lens.removals.renderDigest != new.lens.removals.renderDigest
     }
 }
 
-// MARK: - Where it lands
-
-/// Where the Remove tab's coverage and strokes are drawn in the frame view's area. Coverage is warped into output fractions
-/// before placement. Stroke points are projected from source fractions through `FrameGeometry`.
 enum RemoveOverlayGeometry {
-    /// The rectangle `fractions` of the picture take in the area: a coverage's `frame`.
     static func rect(of fractions: CGRect, in geometry: FrameGeometry) -> CGRect {
         let picture = geometry.picture
         return CGRect(x: picture.minX + fractions.minX * picture.width, y: picture.minY + fractions.minY * picture.height,
                       width: fractions.width * picture.width, height: fractions.height * picture.height)
     }
 
-    /// A stroke's points in the area.
     static func points(of stroke: [CGPoint], in geometry: FrameGeometry) -> [CGPoint] {
         stroke.map(geometry.point(forSourceNormalized:))
     }
 
-    /// How wide a stroke of a brush of `size` is drawn: the ring's diameter on the picture as drawn now.
     static func strokeWidth(size: Double, in geometry: FrameGeometry) -> CGFloat {
         2 * RemovePhotograph.brushRadius(size: size) * geometry.sourceLongSideScale()
     }
 
-    /// The part of the picture the overlay may draw on: the whole of it, less a split comparison's neutral side on its left, which
-    /// shows neither the tint nor the removal.
     static func filmSide(of geometry: FrameGeometry, neutralWidth: CGFloat?) -> CGRect {
         let picture = geometry.picture, neutral = min(max(neutralWidth ?? 0, 0), picture.width)
         return CGRect(x: picture.minX + neutral, y: picture.minY, width: picture.width - neutral, height: picture.height)
     }
 }
 
-// MARK: - The edge
-
-/// A coverage's edge as lines: where it crosses one half, found on a grid of at most `longSide` cells and joined into closed
-/// loops, in the unit square of the coverage's `frame`. The overlay strokes them at a width of its own, so the edge is as fine at
-/// 400 % as at fit, where a raster of the edge would grow with the zoom.
 enum RemoveOutline {
-    /// The longer side of the grid the edge is found on. A selection comes at the brush picture's size, thousands of pixels a
-    /// side; the edge of an object needs no more than this, and the lines are smoothed between its crossings.
     static let longSide = 512
 
-    /// `coverage` averaged over blocks of `block` pixels a side: `width` by `height` values, 0 to 255, top row first.
     static func reduced(_ coverage: RemoveCoverage, block: Int) -> (width: Int, height: Int, values: [Float]) {
         let width = (coverage.width + block - 1) / block, height = (coverage.height + block - 1) / block
         var values = [Float](repeating: 0, count: width * height)
@@ -155,26 +110,20 @@ enum RemoveOutline {
         return (width, height, values)
     }
 
-    /// The edge's closed loops, each a run of points in the unit square. A coverage that reaches its raster's side closes along
-    /// that side, so every loop is whole.
     static func loops(of coverage: RemoveCoverage) -> [[CGPoint]] {
         guard coverage.width > 0, coverage.height > 0, coverage.values.count == coverage.width * coverage.height else { return [] }
         let block = max(1, (max(coverage.width, coverage.height) + longSide - 1) / longSide)
         let grid = reduced(coverage, block: block)
-        // A border of nothing round the grid: marching squares then closes what the raster's side cuts.
         let across = grid.width + 2, down = grid.height + 2
         var nodes = [Float](repeating: 0, count: across * down)
         for y in 0..<grid.height {
             for x in 0..<grid.width { nodes[(y + 1) * across + x + 1] = grid.values[y * grid.width + x] }
         }
-        // A node is a block's centre; the border's lie as far outside the raster as the first centres lie inside, so what fills
-        // the raster to its side crosses one half on that side.
         func place(_ i: Int, _ j: Int) -> CGPoint {
             CGPoint(x: (CGFloat(i - 1) + 0.5) * CGFloat(block) / CGFloat(coverage.width),
                     y: (CGFloat(j - 1) + 0.5) * CGFloat(block) / CGFloat(coverage.height))
         }
         let half: Float = 127.5
-        // A cell's edges are named by the node they start at: the one going right from it, and the one going down.
         func right(_ i: Int, _ j: Int) -> Int { 2 * (j * across + i) }
         func below(_ i: Int, _ j: Int) -> Int { 2 * (j * across + i) + 1 }
         var crossings: [Int: CGPoint] = [:]
@@ -193,7 +142,6 @@ enum RemoveOutline {
                 let inside = (a > half ? 1 : 0) | (b > half ? 2 : 0) | (c > half ? 4 : 0) | (d > half ? 8 : 0)
                 guard inside != 0, inside != 15 else { continue }
                 let top = right(i, j), bottom = right(i, j + 1), left = below(i, j), far = below(i + 1, j)
-                // Two corners inside across a diagonal: joined through the middle when the middle is inside.
                 let joined = (a + b + c + d) / 4 > half
                 let lines: [(Int, Int)] = switch inside {
                 case 1, 14: [(left, top)]
@@ -218,8 +166,6 @@ enum RemoveOutline {
                 }
             }
         }
-        // Each crossing is an end of two segments, one from the cell on either side of its edge: followed from one to the next
-        // they close.
         var meeting: [Int: [Int]] = [:]
         for (index, segment) in segments.enumerated() {
             meeting[segment.0, default: []].append(index)
@@ -245,8 +191,6 @@ enum RemoveOutline {
         return loops
     }
 
-    /// The loops as one path in the unit square, each rounded through the middles of its sides: a grid's crossings step, and an
-    /// object's edge does not.
     static func path(of loops: [[CGPoint]]) -> Path {
         var path = Path()
         for loop in loops where loop.count >= 3 {
@@ -263,16 +207,11 @@ enum RemoveOutline {
     }
 }
 
-/// A coverage made ready to draw, off the main actor: its tint as an alpha-only picture, which a template `Image` colours as the
-/// masks' overlay is coloured, and its edge.
 struct RemovePicture: @unchecked Sendable {
-    /// The tint's longer side at most: a soft wash loses nothing to the scale, and the edge is drawn apart.
     static let tintLongSide = MaskOverlayRequest.settledLongSide
 
     let tint: CGImage?
-    /// In the unit square of `frame`.
     let edge: Path
-    /// Where the coverage lies, in fractions of the picture (`RemoveCoverage.frame`).
     let frame: CGRect
 
     static func make(_ coverage: RemoveCoverage, resolved: ResolvedGeometry? = nil) -> RemovePicture {
@@ -305,28 +244,18 @@ struct RemovePicture: @unchecked Sendable {
     }
 }
 
-// MARK: - The view
-
-/// Over the picture, under the canvas, while the Remove tab shows: what is selected as a tint in the overlay's colour with a
-/// clear edge, the stroke under the pointer, and the outline of the removal whose row the pointer rests on. It takes no event and
-/// stands down as the masks' overlay does (Space, Compare to Auto, the clipping view, a frame that cannot be adjusted).
 struct RemoveOverlayView: View {
     let frame: Frame
     let geometry: FrameGeometry
-    /// How much of the picture's width, from its left edge, shows the neutral raw while Compare splits it; nil with no split up.
     let neutralWidth: CGFloat?
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    /// The selection's coverage and the hovered removal's, made ready to draw.
     @State private var selected: RemovePicture?
     @State private var outlined: RemovePicture?
 
-    /// How much of the tint's strength a stroke that subtracts is drawn at: half, which shows where the brush has been on a busy
-    /// picture and is plainly lighter than what is selected beside it. At a third it was lost on foliage (seen, 2026-11-16).
     static let subtractShare = 0.5
-    /// How far the edge and the stroke dim, and how long each way, while the segmenter finds the object.
     static let pulseDepth = 0.4, pulseSeconds = 0.7
 
     private struct SelectionTask: Equatable {
@@ -334,7 +263,6 @@ struct RemoveOverlayView: View {
         var geometry: GeometrySettings
     }
 
-    /// The removal whose outline shows, and the patch it was read from: one made again draws its new outline.
     private struct Outlined: Equatable {
         var id: UUID?
         var patch: PatchID?
@@ -349,7 +277,6 @@ struct RemoveOverlayView: View {
         let overlayGeometry = geometry.resolvedGeometry == nil ? GeometrySettings.identity : model.geometrySettings(for: frame)
         let resolved = geometry.resolvedGeometry
         let strength = contrast == .increased || reduceTransparency ? MaskOverlayColour.firmOpacity : MaskOverlayColour.opacity
-        // The hovered removal's outline is kept while it fades, so it is drawn for as long as there is one.
         let outline = isShown ? outlined : nil
         Color.clear
             .overlay {
@@ -391,8 +318,6 @@ struct RemoveOverlayView: View {
     }
 }
 
-/// What is being selected: the coverage's tint and the stroke as one wash, so where they overlap is no darker; a stroke that
-/// subtracts cut out of it and drawn lighter; then the coverage's edge. The edge and the stroke breathe while the object is found.
 private struct RemoveSelectionLayer: View {
     let selection: RemoveSelectionState
     let picture: RemovePicture?
@@ -441,7 +366,6 @@ private struct RemoveSelectionLayer: View {
     }
 }
 
-/// A stroke's swath in the frame view's area: its line at the brush's width with round ends, a click as the brush's circle.
 private struct RemoveStroke: Shape {
     let points: [CGPoint]
     let width: CGFloat
@@ -457,14 +381,11 @@ private struct RemoveStroke: Shape {
     }
 }
 
-/// A coverage's edge on the photograph, over `rect` of the area: white over a dark hairline, as the brush's ring and a gradient's
-/// handles are drawn, which reads on any picture and takes no colour of the theme's.
 private struct RemoveEdgeLines: View {
     let edge: Path
     let rect: CGRect
     @Environment(\.colorSchemeContrast) private var contrast
 
-    /// The edge's path scaled from the unit square to the rectangle it is given.
     private struct Lines: Shape {
         let edge: Path
 
@@ -483,7 +404,6 @@ private struct RemoveEdgeLines: View {
     }
 }
 
-/// A quiet pulse while something is being found: what it is on dims and comes back, and stands still with Reduce Motion.
 private struct RemovePulse: ViewModifier {
     let isOn: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -506,7 +426,6 @@ private struct RemovePulse: ViewModifier {
     }
 }
 
-/// What the overlay may draw on, as its mask: the picture's rounded rectangle, and of that only the film side of a split.
 private struct RemoveOverlayClip: View {
     let geometry: FrameGeometry
     let neutralWidth: CGFloat?

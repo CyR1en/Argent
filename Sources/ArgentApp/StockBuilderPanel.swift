@@ -3,20 +3,10 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The Stock Builder's panel, in the inspector's column beside the photograph (`StockBuilderStage`) as the Adjust inspector is
-/// beside a frame, and made of the same parts: under its heading the stock itself, a canister in its colour with its name and
-/// what it is like; the film it starts from; its Tone, Color, Grain and Halation as sections that fold, one open at a time,
-/// each saying closed what it changes; and at its foot Reset and Save.
-///
-/// Every slider is the inspector's own row (`ManualAdjustmentRow`): a double-click resets it, its value scrubs and can be
-/// typed, and the arrows step it. The values read as the Adjust inspector's do, from zero either way or as an amount
-/// (`StockBuilderControl`).
 struct StockBuilderPanel: View {
     @Bindable var session: StockBuilderSession
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Save's presses. A value still being typed in a row is not in the recipe yet: each press asks the rows for it
-    /// (`ValueEntryCommit`), and the save begins once they have answered.
     @State private var saveRequests = 0
 
     var body: some View {
@@ -55,7 +45,6 @@ struct StockBuilderPanel: View {
             footer
         }
         .frame(width: Graphite.Metric.inspectorPanelWidth)
-        // The Adjust inspector's own surface, so the two panels are one to the eye.
         .background {
             panel.fill(Graphite.chrome)
                 .overlay { panel.fill(Graphite.ink(Graphite.isDark ? 0.034 : 0.014)) }
@@ -89,9 +78,6 @@ struct StockBuilderPanel: View {
         }
     }
 
-    // MARK: The film
-
-    /// What the stock starts from, and the speed on its box.
     private var film: some View {
         VStack(alignment: .leading, spacing: Graphite.Metric.s) {
             row("Base") {
@@ -133,8 +119,6 @@ struct StockBuilderPanel: View {
             .padding(10)
             .background(RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous).fill(Graphite.ink(0.05)))
     }
-
-    // MARK: Sections
 
     @ViewBuilder private func editor(for section: StockBuilderSession.Section) -> some View {
         switch section {
@@ -247,8 +231,6 @@ struct StockBuilderPanel: View {
         }
     }
 
-    // MARK: The foot
-
     private var footer: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let failure = session.saveError {
@@ -262,7 +244,6 @@ struct StockBuilderPanel: View {
                 .padding(.top, 10)
                 .accessibilityElement(children: .combine)
             }
-            // Why Save waits, once there is something to save.
             if session.saveError == nil, session.isChanged, !session.isSaving, let obstacle = session.saveObstacle {
                 Text(verbatim: obstacle)
                     .font(Graphite.Typeface.small)
@@ -282,7 +263,6 @@ struct StockBuilderPanel: View {
                     session.prepareToSave()
                     saveRequests += 1
                 } label: {
-                    // One line for the two, so the words change in place as a save begins.
                     RollingText(text: session.isSaving ? "Saving…" : session.isEditing ? "Save changes" : "Save stock")
                         .frame(maxWidth: .infinity)
                 }
@@ -298,10 +278,6 @@ struct StockBuilderPanel: View {
     }
 }
 
-// MARK: - The stock itself
-
-/// The stock being made, at the head of its panel: a canister in its colour, which a click changes, beside its name in the
-/// stock names' own face and a line on what it is like, as the stock panel says of the built-in ones.
 private struct StockBuilderIdentity: View {
     @Bindable var session: StockBuilderSession
     @FocusState private var focus: Field?
@@ -311,7 +287,6 @@ private struct StockBuilderIdentity: View {
 
     private enum Field { case name, character }
 
-    /// The canisters' own colours (`FilmCanister`), for a stock's to be chosen among before any other.
     private static let colors: [(name: String, rgb: [Float])] = [
         ("Sand", [0.85, 0.72, 0.48]), ("Gold", [0.90, 0.70, 0.36]), ("Amber", [0.89, 0.62, 0.31]), ("Clay", [0.80, 0.63, 0.52]),
         ("Rose", [0.74, 0.52, 0.52]), ("Wine", [0.73, 0.42, 0.46]), ("Olive", [0.73, 0.75, 0.54]), ("Fern", [0.51, 0.69, 0.55]),
@@ -322,7 +297,6 @@ private struct StockBuilderIdentity: View {
         HStack(alignment: .top, spacing: Graphite.Metric.m) {
             canister
             VStack(alignment: .leading, spacing: 2) {
-                // The panel's title is the stock's name, written where it is read: "New stock" until it has one.
                 HStack(spacing: Graphite.Metric.s) {
                     // No title, which a plain field shows as its prompt. A prompt of the field's own in this face is set above
                     // the line a name is written on, and loses its top to the field's edge: this one is drawn where the name is.
@@ -345,9 +319,6 @@ private struct StockBuilderIdentity: View {
                         .accessibilityLabel("Stock name")
                         .help("The stock’s name on your shelf. Click to write it.")
                     CloseButton(help: "Close the Stock Builder") { session.close() }
-                        // Escape anywhere in the builder, as a panel's close does; an open pop-up takes it first. It is a key of
-                        // its own and not the button's: where the Custom box speed's field is up it puts the menu back, which a
-                        // click on the button does not wait for (`StockBuilderSession.escape`).
                         .background {
                             Button("Close the Stock Builder") { session.escape() }
                                 .keyboardShortcut(.cancelAction)
@@ -369,7 +340,6 @@ private struct StockBuilderIdentity: View {
                     .onSubmit { focus = nil }
                     .accessibilityLabel("Description")
                     .help("A line on the stock’s character, shown with it on your shelf: “Warm skin, soft highlights”.")
-                // The line the two are written on, lit while one of them has the keyboard.
                 (focus == nil ? Graphite.hairline : Graphite.selection.opacity(0.7))
                     .frame(height: 1)
                     .padding(.top, 5)
@@ -437,10 +407,6 @@ private struct StockBuilderIdentity: View {
     }
 }
 
-// MARK: - Parts
-
-/// A section's head, as the Adjust inspector's are (`AdjustSectionHeader`): its symbol, its name, what it changes, and a
-/// chevron. A right-click resets the section.
 private struct StockBuilderSectionHeader: View {
     let session: StockBuilderSession
     let section: StockBuilderSession.Section
@@ -490,7 +456,6 @@ private struct StockBuilderSectionHeader: View {
     }
 }
 
-/// One of the builder's sliders, as the inspector's row: bound to the recipe through the control's own reading of it.
 private struct StockBuilderRow: View {
     let session: StockBuilderSession
     let control: StockBuilderControl
@@ -504,7 +469,6 @@ private struct StockBuilderRow: View {
     }
 }
 
-/// The stock's tone curves: the four channels as the Curve tab's dots, and the graph they shape, between its step wedges.
 private struct StockBuilderCurve: View {
     @Bindable var session: StockBuilderSession
 
@@ -557,8 +521,6 @@ private struct StockBuilderCurve: View {
     }
 }
 
-/// One of the colour mixer's six hues: a dot of the hue on a small face, lifted for the one chosen, with a mark at its corner
-/// once that hue is moved, as a shaped curve's channel has (`CurveChannelDot`).
 private struct StockBuilderHueDot: View {
     let hue: CustomStockSpec.Hue
     let isChosen: Bool
@@ -595,7 +557,6 @@ private struct StockBuilderHueDot: View {
     }
 }
 
-/// A line of the panel's film rows: its name in a column of its own, and its control filling the rest.
 private struct StockBuilderFilmRow<Control: View>: View {
     static var labelWidth: CGFloat { 84 }
 
@@ -616,11 +577,6 @@ private struct StockBuilderFilmRow<Control: View>: View {
     }
 }
 
-/// The speed on the stock's box: the speeds a box carries in a menu, and Custom…, which turns the menu's face into a field for
-/// any speed a recipe may have. What is typed there is taken at Return, when the field loses the keyboard, and when Save asks
-/// for it (`ValueEntryCommit`). A text that is no speed stays in the field with why under it, and holds that save; Escape puts
-/// the menu back with the speed as it was, and so do another base and Reset, which give the recipe a speed of their own
-/// (`StockBuilderSession.isEnteringBoxSpeed`).
 private struct StockBuilderBoxSpeed: View {
     @Bindable var session: StockBuilderSession
     @Environment(\.valueEntryCommit) private var entryCommit
@@ -648,7 +604,6 @@ private struct StockBuilderBoxSpeed: View {
         .onChange(of: isTyping) { _, typing in
             if !typing, session.isEnteringBoxSpeed { commit() }
         }
-        // Save is about to read the recipe: the speed typed here is part of it, or is refused.
         .onChange(of: entryCommit.requests) {
             guard session.isEnteringBoxSpeed else { return }
             commit()
@@ -689,7 +644,6 @@ private struct StockBuilderBoxSpeed: View {
             shape.strokeBorder(isTyping ? Graphite.selection.opacity(0.7)
                                : contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
         }
-        // The field is made with the keyboard in it, and the speed as it is selected to type over.
         .onAppear { isTyping = true }
     }
 

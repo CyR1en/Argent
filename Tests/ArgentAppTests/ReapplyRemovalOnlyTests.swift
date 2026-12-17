@@ -45,7 +45,6 @@ import Testing
             }
             undo.endUndoGrouping()
             try #require(!model.manualIssueRequiresReapply(for: replacement))
-            // Wait for Reapply's own write before flushing. A flush also retries older missing-patch saves.
             await model.manualSaveTasks[replacement.url]?.value
             try await model.flushManualSaves()
             #expect(model.manualIssue(for: replacement) == nil)
@@ -139,7 +138,6 @@ import Testing
             if resetFails { try Self.setWritable(false, at: journals) }
             defer { try? Self.setWritable(true, at: journals) }
 
-            // Quit when the frame follows Auto again, before its new recipe can reach disk.
             withObservationTracking { _ = model.manualIssueRequiresReapply(for: replacement) } onChange: {
                 MainActor.assumeIsolated { model.isQuitting = true }
             }
@@ -152,7 +150,6 @@ import Testing
 
             #expect(await model.saveAdjustmentsForQuit())
             #expect(model.manualSaveFailed == resetFails)
-            // A new app process cannot read the failed commit still pending in this process.
             await RecipeWriter.shared.discardPending(for: [replacement], library: fixture.library)
             if resetFails { #expect(try Data(contentsOf: sidecar) == savedBefore) }
 
@@ -182,8 +179,6 @@ import Testing
             try await model.flushManualSaves()
             let sidecar = RecipeStore.besideRaw(url), savedBefore = try Data(contentsOf: sidecar)
 
-            // Put back the old RAW at the transition out of the held state, before a save
-            // that picks its source bytes after that transition can read the replacement.
             withObservationTracking { _ = model.manualIssueRequiresReapply(for: replacement) } onChange: {
                 do { try originalBytes.write(to: url, options: .atomic) }
                 catch { Issue.record("Could not restore the original RAW: \(error)") }
@@ -274,7 +269,6 @@ import Testing
             let originalEdit = try #require(originalRecipe.manual)
             let originalBytes = try Data(contentsOf: url), sidecar = RecipeStore.besideRaw(url)
 
-            // Queue the held save behind a gate so Reapply can queue its reset before either save writes.
             let (wait, finish) = AsyncStream<Void>.makeStream()
             defer { finish.finish() }
             model.manualSaveTasks[url] = Task { for await _ in wait {} }
@@ -291,7 +285,6 @@ import Testing
             let resetSave = try #require(model.manualSaveTasks[url])
             try #require(resetSave != heldSave)
 
-            // Acknowledging the held save updates the session's recipe before the reset can read the RAW.
             withObservationTracking { _ = model.manualRecipes[url] } onChange: {
                 MainActor.assumeIsolated {
                     do {
@@ -344,7 +337,6 @@ import Testing
             }
             withObservationTracking { _ = model.editRevision } onChange: {
                 Task { @MainActor in
-                    // Follow the reset revision if Reapply first queues a write of the held edit.
                     if model.manualIssueRequiresReapply(for: replacement), model.editRevision == firstRevision + 1 {
                         withObservationTracking { _ = model.editRevision } onChange: {
                             Task { @MainActor in changeRollChoice() }
@@ -387,7 +379,6 @@ import Testing
             defer { try? Self.setWritable(true, at: journals) }
             let sidecar = RecipeStore.besideRaw(url)
 
-            // Lock the journal after any held write lands and before the reset can write.
             withObservationTracking {
                 _ = model.manualRecipes[url]
                 _ = model.manualIssueRequiresReapply(for: replacement)

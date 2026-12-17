@@ -5,8 +5,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// A raw's header as the a7 IV writes the parts roll smoothing reads: capture time, shutter, aperture,
-/// ISO and flash, then `tail`, so each raw's bytes are its own.
 func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bool = false, tail: Data) throws {
     func u16(_ value: Int) -> [UInt8] { [UInt8(value & 255), UInt8(value >> 8 & 255)] }
     func u32(_ value: Int) -> [UInt8] { (0..<4).map { UInt8(value >> (8 * $0) & 255) } }
@@ -25,8 +23,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
     try (Data(bytes) + tail).write(to: url, options: .atomic)
 }
 
-/// What each frame's measurement comes to and when: a frame's measurement waits until it is let
-/// through, and then is the analysis given for it, or a failure, of its raw as it is then.
 @MainActor final class MeasurementGate {
     var analyses: [String: ExposureAnalysis] = [:]
     var failing: Set<String> = []
@@ -54,7 +50,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
         for url in Array(waiting.keys) { release(url) }
     }
 
-    /// Lets every frame through as it is asked for from now on.
     func openAll(_ frames: [Frame]) { for frame in frames { release(frame.url) } }
 
     func waitUntilWaiting(for count: Int) async throws {
@@ -64,14 +59,7 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
     }
 }
 
-/// The roll's settled Auto decision in the app (docs/research/auto/sequence-consistency.md, "Stage 4
-/// either way"): provisional aims are each frame's own; one snapshot of the whole roll is resolved
-/// once, whatever order the measurements came in, a recipe's measurement before a decode's; the
-/// decision is kept and settles the roll again on reopen, its failures measured again; a replaced raw,
-/// a failure and Rebalance Roll behave as the plan says; a develop waits for it and records its
-/// revision; a manual pin waits for it and never moves with it.
 @MainActor @Suite(.serialized) struct AutoDecisionStateTests {
-    /// Five frames ten seconds apart, one cluster, then three more after ten minutes, another.
     static let names = (1...8).map { "DSC0\($0).ARW" }
     static let levels: [Float] = [-1.0, 0.2, -0.4, 0.8, 0.0, 1.2, -0.6, 0.3]
 
@@ -85,14 +73,12 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
         let roll: URL
         let stocks: URL
         let library: URL
-        /// Every model made, so `withRoll` waits for what they still write before the folder goes.
         let made = Made()
 
         @MainActor final class Made {
             var models: [RollModel] = []
         }
 
-        /// A model keeping its decisions, recipes and flags in the fixture's library, or in `library`.
         func model(library: URL? = nil) -> RollModel {
             let model = RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                                   stocksDirectory: stocks, decisions: AutoDecisionStore(library: library ?? self.library),
@@ -105,7 +91,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
 
         func raw(_ index: Int) -> URL { roll.appendingPathComponent(AutoDecisionStateTests.names[index]) }
 
-        /// Writes frame `index` again, so it is another raw at the same path.
         func replace(_ index: Int) throws {
             try writeSequenceHeader(raw(index), captured: AutoDecisionStateTests.captured(index), iso: 400,
                                     tail: Data(UUID().uuidString.utf8))
@@ -117,9 +102,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
         return String(format: "2026:10:21 10:%02d:%02d", seconds / 60, seconds % 60)
     }
 
-    /// A roll of `names` with a toy stock and a decision library of its own, all removed after `body`
-    /// once its models' balances and decision writes are done: a decision kept as `body` ends would
-    /// otherwise be written after the folder is removed, and make it again in the temporary folder.
     static func withRoll(_ body: (Fixture) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-auto-decision-\(UUID().uuidString)")
         let fixture = Fixture(folder: folder, roll: folder.appendingPathComponent("Roll"), stocks: folder.appendingPathComponent("Stocks"),
@@ -154,7 +136,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
         try JSONSerialization.data(withJSONObject: manifest).write(to: stock.appendingPathComponent(Stock.manifestName))
     }
 
-    /// Opens the fixture's roll in `model`, measured through `gate`, and waits for its saved choices.
     static func open(_ fixture: Fixture, in model: RollModel, through gate: MeasurementGate) async throws {
         for (index, name) in names.enumerated() { gate.analyses[name] = gate.analyses[name] ?? analysis(index) }
         model.measureFrame = { await gate.measure($0) }
@@ -170,7 +151,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
         model.clearManualSession()
     }
 
-    /// Bit for bit.
     static func bits(_ aim: PrintAim) -> [UInt32] {
         [aim.level.bitPattern, aim.cast.x.bitPattern, aim.cast.y.bitPattern, aim.cast.z.bitPattern]
     }
@@ -237,8 +217,8 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             let copied = model.adjustmentsClipboard
             model.copyAdjustments(from: frames[0])
             #expect(model.adjustmentsClipboard == copied)
-            undo.undo() // undoes frames[2] warm
-            undo.undo() // undoes matchSceneColor
+            undo.undo()
+            undo.undo()
             #expect(selection.map(model.printAim) == selection.compactMap { before.aims[$0.url] })
             undo.redo()
             #expect(selection.map(model.printAim) == aims)
@@ -263,7 +243,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
         }
     }
 
-    /// A shuffle of `0..<count` from `seed`, the same on every run.
     static func order(_ count: Int, seed: UInt64) -> [Int] {
         var state = seed, order = Array(0..<count)
         for i in stride(from: count - 1, to: 0, by: -1) {
@@ -275,15 +254,10 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
 
     @Test func anyMeasurementOrderSettlesOnceOnTheSameAims() async throws {
         try await Self.withRoll { fixture in
-            // A raw's revision fingerprint is its SHA-256 once `SourceDigests` keeps it, which it does
-            // only for a raw read whole two seconds or more after it was written, and else its stamp
-            // (`AutoDecisions.Identity`): every raw is read past that first, as an open of old raws
-            // reads them, so a stall in this test cannot give one order stamps and another digests.
             try await Task.sleep(for: .seconds(2.2))
             for index in Self.names.indices { _ = try SourceDigests.shared.digest(of: fixture.raw(index)) }
             var settled: [[[UInt32]]] = [], revisions: [String] = []
             for seed: UInt64 in [1, 7, 20_261_022] {
-                // A library each, so no order finds the decision another kept.
                 let model = fixture.model(library: fixture.folder.appendingPathComponent("Library \(seed)")), gate = MeasurementGate()
                 var published: [String] = []
                 model.observeAutoDecision = { published.append($0.revision) }
@@ -297,7 +271,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
                     gate.release(frames[index].url)
                     while !model.isMeasured(frames[index]) { await Task.yield() }
                     guard step < frames.count - 1 else { break }
-                    // Until the roll settles, each measured frame shows its own aim, and nothing is published.
                     for frame in frames {
                         let own = model.analysis(for: frame).map(AutoDecisions.ownAim)
                         #expect(model.printAims[frame.url] == own, "\(frame.name) after \(step + 1) measured")
@@ -308,12 +281,10 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
                 let decision = try #require(await model.settledDecision())
                 #expect(model.isBalanced && !model.isBalancing && !RollHeading.subtitle(model).contains("Balancing roll"))
                 #expect(published == [decision.revision] && decision.record.frames.allSatisfy { $0.sha256 != nil })
-                // Roll smoothing as shipped, over the whole roll measured, is the control's decision.
                 let analyses = Dictionary(uniqueKeysWithValues: frames.enumerated().map { ($1.url, Self.analysis($0)) })
                 #expect(Self.bits(model.printAims, frames) == Self.bits(RollSmoothing.aims(frames, analyses: analyses), frames))
                 settled.append(Self.bits(model.printAims, frames))
                 revisions.append(decision.revision)
-                // Nothing more is published once settled.
                 try await Task.sleep(for: .milliseconds(50))
                 #expect(published.count == 1)
             }
@@ -333,7 +304,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             #expect(kept == decision.record)
             Self.close(first, gate)
 
-            // Opened again: settled at once on the kept decision, while its frames are not yet measured.
             let again = fixture.model(), waiting = MeasurementGate()
             var published: [String] = []
             again.observeAutoDecision = { published.append($0.revision) }
@@ -344,7 +314,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             #expect(again.analyses.isEmpty && !again.isBalancing)
             #expect(Self.bits(again.printAims, frames) == Self.bits(decision.aims, frames))
 
-            // Measured again, differently (another decode of the same raws): the kept decision stands.
             for (index, name) in Self.names.enumerated() { waiting.analyses[name] = Self.analysis(index, shift: 0.25) }
             try await waiting.waitUntilWaiting(for: frames.count)
             waiting.releaseAll()
@@ -406,7 +375,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             try fixture.replace(1)
             #expect(model.forgetChangedSources())
             #expect(!model.isBalanced && model.analysis(for: frames[1]) == nil)
-            // The other frames keep their settled aims meanwhile, and the replaced one has none.
             for (index, frame) in frames.enumerated() where index != 1 {
                 #expect(model.printAims[frame.url] == before.aims[frame.url])
             }
@@ -437,7 +405,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             #expect(decision.record.frames[2].status == .failed && decision.record.frames[2].initial == nil)
             #expect(model.menuState.canRebalance)
 
-            // Rebalance Roll measures it again; now readable, it joins a new revision.
             gate.failing = []
             model.rebalanceRoll()
             #expect(!model.isBalanced && !model.menuState.canRebalance)
@@ -445,7 +412,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             #expect(model.measurementFailures.isEmpty && rebalanced.record.frames[2].status == .measured)
             #expect(rebalanced.revision != decision.revision && published == [decision.revision, rebalanced.revision])
 
-            // Rebalanced again on the same measurements, it is the same revision.
             model.rebalanceRoll()
             let same = try #require(await model.settledDecision())
             #expect(same.revision == rebalanced.revision && Self.bits(same.aims, frames) == Self.bits(rebalanced.aims, frames))
@@ -464,8 +430,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             await first.decisionSave?.value
             Self.close(first, gate)
 
-            // Opened again while it still fails: measured again, it keeps the fallback, and the kept
-            // decision stands.
             let still = fixture.model(), failing = MeasurementGate()
             failing.failing = [Self.names[2]]
             var kept: [String] = []
@@ -480,8 +444,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             #expect(Self.bits(still.printAims, frames) == Self.bits(decision.aims, frames))
             Self.close(still, failing)
 
-            // Opened once it reads: it shows its own aim as soon as it is measured, the other frames
-            // their settled ones, and the roll balances again into a new revision, which is kept.
             let again = fixture.model(), readable = MeasurementGate()
             var published: [String] = []
             again.observeAutoDecision = { published.append($0.revision) }
@@ -507,9 +469,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
         }
     }
 
-    /// A frame the kept decision printed at the fallback whose recipe the next open finds, so that it
-    /// is not measured again, is a new input all the same: the roll balances again once its choices
-    /// are restored.
     @Test func aKeptFailureARecipeMeasuresOnOpenBalancesTheRollAgain() async throws {
         let stock = Stock(id: "toy", displayName: "Toy", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
                           exposurePerUnit: SIMD3(0.8, 0.8, 0.8), negative: LUT3D.identity(size: 2), print: LUT3D.identity(size: 2))
@@ -525,8 +484,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             await first.decisionSave?.value
             Self.close(first, gate)
 
-            // Its recipe, beside it, has its measurement, and its raw has been read whole since, so the
-            // open finds the measurement without reading it (`RecipeStore.Check.knownOnly`).
             let raw = await RollScanner.scan(fixture.roll).frames[2]
             var recipe = Recipe(frame: raw, byteCount: RecipeStore.byteCount(of: raw.url), stock: stock,
                                 stockDigest: stock.digest, roll: RollControls(), own: FrameControls(), analysis: recipes)
@@ -553,11 +510,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
         }
     }
 
-    /// A recipe's measurement of a raw outranks the one its decode gives, whichever arrives first:
-    /// here the frame's sidecar, which the open does not check, since that would read the raw whole,
-    /// and the restore of the roll's choices does. Each order on a roll of its own, whose raws no
-    /// digest knows yet. (The library's journal reaches the same restore; the test keeps out of the
-    /// owner's library.)
     @Test func aRecipesMeasurementOutranksTheDecodesWhicheverArrivesFirst() async throws {
         let stock = Stock(id: "toy", displayName: "Toy", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
                           exposurePerUnit: SIMD3(0.8, 0.8, 0.8), negative: LUT3D.identity(size: 2), print: LUT3D.identity(size: 2))
@@ -571,8 +523,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
                     recipe.raw.sha256 = SHA256.hash(data: try Data(contentsOf: raw.url)).map { String(format: "%02x", $0) }.joined()
                     try recipe.encoded().write(to: RecipeStore.besideRaw(raw.url))
                 }
-                // A raw read within 2 s of its last change has its digest read again next time, not
-                // kept (`SourceDigests`), and the restore would leave its recipe's measurement out.
                 try await Task.sleep(for: .seconds(2.2))
                 var settled: [[[UInt32]]] = []
                 for (fixture, decodeArrivesFirst) in [(decodeFirst, true), (restoreFirst, false)] {
@@ -584,7 +534,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
                     let frames = try #require(model.roll?.frames)
                     #expect(model.analysis(for: frames[2]) == nil && model.manualRestoreTask != nil)
                     if decodeArrivesFirst {
-                        // Its decode's measurement arrives while the restore reads the recipes.
                         let source = try #require(SourceStamp.of(frames[2].url))
                         model.record(FrameMeasurement(analysis: Self.analysis(2), source: source), for: frames[2])
                         #expect(model.analysis(for: frames[2]) == Self.analysis(2))
@@ -633,7 +582,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             let decision = try #require(model.autoDecision)
             #expect(model.isBalanced && !model.isDevelopBalancing)
             #expect(captured.count == frames.count && captured.allSatisfy { $0.autoRevision == decision.revision })
-            // The develop prints what the sheet shows at the same revision.
             let stock = model.stockIndex
             for job in captured {
                 let preview = Recipe.Render(settings: model.settings(for: job.frame, stock: stock), grain: model.output.grain)
@@ -698,7 +646,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             let shown = model.printAim(for: frame)
             model.recordVisibleAutomatic(for: frame, stock: stock, aim: shown, settings: model.settings(for: frame, stock: stock))
             let edit = try ManualAdjustments(exposureEV: 0.5)
-            // Not while the roll is balancing: the pin would hold an aim it is about to leave.
             #expect(!model.canAdjust(frame))
             model.beginManualGesture(for: frame)
             model.setManualAdjustments(edit, for: frame)
@@ -708,7 +655,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             let decision = try #require(await model.settledDecision())
             let settledAim = try #require(decision.aims[frame.url])
             #expect(settledAim != shown)
-            // Nor on the film shown at the frame's own aim, until the settled one is up.
             #expect(!model.canAdjust(frame))
             model.recordVisibleAutomatic(for: frame, stock: stock, aim: model.printAim(for: frame),
                                          settings: model.settings(for: frame, stock: stock))
@@ -717,7 +663,6 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
             let pin = try #require(model.manualEdits[frame.url]?.baseline)
             #expect(pin.aim == settledAim && !model.hasUpdatedAuto(frame))
 
-            // A new revision moves the frame's Auto aim; its pin stays.
             gate.failing = []
             model.rebalanceRoll()
             let moved = try #require(await model.settledDecision())

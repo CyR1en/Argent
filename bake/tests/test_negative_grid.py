@@ -1,5 +1,3 @@
-"""Scene compression and negative grids at the boundary between scene and film coordinates."""
-
 import numpy as np
 import pytest
 

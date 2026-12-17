@@ -4,8 +4,6 @@ import Testing
 @testable import ArgentCore
 
 @Suite struct CaptureSharpeningMathTests {
-    /// Lindeberg's discrete Gaussian keeps its variance at any sigma, so a mask a fraction of a
-    /// pixel wide at the contact sheet's scale is the same filter, not a rounding of it.
     @Test func theKernelIsADiscreteGaussianOfTheGivenVariance() {
         for sigma: Float in [0.05, 0.14, 0.3, 0.55, 1.0, 1.4] {
             let kernel = CaptureSharpening.kernel(sigma: sigma)
@@ -19,9 +17,6 @@ import Testing
         #expect(CaptureSharpening.kernel(sigma: 0.005) == [1])
     }
 
-    /// The sensor's mask is fixed in sensor pixels; the mask for Apple's scaling is fixed in a
-    /// draft decode's own pixels and shrinks when that decode is resized again. A decode above
-    /// draft mode matches the area-resized develop without it.
     @Test func theMasksFollowTheDecodesScale() throws {
         let gpu = try GPU()
         func frame(scale: Float, decodedAt: Float?, draft: Bool = false) throws -> LinearFrame {
@@ -35,10 +30,8 @@ import Testing
         #expect(sheet.sensor.amount == CaptureSharpening.sensor.amount && sheet.scaling == CaptureSharpening.draftScaling)
         let frameView = CaptureSharpening.masks(for: try frame(scale: 0.584, decodedAt: 0.584))
         #expect(frameView.sensor.sigma > 0 && frameView.scaling == nil)
-        // The sheet's picture made from a frame view decode at 0.438, resized to 0.137.
         let resized = try #require(CaptureSharpening.masks(for: try frame(scale: 0.137, decodedAt: 0.438, draft: true)).scaling)
         #expect(abs(resized.sigma - CaptureSharpening.draftScaling.sigma * 0.137 / 0.438) < 1e-6)
-        // A frame that did not come through the decoder has only the sensor's mask.
         #expect(CaptureSharpening.masks(for: try frame(scale: 0.25, decodedAt: nil)).scaling == nil)
     }
 
@@ -51,13 +44,9 @@ import Testing
     }
 }
 
-/// The mask on the GPU through a stock whose two tables are identities, so the render's output
-/// is the dye amounts themselves, sharpened and with grain added.
 @Suite struct CaptureSharpeningRenderTests {
     static let constantSigma: Float = 0.02
 
-    /// `varyingGrain` makes the grain's strength triple across the dye range, as a real stock's
-    /// table varies, so a lookup from the wrong amounts shows.
     private func stock(grain: Bool = false, varyingGrain: Bool = false) -> Stock {
         let s = Self.constantSigma
         let table = varyingGrain
@@ -67,7 +56,6 @@ import Testing
                      negative: LUT3D.identity(size: 17), print: LUT3D.identity(size: 17), grain: grain ? table : nil)
     }
 
-    /// A frame whose dye amounts through the identity Negative LUT are `amounts(x, y)`.
     private func frame(_ gpu: GPU, width: Int, height: Int, scale: Float = 1, pins: DecodePins? = nil,
                        amounts: (Int, Int) -> SIMD3<Float>) throws -> LinearFrame {
         let texture = try gpu.texturePool.acquire(width: width, height: height)
@@ -89,8 +77,6 @@ import Testing
         return ExposureAnalyzer.pixels(of: out.image.texture).map { Float($0) }
     }
 
-    /// The mask on the CPU: both masks' detail on the luminance, summed, softly thresholded and
-    /// added to every layer, edges repeated beyond the frame.
     private func reference(_ amounts: [Float], width: Int, height: Int, masks: (sensor: CaptureSharpening.Mask, scaling: CaptureSharpening.Mask?)) -> [Float] {
         let w = Rec2020.luma
         var luma = [Float](repeating: 0, count: width * height)
@@ -127,9 +113,6 @@ import Testing
         return SIMD3<Float>(block + ripple, green, blue)
     }
 
-    /// The shader matches the CPU mask, at full size with the sensor's mask alone and on a draft
-    /// decode with both, across tile boundaries and the frame's edges (70 by 45 is no multiple
-    /// of the 16-pixel tile).
     @Test func theShaderMatchesTheMaskOnTheCPU() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: stock())
@@ -157,8 +140,6 @@ import Testing
         #expect(zip(plain, sharpened).allSatisfy { abs($0 - $1) < 1e-4 })
     }
 
-    /// A step gains contrast on both sides, by less than a third of the step, over a few pixels;
-    /// away from it nothing moves and the row keeps its mean.
     @Test func anEdgeGainsContrastWithinABound() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: stock())
@@ -176,23 +157,15 @@ import Testing
         #expect(abs(mean(sharpened) - mean(plain)) < 1e-3)
     }
 
-    /// Grain goes in after the mask and takes its strength from the film's own amounts: the
-    /// noise a render adds is the same with sharpening and without, pixel for pixel, on a frame
-    /// full of edges, with a grain table that varies across the dye range (a flat one could not
-    /// show a lookup from the sharpened amounts, which review found).
     @Test func grainIsNotSharpened() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: stock(grain: true, varyingGrain: true))
         let width = 96, height = 64
-        // Edges gentle enough that nothing reaches the ends of the dye range, where the print
-        // pass clips.
         let middle = SIMD3<Float>(repeating: 0.5)
         let input = try frame(gpu, width: width, height: height, pins: pins(scale: 0.3, draft: true)) { x, y in
             let offset: SIMD3<Float> = self.pattern(x, y) - middle
             return middle + offset * 0.3
         }
-        // Ten times the stock's grain, since at this tiny frame's pitch one would be under the
-        // output's half-float resolution.
         let plain = try render(renderer, input, sharpen: false), grainy = try render(renderer, input, sharpen: false, grain: 10)
         let sharpened = try render(renderer, input, sharpen: true)
         let both = try render(renderer, input, sharpen: true, grain: 10)
@@ -208,7 +181,6 @@ import Testing
     }
 }
 
-/// Decode pins as Apple's decoder records them for a decode at `scale`.
 func pins(scale: Float, draft: Bool) -> DecodePins {
     DecodePins(version: DecodePins.currentVersion, decoderVersion: "8", baselineExposure: 0, shadowBias: 0, sharpness: 0,
                boost: 0, boostShadow: 0, gamutMapping: false, highlightRecovery: true, extendedDynamicRange: 1,
@@ -217,7 +189,6 @@ func pins(scale: Float, draft: Bool) -> DecodePins {
                colorNoiseReduction: 0.5, lensCorrection: true, scale: scale, draftMode: draft)
 }
 
-/// The Swift side's tile and margin are the shader's `#define`s, which nothing else ties together.
 @Suite struct SharpeningConstantsTests {
     @Test func matchTheShader() throws {
         func defined(_ name: String) -> Int? {

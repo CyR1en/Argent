@@ -1,8 +1,3 @@
-"""Is a radial gain baked into the raw? Per ring of the crop: the share of empty codes among raw values
-in a busy range, and the shot-noise slope from green-pair differences (var(G1 - G2)/2 against level).
-
-Usage: baked.py ARW
-"""
 import os
 import sys
 import numpy as np
@@ -20,7 +15,6 @@ def main():
     H, W = m.shape
     yy, xx = np.mgrid[0:H, 0:W]
     rr = np.hypot(xx - (W - 1) / 2, yy - (H - 1) / 2) / np.hypot(W / 2, H / 2)
-    # Green sites of an RGGB crop: (0, 1) and (1, 0) in each quad.
     g1 = m[0::2, 1::2].astype(np.float64) - black
     g2 = m[1::2, 0::2].astype(np.float64) - black
     rq = rr[0::2, 0::2]
@@ -31,7 +25,6 @@ def main():
         band = vals[(vals >= 200) & (vals < 1200)]
         counts = np.bincount(band - 200, minlength=1000)
         empty = (counts == 0).mean()
-        # Noise: 8x8-quad blocks of the pair difference, binned by level.
         d = (g1 - g2)
         lvl = 0.5 * (g1 + g2)
         B = 8
@@ -42,7 +35,6 @@ def main():
         lv = blk(lvl).mean((1, 3))
         rb = blk(rq).mean((1, 3))
         sb = (rb >= lo) & (rb < hi) & (lv > 50) & (lv < 6000)
-        # Lowest tenth of variance per level bin, as SensorNoise does, then a line.
         bins = np.geomspace(50, 6000, 18)
         xs, ys = [], []
         for i in range(len(bins) - 1):

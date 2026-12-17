@@ -2,14 +2,6 @@ import ArgentCore
 import CoreAI
 import Foundation
 
-/// The bundled model: ObjectClear's four graphs from a checked folder, all four resident while loaded, one working size at a time.
-///
-/// **The one-time preparation.** Core AI compiles each graph for this Mac at its first load and keeps the compiled copy in its
-/// cache: `Library/Caches/coreai-cache/<macOS build>/<process>/<main.mlirb's SHA-256>/` of the process's home, which for the
-/// sandboxed helper is the app's container. About 5.6 GB for the four, made again after each macOS update and for each new
-/// conversion, and never purged by Core AI itself. As "Preparing masks" does (`MaskModels.prepare`), the ledger beside the folder
-/// served keeps each graph's file hash, macOS build, options and the copy's bookmark; a copy an earlier file or build left is
-/// deleted by its bookmark before the new one is made, by this process, whose cache it is.
 final class ObjectClearModel: RemovalModel, @unchecked Sendable {
     static let engineID = "objectclear-coreai"
 
@@ -26,8 +18,6 @@ final class ObjectClearModel: RemovalModel, @unchecked Sendable {
         runtime = ObjectClearRuntime(folder: folder)
         self.ledgerFile = ledgerFile
     }
-
-    // MARK: The ledger
 
     struct Ledger: Codable {
         struct Entry: Codable, Equatable {
@@ -52,7 +42,6 @@ final class ObjectClearModel: RemovalModel, @unchecked Sendable {
         try RemoveServer.place(try encoder.encode(ledger), at: ledgerFile)
     }
 
-    /// A file read; nothing is loaded. A folder that fails its check needs nothing: the load says why.
     func needsPreparation() -> Bool {
         guard let hashes = try? folder.checked() else { return false }
         let ledger = readLedger(), build = MaskModels.osBuild
@@ -66,11 +55,9 @@ final class ObjectClearModel: RemovalModel, @unchecked Sendable {
         let hashes = try folder.checked(), build = MaskModels.osBuild
         let total = ObjectClearGraph.allCases.reduce(0) { $0 + $1.preparationWeight }
         var done = 0.0, ledger = readLedger()
-        // The small graphs first: the fraction moves at once, and the UNet's long compile is the last.
         for graph in ObjectClearGraph.allCases.sorted(by: { $0.preparationWeight < $1.preparationWeight }) {
             progress(done / total)
             if let old = ledger.graphs[graph.rawValue], old.fileSHA256 != hashes[graph] || old.osBuild != build || old.options != Self.optionsName {
-                // Already gone (purged, or the container reset) is nothing to free.
                 try? AIModelCache.deleteEntry(referencedBy: old.bookmark)
             }
             let specialised: AIModel
@@ -81,15 +68,12 @@ final class ObjectClearModel: RemovalModel, @unchecked Sendable {
             }
             ledger.graphs[graph.rawValue] = Ledger.Entry(fileSHA256: hashes[graph]!, osBuild: build, options: Self.optionsName,
                                                          bookmark: specialised.bookmarkData, prepared: Date())
-            // Stored at once, so a copy made and then interrupted is still found next time.
             try writeLedger(ledger)
             done += graph.preparationWeight
         }
         progress(1)
     }
 
-    /// Deletes the compiled copies the ledger names and forgets them, so the next load prepares again: for the measurements, and
-    /// for a user who wants the disk back.
     func deleteCompiledCopies() throws {
         var ledger = readLedger()
         for (name, entry) in ledger.graphs {
@@ -99,8 +83,6 @@ final class ObjectClearModel: RemovalModel, @unchecked Sendable {
         for graph in ObjectClearGraph.allCases { try? AIModelCache.default.deleteEntries(for: folder.url(of: graph)) }
         try writeLedger(ledger)
     }
-
-    // MARK: Running
 
     func load() async throws {
         _ = try folder.checked()
@@ -134,16 +116,12 @@ final class ObjectClearModel: RemovalModel, @unchecked Sendable {
     }
 }
 
-/// No model: `FakeRemovalEngine`'s drawing, to the byte, with the waits it is told to have, so the folder's rules are proven
-/// through the app's client without 6 GB. It compiles for a size as the real one does, by waiting.
 final class FakeModel: RemovalModel, @unchecked Sendable {
     struct Delays {
         var prepare: TimeInterval = 0
         var load: TimeInterval = 0
         var step: TimeInterval = 0
-        /// The first job at a size, or a `prepare.json`, waits this long.
         var compile: TimeInterval = 0
-        /// Whether the first load prepares, as after an install.
         var prepares = false
     }
 

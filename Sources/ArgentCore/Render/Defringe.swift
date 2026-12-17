@@ -1,7 +1,6 @@
 import Foundation
 import Metal
 
-/// Repairs in-window chroma from nearby out-of-window camera hues, preserving luminance.
 public final class Defringe {
     public static let version = "2026-11-14-2-kernel-l"
 
@@ -50,7 +49,6 @@ public final class Defringe {
         }
         private func coordinate(wrapped angle: Float) -> Float {
             var a = angle
-            // Pick the turn nearest the track's midpoint, including the gap beyond its ends.
             if a < (knots[0] + knots[20]) / 2 - 180 { a += 360 }
             let i = min(max((0..<20).last(where: { knots[$0] <= a }) ?? 0, 0), 19)
             return Float(i * 5) + 5 * (a - knots[i]) / (knots[i + 1] - knots[i])
@@ -66,17 +64,13 @@ public final class Defringe {
             return k * min(max((t - low + f) / f, 0), 1) * min(max((high + f - t) / f, 0), 1)
         }
 
-        /// Invert the monotone track once per repair. The flags pass tests the arc by its centre
-        /// direction and cosine of its half-width, including windows that cross 360 degrees.
         fileprivate func selectionArc(for band: DefringeParameters.Band?) -> SIMD3<Float> {
             guard let band else { return .zero }
             func radians(_ coordinate: Float) -> Float {
                 let x = coordinate / 5
-                // Extrapolate the first and last segments for the feather beyond 0 and 100.
                 let i = min(max(Int(x), 0), knots.count - 2)
                 return (knots[i] + (knots[i + 1] - knots[i]) * (x - Float(i))) * (.pi / 180)
             }
-            // Keep the flags pass's rounding margin in track coordinates.
             let padding = Self.feather + 0.05
             let start = radians(band.hueLow - padding), end = radians(band.hueHigh + padding)
             let centre = (start + end) / 2
@@ -100,8 +94,6 @@ public final class Defringe {
 
     private static let pipelineLock = NSLock()
     nonisolated(unsafe) private static var cachedPipelines: [ObjectIdentifier: Pipelines] = [:]
-    // The kernels' 8-row blocks, the horizontal pass's columns per threadgroup (main's 128), the repair's threads per threadgroup
-    // (8 blocks, as the flags pass counts its groups), and the reach of the widest amount at full size.
     private static let blockRows = 8, span = 128, repairThreads = 64, widestReach = 20
 
     var bandRows = 512
@@ -146,9 +138,6 @@ public final class Defringe {
         tables = buffer
         self.gpu = gpu
     }
-    /// Main's (c4850806) horizontal sums and repair, bit for bit, run only where they may change a pixel: per band of rows, a pass
-    /// copies the scene and marks the 8-row blocks of a column with a pixel either band may weigh, the horizontal pass makes the
-    /// sums within reach of those, and the repair takes the marked blocks' pixels from a list (ShaderSource.defringe).
     func repair(
         _ source: MTLTexture, into destination: MTLTexture, with parameters: DefringeParameters,
         scale: Float
@@ -170,11 +159,8 @@ public final class Defringe {
             greenArc: HueTrack.green.selectionArc(for: parameters.green))
         let colours = p.purpleRadius > 0 && p.greenRadius > 0 ? 2 : 1
         let halo = Int(ceil(max(p.purpleRadius, p.greenRadius)))
-        // A listed block packs its column and block into 16 bits each.
         precondition(source.width <= 1 << 16 && bandRows <= 1 << 19)
         let width = source.width, height = source.height
-        // The sums come from the pool, a band's rows and the reach of the widest amount either side whatever the amounts, so a
-        // slider's drag reuses one texture: each colour's sums in a layer of rows.
         let layerRows = min(height, bandRows + 2 * max(halo, Self.widestReach))
         let blocks = (min(height, bandRows) + Self.blockRows - 1) / Self.blockRows
         let spansPerRow = (width + Self.span - 1) / Self.span
@@ -186,8 +172,6 @@ public final class Defringe {
         p.layerRows = UInt32(layerRows)
         p.colours = UInt32(colours)
         let bands = (height + bandRows - 1) / bandRows
-        // Per band of rows: the repair's listed blocks and its threadgroups (with the dispatch's other two sizes, 1), counted by the
-        // flags pass from zero, and the spans' marks, ORed by it into zeros.
         guard let control = gpu.device.makeBuffer(length: 16 * bands, options: .storageModeShared),
               let spans = gpu.device.makeBuffer(length: 4 * spansPerRow * blocks * bands, options: .storageModeShared),
               let list = gpu.device.makeBuffer(length: 4 * width * blocks, options: .storageModePrivate)
@@ -231,9 +215,7 @@ public final class Defringe {
 }
 
 extension Defringe {
-    /// Measure the full-size scene immediately before repair. Only the angle × width histogram leaves the GPU.
     func automaticSettings(for scene: LinearFrame) throws -> LensSettings.Defringe {
-        // Stay inside the camera's purple and green tracks, away from blue sky and yellow foliage.
         let purpleAngles = 290..<395, greenAngles = 150..<225
         var angles = SIMD4<Float>(Float(purpleAngles.lowerBound), Float(purpleAngles.upperBound),
                                   Float(greenAngles.lowerBound), Float(greenAngles.upperBound))
@@ -268,8 +250,6 @@ extension Defringe {
                     hues[hue] += count
                 }
             }
-            // Require about 550 edge pixels at 33 MP and at least 0.4% of this colour on
-            // rims. The latter keeps grass and coloured lighting from dominating the repair.
             let total = hues.reduce(0, +)
             guard total >= max(24, scene.width * scene.height / 60_000), total * 250 >= population else { return (0, fallback) }
             func percentile(_ counts: [Int], _ percent: Int) -> Int {
@@ -280,8 +260,6 @@ extension Defringe {
                 }
                 return counts.count - 1
             }
-            // The weaker sides of a rim vary more in hue than its peak. Widen the
-            // central 90% by a third on each side and reach one pixel past the stripe.
             let low = percentile(hues, 5), high = percentile(hues, 95)
             let pad = max(Int(LensSettings.Defringe.minimumHueWidth) / 2, (high - low) / 3)
             return (Float(percentile(widths, 75) + 1), Float(low - pad)...Float(high + pad))

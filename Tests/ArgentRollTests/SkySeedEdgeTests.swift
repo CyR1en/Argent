@@ -7,23 +7,11 @@ import UniformTypeIdentifiers
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// The Sky seed's edges by the square DA3 is given (task H). With the picture's edge repeated out to the square's edge, DA3 left a
-/// portrait's outer columns at 190 to 245 of 255 over open sky, and a few landscapes' top rows, which refinement carried about 140 px
-/// in: a pale strip at fit (task D). For each raw in `ARGENT_SKY_EDGE_RAWS` (paths, comma separated; private frames are read where
-/// they lie): the input picture from the full-size decode, DA3 on the square padded each way (`ModelSquare.Padding`), and for each
-/// seed its values next to each edge and the refined coverage by distance from it, over the lines that are sky at the edge and
-/// 400 px in. Beside them, D's control: the edge-padded seed with its outer four lines set to the fifth's. And how far the two
-/// seeds differ away from the edges. Writes `<out>/sky-edges.txt` and each seed as a PNG. Needs `build/models`; leaves no compiled
-/// copy behind.
-///
-///     ARGENT_SKY_EDGE_RAWS=<a.ARW,b.ARW> ARGENT_REFINER_OUT=<folder> swift test --filter SkySeedEdgeTests
 @Suite(.serialized, .rawDecodes, .enabled(if: (ProcessInfo.processInfo.environment["ARGENT_SKY_EDGE_RAWS"] != nil
                                             || ProcessInfo.processInfo.environment["ARGENT_SKY_EDGE_PRINTS"] != nil)
                                            && FileManager.default.fileExists(atPath: MaskCanary.models
                                                .appendingPathComponent("\(BundledMaskModel.sky.fileName)/main.hash").path)))
 struct SkySeedEdgeTests {
-    /// One side's numbers: the seed's mean over the chosen lines at each of its first six positions from the edge (0 to 255), and
-    /// the refined coverage's at 0, 20, … 180 px.
     struct Side {
         var name: String
         var lines: Int
@@ -63,7 +51,6 @@ struct SkySeedEdgeTests {
                 let name = padding.mirrored == 0 ? "edge" : padding.mirrored == .max ? "mirror" : "mirror\(padding.mirrored)"
                 seeds.append((name, WaterVeto.quantize(seed.values, width: seed.width, height: seed.height)))
             }
-            // D's control: the edge-padded seed with its outer four lines on every side set to the fifth's.
             let edge = seeds[0].1, (sw, sh) = (edge.width, edge.height)
             var plane = edge.plane
             for y in 0..<sh {
@@ -85,10 +72,8 @@ struct SkySeedEdgeTests {
             let (w, h) = (frame.width, frame.height)
             report.append("\(stem) \(w) × \(h), seed \(sw) × \(sh), padding \(frame.width >= frame.height ? "top and bottom" : "left and right")")
             for side in ["left", "right", "top", "bottom"] {
-                // The lines, by the repaired seed's coverage: sky at the edge and 400 px in.
                 let horizontal = side == "left" || side == "right"
                 let count = horizontal ? h : w
-                // Coverage at distance d from this side on line i, the picture's top row first (the buffer is bottom row first).
                 func at(_ values: [Float], _ i: Int, _ d: Int) -> Float {
                     let (x, y): (Int, Int) = switch side {
                     case "left": (d, i)
@@ -104,7 +89,6 @@ struct SkySeedEdgeTests {
                     report.append("  \(side): no sky line")
                     continue
                 }
-                // The seed's lines under them.
                 let seedCount = horizontal ? sh : sw, seedSide = horizontal ? sw : sh
                 let seedLines = Set(lines.map { $0 * seedCount / count })
                 func seedAt(_ raster: MaskRaster, _ i: Int, _ d: Int) -> Float {
@@ -129,8 +113,6 @@ struct SkySeedEdgeTests {
                 }
                 report.append(row)
             }
-            // Away from the edges, how far each other padding's seed is from the edge-padded one: past 16 seed pixels from every side;
-            // and the refined coverage over the whole frame.
             for index in 1..<(seeds.count - 1) {
                 let other = seeds[index].1
                 var differences: [Float] = [], flips = 0
@@ -154,9 +136,6 @@ struct SkySeedEdgeTests {
         try report.joined(separator: "\n").write(to: out.appendingPathComponent("sky-edges.txt"), atomically: true, encoding: .utf8)
     }
 
-    /// The same seeds on fixed prints (`ARGENT_SKY_EDGE_PRINTS`, a folder of 2560-pixel neutral prints, P0-S4's `testset/neutral`;
-    /// `ARGENT_SKY_EDGE_NAMES` the names to read), their squares made on the CPU as the canary makes them: each padding's seed share
-    /// at or above 128, by sixth of the frame from the top, and against the edge-padded seed. Writes `<out>/sky-prints.txt`.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_SKY_EDGE_PRINTS"] != nil))
     func theSeedsOnFixedPrintsByPadding() async throws {
         let environment = ProcessInfo.processInfo.environment
@@ -209,7 +188,6 @@ struct SkySeedEdgeTests {
         try report.joined(separator: "\n").write(to: out.appendingPathComponent("sky-prints.txt"), atomically: true, encoding: .utf8)
     }
 
-    /// The paddings compared: `ARGENT_SKY_EDGE_MIRRORED` (lines mirrored, comma separated; 0 the edge, -1 all) or edge, all and three bands.
     static var paddings: [ModelSquare.Padding] {
         let lines = ProcessInfo.processInfo.environment["ARGENT_SKY_EDGE_MIRRORED"].map { $0.split(separator: ",").compactMap { Int($0) } }
             ?? [0, -1, 14, 28, 56]

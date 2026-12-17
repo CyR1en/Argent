@@ -25,12 +25,12 @@ CHARTS = {
     "sirui": {35: [1.4, 5.6]},
     "tamron": {f: [2.8, 5.6] for f in (28, 50, 75)},
 }
-FLAT_REPEATS = 4        # per setting, with Shading Comp. on Auto, and again with it Off
-CHART_REPEATS = 6       # per setting: three at about 1 m and three at 5 m or more
+FLAT_REPEATS = 4
+CHART_REPEATS = 6
 REAL_FRAMES = 13
-LEVEL = (0.25, 0.75)    # the brightest channel's share of its range at the centre
-CLIPPED = 1e-4          # share of samples at the white level
-UNEVEN = 0.05           # largest difference between mirrored blocks, inside 80% of the half diagonal
+LEVEL = (0.25, 0.75)
+CLIPPED = 1e-4
+UNEVEN = 0.05
 
 SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 8: 2, 9: 4, 10: 8, 13: 4}
 CODES = {1: "B", 3: "H", 4: "I", 5: "I", 7: "B", 8: "h", 9: "i", 10: "i", 13: "I"}
@@ -56,7 +56,6 @@ def read_ifd(data, offset):
 
 
 def read_frame(path, pixels):
-    """The frame's settings, and with `pixels` its raw samples where the file is uncompressed."""
     with open(path, "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
         if data[:4] != b"II*\0":
             raise ValueError("not a little-endian TIFF")
@@ -77,7 +76,6 @@ def read_frame(path, pixels):
 
 
 def flat_metrics(samples, black, white):
-    """The centre's level, the clipped share, and the largest mirrored difference."""
     planes = [samples[y::2, x::2] for y in (0, 1) for x in (0, 1)]
     rows, columns = planes[0].shape[0] // 16, planes[0].shape[1] // 24
     means = [plane[:16 * rows, :24 * columns].reshape(16, rows, 24, columns).mean(axis=(1, 3)) - black

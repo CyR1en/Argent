@@ -1,10 +1,3 @@
-"""Log encoding shared with LUT3D.swift. Keep the two in step.
-
-The Negative LUT's input is scene-linear Rec. 2020 RGB log-encoded per channel. Defaults
-cover eight stops below mid-gray (0.18) and five above. Film bakes declare a wider domain
-in the manifest, which the Swift loader reads.
-"""
-
 from dataclasses import dataclass
 import math
 

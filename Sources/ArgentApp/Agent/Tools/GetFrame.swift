@@ -109,7 +109,6 @@ private func frameReadLook(_ frame: Frame, model: RollModel) -> AgentValue {
 }
 
 func agentReadStockID(_ id: String, installed: Bool) -> String? {
-    // Bundled IDs have no user prefix. Check their component with the same rule as user stock IDs.
     let candidate = installed && !id.hasPrefix(Stock.userIDPrefix) ? Stock.userIDPrefix + id : id
     return UserStockStore.isValidUserStockID(candidate) ? id : nil
 }

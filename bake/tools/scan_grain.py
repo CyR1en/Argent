@@ -1,25 +1,4 @@
 #!/usr/bin/env python3
-"""Compare the grain in finished film scans with the model's, where their light matches.
-
-Each scan is a JPEG of a whole 36 mm frame, given with the stock it was shot on. In its upper
-third the flattest 128-pixel tiles are taken as sky; each tile's luminance noise is its high-pass
-(the tile less a 9-pixel box blur), relative to its mean, in linear light. The model's print of a
-neutral of the stock is swept in half stops for the exposure whose print luminance is the
-tile's; at the scan's pitch its per-pixel luminance noise is the stock's grain chain
-(`argent_bake.grain`: rmsGranularity48um, the density response and r(p), interpolated in log-log
-between the research's pitches) through the Endura print. It prints both and their ratio, which
-is the grain amount at which the model's print would show the scan's grain.
-
-What the scans cannot tell: the scanner, its tone curve, sharpening and noise reduction, and the
-JPEG's quality are unknown, so the ratio is the amount for a scan rendered like this print at
-that luminance (inference). docs/research/film.md section 4.3 reads it.
-
-The scans used there are Ivanova, Williamson and Henderson's, shot and scanned by Dmitri
-Tcherbadji (Analog.Cafe), figshare doi:10.6084/m9.figshare.21803304, CC BY 4.0; they are not in
-the repository.
-
-    cd bake && PYTHONPATH=. ../.venv/bin/python tools/scan_grain.py portra400=/path/portra400_135_1.jpg ...
-"""
 
 import sys
 from pathlib import Path
@@ -37,7 +16,6 @@ TILE = 128
 
 
 def pixel_ratio(long_side: int) -> float:
-    """r(p) at any output size, interpolated in log-log between the research's sizes."""
     sizes = np.array(sorted(PIXEL_RATIO))
     ratios = np.array([PIXEL_RATIO[s] for s in sizes])
     return float(np.exp(np.interp(np.log(long_side), np.log(sizes), np.log(ratios))))
@@ -50,7 +28,6 @@ def box(a: np.ndarray, r: int) -> np.ndarray:
 
 
 def sky_tiles(path: Path, count: int = 4) -> tuple[list, int]:
-    """[(mean linear luminance, relative high-pass noise)] of the flattest upper-third tiles, and the long side."""
     image = np.asarray(Image.open(path).convert("RGB"), dtype=np.float64) / 255.0
     linear = np.where(image <= 0.04045, image / 12.92, ((image + 0.055) / 1.055) ** 2.4)
     y = linear @ np.array([0.2126, 0.7152, 0.0722])
@@ -67,7 +44,6 @@ def sky_tiles(path: Path, count: int = 4) -> tuple[list, int]:
 
 
 def model_noise(profile, printer, filtration, luminance: float, long_side: int) -> float:
-    """The print's per-pixel relative luminance noise, amount 1, at the exposure printing to `luminance`."""
     stops = np.arange(-3.0, 4.0 + 1e-9, 0.25)
     rows = [print_noise(profile, printer, filtration, s,
                         profile.grain_rms48 * pixel_ratio(long_side) * density_response(net_density(profile, s)))

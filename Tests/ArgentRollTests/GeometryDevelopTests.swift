@@ -59,7 +59,6 @@ struct GeometryDevelopTests {
             return RollDeveloper.Job(frame: frame, recipe: saved)
         }
 
-        // A little-endian DNG with one 16-bit Bayer strip.
         private static func raw() -> Data {
             func short(_ values: UInt16...) -> Data { words(values) }
             func long(_ values: UInt32...) -> Data { words(values) }
@@ -236,7 +235,6 @@ struct GeometryDevelopTests {
             #expect(await developer.develop([job], to: destination, output: output) == [.alreadyDeveloped(file)])
         }
         #expect(try Data(contentsOf: full) == original)
-        // Only the latest receipt is skipped. Changing back to full must reuse its own path.
         #expect(await developer.develop([job], to: destination, output: all) == [.developed(full)])
         #expect(await developer.develop([job], to: destination, output: all) == [.alreadyDeveloped(full)])
     }
@@ -496,7 +494,6 @@ struct GeometryDevelopTests {
         #expect(FilmPreviews.frameDecodeSide(forPixels: outputPixels, frame: fixture.frame, geometry: tightCrop,
                                              maximumSide: nativeMaxSide) == nativeMaxSide)
 
-        // Fit renders under the interactive crop cap (160 px decode -> 40x28 crop) and refines that decode.
         let fittedFilm = try #require(await films.frameFilm(fixture.frame, stock: 0, settings: cropSettings, space: .sRGB,
                                                             pixels: outputPixels, maximumDecodeSide: cappedMaxSide))
         let fittedNeutral = try #require(await films.frameNeutral(fixture.frame, lens: cropSettings.lens, space: .sRGB,
@@ -515,7 +512,6 @@ struct GeometryDevelopTests {
                                          pixels: outputPixels, geometry: tightCrop,
                                          maximumDecodeSide: nativeMaxSide) == nil)
 
-        // Refine the capped Fit decode and store refined renders under the same output pixel size.
         #expect(await films.refineFrame(fixture.frame, lens: cropSettings.lens, pixels: outputPixels,
                                         geometry: tightCrop, maximumDecodeSide: cappedMaxSide))
         let refinedFittedFilm = try #require(await films.frameFilm(fixture.frame, stock: 0, settings: cropSettings, space: .sRGB,
@@ -530,7 +526,6 @@ struct GeometryDevelopTests {
         #expect(!films.isRefinedFrameFilm(refinedFittedFilm, frame: fixture.frame, stock: 0, settings: cropSettings,
                                           space: .sRGB, pixels: outputPixels, maximumDecodeSide: nativeMaxSide))
 
-        // Zooming in lifts the decode cap to native while requesting the exact same output pixel size.
         let zoomedFilm = try #require(await films.frameFilm(fixture.frame, stock: 0, settings: cropSettings, space: .sRGB,
                                                             pixels: outputPixels, maximumDecodeSide: nativeMaxSide))
         let zoomedNeutral = try #require(await films.frameNeutral(fixture.frame, lens: cropSettings.lens, space: .sRGB,

@@ -4,9 +4,6 @@ import ArgentRoll
 import QuartzCore
 import SwiftUI
 
-/// One step of a press the mask canvas took. `fractions` is where on the picture, upright, from its top
-/// left (`FrameGeometry.normalized`), read from the rectangle drawn at that moment, so a zoom or a
-/// resize under a press stays right; `point` is the same place in the frame view's area.
 struct MaskCanvasEvent: Equatable {
     enum Phase: Equatable { case press, drag, release }
 
@@ -15,7 +12,6 @@ struct MaskCanvasEvent: Equatable {
     var point: CGPoint
     var modifiers: NSEvent.ModifierFlags
     var clickCount: Int
-    /// The event's own time, from system start, for a stroke's report of how often the pointer reported. Not compared.
     var time: TimeInterval = 0
 
     static func == (a: MaskCanvasEvent, b: MaskCanvasEvent) -> Bool {
@@ -24,25 +20,13 @@ struct MaskCanvasEvent: Equatable {
     }
 }
 
-/// The thin AppKit view over the photograph, in `FramePicture`'s stack under the split divider and the
-/// comparison's tags, that takes the pointer while a mask tool is armed, over the picture the area shows, or
-/// on a handle of the selected gradient or on a pin, and never with Command held (`MaskEditor.canvasTakesPress`).
-/// Pinch, smart zoom and scroll pass through the window's monitor (`TrackpadEvents`), which AppKit runs before it
-/// picks a view, so no tool can disturb them. With no tool armed, no mask selected and no pin wanted it answers no
-/// press and tracks nothing.
-///
-/// While the Remove tab shows it is the Remove brush's instead (docs/remove-plan.md, section 4.8): every press on the picture
-/// goes to `RollModel.removeBrush`, none to the masks, and the ring is the brush's at the session's size.
-///
 /// It is also where the photograph's menu comes from, and a pin's (`PhotographMenu`): a right-click or a Control-click
 /// anywhere on the area (`MaskEditor.canvasTakesMenu`). An AppKit view is given the event the menu was asked with, so
 /// Actual Size can zoom about the pointer as smart zoom does, and a pin under it is known; SwiftUI's `contextMenu`
 /// gives neither. And the canvas already says whose the pointer is, so a click is the menu's or a press's in one place.
 struct MaskCanvas: NSViewRepresentable {
     let editor: MaskEditor
-    /// The picture as drawn, read afresh at each event rather than as of the last body.
     let geometry: @MainActor () -> FrameGeometry
-    /// The canvas took a press: the photograph takes the keyboard back.
     let onPress: @MainActor () -> Void
 
     func makeNSView(context: Context) -> MaskCanvasView {
@@ -62,9 +46,6 @@ struct MaskCanvas: NSViewRepresentable {
 
 @MainActor
 final class MaskCanvasView: NSView {
-    /// The pointer is on the picture of an armed canvas, so Option is the tool's: a Light slider still
-    /// holding the keyboard does not start its clipping view (`AdjustmentSliderControl.flagsChanged`).
-    /// Static because the slider has no model to ask.
     static var pointerOverArmedCanvas = false
 
     var geometry: (@MainActor () -> FrameGeometry)?
@@ -74,15 +55,10 @@ final class MaskCanvasView: NSView {
     private var tracking: NSTrackingArea?
     private var flagsMonitor: Any?
     private var pointer: CGPoint?
-    /// Whether the press under way is this view's.
     private var isPressed = false
-    /// This canvas's own answer to `pointerOverArmedCanvas`, which it writes only when that changes.
     private var isPointerOverArmed = false
-    /// `followsPointer` as this canvas last set itself up for it, and whether it is watching for a change.
     private var follows = false, isObserving = false
 
-    /// A press the Remove brush took: its frame, whether Option was down at it, which makes the whole stroke subtract, and
-    /// whether the model is told of it. A press while Remove stands down is the canvas's and does nothing, as a tool's is.
     private struct RemovePress {
         let frame: Frame
         let subtracts: Bool
@@ -90,14 +66,10 @@ final class MaskCanvasView: NSView {
     }
 
     private var removePress: RemovePress?
-    /// The Remove brush's size as the ring last drew it.
     private var removeSize: Double?
-    /// What a Remove press goes to in place of the model, for a test.
     var removeCommands: (any RemoveCommands)?
-    /// For the tests and the drive hook: what the canvas gave the Remove brush.
     private(set) var removeCounts = (press: 0, drag: 0, release: 0)
     private(set) var lastRemoveEvent: MaskCanvasEvent?
-    /// The brush's ring, over everything the canvas covers.
     let ring = MaskBrushRing()
 
     init(editor: MaskEditor) {
@@ -109,7 +81,6 @@ final class MaskCanvasView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Flipped, and the area's size, so its points are the frame view's named space's.
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -123,16 +94,11 @@ final class MaskCanvasView: NSView {
         }
     }
 
-    // MARK: Hit testing
-
     override func hitTest(_ point: NSPoint) -> NSView? {
         let event = NSApp.currentEvent
         return hitTest(point, modifiers: event?.modifierFlags ?? [], menuClick: MaskEditor.isMenuClick(event))
     }
 
-    /// `point` in the superview's coordinates, as `hitTest(_:)` has it, and the modifiers and the kind of click apart so a
-    /// test can say them. A right-click or a Control-click is the canvas's where it opens a menu, and where a press would be
-    /// the canvas's: there it opens nothing while a press is open, but reaches nothing under the canvas either.
     func hitTest(_ point: NSPoint, modifiers: NSEvent.ModifierFlags, menuClick: Bool = false) -> NSView? {
         guard !isHiddenOrHasHiddenAncestor else { return nil }
         let local = superview.map { convert(point, from: $0) } ?? point
@@ -140,31 +106,20 @@ final class MaskCanvasView: NSView {
         return takesPress(at: local, command: modifiers.contains(.command)) ? self : nil
     }
 
-    // MARK: Remove
-
-    /// The frame the Remove brush works on: the open frame, while the inspector shows the Remove tab.
     private var removeFrame: Frame? { editor.model.flatMap(RemovePhotograph.frame) }
 
-    /// The canvas needs to know where the pointer is: for the masks (`MaskEditor.followsPointer`), or for the Remove brush's ring.
     private var followsPointer: Bool { editor.followsPointer || removeFrame != nil }
 
-    /// Whose a press at `point` is, for the hit test and for the frame view's pan and double-click, which SwiftUI feeds the same
-    /// events: the Remove brush's while its tab shows, else the masks' by their own rule (`MaskEditor.canvasTakesPress`).
     func takesPress(at point: CGPoint, command: Bool) -> Bool {
         removeTakesPress(at: point, command: command) || editor.canvasTakesPress(at: point, command: command)
     }
 
-    /// The Remove brush takes every press on the part of the picture the area shows, on the film side of a split, and never
-    /// with Command held, which pans; and always once it has one under way.
     func removeTakesPress(at point: CGPoint, command: Bool) -> Bool {
         if removePress != nil { return true }
         guard !command, removeFrame != nil, let geometry = geometry?() else { return false }
         return geometry.toolPicture.contains(point)
     }
 
-    // MARK: The menu
-
-    /// For the tests and the drive hook: how many menus the canvas has given AppKit to open, and the last while AppKit holds it.
     private(set) var menusGiven = 0
     private(set) weak var lastMenu: NSMenu?
 
@@ -182,8 +137,6 @@ final class MaskCanvasView: NSView {
         lastMenu = menu
         return menu
     }
-
-    // MARK: The press
 
     override func mouseDown(with event: NSEvent) {
         // A Control-click comes here only when no menu was given (Space held, a slider's gesture open, the divider): it is no press
@@ -215,7 +168,6 @@ final class MaskCanvasView: NSView {
             removePress = nil
             updateRing()
         }
-        // Where the release left the pointer, for the pins: a drag's moves are not the pointer's hovering.
         notePins()
     }
 
@@ -223,7 +175,6 @@ final class MaskCanvasView: NSView {
         guard let geometry = geometry?() else { return }
         let point = convert(event.locationInWindow, from: nil)
         self.pointer = point
-        // The ring first: it lands at the next refresh, whatever the stroke's own work costs.
         updateRing()
         let fractions = removePress == nil ? geometry.normalized(point) : geometry.sourceNormalized(point)
         let step = MaskCanvasEvent(phase: phase, fractions: fractions, point: point,
@@ -246,28 +197,20 @@ final class MaskCanvasView: NSView {
         (removeCommands ?? editor.model)?.removeBrush(step, on: frame)
     }
 
-    // MARK: Following the tool and the pointer
-
-    /// A tool was armed or put down, or a mask selected: tracking and the Command monitor exist only while
-    /// there is a tool in hand or a handle showing.
     func toolChanged() {
-        // A tool put down during its press ends the press; a handle's goes on with no tool.
         if !editor.isArmed, editor.press == nil, !editor.brush.isPainting, removePress == nil { isPressed = false }
-        // The Remove tab gone during its press ends that one: the tab's going drops the selection (`RollModel.removeTabHidden`).
         if removePress != nil, removeFrame == nil {
             removePress = nil
             isPressed = false
         }
         updateTrackingAreas()
         updateFlagsMonitor()
-        // A pointer that has not moved: no event will say where it is.
         if let window, followsPointer {
             pointer = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         }
         pictureChanged()
     }
 
-    /// The picture moved under the pointer, or Command changed what the pointer does there.
     func pictureChanged() {
         noteHover()
         updateRing()
@@ -275,18 +218,11 @@ final class MaskCanvasView: NSView {
         window?.invalidateCursorRects(for: self)
     }
 
-    /// The brush's size, feather or Erase changed: the ring follows at once.
     func brushChanged() { updateRing() }
 
-    /// The ring at the pointer, sized by the brush on the picture as drawn now, or hidden: only with the brush in hand, the pointer on
-    /// the picture the area shows and on the film side of a split (a stroke under way keeps its ring past it, as past the picture's edge), Command up (a drag then pans) and the masks not standing down (Space, Compare to Auto, the clipping
-    /// view, a frame not ready). Set with actions off, so it lands at the next refresh with no SwiftUI between (R7 5.2, P0-S2).
-    /// The Remove brush's is the same ring by the same rule, a circle its size with no feather's, and a minus while Option would
-    /// make the stroke subtract.
     func updateRing() {
         let modifiers = NSEvent.modifierFlags
         if let frame = removeFrame, let model = editor.model {
-            // A stroke under way keeps its ring past the picture's edge; one the canvas took while Remove stood down has none.
             guard let pointer, let geometry = geometry?(), !modifiers.contains(.command),
                   removePress != nil || geometry.toolPicture.contains(pointer),
                   removePress?.isSent ?? !model.masksStandDown(frame) else {
@@ -316,7 +252,6 @@ final class MaskCanvasView: NSView {
         if !isPressed { notePins() }
     }
 
-    /// Whether the pointer is over the area, where the pins show, and on which pin: the editor's to keep (`MaskEditor.pointerMoved`).
     private func notePins() {
         guard editor.canvas === self else { return }
         let area = geometry?().area ?? bounds.size
@@ -324,9 +259,6 @@ final class MaskCanvasView: NSView {
         editor.pointerMoved(inArea: inArea, over: inArea ? pointer.flatMap { editor.pin(at: $0, pressing: false) } : nil)
     }
 
-    /// Asks again whenever what `followsPointer` reads changes (the tab, the frame's masks, H): pins need the pointer with no tool in
-    /// hand and nothing selected, and nothing else would tell the canvas so. The Remove brush's size is read with it, so its ring
-    /// follows the slider and the keys alike.
     private func followFollowsPointer() {
         guard window != nil else { isObserving = false; return }
         isObserving = true
@@ -345,10 +277,8 @@ final class MaskCanvasView: NSView {
         }
     }
 
-    /// Where the canvas last had the pointer, in the area: for the drive hook, to tell whether a posted move reached it.
     var pointerLocation: CGPoint? { pointer }
 
-    /// For the drive hook: the pointer as a move to `point` in the area would leave it, or off the area with none.
     func pointerMoved(to point: CGPoint?) {
         pointer = point
         noteHover()
@@ -375,7 +305,6 @@ final class MaskCanvasView: NSView {
         guard window != nil, followsPointer else { removeFlagsMonitor(); return }
         guard flagsMonitor == nil else { return }
         flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            // Command hides the ring and Option turns it to an eraser's, wherever the keyboard is.
             if let self, event.window === self.window { self.pictureChanged() }
             return event
         }
@@ -400,7 +329,6 @@ final class MaskCanvasView: NSView {
     override func mouseMoved(with event: NSEvent) { track(event) }
 
     override func mouseExited(with event: NSEvent) {
-        // A stroke goes on past the edge; the ring with it.
         if !editor.brush.isPainting, removePress == nil { pointer = nil }
         noteHover()
         updateRing()
@@ -411,8 +339,6 @@ final class MaskCanvasView: NSView {
         noteHover()
         updateRing()
     }
-
-    // MARK: The cursor
 
     private var hasCursorRect = false
 
@@ -425,7 +351,6 @@ final class MaskCanvasView: NSView {
         guard followsPointer, let geometry = geometry?() else { return }
         let command = NSEvent.modifierFlags.contains(.command)
         if let frame = removeFrame {
-            // The Remove brush's ring is its cursor, as the masks' brush's is; a crosshair while it stands down and no ring shows.
             guard !command || geometry.canPan else { return }
             let standsDown = editor.model?.masksStandDown(frame) ?? false
             addCursor(geometry.toolPicture, command ? .openHand : standsDown ? .crosshair : Self.blankCursor)
@@ -433,7 +358,6 @@ final class MaskCanvasView: NSView {
         }
         guard editor.isArmed else {
             guard !command, let frame = editor.model?.shownFrame else { return }
-            // Option over a pin is an Amount's drag, left and right.
             let option = NSEvent.modifierFlags.contains(.option), reach = MaskHandleModel.hitRadius
             let pins = MaskPinVisibility.isLive(editor.pinInputs(on: frame)) ? editor.pins(on: frame, geometry: geometry) : []
             let pinOnHandle = pins.contains(where: \.isOnHandle)
@@ -471,21 +395,15 @@ final class MaskCanvasView: NSView {
     }
 }
 
-/// The brush's ring: the outer circle its size, the inner where its feather begins, and a small cross at the centre, a minus for an
-/// eraser. Each line is drawn twice, dark under light, so it reads on any picture with no colour of the theme's: the frame stays the
-/// only saturated thing on screen. Layers, not SwiftUI: moved inside a transaction with actions off, they land at the next refresh.
 @MainActor
 final class MaskBrushRing {
     let layer = CALayer()
     private let dark = CAShapeLayer(), light = CAShapeLayer()
     private var drawn: (outer: CGFloat, inner: CGFloat, erase: Bool)?
 
-    /// The light line's width and the dark one's under it, in points.
     static let lineWidth: CGFloat = 1, shadowWidth: CGFloat = 2.5
-    /// The centre mark's half length.
     static let markReach: CGFloat = 4
 
-    /// Increase Contrast's hairline as it was last drawn, so a change of the setting redraws the ring and nothing else does.
     private var firm = false
 
     init() {
@@ -515,7 +433,6 @@ final class MaskBrushRing {
         if drawn.map({ $0.outer != outer || $0.inner != inner || $0.erase != erase }) ?? true {
             let path = CGMutablePath()
             path.addEllipse(in: CGRect(x: -outer, y: -outer, width: 2 * outer, height: 2 * outer))
-            // The feather's circle only where it is apart from the outer one.
             if inner > 0.5, outer - inner > 1.5 { path.addEllipse(in: CGRect(x: -inner, y: -inner, width: 2 * inner, height: 2 * inner)) }
             let reach = Self.markReach
             path.move(to: CGPoint(x: -reach, y: 0)); path.addLine(to: CGPoint(x: reach, y: 0))

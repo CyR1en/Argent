@@ -1,12 +1,10 @@
 import Accelerate
 import Foundation
 
-/// What Vision reads in one frame's IFD0 preview.
 public struct PreviewScores: Sendable, Equatable {
     /// The best face's capture quality, 0 to 1 (`VNDetectFaceCaptureQualityRequest`); `nil` when
     /// Vision found no face.
     public var faceQuality: Double?
-    /// The frame's overall aesthetics score, -1 to 1 (`VNCalculateImageAestheticsScoresRequest`).
     public var aesthetics: Double
     /// The frame's image feature print (`VNGenerateImageFeaturePrintRequest` revision 2, 768 floats).
     public var featurePrint: [Float]
@@ -18,19 +16,13 @@ public struct PreviewScores: Sendable, Equatable {
     }
 }
 
-/// One raw on the card, as the cull reads it.
 public struct CullInput: Sendable, Equatable {
     /// The raw's path within the folder the cull reads, such as DCIM/100MSDCF/DSC04142.ARW. It
     /// names the frame; a file name alone does not, since a camera can number each DCF folder from
     /// DSC00001.
     public var path: String
-    /// DateTimeOriginal with its milliseconds (`ARWFrameInfo.captureDate`); `nil` when the header
-    /// could not be read.
     public var captureDate: Date?
-    /// `nil` when the preview could not be read.
     public var scores: PreviewScores?
-    /// The raw's header, which `BracketFinder` reads for exposure, body, lens and aperture; `nil` when it could not be
-    /// read, or was not asked for, as in a score file. Its capture time is not read: `captureDate` is the frame's.
     public var info: ARWFrameInfo?
 
     public init(path: String, captureDate: Date?, scores: PreviewScores?, info: ARWFrameInfo? = nil) {
@@ -41,23 +33,13 @@ public struct CullInput: Sendable, Equatable {
     }
 }
 
-/// The photographer's thresholds for the cull.
 public struct CullSettings: Sendable, Equatable, Codable {
-    /// The longest gap between two frames of one burst, in seconds, to the millisecond.
     public var burstGap: TimeInterval
-    /// A face quality below this is soft focus.
     public var softFocusBelow: Double
-    /// A face quality from `softFocusBelow` up to this is eyes closed.
     public var eyesClosedBelow: Double
-    /// An aesthetics score below this is a failed frame.
     public var failedBelow: Double
-    /// The largest feature-print distance from its burst's keeper at which a frame is the same moment.
     public var sameMomentWithin: Double
-    /// Whether a frame with closed eyes stays on the card.
     public var leavesEyesClosed: Bool
-    /// Whether every frame of a bracket `BracketFinder` finds is copied: none is the same moment as another, none is
-    /// left for its own scores, and a bracket's frames neither join nor anchor a neighbour's burst. On by default
-    /// (`docs/bracket-merge-plan.md`, 4.1), and on for settings saved before it existed.
     public var keepsBracketsWhole: Bool
 
     public init(burstGap: TimeInterval = 0.35, softFocusBelow: Double = 0.26, eyesClosedBelow: Double = 0.30,
@@ -76,7 +58,6 @@ public struct CullSettings: Sendable, Equatable, Codable {
         case burstGap, softFocusBelow, eyesClosedBelow, failedBelow, sameMomentWithin, leavesEyesClosed, keepsBracketsWhole
     }
 
-    /// Every threshold is required as before; `keepsBracketsWhole`, added later, is true when the settings predate it.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         burstGap = try container.decode(TimeInterval.self, forKey: .burstGap)
@@ -89,25 +70,17 @@ public struct CullSettings: Sendable, Equatable, Codable {
     }
 }
 
-/// Why a frame stays on the card.
 public enum CullReason: Sendable, Hashable {
     case failed
     case softFocus
     case eyesClosed
-    /// The frame shows the same moment as its burst's keeper, at this path, which is copied.
     case sameMoment(keeper: String)
 }
 
-/// One frame's fate.
 public struct CullVerdict: Sendable, Hashable {
-    /// A bracket the cull kept whole, as each of its frames' verdicts carries it, so the review can show it and send
-    /// its frames together without finding it again.
     public struct Bracket: Sendable, Hashable {
-        /// The bracket's frames, by path, in capture order.
         public var paths: [String]
-        /// Each frame's exposure over the base's, in stops, from headers, in the order of `paths`.
         public var stops: [Double]
-        /// The base's place in `paths` (`BracketFinder.Bracket.base`).
         public var base: Int
 
         public init(paths: [String], stops: [Double], base: Int) {
@@ -120,11 +93,8 @@ public struct CullVerdict: Sendable, Hashable {
     }
 
     public var path: String
-    /// Why the frame stays on the card; `nil` for a frame Argent copies.
     public var reason: CullReason?
-    /// The frame's burst, counted from 0 in capture order. A bracket kept whole is a burst of its own.
     public var burst: Int
-    /// The bracket the frame is in, when the cull kept one whole (`CullSettings.keepsBracketsWhole`); otherwise `nil`.
     public var bracket: Bracket?
 
     public var keep: Bool { reason == nil }
@@ -138,15 +108,6 @@ public struct CullVerdict: Sendable, Hashable {
 }
 
 public enum Cull {
-    /// Each frame's fate, in capture order.
-    ///
-    /// With `keepsBracketsWhole`, the brackets `BracketFinder` finds in the frames' headers come first: each is a
-    /// burst of its own whose every frame is kept and carries the bracket, and a frame either side of one starts or
-    /// ends its own burst, as if the bracket were a pause. The rest is as without it. Frames no more than `burstGap`
-    /// apart form a burst. A scored frame is failed, soft focus or eyes closed by its own scores, in that order. Among
-    /// the burst's other scored frames the keeper has the best face quality, a face ranking above none, then the best
-    /// aesthetics, then the earliest; each of the rest within `sameMomentWithin` of the keeper is the same moment, and
-    /// one farther away is kept. A frame without scores is kept. Paths must be unique.
     public static func verdicts(_ frames: [CullInput], settings: CullSettings = CullSettings()) -> [CullVerdict] {
         let count = frames.count
         guard count > 0 else { return [] }
@@ -159,7 +120,6 @@ public enum Cull {
             default: return frames[a].path.localizedStandardCompare(frames[b].path) == .orderedAscending
             }
         }
-        // Sorted by place rather than moved whole, and not at all when they come in capture order, as a card's usually do:
         // the standard library's sort is stable, so a sorted list sorts to itself.
         var order = Array(0..<count)
         if (1..<count).contains(where: { before($0, $0 - 1) }) { order.sort(by: before) }
@@ -206,8 +166,6 @@ public enum Cull {
         return result
     }
 
-    /// The header `BracketFinder` reads for a frame: its own, at the capture time the cull orders it by, or an empty
-    /// one, which the finder cannot read, when it has none.
     private static func header(_ frame: CullInput) -> ARWFrameInfo {
         guard var info = frame.info else { return ARWFrameInfo() }
         info.captureDate = frame.captureDate

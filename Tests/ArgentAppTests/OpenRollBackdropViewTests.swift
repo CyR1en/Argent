@@ -3,9 +3,6 @@ import QuartzCore
 import Testing
 @testable import ArgentApp
 
-/// The Open roll backdrop's view, without a window: the Metal layer covers the view in whole cells
-/// from its top left with one texel a cell, and the display link's range follows each rate the
-/// motion asks for.
 @Suite struct OpenRollBackdropViewTests {
     @Test func theLayerIsWholeCellsFromTheTopLeft() {
         let even = OpenRollBackdropView.layerGeometry(for: CGSize(width: 1200, height: 800))

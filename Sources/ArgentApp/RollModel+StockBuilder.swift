@@ -22,10 +22,6 @@ extension RollModel {
         !isSheetShown && userStockStore != nil && !isQuitting
     }
 
-    /// The stock the Stock Builder is open on, whichever way it was asked for: by its own commands (`stockBuilder`), or from
-    /// Save Look's Bake as Stock and the library's Edit, which hand a recipe on from their sheet (`PresetPresentation.builder`).
-    /// The builder takes the workspace and the inspector's column rather than a sheet (`StockBuilderStage`), and the rest of
-    /// the window waits for it as for one (`isSheetShown`).
     var activeStockBuilder: StockBuilderPresentation? {
         if let stockBuilder { return stockBuilder }
         if case .builder(let presentation) = presetPresentation { return presentation }
@@ -37,8 +33,6 @@ extension RollModel {
         if case .builder = presetPresentation { presetPresentation = nil }
     }
 
-    /// Keeps `stockBuilderSession` the session of the stock the builder is open on: a new one for each recipe it is asked
-    /// for, and none once it closes, so nothing of a stock that was not saved is left.
     func syncStockBuilderSession() {
         guard let presentation = activeStockBuilder, let store = userStockStore else {
             if stockBuilderSession != nil { stockBuilderSession = nil }
@@ -95,7 +89,6 @@ extension RollModel {
     private func bakedStock(from frame: Frame, name: String? = nil, canisterColor: [Float]? = nil) throws -> StockBuilderPresentation {
         guard canMakeBakedStock(from: frame), let stock = stock(for: frame) else { throw CocoaError(.featureUnsupported) }
         var render = settings(for: frame, stock: stockIndex(for: frame))
-        // Keep rating and fixed filtration; each frame supplies its own automatic print aim.
         render.labBalance = controls(for: frame).settings(for: stock).labBalance
         if stock.monochrome == nil, !render.manual.adjustments.balance.isNeutral {
             render.labBalance += render.manual.adjustments.balance.paperStops

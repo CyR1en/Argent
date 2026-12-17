@@ -7,8 +7,8 @@ import Testing
     @Test func looksASigmaUpByTheLayersOwnAmount() {
         let table = GrainTable(amounts: [[0.1, 0.2, 0.3], [0.5, 0.6, 0.7]], sigma48: [[0.002, 0.004, 0.006], [0.004, 0.008, 0.010]])
         #expect(abs(table.sigma(layer: 0, amount: 0.3) - 0.003) < 1e-6)
-        #expect(table.sigma(layer: 1, amount: 0) == 0.004)      // held flat below
-        #expect(table.sigma(layer: 2, amount: 1) == 0.010)      // and above
+        #expect(table.sigma(layer: 1, amount: 0) == 0.004)
+        #expect(table.sigma(layer: 2, amount: 1) == 0.010)
         let sampled = table.sampled(count: 11)
         #expect(sampled.count == 11 && abs(sampled[5].x - 0.004) < 1e-6)
     }
@@ -18,7 +18,6 @@ import Testing
             let longSide = Int((GrainModel.filmLongEdgeMicrometres / pitch).rounded())
             #expect(abs(GrainModel.pixelRatio(longSide: longSide) - ratio) < 0.01, "\(pitch)")
         }
-        // Coarser pixels average more grain away.
         #expect(GrainModel.pixelRatio(longSide: 960) < GrainModel.pixelRatio(longSide: 2048))
         #expect(GrainModel.pixelRatio(longSide: 9504) > GrainModel.pixelRatio(longSide: 7008))
     }
@@ -30,10 +29,6 @@ import Testing
         #expect(GrainModel.developLongSide(longSide: 960, scale: 0) == 960)
     }
 
-    /// White noise area-resized by a whole ratio is an exact box: a quarter of the variance each way at 4 to
-    /// 1, neighbours apart. At 7008 to 1504 the pixels the footprints cut are taken whole, so each way it
-    /// keeps 0.9285 of the box's variance, and both ways together 0.9285 of its RMS (computed; C3 measured
-    /// 0.9277 on the white tile).
     @Test func theResizesAutocorrelationOfWhiteNoise() {
         let whole = GrainModel.resizedAutocorrelation([1], from: 6016, to: 1504)
         #expect(abs(whole[0] - 0.25) < 1e-12 && whole.dropFirst().allSatisfy { abs($0) < 1e-12 })
@@ -42,7 +37,6 @@ import Testing
         #expect(cut[1] > 0 && cut.dropFirst(2).allSatisfy { abs($0) < 1e-12 })
     }
 
-    /// The kernel a smaller picture's noise is blurred by has the develop's resized autocorrelation.
     @Test(arguments: [(7008, 1504), (3480, 1690), (6000, 1504), (6016, 1504), (4608, 960)])
     func aResizedKernelHasTheResizedAutocorrelation(from: Int, to: Int) {
         let develop = GrainField.developKernels(bucket: GrainField.bucket(longSide: from))
@@ -54,7 +48,6 @@ import Testing
                 #expect(abs(own - (lag < target.count ? target[lag] : 0)) < 1e-4 * target[0], "\(from) -> \(to), lag \(lag)")
             }
         }
-        // The resized grain is weaker than the develop tile's, by more than the box's area alone.
         #expect(resized.sigma > 0.2 && resized.sigma < 0.6)
     }
 
@@ -80,8 +73,6 @@ import Testing
         return (mean, variance.squareRoot(), (products / n - mean * mean) / variance)
     }
 
-    /// Unit-variance noise in every layer; at full-size pitch the dye clouds span neighbouring
-    /// pixels, at the contact sheet's pitch they do not.
     @Test func makesUnitNoiseShapedByThePitch() throws {
         let gpu = try GPU()
         try gpu.grainField.prepare(library: try gpu.shaderLibrary())
@@ -92,14 +83,11 @@ import Testing
         print(String(format: "MEASURE grain tile: neighbour correlation %.2f at 7008 px, %.2f at 960 px", f.lag1, c.lag1))
         #expect(abs(f.mean) < 0.01 && abs(f.sd - 1) < 0.01)
         #expect(f.lag1 > 0.3 && abs(c.lag1) < 0.02)
-        // The same pitch is the same tile, made once.
         #expect(try gpu.grainField.tiles(longSide: 7008).0 === fine)
     }
 }
 
 @Suite struct ResizedGrainTests {
-    /// The field a picture `width` by `height` adds to its dye amounts in units of σ48, as the print pass
-    /// reads the tiles: both at the seed's offsets, summed over the square root of two, times `scale`.
     private func field(_ a: MTLTexture, _ b: MTLTexture, scale: Float, width: Int, height: Int, gpu: GPU) throws -> PooledTexture {
         let pa = ExposureAnalyzer.pixels(of: a), pb = ExposureAnalyzer.pixels(of: b)
         let (wa, wb, seed) = (a.width, b.width, 5)
@@ -121,9 +109,6 @@ import Testing
         return (0..<3).map { c in ((0..<n).reduce(0.0) { $0 + Double(pixels[4 * $1 + c]) * Double(pixels[4 * $1 + c]) } / Double(n)).squareRoot() }
     }
 
-    /// A develop's own tiles are what they were. A smaller picture gets tiles of its own carrying the
-    /// develop's grain area-resized to it: in each layer the same RMS within 1.5 percent, where the
-    /// develop's own tiles at the picture's pitch would carry about a fifth more (C2).
     @Test func aSmallerPictureCarriesItsDevelopsResizedGrain() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
         try gpu.grainField.prepare(library: try gpu.shaderLibrary())
@@ -152,14 +137,11 @@ import Testing
     }
 }
 
-/// Runs where scripts/build-app.sh has baked the stocks.
 @Suite struct GrainRenderTests {
     static let baked = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("build/stocks/kodak-portra-400")
     static var hasStock: Bool { FileManager.default.fileExists(atPath: baked.appendingPathComponent("stock.json").path) }
 
-    /// A frame of flat bands at the given stops from mid-gray, rendered through Portra 400 at
-    /// 4096 px; each band's relative luminance noise.
     private func bandNoise(_ stops: [Float], grain: Float, seed: UInt32 = 7) throws -> (noise: [Float], pixels: [Float16]) {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: try Stock.load(from: Self.baked))
@@ -193,10 +175,6 @@ import Testing
         return (noise, values)
     }
 
-    /// Grain through the paper: a band from about two stops under mid-gray to one over, peaking
-    /// at -2 to 0, and gone in a clipped white. The M1 follow-ups measured the peak at -1 to 0 through
-    /// the optical Endura model; through the Portras' tone stage since 2026-10-08 (print.md) -2 and -1 are
-    /// level (14.2 and 13.9 percent, measured).
     @Test(.enabled(if: GrainRenderTests.hasStock))
     func printsInABandAroundGrayAndNotInAClippedWhite() throws {
         let stops: [Float] = [-2, -1, 0, 2, 5]

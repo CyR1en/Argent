@@ -76,7 +76,6 @@ import Testing
         let nearLimit = PrintAim(dodge: Float(0.4375).nextUp)
         var aims = [a: PrintAim(), b: nearLimit]
         SequenceAims.protectAll(in: input, aims: &aims, repeatLinks: [pair(0, 1)])
-        // The narrow edge fails the gain check at 1/16. A wider one passes.
         #expect(aims[a]?.dodge == 0)
         input.descriptors[a] = AutoDetailTests.descriptor(low: -3.6875, high: -3.1875)
         aims = [a: PrintAim(), b: nearLimit]

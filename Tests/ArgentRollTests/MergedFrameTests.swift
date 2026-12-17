@@ -5,8 +5,6 @@ import ImageIO
 import Testing
 @testable import ArgentRoll
 
-/// A minimal ARW-shaped file, as `RollTests` writes one: IFD0 with an embedded JPEG and an Exif IFD holding the capture time
-/// to the millisecond, then `tail`, so each raw's bytes and size are its own.
 func writeMergeTestRaw(_ url: URL, captured: String, subseconds: String, tail: Data = Data()) throws {
     let context = CGContext(data: nil, width: 48, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -37,7 +35,6 @@ func writeMergeTestRaw(_ url: URL, captured: String, subseconds: String, tail: D
     try (Data(out) + tail).write(to: url, options: .atomic)
 }
 
-/// A roll folder with raws and merge documents written as a merge would write them.
 struct MergeRollFixture {
     let root: URL
     let folder: URL
@@ -53,7 +50,6 @@ struct MergeRollFixture {
 
     func remove() { try? FileManager.default.removeItem(at: root) }
 
-    /// `DSC0410<n>.ARW` taken at 10:00:0<n>.<milliseconds>, with bytes of its own.
     @discardableResult
     func raw(_ n: Int, milliseconds: Int = 0, tail: String? = nil, in folder: URL? = nil) throws -> URL {
         let url = (folder ?? self.folder).appendingPathComponent("DSC0410\(n).ARW")
@@ -62,7 +58,6 @@ struct MergeRollFixture {
         return url
     }
 
-    /// The document of `raws`, its base at `base`, with each raw's size, capture time and SHA-256 as they are now.
     func document(_ raws: [URL], base: Int, leftOut: Set<Int> = [], named name: String? = nil) throws -> (url: URL, document: MergeDocument) {
         let members = try raws.enumerated().map { index, raw in
             let info = try ARWFrameInfo.read(from: raw)
@@ -77,26 +72,18 @@ struct MergeRollFixture {
         return (url, document)
     }
 
-    /// A Trash of the fixture's own (`FrameFiles.systemTrash` may not be used by a test).
     func trashing(_ file: URL) throws -> URL {
         let destination = trash.appendingPathComponent(file.lastPathComponent)
         try FileManager.default.moveItem(at: file, to: destination)
         return destination
     }
 
-    /// Writes a recipe-shaped sidecar beside `file` (`.argent`, `.argentmasks`, `.argentpatches`), its text its own name.
     func sidecars(of file: URL) throws {
         for companion in FrameFiles.companions(of: file) { try Data(companion.lastPathComponent.utf8).write(to: companion) }
     }
 }
 
-/// The merged frame in the roll (docs/bracket-merge-plan.md, section 3.5): how a folder with merge documents scans, what a
-/// merged frame's header and files are, and how its files leave a roll.
 @Suite struct MergedFrameTests {
-    // MARK: Scanning
-
-    /// Three raws merged, between two ordinary ones, the base the second: one frame at the base's place, its file the
-    /// document, its header the base's; a raw taken between the first member and the base comes before it.
     @Test func aDocumentAndItsMembersScanToOneMergedFrameAtTheBasesPlace() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -119,7 +106,6 @@ struct MergeRollFixture {
         #expect(merged.baseURL.lastPathComponent == "DSC04103.ARW")
         #expect(merged.sourceURLs.map(\.lastPathComponent) == ["DSC04101-merged.argentmerge", "DSC04101.ARW", "DSC04103.ARW", "DSC04104.ARW"])
         #expect(scanned.rawCount == 6 && scanned.frames.count == 4)
-        // The grain is the merged frame's own: its name and its base's capture time.
         #expect(merged.grainSeed == GrainModel.seed(name: "DSC04101-merged.argentmerge", captureDate: merged.info.captureDate))
         _ = (before, between, after)
     }
@@ -134,8 +120,6 @@ struct MergeRollFixture {
         #expect(scanned.frames[0].rawURLs.count == 3)
     }
 
-    /// A member gone: the document is reported, naming it, and the members there show as frames; with it back, the merged
-    /// frame is too. Deleting the document brings its members back as frames.
     @Test func aMissingMemberIsReportedAndTheOthersShow() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -158,8 +142,6 @@ struct MergeRollFixture {
         #expect(scanned.frames.map(\.name) == ["DSC04101", "DSC04102", "DSC04103"] && scanned.brokenMerges.isEmpty)
     }
 
-    /// A member of another size, or another capture time, or whose SHA-256 for its version now is known to differ, is not
-    /// the raw that was merged.
     @Test(arguments: ["size", "capture time", "SHA-256"])
     func aChangedMemberIsReportedAndTheOthersShow(_ change: String) async throws {
         let roll = try MergeRollFixture()
@@ -171,7 +153,6 @@ struct MergeRollFixture {
         case "size": try roll.raw(2, tail: "another frame 2")
         case "capture time": try roll.raw(2, milliseconds: 1)
         default:
-            // The same size and capture time, other bytes: told only by a SHA-256 the digests know for this version.
             try roll.raw(2, tail: "frame X")
             _ = try digests.digest(of: members[1])
         }
@@ -181,8 +162,6 @@ struct MergeRollFixture {
         #expect(scanned.brokenMerges.map(\.member) == ["DSC04102.ARW"], "\(change)")
     }
 
-    /// Without the SHA-256 of a member's version now, the scan takes it on its size and capture time: a roll opens
-    /// without reading its raws whole. Once read, the digest is the member's, and the merge stands as it did.
     @Test func aScanReadsNoMemberWhole() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -194,16 +173,12 @@ struct MergeRollFixture {
         for member in members { _ = try digests.digest(of: member) }
         scanned = await RollScanner.scan(roll.folder, digests: digests)
         #expect(scanned.frames.map(\.isMerged) == [true] && digests.readCount == 2)
-        // What a merge asks before it uses a member: read whole.
         let document = try #require(scanned.frames[0].merge?.document)
         #expect(try document.members[0].isSame(members[0], digests: digests))
         try roll.raw(1, tail: "frame X")
         #expect(try !document.members[0].isSame(members[0], digests: digests))
     }
 
-    /// A URL that is not a file URL is never a member, even with the path of a raw of the member's size and capture time:
-    /// `SourceDigests` knows no SHA-256 for it, so the size and capture time alone would take it for the member, and here the
-    /// raw at its path has other bytes, which the digest kept for that raw tells.
     @Test func aMemberAtAURLThatIsNotAFileURLIsNotUnchanged() throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -220,8 +195,6 @@ struct MergeRollFixture {
         try #require(remote.path == member.path && !remote.isFileURL)
         #expect(!document.members[0].isUnchanged(remote, info: info, stamp: original, digests: SourceDigests(settle: 0)))
 
-        // The same size and capture time, other bytes, the digest of this version kept: the file is changed, and so is
-        // the other scheme's URL of its path.
         try roll.raw(1, tail: "frame X")
         let digests = SourceDigests(settle: 0)
         _ = try digests.digest(of: member)
@@ -230,8 +203,6 @@ struct MergeRollFixture {
         #expect(!document.members[0].isUnchanged(remote, info: info, stamp: stamp, digests: digests))
     }
 
-    /// Two documents claim one raw: the one whose name sorts first stands, and the other is reported, its raws not in the
-    /// first showing as frames.
     @Test func aRawIsInOneMergedFrame() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -248,7 +219,6 @@ struct MergeRollFixture {
         _ = first
     }
 
-    /// A document a later version wrote is refused whole and left as it is; its raws are frames.
     @Test func aLaterVersionsDocumentIsRefusedAndLeftAsItIs() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -264,7 +234,6 @@ struct MergeRollFixture {
         #expect(try Data(contentsOf: url) == later)
     }
 
-    /// The document names its members as the merge wrote them; a volume that tells no case apart finds them in any.
     @Test func aMemberIsFoundInAnyCase() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -278,8 +247,6 @@ struct MergeRollFixture {
         #expect(scanned.frames[0].rawURLs.map(\.lastPathComponent) == ["DSC04101.ARW", "DSC04102.ARW"])
     }
 
-    /// G7's part here: a folder with no document scans as it did, raw for raw and in the same order, and resolving merges
-    /// with no document gives the raws back untouched.
     @Test func aFolderWithNoDocumentScansAsItDid() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -296,10 +263,6 @@ struct MergeRollFixture {
         #expect(resolved.frames.map(\.url) == raws.map(\.0) && resolved.broken.isEmpty)
     }
 
-    // MARK: Headers
-
-    /// The header of a merged frame is its base's, at its document's version, while every member is the raw it names;
-    /// once one changes or goes, it has none, as a raw that can no longer be read.
     @Test func aMergedFramesHeaderHoldsWhileItsMembersDo() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -311,7 +274,6 @@ struct MergeRollFixture {
         #expect(snapshot.source == SourceStamp.of(url))
         #expect(snapshot.frame == frame)
         #expect(headers.current(frame, matching: SourceStamp.of(members[1])) == nil)
-        // A member written again with other bytes.
         try roll.raw(3, tail: "another frame 3")
         #expect(headers.current(frame) == nil)
         try roll.raw(3)
@@ -320,7 +282,6 @@ struct MergeRollFixture {
         #expect(headers.current(frame) == nil)
     }
 
-    /// The sheet's picture of a merged frame, until its own is made, is its base's embedded preview.
     @Test func aMergedFramesThumbnailIsItsBases() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -331,10 +292,6 @@ struct MergeRollFixture {
         #expect(image?.width == 32)
     }
 
-    // MARK: Identity
-
-    /// What is kept of a frame by its file is kept by the document: its stamp and SHA-256, its recipe's binding, its flag
-    /// and its decision's identity, the base's capture time with the document's name and size.
     @Test func aMergedFramesIdentityIsItsDocuments() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -350,7 +307,6 @@ struct MergeRollFixture {
         #expect(identity.captureDate == (try ARWFrameInfo.read(from: members[1])).captureDate)
         #expect(identity.sha256 == (try SourceDigests.read(url).sha256))
 
-        // Flagged as the document, it stays flagged on the next scan; a member flagged before the merge does not flag it.
         let store = FlagStore(library: roll.root.appendingPathComponent("Library"))
         let entry = FlagRecord.Entry(frame, byteCount: Int(stamp.size))
         let memberEntry = FlagRecord.Entry(fileName: "DSC04102.ARW", byteCount: RecipeStore.byteCount(of: members[1]),
@@ -362,8 +318,6 @@ struct MergeRollFixture {
         #expect(matched.flagged[again.url] == entry)
         #expect(matched.unmatched == [memberEntry])
     }
-
-    // MARK: Files
 
     @Test func aMergedFramesFilesAreItsDocumentsAndEveryMembersWithTheirCompanions() throws {
         let roll = try MergeRollFixture()
@@ -382,8 +336,6 @@ struct MergeRollFixture {
         #expect(MergeDocument.baseURL(of: url) == members[1] && MergeDocument.baseURL(of: members[0]) == members[0])
     }
 
-    /// Move to Roll takes the document, the merged frame's sidecars and every member with its own, each raw recorded as it
-    /// arrives; the frame arrives as one merged frame, its members' bytes untouched.
     @Test func aMergedFrameMovesWithEveryMember() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -407,14 +359,12 @@ struct MergeRollFixture {
                 #expect(try String(contentsOf: moved, encoding: .utf8) == companion.lastPathComponent)
             }
         }
-        // Each raw, and the document, has its arrival recorded, as a raw moved alone does.
         let digest = { (file: URL) in try SourceDigests.read(tokyo.appendingPathComponent(file.lastPathComponent)).sha256 }
         for file in [url] + members {
             #expect(FrameFiles.arrival(of: tokyo.appendingPathComponent(file.lastPathComponent), sha256: try digest(file)) != nil)
         }
     }
 
-    /// A member the document names in another case moves under the name it has: a move never renames a raw.
     @Test func aMemberMovesUnderItsOwnName() throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -431,7 +381,6 @@ struct MergeRollFixture {
                 == ["DSC04101.ARW", "DSC04102.ARW"])
     }
 
-    /// A folder that holds a file of a member's name, or of a member's recipe's, keeps it, and nothing of the frame moves.
     @Test func aMemberNameTakenKeepsTheWholeFrame() throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -444,7 +393,6 @@ struct MergeRollFixture {
         #expect(([url] + members).allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
     }
 
-    /// A missing member stops Move to Roll before anything moves, leaving the document and remaining members untouched.
     @Test func aMissingMemberStopsTheMoveWithoutTouchingTheRoll() throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -466,7 +414,6 @@ struct MergeRollFixture {
         #expect(try FileManager.default.contentsOfDirectory(atPath: tokyo.path).isEmpty)
     }
 
-    /// Remove from Roll's files: the document, its sidecars, and every member with its own, to the Trash.
     @Test func aMergedFrameGoesToTheTrashWithEveryMember() throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -480,7 +427,6 @@ struct MergeRollFixture {
                 == Set(try FrameFiles.files(of: roll.trash.appendingPathComponent(url.lastPathComponent)).map(\.lastPathComponent)))
     }
 
-    /// A member that cannot follow its document is told as a companion left behind, and keeps its own sidecars with it.
     @Test func aMemberThatStaysIsToldAsLeftBehind() throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -508,8 +454,6 @@ struct MergeRollFixture {
         }
     }
 
-    /// Separate Frames' files: the document and the merged frame's sidecars to the Trash; every member stays with its own
-    /// recipe, bytes untouched, and is a frame again on the next scan. Nothing but a document is separated.
     @Test func separatingTrashesOnlyTheDocumentAndItsSidecars() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -533,15 +477,12 @@ struct MergeRollFixture {
         #expect(FileManager.default.fileExists(atPath: members[0].path))
     }
 
-    /// A merge document and a RAW sharing the same stem never share sidecars: `move` refuses a destination holding a
-    /// same-stem counterpart, and `separate` / `trash` leave sidecars owned by the RAW untouched.
     @Test func sameStemRawSidecarsAreNeverClobberedOrTrashed() throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
         let members = [try roll.raw(1), try roll.raw(2)]
         let (docURL, _) = try roll.document(members, base: 1)
 
-        // Relocation: destination holding an unedited same-stem RAW refuses the merge document, and vice versa.
         let tokyo = roll.root.appendingPathComponent("Tokyo", isDirectory: true)
         try FileManager.default.createDirectory(at: tokyo, withIntermediateDirectories: true)
         let sameStemRawInDest = tokyo.appendingPathComponent("DSC04101-merged.ARW")
@@ -549,7 +490,6 @@ struct MergeRollFixture {
         #expect(FrameFiles.move([docURL], into: tokyo) == [.nameTaken])
         #expect(FileManager.default.fileExists(atPath: docURL.path))
 
-        // Separating a merge document placed beside an adjusted same-stem RAW trashes only the document, not the RAW's sidecars.
         let sameStemRaw = roll.folder.appendingPathComponent("DSC04101-merged.ARW")
         try Data(contentsOf: members[0]).write(to: sameStemRaw)
         let stock = Stock(id: "toy", displayName: "Toy", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
@@ -571,7 +511,6 @@ struct MergeRollFixture {
         #expect(try FileManager.default.contentsOfDirectory(atPath: roll.trash.path) == [docURL.lastPathComponent])
     }
 
-    /// Scanning reads the raws' headers and the documents and writes nothing: no raw is written, moved or renamed.
     @Test func scanningAMergeLeavesItsRawsAsTheyAre() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -586,9 +525,6 @@ struct MergeRollFixture {
                 == ["DSC04101-merged.argentmerge", "DSC04101.ARW", "DSC04102.ARW"])
     }
 
-    // MARK: The library
-
-    /// The library counts a roll's raws for the import record and its frames for the page.
     @Test func aRollsCoversCountItsRawsAndTheFramesItShows() throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -605,15 +541,11 @@ struct MergeRollFixture {
         #expect(entry.frameCount == 3 && entry.shownFrameCount == nil && entry.framesShown == 3)
         entry.count(raws: nil, shown: 2)
         #expect(entry.frameCount == nil && entry.framesShown == nil)
-        // A roll with no document reads as before.
         try FileManager.default.removeItem(at: MergeDocument.url(firstMember: members[0]))
         let plain = try #require(RollCoverStore.read(roll.folder))
         #expect(plain.frameCount == 4 && plain.shownFrameCount == 4 && plain.covers.count == 4)
     }
 
-    // MARK: Pixels
-
-    /// Until the merge can make them, asking a decoder for a merged frame's pixels fails cleanly, by its file's name.
     @Test func aDecoderRefusesAMergedFramesFile() throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }

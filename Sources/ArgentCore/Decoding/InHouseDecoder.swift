@@ -3,45 +3,15 @@ import Foundation
 import ImageIO
 import Metal
 
-/// The project's own raw decoder for the a7 IV's lossless-compressed L and uncompressed files, full
-/// frame and APS-C: lossless L's tiles decompressed in parallel on the CPU or the uncompressed strip read as it
-/// is, then demosaiced, white-balanced and put in the working space on the GPU in one pass
-/// (docs/decoder.md).
-///
-/// It produces what `AppleRawDecoder` produces with the production pins, scene-linear Rec. 2020
-/// upright at the same size, with the D55 neutral and the same exposure anchor, so a frame renders
-/// through the film at the same brightness and colour, with noise reduction keyed to the ISO as
-/// Apple's is (`InHouseNoiseReduction`), and with the lens corrections Apple's decoder applies: the
-/// file's own distortion curve where the camera was set to correct distortion
-/// (`SonyLensCorrection`, `LensWarp`). Every other file is refused with
-/// `InHouseDecodeError.unsupported`, which is the caller's cue to use Apple's decoder;
-/// `supports(_:)` asks first without decoding.
-///
-/// Safe to use from several threads at once.
 public final class InHouseDecoder: RawDecoder, @unchecked Sendable {
-    /// The decoder's name and the version of everything in it that changes pixels, recorded
-    /// in the pins as `decoderVersion`.
-    /// argent-2 added noise reduction and the demosaic's quieter green in flat areas.
-    /// argent-3: the colour and the noise reduction's strengths refitted on data whose licence
-    /// allows it, the CC0 samples and synthetic frames (docs/provenance.md).
-    /// argent-4: the file's distortion correction, as Apple's decoder applies it
-    /// (docs/decoder.md, section 13).
-    /// argent-5: the noise reduction's strengths refitted under the a7 IV's published conversion
-    /// gain, with neutral flat patches among the frames matched (docs/research/noise-and-hardware.md).
     public static let version = "argent-5"
 
     private let gpu: GPU
     private let demosaic: BayerDemosaic
     private let resize: AreaResize
     private let mosaics: MosaicBufferPool
-    /// The noise reduction's pyramid levels, 175 MB a full-frame decode, and the lens correction's
-    /// band, about 30 MB, kept apart from the frames' pool: returned to that pool they crowd out the
-    /// last frame under a develop's cap, and every decode then allocates its frame afresh (a peak
-    /// 447 MB above the decode without noise reduction, against 175 MB apart, measured). Holds one
-    /// set idle.
     private let pyramids: TexturePool
 
-    /// Builds the GPU pipelines; call it on one thread.
     public init(gpu: GPU) throws {
         self.gpu = gpu
         demosaic = try BayerDemosaic(device: gpu.device)
@@ -50,27 +20,18 @@ public final class InHouseDecoder: RawDecoder, @unchecked Sendable {
         pyramids = TexturePool(device: gpu.device, maxIdleBytes: 240_000_000)
     }
 
-    /// Where a decode's time went.
     public struct Timings: Sendable {
-        /// Reading the file's structure and mapping it, or reading it whole off another disk; for an
-        /// uncompressed file, reading its samples.
         public var read: Double
-        /// Decompressing the tiles on the CPU, wall time; nothing for an uncompressed file.
         public var tiles: Double
-        /// Estimating the sensor's noise from the mosaic.
         public var noise: Double
-        /// The demosaic's command buffer on the GPU, with any noise reduction and resize.
         public var gpu: Double
         public var total: Double
     }
 
-    /// True when `decode` would accept the file: an a7 IV lossless L or uncompressed raw, full frame
-    /// or APS-C.
     public static func supports(_ url: URL) -> Bool {
         (try? check(url)) != nil
     }
 
-    /// Whether a decode maps the file rather than reading it whole: only on the Mac's own fixed disk.
     /// A mapped file whose volume goes away under it, a network share dropped or a card pulled, kills
     /// the app at the next page the tiles touch (SIGBUS, reproduced on an SMB share, docs/M2-shell.md
     /// section 6); read whole, it is a read error or nothing. A card in a built-in reader is internal
@@ -81,25 +42,21 @@ public final class InHouseDecoder: RawDecoder, @unchecked Sendable {
         return volume.volumeIsInternal == true && volume.volumeIsRemovable != true && volume.volumeIsEjectable != true
     }
 
-    /// The file's bytes for a decode, mapped or read whole as `mapsFile(at:)` says.
     static func contents(of url: URL) throws -> Data {
         try Data(contentsOf: url, options: mapsFile(at: url) ? .alwaysMapped : [])
     }
 
-    /// Frees the mosaic buffers and pyramid levels kept for the next decode, up to 386 MB.
     public func trim() {
         mosaics.trim()
         pyramids.trim()
     }
 
-    /// The bytes of the mosaic buffers and pyramid levels kept for the next decode.
     public var keptBytes: Int { mosaics.idleBytes + pyramids.idleByteCount }
 
     public func decode(_ url: URL, options: DecodeOptions) throws -> LinearFrame {
         try decodeTimed(url, options: options).frame
     }
 
-    /// `decode`, with where the time went.
     public func decodeTimed(_ url: URL, options: DecodeOptions) throws -> (frame: LinearFrame, timings: Timings) {
         try MergedFrameNeedsMerge.refuse(url)
         let clock = ContinuousClock()
@@ -126,7 +83,6 @@ public final class InHouseDecoder: RawDecoder, @unchecked Sendable {
                 throw InHouseDecodeError.malformed(url, "\(error)")
             }
         case .uncompressed(let uncompressed):
-            // The samples are read straight into the mosaic, never mapped (`SonyUncompressedRaw.readSamples`).
             let descriptor = open(url.path, O_RDONLY)
             guard descriptor >= 0 else { throw InHouseDecodeError.unreadable(url, String(cString: strerror(errno))) }
             defer { close(descriptor) }
@@ -151,17 +107,9 @@ public final class InHouseDecoder: RawDecoder, @unchecked Sendable {
         return (frame, timings)
     }
 
-    /// The GPU half of a decode: `mosaic` laid out as `layout` to a frame, upright by Exif
-    /// `orientation`, at `gainStops`, with the options' noise reduction for `iso`, their lens
-    /// correction from `lens`, the file's curves, and their scale.
-    /// `matrix`, when given, replaces the camera matrix and the gain, for measuring the decoder in
-    /// camera space; `tuning` replaces the noise reduction the options select, for measuring it.
-    /// Returns the frame, the seconds spent estimating the noise and the command buffer's GPU time.
     func render(_ mosaic: MTLBuffer, layout: BayerMosaicLayout, orientation: Int, gainStops: Float, iso: Float?,
                 options: DecodeOptions, lens: SonyLensCorrection? = nil, encoding: ARWLayout.Encoding = .losslessBayer,
                 matrix: [[Double]]? = nil, tuning: InHouseNoiseReduction.Tuning? = nil) throws -> (LinearFrame, (noise: Double, gpu: Double)) {
-        // With a lens correction the region rendered is the crop and the valid samples around it,
-        // which the correction's reads stay inside.
         let correction = options.lensCorrection ? lens.flatMap { Self.lensWarp($0, layout: layout) } : nil
         var region = layout
         if let margin = correction?.margin {
@@ -216,13 +164,10 @@ public final class InHouseDecoder: RawDecoder, @unchecked Sendable {
         return (frame, (noiseSeconds, commandBuffer.gpuEndTime - commandBuffer.gpuStartTime))
     }
 
-    /// Why `url` is refused, from what reading its structure threw: unreadable where the file system
-    /// failed the read, as a dropped share does, so that is not taken for a file the decoder does not take.
     private static func refusal(_ url: URL, _ error: Error) -> InHouseDecodeError {
         error is CocoaError || error is POSIXError ? .unreadable(url, "\(error)") : .unsupported(url, "\(error)")
     }
 
-    /// The file's raw layout and frame information when the decoder takes it, else why not.
     static func check(_ url: URL) throws -> (raw: InHouseRaw, info: ARWFrameInfo) {
         let reader: TIFFReader
         let ifd0Result: (entries: [UInt16: TIFFReader.Entry], nextOffset: Int?)
@@ -253,17 +198,13 @@ public final class InHouseDecoder: RawDecoder, @unchecked Sendable {
         } catch {
             throw refusal(url, error)
         }
-        // A distortion curve that folds the picture is left to Apple's decoder (`LensWarp.readRises`).
         if let lens = raw.lens, lens.correctsDistortion, let curve = lens.distortion, !LensWarp.readRises(curve) {
             throw InHouseDecodeError.unsupported(url, "its distortion curve folds the picture")
         }
         return (raw, info)
     }
 
-    /// The distortion correction for a frame laid out as `layout` whose file carries `lens`, and
-    /// the valid samples rendered around the crop for it, the same on both sides so the crop's centre
-    /// stays the correction's: `nil` unless the camera was set to correct distortion, as Apple's
-    /// decoder does, and the curve moves something. The file's shading and lateral colour curves
+    /// The file's shading and lateral colour curves
     /// are not applied: neither the camera's JPEG nor Apple's decode applies the shading curve, and
     /// the colour curves do not reproduce the lens's measured fringes (docs/decoder.md, section 13).
     static func lensWarp(_ lens: SonyLensCorrection, layout: BayerMosaicLayout) -> (warp: LensWarp, margin: (x: Int, y: Int))? {
@@ -276,8 +217,6 @@ public final class InHouseDecoder: RawDecoder, @unchecked Sendable {
         return (warp, margin)
     }
 
-    /// The kernel's parameters for a mosaic laid out as `raw`, turned upright by `orientation`,
-    /// with `gainStops`.
     static func parameters(for raw: BayerMosaicLayout, orientation: Int, gainStops: Float) -> BayerDemosaic.Parameters {
         var p = BayerDemosaic.Parameters()
         p.pitch = UInt32(raw.pitch)
@@ -316,11 +255,6 @@ public final class InHouseDecoder: RawDecoder, @unchecked Sendable {
         return scale > 0 ? min(1, scale) : 1
     }
 
-    /// What this decoder did to the frame, in the fields Apple's decoder records. The noise
-    /// reduction amounts are Apple's scale, which `InHouseNoiseReduction` keys its strengths to
-    /// (the decoder version says which strengths); lens correction is the option, as Apple's pins
-    /// record it, the decoder version saying what it does; it has no moire reduction, sharpening
-    /// or tone controls, so those read as off; the neutral, the anchor and the gain are Apple's pins.
     static func pins(gainStops: Float, scale: Float, luminance: Float, colour: Float, lensCorrection: Bool,
                      encoding: ARWLayout.Encoding = .losslessBayer) -> DecodePins {
         DecodePins(
@@ -342,7 +276,6 @@ enum InHouseRaw: Sendable, Equatable {
     case lossless(SonyLosslessRaw)
     case uncompressed(SonyUncompressedRaw)
 
-    /// The raw encodings the decoder takes.
     static let encodings: Set<ARWLayout.Encoding> = [.losslessBayer, .uncompressed]
 
     var encoding: ARWLayout.Encoding {
@@ -359,7 +292,6 @@ enum InHouseRaw: Sendable, Equatable {
         }
     }
 
-    /// The mosaic's stored rows.
     var storedHeight: Int {
         switch self {
         case .lossless(let raw): return raw.height
@@ -376,14 +308,9 @@ enum InHouseRaw: Sendable, Equatable {
 }
 
 public enum InHouseDecodeError: Error, CustomStringConvertible {
-    /// Not a file this decoder takes; decode it with Apple's.
     case unsupported(URL, String)
-    /// The file system failed the read, as when the file's share drops: not the decoder's failure, and
-    /// not a cue to use Apple's decoder, which could not read it either.
     case unreadable(URL, String)
-    /// A file that looked supported and failed to decode.
     case malformed(URL, String)
-    /// The GPU cannot run the demosaic.
     case device(String)
 
     public var description: String {
@@ -396,20 +323,9 @@ public enum InHouseDecodeError: Error, CustomStringConvertible {
     }
 }
 
-/// The in-house decoder's colour for the a7 IV, measured against Apple's decoder.
-///
 /// Apple's decode under the D55 pin is a per-channel gain in camera space followed by a fixed
-/// 3 by 3 matrix (docs/M1-spikes.md), so the two are fitted as one: a weighted least-squares
-/// fit of 16-pixel block means of black-subtracted, white-normalized camera RGB to Apple's linear
-/// Rec. 2020 output at baseline exposure 0, lens correction and noise reduction off, clipped blocks
-/// left out. The frames are ones whose licence allows choosing constants on them (docs/provenance.md):
-/// the three CC0 samples this decoder's GPU half reads (lossless L and uncompressed at ISO 250,
-/// uncompressed APS-C at ISO 640) and two frames of synthetic colour patches written into a copy of
-/// the uncompressed sample (`SyntheticRaw`), which span the colours a 3 by 3 needs. The neutral is the
-/// camera RGB the fit maps to equal channels, normalized to green; the matrix is the fit after it.
-/// The camera RGB is this decoder's own demosaic; `InHouseDecoderMeasureTests/colourFit` re-runs the
-/// fit, and checks it on the photographyblog and Imaging Resource frames the first fit used, now as
-/// evaluation only. The file's own matrix, Sony's tag 0x7800 in the encrypted SR2 data, is a rendering
+/// 3 by 3 matrix (docs/M1-spikes.md)
+/// The file's own matrix, Sony's tag 0x7800 in the encrypted SR2 data, is a rendering
 /// adjustment near the identity, not a sensor characterization, and cannot give Apple's colour
 /// (docs/decoder.md, section 2).
 public enum InHouseColor {
@@ -421,26 +337,19 @@ public enum InHouseColor {
     /// Apple's decode (full frame 0.34), and the frames land as the full-frame ones of the same scene
     /// (docs/decoder.md, section 17).
     public static let apsCCrop = ARWLayout.Size(width: 4608, height: 3072)
-    /// The crops the decoder takes.
     public static let crops = [fullFrameCrop, apsCCrop]
 
-    /// Camera RGB gains for the D55 neutral, green 1.
     public static let daylightGains: [Double] = [2.481785, 1, 1.630095]
 
-    /// White-balanced camera RGB, 1 at a saturated sample, to linear Rec. 2020 at baseline
-    /// exposure 0. Each row sums to 0.998214, the level of a white-balanced neutral at green's clip.
     public static let cameraToWorking: [[Double]] = [
         [1.121206, 0.023553, -0.146545],
         [-0.042143, 1.481152, -0.440795],
         [0.005260, -0.238506, 1.231460],
     ]
 
-    /// Where highlight reconstruction starts, as a share of a channel's clip.
     public static let highlightStart: Float = 0.9
 }
 
-/// Mosaic buffers kept for reuse: a full-frame lossless L mosaic is 73 MB, an uncompressed one 66 MB,
-/// and a fresh one pays for its pages on first touch. Holds at most two idle.
 final class MosaicBufferPool: @unchecked Sendable {
     private let device: MTLDevice
     private let lock = NSLock()
@@ -470,6 +379,5 @@ final class MosaicBufferPool: @unchecked Sendable {
         lock.withLock { idle.removeAll() }
     }
 
-    /// The bytes of the buffers waiting for reuse.
     var idleBytes: Int { lock.withLock { idle.reduce(0) { $0 + $1.length } } }
 }

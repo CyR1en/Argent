@@ -1,30 +1,3 @@
-"""The mask session's experiments (SESSION.md beside this file).
-
-One session at Lightroom Classic with the owner present settles what Argent's mask arithmetic should
-copy before Phase 1 freezes it. Every experiment here is a *table job*: a photo, the plain develop
-settings, and a `MaskGroupBasedCorrections` table the plug-in writes with `photo:applyDevelopSettings`.
-No AI mask, no pointer gesture. This module is the catalogue: which items, in which job, for which
-question, and what the session costs. `jobs.py masks` writes the files; `analyze_masks.py` reads the
-exports back with the same plan, and `synth_masks.py` renders it with laws of its own so the analysis
-can be tried without Lightroom.
-
-Questions (PHASE0.md, masking-plan.md section 9):
-    Q1 partial coverage: does a partial mask scale the slider or the gain
-    Q2 overlap: how two masks combine, both orders, and whether list order matters
-    Q3 Amount: its range and what it scales
-    Q4 feather profile: radial at several Feather values, linear gradients
-    Q5 component algebra: Add, Subtract, Intersect, Invert of crossing gradients
-    Q6 the base: whether a mask's Highlights and Shadows read the same local base as the global ones
-    Q7 local and global together: the order, and whether a mask over everything equals the control
-    Q8 ranges: local Exposure's range and scale, and the other sliders'
-
-Charts (all real linear DNGs, since Lightroom ignores settings embedded in TIFFs):
-    R  mask-ramp.dng, 2000 x 1200: every row the same ramp, 12 stops under white to white
-    F  mask-flat.dng, 1600 x 1000: one flat field 2.5 stops under white (about mid-gray)
-    F2 mask-flat-half.dng, 800 x 500: the same at half the size, for resolution independence
-    L, AD, AB  the 2026-10-29 locality chart and the dark and bright adaptation charts
-    P  one a7 IV raw (the CC0 sample the earlier probe used), for whole-frame equality on a real picture
-"""
 import json
 import os
 import subprocess
@@ -39,7 +12,6 @@ import probe  # noqa: E402
 PLAN_VERSION = 1
 CATALOG_GUARD = "argent-masks-session"
 
-# Controls: letter -> (global develop key, local key in a correction, divisor from the panel's number to the stored one).
 # The divisors are third-party measurements on Lightroom 15.6 (GW capture 2, MCP-304/317): Exposure is stored as
 # EV / 4 (panel range -4...4), the other tone sliders as panel / 100.
 CONTROLS = {
@@ -54,11 +26,6 @@ TONE = ["C", "H", "S", "W", "B"]
 LOCAL_TYPE = ["H", "S"]
 GLOBAL_TYPE = ["W", "B", "C"]
 
-# Planning cost per item in seconds, by chart, and per job. The only throughput on record is the 2026-10-29
-# run: at least 175 renders (97 DNG charts of 6-7 MP, 78 raws of 33 MP; the research note counts 196) whose jobs
-# were written at 23:03 and logged done by 23:07, so at most 4 minutes: under 0.5 s a 6-7 MP chart and under
-# 2.5 s a raw, if time follows pixels. These costs are 2 to 4 times that, because a fresh catalog builds its
-# caches and masks add work.
 CHARTS = {
     "R": {"file": "mask-ramp.dng", "mp": 2.4, "sec": 1.0},
     "F": {"file": "mask-flat.dng", "mp": 1.6, "sec": 0.8},
@@ -67,13 +34,12 @@ CHARTS = {
     "AD": {"file": "adapt-dark.dng", "mp": 6.0, "sec": 1.6},
     "AB": {"file": "adapt-bright.dng", "mp": 6.0, "sec": 1.6},
     "P": {"file": "ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW", "mp": 33.0, "sec": 3.5, "raw": True},
-    # m06-confirm only: scenes unlike P and unlike each other. The other CC0 samples are P's scene, so they cannot test frame independence.
-    "P2": {"file": "Y-JG-SONY-A7-IV-0255.ARW", "mp": 33.0, "sec": 3.5, "corpus": True},  # high key: a dog on snow
-    "P3": {"file": "Y-JG-SONY-A7-IV-0602.ARW", "mp": 33.0, "sec": 3.5, "corpus": True},  # low key: dusk, dark trees under a bright sky
+    "P2": {"file": "Y-JG-SONY-A7-IV-0255.ARW", "mp": 33.0, "sec": 3.5, "corpus": True},
+    "P3": {"file": "Y-JG-SONY-A7-IV-0602.ARW", "mp": 33.0, "sec": 3.5, "corpus": True},
 }
-JOB_OVERHEAD = 12.0  # seconds a job spends on its export session and bookkeeping, apart from its items
-SESSION_SETUP_MIN = 15  # SESSION.md: catalog, install, launch, smoke check
-SESSION_WRAPUP_MIN = 12  # SESSION.md: quit, collect, analysis, revert, delete the catalog
+JOB_OVERHEAD = 12.0
+SESSION_SETUP_MIN = 15
+SESSION_WRAPUP_MIN = 12
 
 
 def stored(ctrl, value):
@@ -82,11 +48,7 @@ def stored(ctrl, value):
 
 
 def fmt(value):
-    """+50, -1.5, +0.25: a signed number for ids."""
     return f"{value:+g}"
-
-
-# MARK: Components and corrections (Lightroom's own field names; see MaskJob.lua)
 
 def component(what, op="add", invert=False, **fields):
     c = {"What": what, "MaskActive": True, "MaskBlendMode": 1 if op == "sub" else 0, "MaskInverted": bool(invert),
@@ -124,7 +86,6 @@ def inverted(c):
 
 
 def correction(values, comps, amount=1.0, name="c"):
-    """A correction (one mask in Lightroom's list): `values` are panel numbers by control letter."""
     c = {"What": "Correction", "CorrectionName": name, "CorrectionActive": True, "CorrectionAmount": amount,
          "CorrectionMasks": comps}
     for ctrl, value in values.items():
@@ -155,17 +116,15 @@ def full_radial():
 
 FULLS = {"grad": full_gradient, "far": full_gradient_far, "lum": full_range, "rad": full_radial}
 
-# Gradients, in the chart's normalized coordinates (origin top left, y down), as (Full point, Zero point).
 GEOM = {
-    "G1": ((0.5, 0.15), (0.5, 0.85)),   # down the frame: covered at the top
-    "GA": ((0.5, 0.10), (0.5, 0.70)),   # the overlapping pair for Q2: GA covers the top ...
-    "GB": ((0.5, 0.90), (0.5, 0.30)),   # ... GB the bottom; both reach 0.3 to 0.7
-    "GV": ((0.5, 0.15), (0.5, 0.85)),   # on the flat chart: vertical
-    "GH": ((0.15, 0.5), (0.85, 0.5)),   # horizontal
-    "GS": ((0.5, 0.45), (0.5, 0.55)),   # a short span
-    "GD": ((0.2, 0.2), (0.8, 0.8)),     # diagonal
+    "G1": ((0.5, 0.15), (0.5, 0.85)),
+    "GA": ((0.5, 0.10), (0.5, 0.70)),
+    "GB": ((0.5, 0.90), (0.5, 0.30)),
+    "GV": ((0.5, 0.15), (0.5, 0.85)),
+    "GH": ((0.15, 0.5), (0.85, 0.5)),
+    "GS": ((0.5, 0.45), (0.5, 0.55)),
+    "GD": ((0.2, 0.2), (0.8, 0.8)),
 }
-# A circle of radius 480 px on the 1600 x 1000 flat chart (the box is in the chart's normalized coordinates).
 RADIAL_BOX = (0.2, 0.02, 0.8, 0.98)
 
 
@@ -173,16 +132,13 @@ def geometry(name, op="add", invert=False):
     full, zero = GEOM[name]
     return linear(full, zero, op, invert)
 
-
-# MARK: The plan
-
 @dataclass
 class Item:
     id: str
     job: str
     chart: str
-    glob: dict            # plain develop settings by crs key
-    masks: list | None    # the MaskGroupBasedCorrections table, or None for none
+    glob: dict
+    masks: list | None
     meta: dict = field(default_factory=dict)
 
     @property
@@ -197,7 +153,7 @@ class Item:
 class Job:
     name: str
     title: str
-    gate: int = 0         # stop the whole run if this many mask items fail the read-back
+    gate: int = 0
     items: list = field(default_factory=list)
 
 
@@ -212,7 +168,6 @@ class Plan:
         return job
 
     def add(self, job, id, chart, glob=None, masks=None, **meta):
-        """Adds an item to `job` unless an identical one exists (then returns its id); a different one under the same id is a bug."""
         item = Item(id, job.name, chart, dict(glob or {}), masks, meta)
         if id in self.items:
             old = self.items[id]
@@ -223,7 +178,6 @@ class Plan:
         return id
 
     def select(self, **where):
-        """Items whose meta (or chart, job, id) holds every key=value of `where`."""
         def has(i, k, v):
             return (getattr(i, k) if k in ("chart", "job", "id") else i.meta.get(k)) == v
         return [i for i in self.items.values() if all(has(i, k, v) for k, v in where.items())]
@@ -232,13 +186,12 @@ class Plan:
         return self.items[id]
 
     def estimate(self):
-        """Seconds per job, items times the chart's planning cost plus the job's overhead; and the total in minutes for the session."""
         per_job = []
         for job in self.jobs:
             seconds = JOB_OVERHEAD + sum(CHARTS[i.chart]["sec"] for i in job.items)
             per_job.append((job.name, job.title, len(job.items), seconds))
         run = sum(s for *_, s in per_job) / 60
-        gb = sum(CHARTS[i.chart]["mp"] * 1e6 * 6 for i in self.items.values()) / 1e9   # 16-bit RGB TIFFs
+        gb = sum(CHARTS[i.chart]["mp"] * 1e6 * 6 for i in self.items.values()) / 1e9
         return {"jobs": per_job, "run_min": run, "total_min": SESSION_SETUP_MIN + run + SESSION_WRAPUP_MIN, "export_gb": gb}
 
     def summary(self):
@@ -258,7 +211,6 @@ class Plan:
 
 
 def locality_edges():
-    """x, as a share of the width, of the centres of the locality chart's 512- and 64-pixel squares (the same in every band)."""
     _, layout = make_charts.locality()
     centres = {}
     for sq in layout["squares"]:
@@ -271,7 +223,6 @@ E_RAMP = [-3, -2, -1.5, -1, -0.5, -0.25, 0.25, 0.5, 0.75, 1, 1.5, 2, 3]
 E_FLAT = [-4, -3, -2, -1.5, -1, -0.75, -0.5, -0.25, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4]
 E_HALF = [-2, -1.5, -1, -0.5, -0.25, 0.25, 0.5, 1, 1.5, 2]
 TONE_VALUES = [-100, -75, -50, -25, 25, 50, 75, 100]
-# One value of each control for the pair matrix: moderate, and the sign in which each does most.
 PAIR_VALUES = {"E": 1.0, "C": 50, "H": -50, "S": 50, "W": 50, "B": -50}
 STRONG_PAIRS = [(("W", 100), ("B", -100)), (("C", 100), ("W", 100)), (("H", -100), ("S", 100))]
 HALF_STRENGTH = {"C": 50, "H": -50, "S": 50, "W": 50, "B": -50}
@@ -279,7 +230,6 @@ STRONG_SIGNS = {"C": (100, -100), "H": (-100, 100), "S": (100, -100), "W": (100,
 
 
 def gid(chart, pairs):
-    """Id of a global render: R-gW+50_B-50, F-gE+1."""
     return f"{chart}-g" + "_".join(f"{c}{fmt(v)}" for c, v in pairs)
 
 
@@ -322,7 +272,6 @@ def _partial(plan):
             _ref(plan, job, "R", [(c, v)])
     _ref(plan, job, "R", [("W", 50), ("B", -50)])
     _ref(plan, job, "R", [("W", 100), ("B", -100)])
-    # Q1: one linear gradient down the ramp: each control at +-100 and at half strength; Exposure, for the coverage itself
     for c in TONE:
         for v in (*STRONG_SIGNS[c], HALF_STRENGTH[c]):
             plan.add(job, f"R-q1-G1-{c}{fmt(v)}", "R", masks=[correction({c: v}, [geometry("G1")])], role="mask", q="Q1",
@@ -330,7 +279,6 @@ def _partial(plan):
     for e in (2, 1, -1, -2):
         plan.add(job, f"R-q1-G1-E{fmt(e)}", "R", masks=[correction({"E": e}, [geometry("G1")])], role="mask", q="Q1",
                  ctrl="E", value=e, geom="G1", amount=1.0)
-    # Q3: Amount on a mask over everything, and on a gradient
     for a in (0, 0.25, 0.5, 0.75, 1.5, 2, 3):
         _full(plan, job, f"R-q3-E+1-a{a:g}", "R", {"E": 1}, amount=a, q="Q3", ctrl="E", value=1)
         plan.get(f"R-q3-E+1-a{a:g}").meta["amount"] = a
@@ -346,23 +294,18 @@ def _partial(plan):
              ctrl="E", value=2, amount=0.5, geom="G1")
     plan.add(job, "R-q3-G1-W+100-a0.5", "R", masks=[correction({"W": 100}, [geometry("G1")], 0.5)], role="mask", q="Q3",
              ctrl="W", value=100, amount=0.5, geom="G1")
-    # Q7: a gradient that covers the frame, each control at +-50 and +-100, Exposure at +-0.5, 1, 2
     for c in TONE:
         for v in (100, -100, 50, -50):
             _full(plan, job, f"R-q7-full-{c}{fmt(v)}", "R", {c: v}, q="Q7", ctrl=c, value=v)
     for e in (0.5, 1, 2, -0.5, -1, -2):
         _full(plan, job, f"R-q7-full-E{fmt(e)}", "R", {"E": e}, q="Q7", ctrl="E", value=e)
-    # Q8: past the sliders' range
     for c, v in (("W", 150), ("B", -150)):
         _full(plan, job, f"R-q8-full-{c}{fmt(v)}", "R", {c: v}, q="Q8", ctrl=c, value=v)
-    # the noise floor: the same settings again, in another file
     plan.add(job, "R-rep-base", "R", role="base", q="REP", of="R-base")
     plan.add(job, "R-rep-gW+100", "R", glob=glob_of([("W", 100)]), role="global", q="REP", of="R-gW+100", ctrl="W", values=[100])
 
 
 def pair_items(plan, job, a, b, tag="Q2"):
-    """The four renders of two controls at full coverage on the ramp: one mask holding both sliders, two masks in both
-    orders, and the global panel holding both. a, b = (letter, panel value)."""
     (ca, va), (cb, vb) = a, b
     key = f"{ca}{fmt(va)}_{cb}{fmt(vb)}"
     full = lambda values: correction(values, [full_gradient()])
@@ -374,7 +317,6 @@ def pair_items(plan, job, a, b, tag="Q2"):
 
 
 def twice_items(plan, job, c, v):
-    """The same control in two masks, each at v: against one mask and the global panel at 2v (renders of m01)."""
     plan.add(job, f"R-q2-{c}{fmt(v)}x2", "R", masks=[correction({c: v}, [full_gradient()]), correction({c: v}, [full_gradient()])],
              role="pair-twice", q="Q2", a=c, va=v, b=c, vb=v)
 
@@ -389,7 +331,6 @@ def _overlap(plan):
         twice_items(plan, job, c, v)
     for a, b in STRONG_PAIRS:
         pair_items(plan, job, a, b)
-    # partial overlap: two gradients that cross each other's edge; their coverage comes from Exposure on the same geometry
     def single(ctrl, value, geom):
         return plan.add(job, f"R-pp-{ctrl}{fmt(value)}-{geom}", "R", masks=[correction({ctrl: value}, [geometry(geom)])],
                         role="pp-single", q="PP", ctrl=ctrl, value=value, geom=geom)
@@ -403,7 +344,6 @@ def _overlap(plan):
         meta = dict(q="PP", a=ca, va=va, ga=ga, b=cb, vb=vb, gb=gb)
         plan.add(job, f"R-pp-{key}-ab", "R", masks=[ma, mb], role="pp-ab", **meta)
         plan.add(job, f"R-pp-{key}-ba", "R", masks=[mb, ma], role="pp-ba", **meta)
-    # Q7: the global panel and one mask over everything together, either way round
     for (ga, va), (mb, vb) in ((("W", 50), ("B", -50)), (("B", -50), ("W", 50)), (("C", 50), ("W", 50)), (("W", 50), ("C", 50)),
                                (("E", 1), ("H", -50)), (("H", -50), ("E", 1))):
         plan.add(job, f"R-lg-g{ga}{fmt(va)}-m{mb}{fmt(vb)}", "R", glob=glob_of([(ga, va)]),
@@ -431,7 +371,6 @@ def _feather(plan):
         for e in es:
             plan.add(job, f"F-q4-{g}-E{fmt(e)}", "F", masks=[correction({"E": e}, [geometry(g)])], role="mask", q="Q4",
                      shape="linear", geom=g, ctrl="E", value=e)
-    # Q5: two gradients that cross, a third, and every way of combining them
     A, B = geometry("GV"), geometry("GH")
     C = radial(*box, feather=50)
     algebra = {
@@ -442,10 +381,8 @@ def _feather(plan):
     }
     for name, comps in algebra.items():
         plan.add(job, f"F-q5-{name}", "F", masks=[correction({"E": 1}, comps)], role="mask", q="Q5", algebra=name, ctrl="E", value=1)
-    # Q8: local Exposure through and past its range, on the flat chart
     for e in (0.5, 1, 2, 3, 4, 5, 6, -1, -2, -4, -5):
         _full(plan, job, f"F-q8-full-E{fmt(e)}", "F", {"E": e}, q="Q8", ctrl="E", value=e)
-    # the same shapes at half the size: does the edge scale with the picture
     _base(plan, job, "F2")
     for e in E_HALF:
         _ref(plan, job, "F2", [("E", e)])
@@ -465,7 +402,6 @@ def _base_job(plan, edges):
         _ref(plan, job, "L", [(c, v)], q="Q6")
         _full(plan, job, f"L-q6-full-{c}{fmt(v)}", "L", {c: v}, q="Q6", ctrl=c, value=v)
         for size, x in edges.items():
-            # a hard vertical edge through the middle of the square of that size: covered to the left of it
             comps = [linear(full=(x - 0.0005, 0.5), zero=(x + 0.0005, 0.5))]
             plan.add(job, f"L-q6-edge{size}-{c}{fmt(v)}", "L", masks=[correction({c: v}, comps)], role="mask", q="Q6",
                      ctrl=c, value=v, edge=size, edge_x=x)
@@ -474,10 +410,8 @@ def _base_job(plan, edges):
         for c, v in (("H", -100), ("S", 100)):
             _ref(plan, job, chart, [(c, v)], q="Q6")
             _full(plan, job, f"{chart}-q6-full-{c}{fmt(v)}", chart, {c: v}, q="Q6", ctrl=c, value=v)
-            # only the ramp band (the top 20 % of the frame) is covered, far from the content below it
             plan.add(job, f"{chart}-q6-band-{c}{fmt(v)}", chart,
                      masks=[correction({c: v}, [linear(full=(0.5, 0.15), zero=(0.5, 0.19))])], role="mask", q="Q6", ctrl=c, value=v, band=True)
-    # a real picture: the global panel against a mask over everything, and a gradient
     _base(plan, job, "P")
     for c, v in (("E", 1), ("H", -100), ("S", 100), ("W", 50), ("B", -50), ("C", 50)):
         _ref(plan, job, "P", [(c, v)], q="Q7")
@@ -492,25 +426,19 @@ def _extra(plan):
 
 
 def _confirm(plan):
-    """m06-confirm, from the audit of the first session (P0-L1b): what no export of m00 to m05 can decide. Its `q` tags end in x so that
-    analyze_masks.py, which answers Q1 to Q8 from m00 to m05, reads the same items as before; m06 is read by the audit's own scripts."""
     job = plan.job("m06-confirm", "radial family, ellipse, invert; H/S against Exposure on real pictures; Amount beyond 1; other pictures; panel with a mask; W and B together")
     box = RADIAL_BOX
-    # a. the radial feather family at Exposure -2, and the half-size twin of the hard edge and of Feather 100
     for f in (5, 15, 20, 35, 60, 85):
         plan.add(job, f"F-q4-rad-f{f}-E-2", "F", masks=[correction({"E": -2}, [radial(*box, feather=f)])], role="mask", q="Q4x", shape="radial", feather=f, ctrl="E", value=-2)
     for f in (0, 100):
         plan.add(job, f"F2-q4-rad-f{f}-E-2", "F2", masks=[correction({"E": -2}, [radial(*box, feather=f)])], role="mask", q="Q4x", shape="radial", feather=f, ctrl="E", value=-2)
-    # b. ellipses, Feather 50, Exposure -2: how a box and an angle map to an ellipse
     wide, square = (0.1, 0.25, 0.9, 0.75), (0.2, 0.2, 0.8, 0.8)
     for name, b, ang, f in (("wide-a0", wide, 0, 50), ("wide-a30", wide, 30, 50), ("wide-a90", wide, 90, 50), ("wide-a-30", wide, -30, 50),
                             ("sq-a0", square, 0, 50), ("sq-a45", square, 45, 50), ("wide-a0-f100", wide, 0, 100)):
         plan.add(job, f"F-q4-ell-{name}-E-2", "F", masks=[correction({"E": -2}, [radial(*b, feather=f, angle=ang)])], role="mask", q="Q4x", shape="ellipse", feather=f, angle=ang, ctrl="E", value=-2)
-    # c. inverted radials
     for f in (10, 25, 75):
         plan.add(job, f"F-q4-rad-f{f}-inv-E-2", "F", masks=[correction({"E": -2}, [radial(*box, feather=f, invert=True)])], role="mask", q="Q4x", shape="radial", feather=f, invert=True, ctrl="E", value=-2)
     plan.add(job, "F-q4-ell-wide-a0-inv-E-2", "F", masks=[correction({"E": -2}, [radial(*wide, feather=50, invert=True)])], role="mask", q="Q4x", shape="ellipse", feather=50, invert=True, ctrl="E", value=-2)
-    # d. Highlights and Shadows against Exposure on real pictures, panel and mask; `far` gradients, so the last rows are covered
     _ref(plan, job, "P", [("E", -1)], q="Q7x")
     for e in (1, -1):
         for c, v in (("H", -100), ("S", 100)):
@@ -524,72 +452,57 @@ def _confirm(plan):
     for e in (1, -1):
         for c, v in (("H", -100), ("S", 100)):
             _ref(plan, job, "P3", [("E", e), (c, v)], q="Q7x", pair=f"E{fmt(e)}_{c}{fmt(v)}")
-    # e. Amount beyond 1 for the tone controls, and the product value x Amount against the slider's range
     for c, v in (("W", 100), ("B", -100), ("H", -100), ("S", 100), ("C", 100)):
         _full(plan, job, f"R-q3-{c}{fmt(v)}-a2", "R", {c: v}, amount=2, q="Q3x", ctrl=c, value=v, amount_read=2)
     _full(plan, job, "R-q3-W+100-a1.5", "R", {"W": 100}, amount=1.5, q="Q3x", ctrl="W", value=100, amount_read=1.5)
     _full(plan, job, "R-q3-W+50-a2", "R", {"W": 50}, amount=2, q="Q3x", ctrl="W", value=50, amount_read=2)
     _full(plan, job, "R-q3-E+1-a2.5", "R", {"E": 1}, amount=2.5, q="Q3x", ctrl="E", value=1, amount_read=2.5)
-    # f. Whites and Blacks together in one mask, on a grid: are they one levels stretch?
     for w in (25, 50, 100):
         for b in (-25, -50, -100, 50):
             plan.add(job, f"R-q2x-W{fmt(w)}_B{fmt(b)}-one", "R", masks=[correction({"W": w, "B": b}, [full_gradient_far()])], role="pair-one", q="Q2x", w=w, b=b)
-    # g. other scenes: are a mask's Whites, Blacks and Contrast the same curves on any picture? (option B rests on this)
     for chart in ("P2", "P3"):
         if chart == "P2":
             _base(plan, job, chart)
         for c, v in (("W", 50), ("B", -50), ("C", 50)):
             _ref(plan, job, chart, [(c, v)], q="Q7x")
             _full(plan, job, f"{chart}-q7-far-{c}{fmt(v)}", chart, {c: v}, kind="far", q="Q7x", ctrl=c, value=v)
-    # h. Highlights and Shadows, local against panel, at +-50 on the real picture
     for c, v in (("H", -50), ("S", 50)):
         _ref(plan, job, "P", [(c, v)], q="Q6x")
         _full(plan, job, f"P-q7-far-{c}{fmt(v)}", "P", {c: v}, kind="far", q="Q6x", ctrl=c, value=v)
-    # i. Whites, Blacks and Contrast at their strongest on the real picture (m04 has only +-50)
     for c, v in (("W", 100), ("B", -100), ("C", 100)):
         _ref(plan, job, "P", [(c, v)], q="Q7x")
         _full(plan, job, f"P-q7-far-{c}{fmt(v)}", "P", {c: v}, kind="far", q="Q7x", ctrl=c, value=v)
-    # j. the panel and a mask on the same control: do they add sliders, add gains, or follow one another?
     for c, v in (("E", 1), ("H", -50), ("S", 50), ("W", 50), ("B", -50), ("C", 50)):
         plan.add(job, f"R-lgx-g{c}{fmt(v)}-m{c}{fmt(v)}", "R", glob=glob_of([(c, v)]), masks=[correction({c: v}, [full_gradient_far()])], role="local-global", q="Q7x", g=c, vg=v, m=c, vm=v)
 
 
 def _render_law(plan):
-    """m07-law, from P0-L1c: the render law "sum the sliders, evaluate once" had only been seen on the ramp and at sums up to 100.
-    Masks that overlap on a real picture, sums past 100 across masks, three masks, and Amount 2 on the sign m06 did not try."""
     job = plan.job("m07-law", "the render law on a real picture: overlapping masks, sums past 100 across masks, three masks, Amount 2 on the other sign")
     far = full_gradient_far
 
     def masks(*values):
         return [correction(v, [far()], name="abc"[i]) for i, v in enumerate(values)]
 
-    # a. two masks over everything against one holding both, on the real picture
     for a, b in ((("W", 50), ("B", -50)), (("C", 50), ("W", 50)), (("H", -50), ("S", 50))):
         pair = f"{a[0]}{fmt(a[1])}_{b[0]}{fmt(b[1])}"
         plan.add(job, f"P-o-{pair}-ab", "P", masks=masks(dict([a]), dict([b])), role="pair", q="Qo", pair=pair, order="ab")
         plan.add(job, f"P-o-{pair}-one", "P", masks=masks({**dict([a]), **dict([b])}), role="pair-one", q="Qo", pair=pair)
     plan.add(job, "P-o-W+50_B-50-ba", "P", masks=masks({"B": -50}, {"W": 50}), role="pair", q="Qo", pair="W+50_B-50", order="ba")
-    # b. the same control in two masks, against one mask at the sum (P-q7-far-W+100 is in m06)
     plan.add(job, "P-o-W+50x2", "P", masks=masks({"W": 50}, {"W": 50}), role="pair", q="Qo", pair="W+50x2")
     plan.add(job, "P-o-H-50x2", "P", masks=masks({"H": -50}, {"H": -50}), role="pair", q="Qo", pair="H-50x2")
     _full(plan, job, "P-q7-far-H-100", "P", {"H": -100}, kind="far", q="Qo", ctrl="H", value=-100)
-    # c. gradients that overlap in a band, on the real picture, in both orders
     a, b = {"W": 50}, {"B": -50}
     plan.add(job, "P-pp-W+50-GA_B-50-GB-ab", "P", masks=[correction(a, [geometry("GA")], name="a"), correction(b, [geometry("GB")], name="b")], role="pair", q="Qo", order="ab")
     plan.add(job, "P-pp-W+50-GA_B-50-GB-ba", "P", masks=[correction(b, [geometry("GB")], name="b"), correction(a, [geometry("GA")], name="a")], role="pair", q="Qo", order="ba")
-    # d. the panel and a mask on the same control, on the real picture
     for c, v in (("C", 50), ("W", 50), ("H", -50)):
         plan.add(job, f"P-lgx-g{c}{fmt(v)}-m{c}{fmt(v)}", "P", glob=glob_of([(c, v)]), masks=masks({c: v}), role="local-global", q="Qo", g=c, vg=v, m=c, vm=v)
-    # e. sums past 100 across masks, against Amount 2 on one mask (m06 has those for this sign)
     for c, v in (("W", 100), ("B", -100), ("C", 100), ("H", -100), ("S", 100)):
         plan.add(job, f"R-o-{c}{fmt(v)}x2", "R", masks=masks({c: v}, {c: v}), role="pair", q="Qo", ctrl=c, value=v)
     plan.add(job, "R-o-W+100x3", "R", masks=masks({"W": 100}, {"W": 100}, {"W": 100}), role="pair", q="Qo", ctrl="W", value=100)
-    # f. three masks against one holding all three, and in reverse order
     trio = ({"C": 50}, {"W": 50}, {"B": -50})
     plan.add(job, "R-o-C+50_W+50_B-50-abc", "R", masks=masks(*trio), role="pair", q="Qo", order="abc")
     plan.add(job, "R-o-C+50_W+50_B-50-cba", "R", masks=masks(*reversed(trio)), role="pair", q="Qo", order="cba")
     plan.add(job, "R-o-C+50_W+50_B-50-one", "R", masks=masks({**trio[0], **trio[1], **trio[2]}), role="pair-one", q="Qo")
-    # g. Amount 2 on the sign m06 did not try, so the rows past 100 are measured on both signs
     for c, v in (("W", -100), ("B", 100), ("H", 100), ("S", -100), ("C", -100)):
         _full(plan, job, f"R-q3-{c}{fmt(v)}-a2", "R", {c: v}, amount=2, q="Q3x", ctrl=c, value=v, amount_read=2)
 
@@ -605,9 +518,6 @@ def build():
     _confirm(plan)
     _render_law(plan)
     return plan
-
-
-# MARK: Writing the jobs
 
 def source_path(chart, charts_dir, root=None):
     entry = CHARTS[chart]
@@ -627,7 +537,6 @@ def clone(source, target):
 
 
 def job_text(plan, job, root, charts_dir, out_dir, allow_missing=False, repo_root=None):
-    """The text of `job`'s file and the files it names: [(path, bytes)] to write, [(source, target)] to clone."""
     lines = [f"CATALOG\t{CATALOG_GUARD}", "MODE\tmasks", f"OUT\t{out_dir}", f"NOTE\t{job.title}"]
     if job.gate:
         lines.append(f"GATE\t{job.gate}")
@@ -648,8 +557,6 @@ def job_text(plan, job, root, charts_dir, out_dir, allow_missing=False, repo_roo
 
 
 def write_plan(plan, root, jobs_dir, charts_dir, allow_missing=False, only=None, repo_root=None):
-    """Writes everything the session needs under `root` (inputs, mask tables, masks-plan.json) and the job files into `jobs_dir`;
-    the caller has checked READY if jobs_dir is the plug-in's. Returns the job names written."""
     root, jobs_dir = Path(root), Path(jobs_dir)
     jobs_dir.mkdir(parents=True, exist_ok=True)
     written = []
@@ -672,7 +579,6 @@ def write_plan(plan, root, jobs_dir, charts_dir, allow_missing=False, only=None,
 
 
 def load_plan(path):
-    """The plan a session wrote, from masks-plan.json, as a Plan."""
     data = json.loads(Path(path).read_text())
     plan = Plan()
     for j in data["jobs"]:

@@ -34,7 +34,6 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import probe  # noqa: E402
 
-# The tone base field's constants: the gain-table compilers' (probe.py), fitted by fit_targets.py.
 RADIUS_FRACTION = probe.RADIUS_FRACTION
 EPSILON = probe.EPSILON
 COEFFICIENT_SHARE = probe.COEFFICIENT_SHARE
@@ -46,8 +45,6 @@ FLAG = {"exposure": "--exposure-ev", "contrast": "--contrast", "highlights": "--
 
 
 def reach(control, value, base_L, dL):
-    """The named check: what each control does where Lightroom's leaves the picture alone, or how
-    far into the midtones it reaches."""
     if control == "highlights":
         m = base_L < 40
         return "mean below L*40", float(np.mean(dL[m])) if m.any() else float("nan")
@@ -67,8 +64,6 @@ def curve(base_L, dL):
 
 
 class Side:
-    """One renderer's unadjusted L*, its transfer, and its changes, at the analysis resolution."""
-
     def __init__(self, L0, x, xb):
         self.L0 = L0
         valid = (L0 > 0.3) & (L0 < 99.0)

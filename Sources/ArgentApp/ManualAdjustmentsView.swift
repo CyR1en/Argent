@@ -3,14 +3,6 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// Frame-only refinements in the Adjust panel beside the workspace: a spine of focuses down its leading edge (`AdjustSpine`),
-/// and beside it the one page that is open. The page has the focus's name at its head with the save line, the histogram
-/// where the focus changes the whole picture's tones and colours, its controls, and at its foot what every focus shares:
-/// the starting point, Compare and Reset (`AdjustFooter`). Edits, the spine's last item, lists what the frame holds of its
-/// own in place of a focus (`AdjustEditsView`).
-///
-/// One kind of work shows at a time. Until 2026-12-07 the panel was six sections folded under one another beneath a filter,
-/// and a frame's Light, its masks and its crop were all a scroll apart in one column.
 struct ManualAdjustmentsView: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -19,7 +11,6 @@ struct ManualAdjustmentsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lens: (file: LensFile, hasProfile: Bool)?
     @State private var isCompact = false
-    /// The page is scrolled under its head, which then has an edge.
     @State private var isScrolled = false
 
     var body: some View {
@@ -29,7 +20,6 @@ struct ManualAdjustmentsView: View {
             AdjustSpine(frame: frame)
             VStack(spacing: 0) {
                 head(page)
-                // One page at a time: the next comes in from the side of the spine its focus is on, and the last leaves at once.
                 ZStack {
                     pageContent(page, destination: navigation.destination)
                         .id(page)
@@ -42,7 +32,6 @@ struct ManualAdjustmentsView: View {
                 AdjustFooter(frame: frame)
             }
             .frame(width: Graphite.Metric.adjustPanelWidth - Graphite.Metric.adjustSpine)
-            // The histogram goes and comes with the focus, and the page under it takes the room.
             .animation(reduceMotion ? nil : Graphite.Motion.settle, value: Self.showsHistogram(page))
         }
         .onGeometryChange(for: Bool.self) { $0.size.height < 680 } action: { isCompact = $0 }
@@ -57,7 +46,6 @@ struct ManualAdjustmentsView: View {
         .clipShape(panel)
         .contentShape(panel)
         .background {
-            // Kept off the workspace across the gutter, where a zoomed frame can run to its edge.
             WorkspaceShadow(cornerRadius: Graphite.Metric.workspaceRadius, isDark: Graphite.isDark, fill: Graphite.chrome,
                             sparedLeadingGap: Graphite.Metric.inspectorGutter)
         }
@@ -68,8 +56,6 @@ struct ManualAdjustmentsView: View {
             }
         }
         .environment(\.isOnGlass, true)
-        // No focus ring on anything in the panel, the system's included: its controls show no focus indicator (the owner,
-        // 2026-12-07). The keyboard still reaches them; a slider, the curve graph and the mask list draw none of their own.
         .focusEffectDisabled()
         .foregroundStyle(Graphite.text)
         .accessibilityElement(children: .contain)
@@ -90,13 +76,10 @@ struct ManualAdjustmentsView: View {
         }
     }
 
-    /// Whether `page`'s head has the histogram (`AdjustInspectorTab.showsHistogram`); never Edits'.
     static func showsHistogram(_ page: AdjustInspectorPage) -> Bool {
         if case .focus(let tab) = page { tab.showsHistogram } else { false }
     }
 
-    /// The page's name, the save line and Close; under them a merged frame's own line, then the histogram on the focuses
-    /// that have it. On Light it is also a control, each tonal range dragged for its slider (`InspectorHistogram`).
     private func head(_ page: AdjustInspectorPage) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: Graphite.Metric.s) {
@@ -132,8 +115,6 @@ struct ManualAdjustmentsView: View {
         .zIndex(1)
     }
 
-    /// The page, scrolling under the head where it is longer than the panel: what the frame waits for or has to say, then
-    /// the focus's controls or Edits. A jump from Edits brings what it was for into view.
     @ViewBuilder private func pageContent(_ page: AdjustInspectorPage, destination: InspectorDestination?) -> some View {
         let scroll = ScrollViewReader { reader in
             ScrollView {
@@ -185,11 +166,9 @@ struct ManualAdjustmentsView: View {
 }
 
 extension EnvironmentValues {
-    /// The Adjust panel is short: its head and its histogram take less of it.
     @Entry var isCompactAdjustInspector = false
 }
 
-/// A page coming in: a few points from the side its focus is on, and out of nothing.
 private struct PageEntry: ViewModifier {
     let shift: CGFloat
     let opacity: Double
@@ -199,10 +178,6 @@ private struct PageEntry: ViewModifier {
     }
 }
 
-// MARK: - A row a jump was for
-
-/// A row that a click on a line of Edits was for (`RollModel.revealInspectorEdit`): it is what its page scrolls to, and it
-/// says so once, with a light that fades.
 private struct RevealedEdit: ViewModifier {
     let destination: InspectorDestination
     @Environment(RollModel.self) private var model
@@ -230,16 +205,11 @@ private struct RevealedEdit: ViewModifier {
 }
 
 extension View {
-    /// Marks the row a jump to `destination` is for.
     func revealsEdit(_ destination: InspectorDestination) -> some View {
         modifier(RevealedEdit(destination: destination))
     }
 }
 
-// MARK: - The head's leaves
-
-/// Edits save themselves (docs/manual-development.md, "Autosave"); the line beside the heading says where they stand. A
-/// failure is said here in two words, and in full with its Retry among the notices under the heading.
 private struct AdjustSaveLine: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -250,7 +220,6 @@ private struct AdjustSaveLine: View {
             StatusLabel(symbol: "exclamationmark.triangle", text: "Not saved", isCompact: true)
                 .help(message)
         } else {
-            // One line for the three, so the spinner gives way to the check in place, which is drawn on as the save ends.
             let isSaving = status == .saving, isSaved = status == .saved
             StatusLabel(symbol: isSaved || isSaving ? "checkmark" : "circle",
                         text: isSaving ? "Saving…" : isSaved ? "Saved" : "No adjustments", isBusy: isSaving, isCompact: true)
@@ -261,10 +230,6 @@ private struct AdjustSaveLine: View {
     }
 }
 
-/// What keeps the frame from being refined, or what has changed under its pin: an issue and its
-/// action, preparation, Auto having moved on, or a save that failed, with its Retry. Above the page's controls, on a light
-/// ground of their own, and nothing at all while there is nothing to say. The Masks page says what it waits for under its
-/// tiles, which are what is waiting.
 private struct AdjustNotices: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -338,11 +303,7 @@ private struct AdjustNotices: View {
     }
 }
 
-// MARK: - Light, Color and Detail
-
 extension AdjustInspectorTab {
-    /// The focus's sliders as its page lays them out: each inner list a pair, or a run, read together, with more room
-    /// between two of them. Exposure and Contrast stand alone; the tones go by their ends.
     var sliderRuns: [[ManualAdjustments.Slider]] {
         switch self {
         case .light: [[.light(.exposure)], [.light(.contrast)], [.light(.highlights), .light(.shadows)], [.light(.whites), .light(.blacks)]]
@@ -352,8 +313,6 @@ extension AdjustInspectorTab {
         }
     }
 
-    /// `sliderRuns` on a frame's stock. A black-and-white stock has no balance to turn, so Color's balance is left out on one,
-    /// unless the frame keeps a balance from a colour stock (`keepsBalance`): Edits lists it, and its line leads here.
     func sliderRuns(monochrome: Bool, keepsBalance: Bool) -> [[ManualAdjustments.Slider]] {
         sliderRuns.filter { run in !monochrome || keepsBalance || !run.contains(where: Self.isBalance) }
     }
@@ -363,11 +322,6 @@ extension AdjustInspectorTab {
     }
 }
 
-/// Light's, Color's or Detail's page: the focus's sliders and nothing else, in the runs they are read in
-/// (`AdjustInspectorTab.sliderRuns`). Light opens on Exposure, on a card of its own with its scale of stops under it. A
-/// black-and-white stock has no balance to turn, so Color is then Vibrance and Saturation alone; a balance the frame keeps
-/// from a colour stock still shows, stilled, over a line that says it does nothing here, so Edits' line for it has a row to
-/// lead to. Reset Balance and Edits clear it.
 private struct SliderPage: View {
     let frame: Frame
     let tab: AdjustInspectorTab
@@ -392,7 +346,6 @@ private struct SliderPage: View {
                     }
                 }
                 .disabled(isDormant)
-                // Exposure's card has more room under it than a pair has.
                 .padding(.top, index == 0 ? 0 : runs[index - 1] == [.light(.exposure)] ? AdjustRowMetric.cardSpacing : AdjustRowMetric.pairSpacing)
             }
         }
@@ -402,15 +355,6 @@ private struct SliderPage: View {
     }
 }
 
-// MARK: - The foot
-
-/// What every focus shares, on one line at the panel's foot: where the frame starts from, a quiet menu at its leading end;
-/// Compare, held, to see the frame as it starts; and Reset, a menu under one glyph: the open focus's own resets, then the
-/// return to the starting point (`InspectorMenus.resetMenu`). Nothing waits behind Option.
-///
-/// The three share the column's 244 points at either starting point, From Original being the longer
-/// (`AdjustInspectorStateTests` holds the fit): so Compare has no symbol and does not name what it compares to, which the
-/// menu beside it says, and Reset is its glyph.
 struct AdjustFooter: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -425,7 +369,6 @@ struct AdjustFooter: View {
     var body: some View {
         HStack(spacing: Graphite.Metric.s) {
             AdjustStartingPoint(frame: frame)
-                // Its words begin where the page's do: the face's own padding stands outside the column.
                 .padding(.leading, -AdjustStartingPoint.inset)
             Spacer(minLength: 0)
             compareButton
@@ -445,8 +388,6 @@ struct AdjustFooter: View {
 
     private var compareButton: some View {
         Button {
-            // VoiceOver and a keyboard activation can toggle the comparison; the pointer
-            // gesture below shows it only while held, including cancellation on release.
             model.isComparingAuto.toggle()
         } label: {
             Text("Compare")
@@ -468,14 +409,6 @@ struct AdjustFooter: View {
     }
 }
 
-/// Where the frame's edits start: Auto, or the Original, the frame as shot at its Rated at through
-/// the film, with none of Auto's corrections. Choosing the other clears every adjustment the frame holds in one
-/// undo step (docs/manual-development.md, "Starting from Original"), so it is a menu and not a switch a stray click can
-/// throw: the menu says what the choice costs before it is made. Only the choice not made can be made, so the menu is
-/// disabled, as the sliders are, when that one cannot.
-///
-/// It is said once, quietly, at the foot's leading end: "From Auto", words until the pointer is on them. It had a line of
-/// its own under the panel's title until 2026-12-07, for something chosen once a frame at most.
 private struct AdjustStartingPoint: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -483,7 +416,6 @@ private struct AdjustStartingPoint: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
-    /// The face's padding before its first word.
     static let inset: CGFloat = 7
 
     var body: some View {
@@ -534,18 +466,14 @@ enum ManualAdjustmentNumberInput {
         resolve(text, spec: .light(control), startingAt: startingAt, current: current, locale: locale)
     }
 
-    /// `startingAt` is the row's snapshot when the entry began, `current` the snapshot now.
     static func resolve<Snapshot: Equatable>(_ text: String, spec: AdjustmentSliderSpec,
                                              startingAt: Snapshot?, current: Snapshot,
                                              locale: Locale = .current) -> Result {
-        // A field may still own focus when Reset, Undo or a source refresh replaces its edit.
-        // Even an unchanged control belongs to the old entry if another adjustment changed.
         guard let startingAt, startingAt == current else { return .superseded }
         guard let parsed = parse(text, locale: locale), spec.range.contains(parsed) else { return .invalid }
         return .value(spec.snapped(parsed))
     }
 
-    /// An untouched field has no edit to apply, even if the display rounds the stored value.
     static func resolve<Snapshot: Equatable>(_ text: String, spec: AdjustmentSliderSpec,
                                              entry: (snapshot: Snapshot, wasEdited: Bool)?, current: Snapshot,
                                              locale: Locale = .current) -> Result? {
@@ -553,7 +481,6 @@ enum ManualAdjustmentNumberInput {
         return resolve(text, spec: spec, startingAt: entry?.snapshot, current: current, locale: locale)
     }
 
-    /// Normalize the locale's signs, which may include direction marks, and decimal digits for Swift's float parser.
     static func parse(_ text: String, locale: Locale = .current) -> Float? {
         let formatter = NumberFormatter()
         formatter.locale = locale
@@ -602,44 +529,27 @@ private struct NumberEntryEditObserver: NSViewRepresentable {
     }
 }
 
-/// The sizes of an inspector row: its name and its value on one line, and its track under them, running the column's width.
-/// Beside its name, as the row was until 2026-11-17, a track had what the name's column and the value's left it, 106 of the
-/// column's 240 points; under them it has all of the column (`Graphite.Metric.adjustColumn`), and so more than twice the
-/// travel for the same hand, at the row's old pitch of 40 points (the line, the track and the room between two rows).
 enum AdjustRowMetric {
-    /// The row's first line, its name and its value.
     static let line: CGFloat = 18
-    /// The track under it: the knob's 11 points and the ruler under the track.
     static let track: CGFloat = 16
-    /// Between a row's name and its reset arrow, and the arrow's own width.
     static let nameGap: CGFloat = 1
     static let resetArrow: CGFloat = 12
-    /// Wide enough for the longest value any row shows ("+5.00", 36.2 pt in the row's digits) inside the field's 4 pt padding a side: at 42 a
-    /// two-decimal Exposure was truncated to "+0....".
     static let value: CGFloat = 46
-    /// The least room between a name's reset arrow and the value.
     static let spacing: CGFloat = 6
-    /// A range's two values, each wide enough for "100" inside the field's padding, and "to" between them.
     static let rangeValue: CGFloat = 34
     static let rangeWord: CGFloat = 16
-    /// Between two rows; between two pairs of a tab's rows, which reads them as pairs; and over a group's heading.
     static let rowSpacing: CGFloat = 6
     static let pairSpacing: CGFloat = 14
     static let sectionSpacing: CGFloat = 16
-    /// Under Exposure's card, which is a thing of its own over Light's rows.
     static let cardSpacing: CGFloat = 20
-    /// From Straighten's card's edges to its words; its dial runs edge to edge.
     static let dialInset: CGFloat = 12
 }
 
-/// A value at the end of an inspector row: plain text until hovered or focused, then a field on a fill, with no ring round it.
 struct AdjustValueFieldStyle: ViewModifier {
     var isFocused: Bool
     var isHovered: Bool
     var isZero: Bool
 
-    /// Whether the field draws its own text. A row whose value is drawn over it as text (`AdjustValueTextStyle`) leaves it clear
-    /// until the field takes the keyboard.
     var showsText = true
     var width = AdjustRowMetric.value
     var font = Graphite.Typeface.number
@@ -659,7 +569,6 @@ struct AdjustValueFieldStyle: ViewModifier {
     }
 }
 
-/// The value as `AdjustValueFieldStyle` draws its field's text, for a value shown as text over the field.
 struct AdjustValueTextStyle: ViewModifier {
     var isZero: Bool
     var font = Graphite.Typeface.number
@@ -667,32 +576,22 @@ struct AdjustValueTextStyle: ViewModifier {
     func body(content: Content) -> some View {
         content
             .font(font)
-            // A value at its default steps back, so the ones that moved are what a column of numbers shows.
             .foregroundStyle(isZero ? Graphite.tertiaryText : Graphite.text)
             .lineLimit(1)
             .padding(.horizontal, 4)
     }
 }
 
-/// Which of the values that come to a row from elsewhere its knob glides to and its number counts to: one that comes by
-/// itself, a reset, an undo or a paste, which is seen to move them. A gradient's handle dragged on the photograph sends
-/// its rows a run of values, each within `Graphite.Motion.runGap` of the last, and those are shown as they come: gliding
-/// and counting to each, the rows trailed the handle and drew at every display frame beside the photograph, which lost a
-/// fifth of the drag's refreshes (measured, Roll workflow section 24).
 @MainActor
 final class ValueArrivals {
     private var last: (value: Float, glides: Bool)?
     private var lastFromElsewhere: CFTimeInterval?
     private let now: () -> CFTimeInterval
 
-    /// `now` is the clock, in seconds; a test gives its own.
     init(now: @escaping () -> CFTimeInterval = CACurrentMediaTime) {
         self.now = now
     }
 
-    /// Whether the row glides and counts to `value`: it came from elsewhere, not from the row's own slider or scrub
-    /// (`isOwn`), by itself and not as one of a run, and is not the first the row shows. Asked again about the same
-    /// value it answers the same, so the row may ask each time it is drawn.
     func glides(to value: Float, isOwn: Bool) -> Bool {
         if let last, last.value == value { return last.glides }
         var glides = false
@@ -707,9 +606,6 @@ final class ValueArrivals {
     }
 }
 
-/// One of the whole picture's sliders, on Light's, Color's or Detail's page: the row below, bound to the frame's own values. Its
-/// gesture's steps go to the print alone, the edit taking them once as it ends (`RollModel.moveLight`), as a mask's rows do; the
-/// row shows its own steps meanwhile. A Color or a Detail row's menu also offers its page's reset, which has no button.
 struct LightAdjustmentRow: View {
     let frame: Frame
     let slider: ManualAdjustments.Slider
@@ -719,8 +615,6 @@ struct LightAdjustmentRow: View {
         let gesture = model.lightGestureGeneration
         ManualAdjustmentRow(spec: .light(slider), help: slider.adjustmentHelp,
                             value: Binding(get: { model.manualAdjustments(for: frame).value(for: slider) },
-                                           // A step the slider queued before the model replaced its gesture, landing before the row
-                                           // is drawn again with the new one, is the old gesture's.
                                            set: { if model.lightGestureGeneration == gesture { model.moveLight(slider, to: $0, for: frame) } }),
                             snapshot: model.manualAdjustments(for: frame),
                             gesture: gesture,
@@ -729,8 +623,6 @@ struct LightAdjustmentRow: View {
                             groupReset: groupReset,
                             layout: slider == .light(.exposure) ? .exposure : .row,
                             onSliderWriteQueued: { model.queuedLightSliderWrite = (frame.url, gesture, $0) })
-            // One of Light's six lights its tonal range on the histogram while the pointer is over its row. The row does not
-            // read the zone, so lighting it runs the histogram alone.
             .onHover { isOver in
                 guard case .light(let control) = slider else { return }
                 if isOver {
@@ -751,37 +643,21 @@ struct LightAdjustmentRow: View {
     }
 }
 
-/// A panel's request that its rows take what is still being typed in them, before it reads the values they are part of. A row
-/// writes a typed value when its field gives up the keyboard, which a press of the panel's own button or its key does not make
-/// it do: the Stock Builder's Save would compile the recipe as it was before the number was typed. The panel counts its requests
-/// here; at each, the row whose field has the keyboard commits its text in the same update, so what the panel starts once that
-/// update is over (a `task` on the count) reads the value. A text the row cannot take stays in its field with the row's own
-/// message, and `rejected` says so, so the panel does not go on as if it had been taken.
 struct ValueEntryCommit: Sendable {
     var requests = 0
     var rejected: (@MainActor @Sendable () -> Void)?
 }
 
 extension EnvironmentValues {
-    /// No requests, and no one to tell: a row in the Adjust inspector, whose values are written as they change.
     @Entry var valueEntryCommit = ValueEntryCommit()
 }
 
-/// How an inspector slider's row is laid out.
 enum ManualAdjustmentRowLayout: Equatable, Sendable {
-    /// Its name and its value on a line, its track under them.
     case row, exposure
-    /// Straighten, on the card Crop's page draws round it (`CropTransformView`): its name and its angle on a line, inset as
-    /// the card's own words are, and under them its dial, which runs the card's whole width so the tape fades into both edges.
     case dial
-    /// One end of a range, laid with the other over a name and a track that their row draws (`LensHueRow`): no name of its
-    /// own, and on the track its knob alone. The low end's value stands before the high end's, which comes last on the line
-    /// after "to".
     case rangeLow, rangeHigh
 }
 
-/// A whole row answers the pointer where it has nothing drawn, so its hover holds between its name and its value. A range's
-/// end does not: it lies over the other end and their name, which must be reached through where it is empty.
 private struct RowHitShape: ViewModifier {
     let isWhole: Bool
 
@@ -790,48 +666,20 @@ private struct RowHitShape: ViewModifier {
     }
 }
 
-/// An inspector slider's row: its name, the slider and its value, whatever the value belongs to; the
-/// whole picture's sliders (`LightAdjustmentRow`) and a selected mask's Amount and six are the same row, with
-/// its keys, scrubbing, double-click reset and Option clipping view. A right-click on its name, its slider
-/// or its value offers that reset by the row's name (`InspectorMenus.sliderRow`), then its page's reset if it is given one; the
-/// value keeps its field's own text menu while it is typed in.
-/// The slider streams valid values during a drag, then commits one complete edit gesture.
-/// Its numeric field rejects invalid input instead of silently clamping a photographer's entry.
-///
-/// `snapshot` is whatever the value is part of: a typed entry belongs to the snapshot it began on, and
-/// is dropped if that has changed by the time it commits (`ManualAdjustmentNumberInput`). It is `Sendable`, a value, so the
-/// row's `==`, which SwiftUI calls off the main actor, may compare it. Disable the row with `.disabled`.
 struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     let spec: AdjustmentSliderSpec
-    /// What the control does, which its help tags and VoiceOver's hint begin with.
     let help: String
     @Binding var value: Float
     let snapshot: Snapshot
-    /// Which of the value's owner's gestures a drag is in: the owner counts another when it ends one under the row while the pointer
-    /// may still be down (a reset, a paste, an undo; `RollModel.lightGestureGeneration`). The row then shows the value it is given,
-    /// not the old gesture's steps, and its slider and value drop what they queued and go on from it. A row whose owner never does
-    /// leaves it at 0.
     let gesture: Int
-    /// One edit gesture, and one undo step: a drag from press to release, or a typed value or reset,
-    /// which are set between the two.
     let beginGesture: () -> Void
     let endGesture: () -> Void
-    /// The reset of the row's group, under its own in its menu, made as the menu opens.
     let groupReset: (@MainActor () -> MenuEntry)?
     let menuSwitch: (@MainActor () -> MenuEntry)?
-    /// How the row is laid out (`ManualAdjustmentRowLayout`).
     let layout: ManualAdjustmentRowLayout
-    /// Where inside the spec's range the value may stand just now, when that is less than the range: one end of a range
-    /// stops short of the other. The knob, a scrub and a typed value all stop there.
     let limits: ClosedRange<Float>?
     private let onSliderWriteQueued: ((@escaping () -> Void) -> Void)?
-    /// `value` as it was when the row was made: what the row shows, and what `==` compares. The body reads this rather than the
-    /// binding, so a row is not run again by the model's observation for a write that leaves its value as it was; its parent, which
-    /// reads the model, makes it again with the new value.
     private let shown: Float
-    /// The newest value of a gesture under way, ahead of `shown` until it ends: a mask's rows write the print alone while they move
-    /// (`RollModel.moveMaskValue`), so nothing makes the row again before the release, and the row shows its own steps meanwhile.
-    /// Kept with the `gesture` it was made in, so a step of one the owner has since replaced is not shown.
     @State private var live: Live?
     private struct Live: Equatable {
         var value: Float
@@ -847,10 +695,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     @State private var isDragging = false
     @State private var isHovered = false
     @State private var sliderFocused = false
-    /// The value the row last set by its own slider or scrub. A value that is not that one came from elsewhere, a reset, an
-    /// undo, a paste or a typed entry: the knob glides to it and the number counts to it, where its own steps are shown at once.
     @State private var written: Float?
-    /// When a value last came from elsewhere, which says whether the next is glided to or shown as it comes.
     @State private var arrivals = ValueArrivals()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
@@ -876,7 +721,6 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
     }
 
     var body: some View {
-        // The knob glides and the number counts to a value from elsewhere that comes by itself.
         let glides = !reduceMotion && arrivals.glides(to: current, isOwn: isOwnValue)
         let isExposure = layout == .exposure, isDial = layout == .dial
         let isWholeRow = layout == .row || isExposure || isDial
@@ -890,12 +734,10 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                             .foregroundStyle(Graphite.text)
                             .lineLimit(1)
                             .fixedSize()
-                            // As in Lightroom, double-clicking the name resets the control, as its knob does.
                             .onTapGesture(count: 2, perform: reset)
                         resetButton
                     }
                     .contentShape(Rectangle())
-                    // The slider and the value are AppKit's and give the same table from `menu(for:)`.
                     .contextMenu(entries: menuEntries)
                 }
                 Spacer(minLength: AdjustRowMetric.spacing)
@@ -907,8 +749,6 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                         .accessibilityHidden(true)
                 }
                 valueField(counts: glides)
-                    // The figures, not the field's padding, end where the track does; a range's first stands clear of
-                    // "to" and its second.
                     .padding(.trailing, layout == .rangeLow ? AdjustRowMetric.rangeValue + AdjustRowMetric.rangeWord - 4 : -4)
                 if isExposure {
                     Text("EV")
@@ -964,14 +804,11 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
         .onHover { isHovered = $0 }
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
         .onAppear { number = spec.formatted(value) }
-        // A value from elsewhere: the next of the row's own is its own again.
         .onChange(of: shown) { _, new in
             if written != nil, written != new { written = nil }
         }
         .onChange(of: snapshot) { _, updated in
             if numberFocused, updated != numberEntry?.snapshot { numberFocused = false }
-            // The field's own text is written when it takes the keyboard (`numberFocused`), not at each step of a drag: rewriting an
-            // AppKit text field 30 times a second cost a mask slider's drag about a twelfth of the main thread (measured, G).
             if !numberFocused { validationMessage = nil }
         }
         .onChange(of: numberFocused) { _, focused in
@@ -979,8 +816,6 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                 numberEntry = (snapshot, false)
                 number = spec.formatted(value)
                 if spec.isStraighten {
-                    // A drag or a new horizon measurement leaves the field's own text stale.
-                    // Select the refreshed value for both Tab and a click on the angle.
                     angleSelection = TextSelection(range: number.startIndex..<number.endIndex)
                 }
                 validationMessage = nil
@@ -989,7 +824,6 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                 numberEntry = nil
             }
         }
-        // Its panel is about to read the values (`ValueEntryCommit`): what is typed here is one of them, or is refused.
         .onChange(of: entryCommit.requests) {
             guard numberFocused else { return }
             commitNumber()
@@ -1001,8 +835,6 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
         }
     }
 
-    /// The row's reset: what a double-click on its name or its knob, its reset button, its slider's accessibility action and its
-    /// menu do. One gesture, and one undo step, unless it is already there.
     private func reset() {
         numberFocused = false
         setValue(spec.defaultValue)
@@ -1015,7 +847,6 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                                  group: groupReset?())])
     }
 
-    /// Per-control reset, shown on hover or focus while the control is off its default.
     private var resetButton: some View {
         let isChanged = shown != spec.defaultValue
         return Button(action: reset) {
@@ -1034,17 +865,12 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
         .accessibilityLabel("Reset \(spec.title.lowercased())")
     }
 
-    /// The newest value of the gesture under way, if the owner has not replaced it.
     private var liveValue: Float? { live.flatMap { $0.gesture == gesture ? $0.value : nil } }
 
-    /// What the row shows: the gesture's newest value while one moves, else the value it was made with.
     private var current: Float { liveValue ?? shown }
 
-    /// Whether what the row shows is what its own slider or scrub last set.
     private var isOwnValue: Bool { isDragging || written == current }
 
-    /// The value: drawn as text, which follows every step of a drag, until the field takes the keyboard and holds what is typed.
-    /// A value come from elsewhere by itself is counted to (`counts`), as the knob glides there.
     private func valueField(counts: Bool) -> some View {
         let isExposure = layout == .exposure
         let isDial = layout == .dial
@@ -1066,10 +892,7 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
                                             font: font, height: isExposure || isDial ? 25 : AdjustRowMetric.line))
             .overlay(alignment: .trailing) {
                 if !numberFocused {
-                    // Counts to a value from elsewhere, as the knob glides there; the row's own steps, and a run from
-                    // elsewhere, are shown at once.
                     Animated(value: CGFloat(current)) { counted in
-                        // Each figure on the way is put up whole: a fade from one to the next would blur them all.
                         Text(verbatim: spec.formatted(spec.snapped(Float(counted))) + (spec.isStraighten ? "°" : ""))
                             .modifier(AdjustValueTextStyle(isZero: current == spec.defaultValue, font: font))
                             .transaction { $0.animation = nil }
@@ -1102,7 +925,6 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
             .help(spec.entryHelp(help))
     }
 
-    /// A drag of the slider or over the value: one edit gesture, and one undo step, from press to release.
     private func dragChanged(_ editing: Bool) {
         if editing {
             if numberFocused { commitNumber(); numberFocused = false }
@@ -1115,14 +937,10 @@ struct ManualAdjustmentRow<Snapshot: Equatable & Sendable>: View {
         }
     }
 
-    /// `asked` inside `limits`, where the row has them.
     private func limited(_ asked: Float) -> Float {
         limits.map { min($0.upperBound, max($0.lowerBound, asked)) } ?? asked
     }
 
-    /// A step of the slider or the scrub: shown at once by the row, and written through the binding. Held to the row's
-    /// limits here, since a scrub counts along the spec's whole range: unheld, a range's end scrubbed past the other showed a
-    /// number the value never took, and its knob stood beyond the other's until the gesture ended.
     private func write(_ asked: Float) {
         let newValue = limited(asked)
         let step = Live(value: newValue, gesture: gesture)
@@ -1226,9 +1044,6 @@ extension ManualAdjustments.Slider {
     }
 }
 
-/// A row compared by what it shows: its control, its value, its snapshot and its gesture (the gestures' closures do the same thing for
-/// the same control). With `.equatable()` a write elsewhere that leaves these as they were runs no body (G: six rows were about 0.35 s of
-/// every 8).
 extension ManualAdjustmentRow: Equatable {
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.spec == b.spec && a.shown == b.shown && a.snapshot == b.snapshot && a.gesture == b.gesture && a.help == b.help

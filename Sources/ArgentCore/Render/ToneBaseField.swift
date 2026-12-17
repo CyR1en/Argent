@@ -1,21 +1,10 @@
 import Foundation
 import Metal
 
-/// The local tone base's constants. Each manual compiler that uses the base has one set, and
-/// changing a set changes that compiler's renders, so a new set goes with a new compiler.
 public struct ToneBaseParameters: Sendable, Equatable, Hashable {
-    /// The box radius as a share of the field's long side, so a frame and its preview smooth over
-    /// the same part of the picture.
     public let radiusFraction: Float
-    /// The guided filter's regularization, in stops squared: a window whose log luminance varies
-    /// by much less than its square root is smoothed flat, one that varies by much more keeps its
-    /// edge. Texture of variance `v` keeps `v / (v + epsilon)` of itself in the base.
     public let epsilon: Float
-    /// The field's long side; smaller frames use their own size.
     public let fieldLongSide: Int
-    /// The radius of the boxes that smooth the coefficients, as a share of the guide's boxes'
-    /// radius. 1 is the guided filter as published; less keeps an edge's lean on its other side
-    /// nearer the edge, a halo, at the same smoothing of texture.
     public let coefficientRadiusShare: Float
 
     public init(radiusFraction: Float, epsilon: Float, fieldLongSide: Int, coefficientRadiusShare: Float = 1) {
@@ -27,15 +16,9 @@ public struct ToneBaseParameters: Sendable, Equatable, Hashable {
         self.coefficientRadiusShare = coefficientRadiusShare
     }
 
-    /// The gain-table manual compilers': the radius and epsilon fitted to Lightroom's Highlights and
-    /// Shadows (`scripts/lightroom-probe/fit_targets.py`, docs/research/lightroom-sliders.md), and
-    /// the coefficients boxed at half the radius, which keeps a third of the halo beside a strong
-    /// edge for 0.003 of the fit's R².
     public static let compiler2026_10_29_1 = ToneBaseParameters(radiusFraction: 0.015, epsilon: 0.7, fieldLongSide: 1024,
                                                                 coefficientRadiusShare: 0.5)
 
-    /// The field's size for a `width` by `height` frame: the long side `fieldLongSide` or the
-    /// frame's, whichever is less, the short side in proportion, rounded, as `HalationField`'s.
     public func fieldSize(width: Int, height: Int) -> (width: Int, height: Int) {
         let longSide = max(width, height)
         let fieldLong = min(fieldLongSide, longSide)
@@ -43,53 +26,19 @@ public struct ToneBaseParameters: Sendable, Equatable, Hashable {
                 max(1, Int((Float(height) * Float(fieldLong) / Float(longSide)).rounded())))
     }
 
-    /// The box radius in field pixels for a field `fieldLong` pixels on its long side.
     public func radius(fieldLong: Int) -> Int {
         max(1, Int((radiusFraction * Float(fieldLong)).rounded()))
     }
 
-    /// The radius of the coefficients' boxes in field pixels: `coefficientRadiusShare` of `radius`.
     public func coefficientRadius(fieldLong: Int) -> Int {
         max(1, Int((Float(radius(fieldLong: fieldLong)) * coefficientRadiusShare).rounded()))
     }
 }
 
-/// The local tone base: for each pixel, the log2 luminance of its surroundings, smoothed within
-/// regions and kept apart across the edges between them. The manual tone mapping reads it to tell
-/// a bright area from a bright detail, so Highlights and Shadows act on regions, as Lightroom's
-/// do, and keep the texture inside them (docs/manual-development.md, "Local base").
-///
-/// It is a self-guided fast guided filter (He and Sun, 2015) in log2 luminance. A pixel's guide
-/// is `g = log2(sqrt(Y^2 + 1e-12))`, `Y` the Rec. 2020 luminance of its light before any manual
-/// exposure. The field, `fieldLongSide` pixels at most on the long side as `HalationField`'s,
-/// takes the same of `Y` area-averaged into it. There, with boxes of radius `radiusFraction`
-/// times the field's long side and the edges clamped, `mu = box(g)`, `sigma^2 = box(g^2) -
-/// mu^2`, `a = sigma^2 / (sigma^2 + epsilon)`, `b = mu - a mu`, and the field holds `box(a)` and
-/// `box(b)`, boxes of `coefficientRadiusShare` of that radius (the published filter uses the same
-/// radius; half of it leans a third as far across a strong edge for the same smoothing of
-/// texture). A pixel's base is `box(a) g + box(b)`, its own guide and the coefficients
-/// interpolated bilinearly to it. In a flat window `a` is 0 and the base is the window's mean;
-/// across a strong edge `a` is near 1 and the base follows the pixel's own level. Being
-/// self-guided and in log space, adding `c` stops to the frame adds `c` to the base, so exposure
-/// and the manual reference are offsets on it, and the field depends only on the frame and the
-/// constants, never on slider values.
-///
-/// The field averages luminance in linear light, not its log, because a preview is the develop
-/// averaged in linear light: a frame and an area-resize of it at the field's size or more then
-/// make the same field (3e-4 stops on a synthetic frame with pixel-sized texture, where log
-/// averaging differed by up to a stop), so a preview's base and a develop's agree. Its
-/// coefficients are `rg32Float`, eight bytes a texel as `rgba16Float` is, because `box(b)` is
-/// near the log luminance itself, up to 20 stops from zero, where a half float's step is a
-/// sixty-fourth of a stop. A renderer's lanes may make fields at once: each call has its own
-/// textures and command buffer.
 public final class ToneBaseField {
-    /// The guide's floor, as the manual scene mapping's: luminance this far below zero is black.
     public static let guideEpsilon: Float = 1e-6
-    /// The pixels a box thread slides over, at least: with its own first window at most as long,
-    /// a pixel costs about three reads whatever the radius. 32 and 128 were slower (measured).
     static let minimumSegment = 64
 
-    /// Mirrors `ToneBaseParams`.
     struct Params {
         var epsilon: Float
         var radius: UInt32
@@ -105,14 +54,11 @@ public final class ToneBaseField {
         }
     }
 
-    /// Mirrors `ToneBasePass`.
     struct Pass {
         var columns: UInt32
         var stage: UInt32
     }
 
-    /// The field's guide and box kernels, apart from the textures they run on, so Presence's analysis can make two fields from one guide
-    /// and Texture's band a band of rows at a time, from the same kernels as the base's own field.
     struct Kernels {
         let guide: MTLComputePipelineState
         let guideRows: MTLComputePipelineState
@@ -128,9 +74,7 @@ public final class ToneBaseField {
             box = try pipeline("tone_base_box")
         }
 
-        /// `frame`'s luminance area-averaged into `guide`, which sets the field's size, then its log.
         func encodeGuide(_ encoder: MTLComputeCommandEncoder, frame: MTLTexture, into guide: MTLTexture) {
-            // A field pixel's frame rows, at most this many, a threadgroup's 32 pixels' sums in its memory.
             var maxRows = UInt32((frame.height + guide.height - 1) / guide.height + 1)
             let memory = (32 * Int(maxRows) * 4 + 15) / 16 * 16
             if guideRows.maxTotalThreadsPerThreadgroup >= 256, memory <= 16384 {
@@ -149,7 +93,6 @@ public final class ToneBaseField {
             encoder.dispatchPixels(self.guide, width: guide.width, height: guide.height)
         }
 
-        /// One box pass of `input`'s every line into `output`. A thread's x is its row or column, so a SIMD group's reads are neighbours.
         func encodeBox(_ encoder: MTLComputeCommandEncoder, _ params: Params, _ pass: Pass, input: MTLTexture, output: MTLTexture) {
             var params = params, pass = pass
             let (lines, length) = pass.columns == 0 ? (input.height, input.width) : (input.width, input.height)
@@ -161,8 +104,6 @@ public final class ToneBaseField {
             encoder.dispatchPixels(box, width: lines, height: (length + Int(params.segment) - 1) / Int(params.segment))
         }
 
-        /// The field under `parameters` from `guide` into `output`, through `scratch`, all three the field's size: the guide's boxes
-        /// into the coefficients, then theirs into the field. `guide` is only read, so another field of its size can follow from it.
         func encodeBoxes(_ encoder: MTLComputeCommandEncoder, parameters: ToneBaseParameters, guide: MTLTexture, scratch: MTLTexture,
                          output: MTLTexture) {
             let params = Params(parameters, fieldLong: max(guide.width, guide.height))
@@ -184,10 +125,8 @@ public final class ToneBaseField {
     private var cacheGeneration: UInt64 = 0
     var buildCount: Int { cacheLock.withLock { builds } }
 
-    /// The GPU time of the last field made, for measurements.
     var lastGPUSeconds: Double { timing.withLock { gpuSeconds } }
 
-    /// Takes the GPU's shared pipelines (`GPU.filmPipelines()`).
     public init(gpu: GPU) throws {
         let pipelines = try gpu.filmPipelines()
         self.gpu = gpu
@@ -202,10 +141,6 @@ public final class ToneBaseField {
         }
     }
 
-    /// The field for `frame` under `parameters`: an `rg32Float` texture of the field's size from
-    /// the pool, `box(a)` in red and `box(b)` in green, for `tone_base_log2`. Run now; it holds
-    /// two more textures of its size while it runs. With `reuse`, keeps the last field and its decode's
-    /// loan alive until replaced or cleared; neither texture can return to the pool while cached.
     public func field(for frame: LinearFrame, parameters: ToneBaseParameters, reuse: Bool = false) throws -> PooledTexture {
         let (hit, generation) = cacheLock.withLock { () -> (PooledTexture?, UInt64) in
             if reuse, let cached, cached.image === frame.image, cached.parameters == parameters {
@@ -236,10 +171,6 @@ public final class ToneBaseField {
         return output
     }
 
-    /// `field(for:parameters:reuse:)` for a render that runs the field's passes in its own command buffer, ahead of the passes
-    /// that read it, so the render waits once: the cached field, or one encoded into `commandBuffer` with the textures it is made
-    /// through, which must outlive the buffer, and what to call once the buffer has completed, which caches the field under
-    /// `reuse` as `field` does. The same kernels in the same order, so the same field to the bit.
     func encodeOrReuse(for frame: LinearFrame, parameters: ToneBaseParameters, reuse: Bool,
                        into commandBuffer: MTLCommandBuffer) throws -> (field: PooledTexture, keepAlive: [PooledTexture], commitCache: () -> Void) {
         let (hit, generation) = cacheLock.withLock { () -> (PooledTexture?, UInt64) in
@@ -268,8 +199,6 @@ public final class ToneBaseField {
         return (output, [first, second], commit)
     }
 
-    /// Each pixel of `frame`'s base from `field`, as `tone_base_log2` gives it to a kernel, read
-    /// back row by row: for tests and measurements.
     func baseMap(for frame: LinearFrame, field: PooledTexture) throws -> [Float] {
         let width = frame.width, height = frame.height
         let out = try gpu.texturePool.acquire(width: width, height: height, pixelFormat: .rg32Float)
@@ -287,7 +216,6 @@ public final class ToneBaseField {
         return Self.coefficients(of: out).map(\.x)
     }
 
-    /// A field's two coefficients, read back row by row: for tests and measurements.
     static func coefficients(of field: PooledTexture) -> [SIMD2<Float>] {
         let width = field.width, height = field.height
         var values = [SIMD2<Float>](repeating: .zero, count: width * height)
@@ -298,11 +226,8 @@ public final class ToneBaseField {
         return values
     }
 
-    /// The Rec. 2020 luminance of linear light `rgb`.
     static func luminance(_ rgb: SIMD3<Float>) -> Float { (rgb * Rec2020.luma).sum() }
 
-    /// A pixel's guide: the log2 of the luminance of its light `rgb`, floored at `guideEpsilon` and
-    /// held to ±`guideLimit` stops, as `tone_base_field_guide` holds it.
     static func guide(_ rgb: SIMD3<Float>) -> Float {
         let y = luminance(rgb)
         return limited(log2(sqrt(y * y + guideEpsilon * guideEpsilon)))
@@ -313,10 +238,6 @@ public final class ToneBaseField {
     static let guideLimit: Float = 40
     static func limited(_ g: Float) -> Float { .maximum(.minimum(g, guideLimit), -guideLimit) }
 
-    /// The base on the CPU: each pixel's base log2 luminance, row by row, for `pixels` the frame's
-    /// linear light row by row (half floats, as the frame's texture holds them, to compare with
-    /// the GPU). The same math, its sums in double precision; the coefficients are kept as floats,
-    /// as the field keeps them, and interpolated as `tone_base_log2` interpolates them.
     public static func reference(pixels: [SIMD3<Float>], width: Int, height: Int,
                                  parameters: ToneBaseParameters) -> [Float] {
         precondition(pixels.count == width * height, "pixels must be width by height")
@@ -333,14 +254,11 @@ public final class ToneBaseField {
         return base
     }
 
-    /// The field on the CPU from each frame pixel's luminance: its size and coefficients row by row.
     static func referenceField(luminance: [Float], width: Int, height: Int,
                                parameters: ToneBaseParameters) -> (width: Int, height: Int, coefficients: [SIMD2<Float>]) {
         let (fw, fh) = parameters.fieldSize(width: width, height: height)
         let radius = parameters.radius(fieldLong: max(fw, fh))
         let coefficientRadius = parameters.coefficientRadius(fieldLong: max(fw, fh))
-        // The luminance area-averaged as `tone_base_guide` does it, at whole-number positions in
-        // units of 1 / (frame side * field side), so every weight is exact; then its log.
         let floor = Double(guideEpsilon) * Double(guideEpsilon)
         var g = [Double](repeating: 0, count: fw * fh)
         for oy in 0..<fh {
@@ -375,8 +293,6 @@ public final class ToneBaseField {
         return (fw, fh, (0..<(fw * fh)).map { SIMD2(Float(meanA[$0]), Float(meanB[$0])) })
     }
 
-    /// `values`' mean over the square of side 2 `radius` + 1 about each pixel, the edges clamped:
-    /// a window past the field repeats its edge pixel.
     static func box(_ values: [Double], width: Int, height: Int, radius: Int) -> [Double] {
         func line(_ v: [Double]) -> [Double] {
             let n = v.count
@@ -402,8 +318,6 @@ public final class ToneBaseField {
         return out
     }
 
-    /// The coefficients at `uv`, bilinear between the four nearest texel centres with the edges
-    /// clamped, as `tone_base_log2` reads them.
     static func interpolated(_ coefficients: [SIMD2<Float>], width: Int, height: Int, uv: SIMD2<Float>) -> SIMD2<Float> {
         let s = uv * SIMD2(Float(width), Float(height)) - 0.5
         let cell = s.rounded(.down)

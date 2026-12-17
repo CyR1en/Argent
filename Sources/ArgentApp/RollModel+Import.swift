@@ -3,13 +3,11 @@ import ArgentCore
 import ArgentRoll
 import Foundation
 
-/// Where Import makes a roll's folder: in ~/Pictures/Argent, or in a folder chosen in the import's panel.
 enum ImportDestination: Hashable, Codable {
     case pictures
     case folder(URL)
 }
 
-/// How Import groups the frames to import into roll folders: all into one roll, or one roll per capture day.
 enum ImportOrganization: String, CaseIterable, Hashable, Codable {
     case oneRoll
     case byDay
@@ -22,20 +20,16 @@ enum ImportOrganization: String, CaseIterable, Hashable, Codable {
     }
 }
 
-/// How the last import was made, kept for the next: whether it culled and how, how it organized rolls, and where it
-/// made them. Changed on the import's own panel (`ImportPanel`), never in Settings.
 struct ImportSettings: Equatable, Codable {
     var cull = CullSettings()
     var destination = ImportDestination.pictures
     var organization = ImportOrganization.oneRoll
-    /// Whether Import judges which frames to leave at the source.
     var isCulling = true
 
     static let key = "importSettings"
 }
 
 extension ImportSettings {
-    /// Stored values lie over the defaults, so a setting saved before a field existed keeps its other values.
     init(defaults: UserDefaults) {
         self = Self()
         guard let data = defaults.data(forKey: Self.key),
@@ -153,7 +147,6 @@ extension RollModel {
         importSettings.destination = destination
     }
 
-    /// The import panel's Reset to defaults: the cull as it first was, on. Where rolls are made stays.
     func resetImportCull() {
         importSettings.cull = CullSettings()
         importSettings.isCulling = true
@@ -167,19 +160,16 @@ struct ImportedFrames: Equatable {
     let folder: URL
     var folderCount: Int = 1
 
-    /// Where the copied frames are: one folder's name, or the count of rolls when several days landed.
     var placeName: String {
         folderCount > 1 ? "\(folderCount) rolls" : folder.lastPathComponent
     }
 }
 
-/// One dated roll an import makes when organizing by day, or the single roll when organizing into one roll.
 struct ImportBatch: Equatable {
     let folderName: String
     let frames: [ImportFrame]
 }
 
-/// One roll an import is currently copying into, shown on the Rolls page while copying is under way.
 struct PendingImportRoll: Identifiable, Equatable {
     let folder: URL
     let name: String
@@ -193,7 +183,6 @@ struct PendingImportRoll: Identifiable, Equatable {
 struct ImportStop: Equatable {
     let failure: String?
     let imported: ImportedFrames?
-    /// Source frames already copied and verified in a roll folder during a stopped copy in this review.
     var landedDestinations: [ImportFrame.ID: URL] = [:]
 
     @MainActor var text: String {
@@ -227,7 +216,6 @@ enum ImportSession: Equatable {
         if case .finished = self { true } else { false }
     }
 
-    /// The frames are being copied, or have just been: the import goes on behind the Rolls page.
     var isCopying: Bool {
         switch self {
         case .copying, .finished: true
@@ -278,7 +266,6 @@ enum ImportBadge: Equatable {
     case alreadyInRoll
     case removedFromRoll
     case reason(CullReason)
-    /// The frame is one of a bracket the cull keeps whole, of this many frames.
     case bracket(count: Int)
 
     var text: String {
@@ -325,22 +312,15 @@ struct ImportReview: Equatable {
     private(set) var overrides: [ImportFrame.ID: Bool] = [:]
     private(set) var filter = ImportFilter.all
     private(set) var shown: [ImportFrame]
-    /// The frames selected and their lead, by the rules the contact sheet shares (`MultiSelection`): one after an arrow
-    /// or a plain click, several after a Command-click, a Shift-click, a Shift-arrow or Select All. A click on one of
-    /// several, Space and their menu send them all one way.
     private var picked = MultiSelection<ImportFrame.ID>()
-    /// The frame the arrows move from, the lead of the frames selected. Setting it leaves that frame alone selected.
     var selection: ImportFrame.ID? {
         get { picked.lead }
         set { picked.selectAlone(newValue) }
     }
-    /// The frames selected, the lead among them.
     var selected: Set<ImportFrame.ID> { picked.items }
     var stop: ImportStop?
-    /// The frames come from a folder chosen in the panel, not a card.
     var isFolder = false
     private var typedName: String?
-    /// The roll's name follows the frames to import until the photographer edits it.
     var name: String {
         get { typedName ?? defaultName }
         set { typedName = newValue }
@@ -365,7 +345,6 @@ struct ImportReview: Equatable {
         }
     }
 
-    /// The first new frame to import, then the first frame to import, then the source's first frame.
     var defaultName: String {
         let kept = inputs.lazy.filter { isKept($0.path) }
         let new = kept.filter { alreadyImported[$0.path] == nil }
@@ -373,33 +352,26 @@ struct ImportReview: Equatable {
         return Self.defaultName(firstCapture: kept.isEmpty ? firstCaptureDate : firstKeptCaptureDate)
     }
 
-    /// The first frame's day on the camera's clock, "2026-11-14"; today's without one.
     static func defaultName(firstCapture: Date?) -> String {
         dayName(for: firstCapture)
     }
 
-    /// A frame's day on the camera's clock, "2026-11-14"; today's on the Mac's clock without one.
     static func dayName(for captureDate: Date?) -> String {
-        // The camera's clock is recorded as if it were UTC.
         captureDate.map { $0.formatted(Date.ISO8601FormatStyle(timeZone: TimeZone(secondsFromGMT: 0)!).year().month().day()) }
             ?? Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
     }
 
-    /// The name as a folder takes it (`folderName(_:)`); the default when nothing is left.
     var folderName: String {
         let named = Self.folderName(typedName ?? "")
         return named.isEmpty ? defaultName : named
     }
 
-    /// A roll's name as a folder takes it, for an import's roll and for Move to Roll > New Roll…: no slash or colon, no
-    /// leading dot, trimmed; empty when nothing is left.
     static func folderName(_ name: String) -> String {
         let cleaned = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return String(cleaned.drop { $0 == "." })
     }
 
-    /// Where frames not imported stay: "on the card", or "in the folder".
     var leftPlace: String { isFolder ? "in the folder" : "on the card" }
 
     private func defaultKept(_ id: ImportFrame.ID) -> Bool {
@@ -411,9 +383,6 @@ struct ImportReview: Equatable {
 
     func isChanged(_ id: ImportFrame.ID) -> Bool { isKept(id) != defaultKept(id) }
 
-    /// The one badge a frame carries: where the photographer sent it, then whether it is already in a roll, then why the
-    /// cull leaves it, then the bracket it is imported with. A frame of a bracket kept whole has no reason of the cull's,
-    /// so its bracket shows unless the frame was sent by hand or is already in a roll, which say where it goes.
     func badge(_ id: ImportFrame.ID) -> ImportBadge? {
         if isChanged(id) { return isKept(id) ? .changedToImport : .changedToLeft(place: leftPlace) }
         if leavesAlreadyInRoll, let match = alreadyImported[id] { return ImportBadge(match: match) }
@@ -421,11 +390,8 @@ struct ImportReview: Equatable {
         return bracket(id).map { .bracket(count: $0.count) }
     }
 
-    /// The bracket the cull keeps `id` in, whole (`CullSettings.keepsBracketsWhole`); `nil` with the cull off.
     func bracket(_ id: ImportFrame.ID) -> CullVerdict.Bracket? { verdicts[id]?.bracket }
 
-    /// `frames` and every other frame of a bracket one of them is in, each once, in the order first met: what a click,
-    /// Space or the menu sends, so a bracket kept whole goes to import, or stays, together.
     func withBrackets(_ frames: some Sequence<ImportFrame.ID>) -> [ImportFrame.ID] {
         var seen = Set<ImportFrame.ID>()
         return frames.flatMap { bracket($0)?.paths ?? [$0] }.filter { seen.insert($0).inserted }
@@ -497,15 +463,10 @@ struct ImportReview: Equatable {
 
     var firstCaptureDate: Date? { inputs.compactMap(\.captureDate).min() }
 
-    /// The earliest capture time among the frames to import, the roll's date.
     var firstKeptCaptureDate: Date? {
         inputs.lazy.filter { isKept($0.path) }.compactMap(\.captureDate).min()
     }
 
-    /// The kept frames grouped into destination roll folders according to `organization`.
-    /// When `parent` is provided, frames already copied into a different folder during a stopped copy in this review
-    /// are excluded so changing organization, roll name, or destination does not create duplicate copies.
-    /// Under `.byDay`, batches are ordered chronologically by their ISO-8601 day name (`YYYY-MM-DD`).
     func batches(organization: ImportOrganization, in parent: URL? = nil) -> [ImportBatch] {
         let landedDestinations = stop?.landedDestinations ?? [:]
         func includes(_ frame: ImportFrame, in folderName: String) -> Bool {
@@ -562,28 +523,19 @@ struct ImportReview: Equatable {
         copyCount(organization: organization, in: parent) > 0 && clash(organization: organization, in: parent) == nil
     }
 
-    /// Sends the frame the other way, and with it the rest of its bracket.
     mutating func toggle(_ id: ImportFrame.ID) {
         setKept(!isKept(id), for: [id])
         selection = id
     }
 
-    // MARK: Several frames
-
     func isSelected(_ id: ImportFrame.ID) -> Bool { selected.contains(id) }
 
-    /// The frames shown, by path, in their order: what a range runs over.
     private var shownIDs: [ImportFrame.ID] { shown.map(\.id) }
 
-    /// The frames selected, in the order shown.
     var selectedFrames: [ImportFrame.ID] { picked.ordered(in: shownIDs) }
 
-    /// The frames a menu opened on `id` acts on: the several selected when it is one of them, else it alone.
     func framesActedOn(from id: ImportFrame.ID) -> [ImportFrame.ID] { picked.acted(on: id, in: shownIDs) }
 
-    /// A click on a frame. Plain, it sends the frame the other way, and with it the frames selected when it is one of
-    /// several, which then all go where it goes; with Command the frame joins the frames selected or leaves them, and
-    /// with Shift every frame shown from where the range starts to it is selected, neither changing where a frame goes.
     mutating func click(_ id: ImportFrame.ID, _ click: SelectionClick) {
         switch click {
         case .alone:
@@ -597,7 +549,6 @@ struct ImportReview: Equatable {
         }
     }
 
-    /// Sends `frames` to import, or leaves them at the source, each with the rest of its bracket.
     mutating func setKept(_ kept: Bool, for frames: some Sequence<ImportFrame.ID>) {
         for id in withBrackets(frames) {
             overrides[id] = kept
@@ -605,14 +556,12 @@ struct ImportReview: Equatable {
         }
     }
 
-    /// Space: the frame selected the other way, or the several selected all the way the lead goes.
     mutating func toggleSelected() {
         guard let lead = selection else { return }
         guard selected.count > 1 else { return toggle(lead) }
         setKept(!isKept(lead), for: selected)
     }
 
-    /// Command-A: every frame shown.
     mutating func selectAll() {
         picked.selectAll(in: shownIDs)
     }
@@ -623,12 +572,10 @@ struct ImportReview: Equatable {
         if let selection, !shown.contains(where: { $0.id == selection }) {
             self.selection = nil
         } else {
-            // The frames selected that the filter leaves out leave the selection; the lead stays.
             picked.keep(in: shownIDs)
         }
     }
 
-    /// Judges every frame with `settings`. Turning off the cull clears its verdicts; the matches and overrides stay.
     mutating func judge(with settings: CullSettings, culling: Bool = true) {
         guard culling else {
             verdicts = [:]
@@ -637,8 +584,6 @@ struct ImportReview: Equatable {
         verdicts = Dictionary(Cull.verdicts(inputs, settings: settings).map { ($0.path, $0) }) { first, _ in first }
     }
 
-    /// An arrow: the selection `offset` frames on among those shown; with Shift (`extending`), every frame from where
-    /// the range starts to the frame reached.
     mutating func moveSelection(by offset: Int, extending: Bool = false) {
         guard !shown.isEmpty else { return }
         guard let selection, let index = shown.firstIndex(where: { $0.id == selection }) else {
@@ -671,8 +616,6 @@ extension RollModel {
         beginImport(card, isFolder: false)
     }
 
-    /// Imports the folder chosen in the panel as a card is imported: its frames are read and reviewed, then copied into
-    /// a new roll. Its frames stay in it.
     func startImport(folder: URL) {
         guard !isQuitting, !isDeveloping, importSession == .idle else { return }
         beginImport(Card(volume: folder, name: folder.lastPathComponent, rawCount: nil), isFolder: true)
@@ -731,7 +674,6 @@ extension RollModel {
 
     private func lookupImportedFrames(_ cull: CardCull) async throws
         -> ([ImportFrame.ID: AlreadyImportedMatch], ImportHistoryStore.ReadIssue?) {
-        // The session is already scanning, so no new move can start while this one finishes.
         await frameMoveTask?.value
         await finishRollRestorations()
         try Task.checkCancellation()
@@ -784,7 +726,6 @@ extension RollModel {
         switch result {
         case .success(let cull):
             if importsFolder, cull.frames.isEmpty {
-                // A folder without raws gives no import, as it gives no roll (`open`).
                 importSession = .idle
                 importsFolder = false
                 requestedPage = .rolls
@@ -814,8 +755,6 @@ extension RollModel {
         return "Argent could not read \(card.name)"
     }
 
-    /// Close ends the review. A card with nothing new stays in File > Import Card without another offer.
-    /// A copy under way goes on behind the Rolls page until its own Cancel stops it.
     func closeImport() {
         guard let card = importSession.card, !importSession.isCopying else { return }
         if !importsFolder, case .reviewing(let review) = importSession, review.nothingNew {
@@ -852,8 +791,6 @@ extension RollModel {
         importTask?.cancel()
     }
 
-    /// Import N frames: the frames to import are copied into their roll folder(s) behind the Rolls page, where the new
-    /// roll(s) show them arriving; the review comes back if the copy stops.
     func startCopy() {
         guard !isQuitting, case .reviewing(let review) = importSession else { return }
         let card = review.card, parent = importParent()
@@ -939,14 +876,11 @@ extension RollModel {
         }
     }
 
-    /// Whether `url` is on a mounted camera card, a volume with a DCIM folder of raws: an import from a folder there still
-    /// never writes to the card.
     static func isOnCard(_ url: URL) -> Bool {
         guard let volume = try? url.resourceValues(forKeys: [.volumeURLKey]).volume else { return false }
         return CardScanner.isCardLike(volume) && CardScanner.card(on: volume) != nil
     }
 
-    /// The roll's folder: the review's name in the folder Import makes its rolls in.
     func importFolder(for review: ImportReview) -> URL {
         importParent().appendingPathComponent(review.folderName, isDirectory: true)
     }
@@ -960,7 +894,6 @@ extension RollModel {
         case .folder(let folder):
             if FileManager.default.isWritableFile(atPath: folder.path) { return folder }
             guard let found = bookmarks.destination(atPath: folder.path) else { return folder }
-            // The bookmark follows a folder renamed or moved since it was chosen.
             if found.canonicalPath != folder.canonicalPath { importSettings.destination = .folder(found) }
             return found
         }
@@ -970,7 +903,6 @@ extension RollModel {
         argentPictures.appendingPathComponent(review.folderName, isDirectory: true)
     }
 
-    /// The covers of the frames being copied, from their sources' previews, for the new roll strip(s) on the Rolls page.
     private func readImportCovers(for targets: [ImportCopyTarget], run: Int) {
         importCovers = []
         let picks = targets.map { target in
@@ -1006,8 +938,6 @@ extension RollModel {
         importSession = .copying(review, folder: folder, done: done, of: total)
     }
 
-    /// The copy is done, while the roll folder(s) are still reached: each joins the library as imported, with its covers,
-    /// and the Rolls page says what came of it, offering to open a single roll and to eject the source.
     private func importCopyFinished(_ review: ImportReview, completed: [(ImportCopyTarget, [(URL, KeeperCopy.Outcome)])],
                                     parent: URL, of total: Int, run: Int) async {
         let card = review.card
@@ -1088,7 +1018,6 @@ extension RollModel {
         importSession = .reviewing(review)
     }
 
-    /// The folder's actual frames give the import its records, count and covers, even when its source has gone.
     private func recordImportedFrames(_ outcomes: [(URL, KeeperCopy.Outcome)], in folder: URL, folderName: String,
                                       review: ImportReview) async -> (BookmarkStore.LibraryRoll?, [URL]) {
         guard outcomes.contains(where: { $0.1.isInFolder }) else { return (nil, []) }
@@ -1162,7 +1091,6 @@ extension RollModel {
         importEjectTarget = nil
         importPendingRolls = []
         importTask?.cancel()
-        // A replacement import and Quit still wait for a lookup that Close cancelled.
     }
 
     static func removedText(_ card: Card, isFolder: Bool = false) -> String {

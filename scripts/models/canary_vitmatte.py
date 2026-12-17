@@ -1,8 +1,5 @@
 """The canary of the converted ViTMatte-S: its output hash on one fixed tile, which names what the model computes when the file's own hash cannot (conversions are not byte-deterministic).
-Runs the model through the Python Core AI runtime (USE_OS_COREAI=1) and prints:  INPUT <sha256 of the fp16 input tensor>   CANARY <sha256 of the fp16 alpha>
-usage: canary_vitmatte.py --model MODEL.aimodel --picture canary-DSC06673.png [--write TENSOR.f16]
-The tile is the repository's CC0 canary (scripts/models/canary-DSC06673.png, 768 x 512) centred in the 1024 square with black all round, normalised as the model takes it ((x / 255 - 0.5) / 0.5, the trimap / 255),
-planar fp16, 1 x 4 x 1024 x 1024. Its trimap is a rectangle inside the picture: 255 in its interior, 128 in a 32 pixel band along its inside edge, 0 elsewhere (no resampler or distance transform stands between Python and Swift)."""
+"""
 import argparse, asyncio, hashlib, sys, warnings
 warnings.filterwarnings("ignore")
 import numpy as np

@@ -2,7 +2,6 @@ import CoreGraphics
 import Testing
 @testable import ArgentCore
 
-/// Kept separate so the before-fix range-conversion trap can be witnessed in isolation.
 @Suite struct FaceBoxRangeTests {
     private var grid: ExposureAnalyzer.Grid {
         ExposureAnalyzer.Grid(width: 4, height: 4, step: 1, frameWidth: 4, frameHeight: 4,

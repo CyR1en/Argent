@@ -3,8 +3,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// A Follow edges stroke's measured shape is a seed to the develop: loaded and checked before the frame's decode, counted by the memory
-/// gate, kept by the store's sweep and written into packs, and a lost one fails the frame rather than print the brush without it.
 @Suite struct FollowEdgesDevelopTests {
     static func manual(_ raster: MaskRaster) throws -> ManualRenderSettings {
         let measured = try MeasuredStroke(raster: raster.ref, x: 400, y: 300, pictureWidth: 7008, pictureHeight: 4672)
@@ -34,7 +32,6 @@ import Testing
         let raster = try MaskRaster(width: 120, height: 40, plane: [UInt8](repeating: 9, count: 4800))
         let manual = try Self.manual(raster)
         var plain = manual
-        // The same brush with its stroke plain: no shape, no second canvas.
         var mask = manual.adjustments.masks.masks[0]
         guard case .brush(var paint) = mask.components[0].shape else { Issue.record("not a brush"); return }
         paint.strokes[0].followEdges = false
@@ -44,7 +41,6 @@ import Testing
         let followed = DevelopBudget.maskCost(settings: DevelopSettings(manual: manual), width: 7008, height: 4672)
         let painted = DevelopBudget.maskCost(settings: DevelopSettings(manual: plain), width: 7008, height: 4672)
         let field = MaskFieldSize(picture: try MaskSpace(width: 7008, height: 4672))
-        // The seed as the lane holds it, the same bytes in the laying's buffer, and the second canvas the laying writes.
         #expect(followed - painted == 2 * 4800 + BrushCanvas.byteCount(field), "\(followed - painted)")
     }
 }

@@ -3,22 +3,13 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The quick develop dialog, over the roll: what Develop This Frame and Develop N Frames ask before they develop, from
-/// a frame's menu or the Frame menu (`RollModel.askToDevelop`; docs/M2-shell.md, section 26). The frames it is for, the
-/// folder their files go to with Choose…, and Format, Quality, Color space and Grain, as the Develop page's panel has
-/// them (`DevelopFolderField`, `DevelopOutputRows`). They are the dialog's own until its Develop is pressed, which makes
-/// them the roll's folder and the choices kept for every roll and develops the frames (`confirmQuickDevelop`). Escape,
-/// Cancel or a click beside it closes it with nothing changed.
 struct QuickDevelopSheet: View {
-    /// The dialog's choices, its frames as the roll has them and whether its Develop can start, given by the layer that
-    /// shows it (`QuickDevelopLayer`): on its way out the card keeps the last it was given, so it fades as it stood.
     let asked: QuickDevelop
     let frames: [Frame]
     let canDevelop: Bool
     var question: AgentDevelopQuestion?
     var replacementReview: AgentDevelopQuestion.ReplacementReview?
     @Environment(RollModel.self) private var model
-    /// The dialog has the keys while it is up, so none reaches the sheet or the frame under it.
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -77,7 +68,6 @@ struct QuickDevelopSheet: View {
             .padding(.top, 18)
         }
         .padding(24)
-        // 440 points, narrower where the workspace is, as beside the Adjust inspector in the smallest window.
         .frame(maxWidth: 440)
         .graphiteCard(cornerRadius: 18)
         .padding(.horizontal, Graphite.Metric.l)
@@ -130,7 +120,6 @@ struct QuickDevelopSheet: View {
         }
     }
 
-    /// The dialog's choices; once it is on its way out, as it last had them.
     private var folder: Binding<DevelopFolder> {
         choices.folder
     }
@@ -159,7 +148,6 @@ struct QuickDevelopSheet: View {
         })
     }
 
-    /// "Develop DSC06673" for one frame, by its name; "Develop 3 frames" for several.
     static func title(_ frames: [Frame]) -> String {
         frames.count == 1 ? "Develop \(frames[0].name)" : "Develop \(DevelopStatusText.frames(frames.count))"
     }
@@ -169,9 +157,6 @@ struct QuickDevelopSheet: View {
     }
 }
 
-/// The quick develop dialog on the workspace, over the roll and a scrim that closes it: the workspace shows it while
-/// the model has one (`RollModel.quickDevelop`). It reads the dialog's choices here and hands them to the card, so a
-/// choice made in it redraws the dialog and not the workspace under it.
 struct QuickDevelopLayer: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -194,13 +179,11 @@ struct QuickDevelopLayer: View {
 }
 
 extension View {
-    /// Returns the keys to the photograph or grid when the stock shelf or Quick Develop closes.
     func restoreWorkspaceFocus(_ focus: @escaping () -> Void) -> some View {
         background { WorkspaceFocusWatch(focus: focus) }
     }
 }
 
-/// Observe the layers here so changes inside Quick Develop or the mask models' screen do not redraw the workspace beneath them.
 private struct WorkspaceFocusWatch: View {
     @Environment(RollModel.self) private var model
     let focus: () -> Void

@@ -137,8 +137,6 @@ actor AgentBridge: AgentBackend {
         guard let request = pending.removeValue(forKey: id) else { return }
         if let send = request.send, let connection {
             send.cancel()
-            // Keep the MCP worker until the cancel is on the wire so a replacement
-            // cannot fill the app's call slots before the app sees the cancellation.
             if await send.value {
                 do { try await connection.send(.cancel(id: id)) }
                 catch { connection.close() }

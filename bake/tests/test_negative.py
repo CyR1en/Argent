@@ -32,7 +32,6 @@ def test_highlight_shoulder_keeps_unit_slope_at_the_knee_and_flattens_smoothly()
 
 
 def test_mid_gray_is_placed_half_a_stop_above_the_meter_equation():
-    # ISO 2720 gives 0.65 * 12.5 / S; Kodak's gray-card instructions add half a stop: 11.49 / S lux-seconds.
     assert GRAY_CARD_FACTOR == pytest.approx(math.sqrt(2))
     assert 10 ** mid_gray_log_exposure(400) == pytest.approx(LENS_FACTOR * METER_CONSTANT * math.sqrt(2) / 400)
     assert 10 ** mid_gray_log_exposure(400) * 400 == pytest.approx(11.49, abs=0.005)
@@ -73,7 +72,6 @@ def test_mid_gray_lands_on_the_straight_part_of_the_curve():
     mid = mid_gray_log_exposure(400)
     status = np.array([np.interp(mid, profile.log_exposure, profile.curves[:, k]) for k in range(3)])
     assert status - profile.curves.min(axis=0) == pytest.approx(np.full(3, synthetic.MID_GRAY_NET), abs=0.03)
-    # On the gray axis the amounts are the inverted curves at mid-gray, couplers or not.
     expected = np.array([np.interp(mid, profile.log_exposure, profile.amount_curves[:, k]) for k in range(3)])
     assert dye_amounts(profile, gray(0)) == pytest.approx(expected, abs=1e-9)
 
@@ -95,7 +93,6 @@ def test_couplers_raise_saturation_and_keep_amounts_monotonic():
     uncoupled = replace(profile, couplers=np.zeros((3, 3)))
     red = np.array([0.40, 0.03, 0.03])
     with_couplers, without = dye_amounts(profile, red), dye_amounts(uncoupled, red)
-    # A red object exposes the red layer hard. Coupling pushes the other layers down and the red layer up.
     assert with_couplers[0] - with_couplers[1] > without[0] - without[1]
     assert with_couplers[1] < without[1] and with_couplers[2] < without[2]
 
@@ -114,7 +111,6 @@ def test_input_grid_runs_red_fastest_and_follows_the_log_encoding():
     grid = input_grid(5, encoding)
     assert grid.shape == (5, 5, 5, 3)
     flat = grid.reshape(-1, 3)
-    # .cube order: the first axis changes red, so row 1 differs from row 0 only in red.
     assert flat[1, 0] > flat[0, 0] and flat[1, 1] == flat[0, 1] and flat[1, 2] == flat[0, 2]
     assert flat[5, 1] > flat[0, 1] and flat[5, 0] == flat[0, 0]
     assert flat[25, 2] > flat[0, 2] and flat[25, 1] == flat[0, 1]
@@ -127,7 +123,7 @@ def test_baked_lut_is_normalized_to_the_largest_amount_on_the_plot_or_the_grid()
     bake = bake_negative(profile, 9)
     assert bake.lut.shape == (9, 9, 9, 3)
     assert bake.lut.min() > 0 and bake.lut.max() <= 1.0
-    assert bake.lut.max() > 0.5  # the range is tight, not wasteful
+    assert bake.lut.max() > 0.5
     plotted = profile.amount_curves[profile.log_exposure <= profile.plotted_to]
     grid = dye_amounts(profile, input_grid(9, LogEncoding()))
     assert bake.density_range == density_range(profile, 9) == density_range_for(max(plotted.max(), grid.max()))

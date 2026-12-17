@@ -2,9 +2,6 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// Caches' Argent folder is the app's alone, as Application Support's is (docs/ci-regression.md, "Test
-/// libraries"): a test process stops at once when anything asks for it, by name or through the disk
-/// cache's or the digests' default, before reading or writing in it.
 @Suite struct CachesTests {
     @Test(.enabled(if: ProcessInfo.isRunningTests))
     func aTestThatAsksForTheAppsCachesStops() async throws {

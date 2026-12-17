@@ -1,9 +1,3 @@
--- Runs ArgentProbe.lrplugin/Probe.lua's job runner against a fake Lightroom, under a plain Lua 5.1 (micro's).
--- The fake keeps develop settings in a table, "exports" by writing an empty file named after the photo, and can be told
--- to misbehave: LRTEST_SCENARIO = normal | dropall (every component comes back missing) | clamp (Amount > 1 comes back 1)
--- | cancel (the progress bar is canceled after the third item) | stopmid (a STOP file appears during the third render)
--- | poll (the background poll, not the menu command) | masksai (MODE masks-ai: a photo whose name holds 'nosky' never gets a mask).
--- environment: LRTEST_PLUGIN, LRTEST_JOBDIR, LRTEST_CATALOG, LRTEST_SCENARIO, LRTEST_OUT
 local plugin = assert(os.getenv('LRTEST_PLUGIN'))
 local jobdir = assert(os.getenv('LRTEST_JOBDIR'))
 local scenario = os.getenv('LRTEST_SCENARIO') or 'normal'
@@ -42,7 +36,7 @@ function Photo:getDevelopSettings()
   local m = s.MaskGroupBasedCorrections
   if m then
     for _, c in ipairs(m) do
-      c.CorrectionID = 'ID-' .. leaf(self.path)               -- filled by Lightroom: never a mismatch
+      c.CorrectionID = 'ID-' .. leaf(self.path)
       if scenario == 'dropall' then c.CorrectionMasks = {} end
       if scenario == 'clamp' and type(c.CorrectionAmount) == 'number' and c.CorrectionAmount > 1 then c.CorrectionAmount = 1 end
       for _, comp in ipairs(c.CorrectionMasks) do comp.MaskSyncID = 'sync' end
@@ -97,7 +91,7 @@ modules.LrExportSession = function(args)
         local f = assert(io.open(args.exportSettings.LR_export_destinationPathPrefix .. '/' .. name .. '.tif', 'w'))
         f:write('x'); f:close()
         exported[#exported + 1] = name
-        if scenario == 'stopmid' and #exported == 3 then   -- the owner asks to stop while the third render finishes
+        if scenario == 'stopmid' and #exported == 3 then
           local s = assert(io.open(jobdir .. '/STOP', 'w')); s:write(''); s:close()
         end
         return true, 'ok'
@@ -140,7 +134,6 @@ local imported = 0
 for _ in pairs(photos) do imported = imported + 1 end
 say('imported', tostring(imported))
 for _, d in ipairs(dialogs) do say('dialog', d) end
--- what the fake photos hold, for the Python side to check
 local keys = {}
 for path in pairs(photos) do keys[#keys + 1] = path end
 table.sort(keys)

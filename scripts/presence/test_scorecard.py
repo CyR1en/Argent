@@ -1,5 +1,3 @@
-"""python -I -m pytest -q scripts/presence/test_scorecard.py: the Presence scorecard and the two scorers it added to the
-fit scripts. Tests that render through the real spike run only with ARGENT_SPIKE_TESTS=1."""
 import json
 import os
 import re
@@ -132,20 +130,12 @@ def test_every_limit_in_the_bars_files_is_listed():
         assert listed[f"{s} {key.split()[1]}, parity: rms ΔL* over the {where} against the prototype's change"] == \
             b["parity"]["max"]
 
-
-
-# MARK: Every bar of the list, measured or not
-
 QUICK = S.SUBSETS["quick"]
 FAMILIES = {"dehaze": ("dehaze",), "colour": ("saturation", "vibrance"), "detail": ("clarity", "texture")}
 
 
 @pytest.fixture
 def scorers(monkeypatch):
-    """Stand-ins for the three families' renders, so a run needs neither Lightroom's exports nor a real build. Every
-    run a scorer is asked for scores 0, inside every bar, and is judged by the fit's own judge. Add to the returned set
-    to make a stand-in leave runs out, as a scorer that skips a frame would: ("dehaze", frame), ("colour", stock) or
-    ("detail", slider, value)."""
     drop = set()
     monkeypatch.setattr(S.C, "SCRATCH", S.C.SCRATCH)
     monkeypatch.setattr(R, "SCRATCH", R.SCRATCH)
@@ -187,8 +177,6 @@ def scorers(monkeypatch):
 
 
 def scorecard(tmp_path, sliders, subset):
-    """The scorecard's command on a build with every stage built: its exit code, and its rows from scorecard.json
-    less the identity bars it measures itself."""
     binary, _ = fake_build(tmp_path, built=S.SLIDERS)
     out = tmp_path / "out"
     code = S.main(["--binary", str(binary), "--subset", subset, "--out", str(out),
@@ -203,8 +191,6 @@ def listed(sliders):
 
 
 def quick_status(row):
-    """What the quick subset must report for a bar: a verdict on a bar of one frame it renders, a subset's value on a
-    bar it renders part of, and not measured on a bar it renders none of."""
     kind, frame = row.bar.split()[0], row.bar.split()[1].rstrip(",")
     one_frame = {"frame": QUICK.dehaze, "parity": QUICK.parity, "stability": QUICK.stability}
     if kind == "identity" or frame in one_frame.get(kind, ()):
@@ -213,7 +199,6 @@ def quick_status(row):
         return S.SUBSET if kind == "fidelity," else S.NOT_MEASURED
     if row.slider in FAMILIES["colour"]:
         return S.SUBSET if row.stock in QUICK.colour_stocks + ["all"] else S.NOT_MEASURED
-    # Lightroom rendered the quick frame, p-photo-hazy, at every Clarity and Texture value.
     return S.SUBSET
 
 
@@ -264,9 +249,6 @@ def test_a_scorers_row_for_a_bar_off_the_list_or_a_second_row_for_one_is_an_erro
     assert [(r.bar, r.measured, r.status) for r in rows] == [
         ("a", 0.5, S.PASS), ("b", None, S.ERROR), ("a", 2.0, S.ERROR), ("c", 0.5, S.ERROR)]
 
-
-# MARK: The held-out judge added to fit_clarity_round2.py
-
 def test_the_bars_runs_are_the_frames_lightroom_rendered_on_both_stocks():
     bars = R.spike_bars()
     for slider, name in R.SPIKE_CANDIDATES.items():
@@ -293,9 +275,6 @@ def test_the_spike_flags_drop_what_the_scorer_adds_again():
     args = ["raw.ARW", "--stock", "S", "--out", "O", "--no-warmup", "--auto", "--tiff", "--no-lens", "--long-edge", "1752",
             "--print-out", "P"]
     assert R.spike_flags_of(args) == ["--auto", "--tiff", "--no-lens", "--long-edge", "1752"]
-
-
-# MARK: Through the real spike
 
 @spike_tests
 def test_before_the_stages_land_identity_passes_and_every_other_bar_names_its_missing_piece(tmp_path):

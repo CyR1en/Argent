@@ -167,7 +167,6 @@ with head.listen(), base.listen(), wire["Bridge"](head.binary, wire["MODERN"], a
     bridge.wire_path = Path(os.devnull)
     calls = [("view_roll", sheet), ("compare_frames", comparison)]
     if args.gate == "g5":
-        # Keep asking for new panels so the case exercises Develop admission even with a warm sheet.
         calls = [call for index in range(4, len(references) - 1, 3)
                  for call in (("view_roll", sheet),
                               ("compare_frames", {"reference": references[index], "mode": "neighbours"}))]

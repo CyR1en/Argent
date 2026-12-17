@@ -2,8 +2,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// Guards the Sparkle 2 bundle configuration (`App/Info.plist`), sandbox XPC entitlements
-/// (`App/Argent.entitlements`), and `UpdateController` eligibility, channel, and relaunch rules.
 @Suite struct UpdateConfigurationTests {
     private static var repoRoot: URL {
         URL(fileURLWithPath: #filePath)
@@ -65,12 +63,10 @@ import Testing
             "SUPublicEDKey": "NRTEHtCbq54jY8ZwNBw+3dlf0Y4leIkYmCVoY0SS5gQ=",
         ]
 
-        // Release app bundle starts Sparkle.
         #expect(UpdateController.shouldStartUpdater(
             bundleURL: appURL, bundleIdentifier: "camera.argent.Argent",
             infoDictionary: validInfo, environment: [:], isDebugBuild: false, isRunningTests: false
         ))
-        // Tests never start Sparkle.
         #expect(!UpdateController.shouldStartUpdater(
             bundleURL: appURL, bundleIdentifier: "camera.argent.Argent",
             infoDictionary: validInfo, environment: [:], isDebugBuild: false, isRunningTests: true
@@ -80,7 +76,6 @@ import Testing
             infoDictionary: validInfo, environment: ["XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"],
             isDebugBuild: false, isRunningTests: false
         ))
-        // Debug builds stay off unless explicitly opted in for local OTA testing.
         #expect(!UpdateController.shouldStartUpdater(
             bundleURL: appURL, bundleIdentifier: "camera.argent.Argent",
             infoDictionary: validInfo, environment: [:], isDebugBuild: true, isRunningTests: false
@@ -90,7 +85,6 @@ import Testing
             infoDictionary: validInfo, environment: ["ARGENT_ENABLE_SPARKLE_DEBUG": "1"],
             isDebugBuild: true, isRunningTests: false
         ))
-        // Lane/measurement apps and unbundled binaries never start Sparkle.
         #expect(!UpdateController.shouldStartUpdater(
             bundleURL: appURL, bundleIdentifier: "camera.argent.Argent.m5",
             infoDictionary: validInfo, environment: [:], isDebugBuild: false, isRunningTests: false
@@ -99,7 +93,6 @@ import Testing
             bundleURL: URL(fileURLWithPath: "/tmp/Argent"), bundleIdentifier: "camera.argent.Argent",
             infoDictionary: validInfo, environment: [:], isDebugBuild: false, isRunningTests: false
         ))
-        // Rejects insecure or missing feed URL.
         #expect(!UpdateController.shouldStartUpdater(
             bundleURL: appURL, bundleIdentifier: "camera.argent.Argent",
             infoDictionary: ["SUFeedURL": "http://example.com/appcast.xml", "SUPublicEDKey": "abc"],
@@ -145,7 +138,6 @@ import Testing
         let controller = UpdateController(defaults: defaults, bundleChannel: "nightly")
         #expect(controller.channel == .nightly)
 
-        // When a nightly is already staged to install on quit, canceling keeps Nightly selected.
         @MainActor final class PromptBox { var prompted: UpdateController.PendingQuitUpdate?; var shouldConfirm = false }
         let prompt = PromptBox()
         controller.confirmChannelSwitchWithPendingNightly = { pending in
@@ -164,15 +156,12 @@ import Testing
         #expect(controller.channel == .nightly)
         #expect(controller.channelNote == UpdateChannel.nightly.note)
 
-        // Confirming switches to Stable and keeps the disclosure note visible.
         prompt.shouldConfirm = true
         controller.setChannel(.stable)
         #expect(controller.channel == .stable)
         #expect(controller.channelNote.contains("0.2.0 nightly (abc1234)"))
         #expect(controller.channelNote.contains("subsequent updates"))
 
-        // Dismissing (Install on Quit) or skipping a different build preserves the staged nightly;
-        // skipping the matching build clears it so switching to Stable no longer prompts or warns.
         controller.setChannel(.nightly)
         prompt.prompted = nil
         prompt.shouldConfirm = false
@@ -186,7 +175,6 @@ import Testing
         #expect(controller.channel == .stable)
         #expect(controller.channelNote == UpdateChannel.stable.note)
 
-        // Switching when a stable update (not nightly) is staged does not prompt.
         prompt.prompted = nil
         controller.setChannel(.nightly)
         controller.notePendingQuitUpdate(UpdateController.PendingQuitUpdate(

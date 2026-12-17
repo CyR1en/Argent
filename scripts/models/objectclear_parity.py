@@ -1,17 +1,3 @@
-"""Parity of ObjectClear's graphs against the recorded tensors (goldens/README.md), for the port in PyTorch and for the converted models in Core AI.
-
-  objectclear_parity.py port   --weights DIR --goldens DIR [--device cpu|mps] [--dtype float32|float16] [--norm float32] [--graphs ...] [--ranges]
-  objectclear_parity.py graphs --models DIR --goldens DIR [--graphs ...] [--compute gpu|cpu|default]
-  objectclear_parity.py run    --models DIR --goldens DIR [--runs ...] [--resident --repeat N]     the whole job through the converted graphs: PSNR of the picture
-  objectclear_parity.py time   --models DIR --goldens DIR --graphs G --sizes HxW,HxW [--repeat N]     seconds a call, the first and the warm ones
-  objectclear_parity.py stress --models DIR --weights DIR --goldens DIR --sizes HxW [--device mps]    the VAE in half precision on pictures made to be hard
-  objectclear_parity.py sizes  --half coreai|torch --write DIR --models DIR --weights DIR --goldens DIR --sizes HxW,... [--device mps --dtype float16]
-                                                                                 the graphs against the port at other sizes, a half a process
-
-`port` runs objectclear_port.py's modules in PyTorch on the recorded inputs: it proves the port is the reference's graph, and with --ranges prints the
-largest value each kind of layer sees, which is what decides where half precision is safe. `graphs` and `run` load the .aimodel folders through the Python
-Core AI runtime (USE_OS_COREAI=1), as the canaries do. Every line is one comparison: worst and mean absolute error, the reference's range, and PSNR over
-that range for pictures. Needs the conversion's locked packages only."""
 import argparse, asyncio, json, os, sys, time, warnings
 warnings.filterwarnings("ignore")
 import numpy as np
@@ -38,14 +24,12 @@ def line(what, got, want, picture=False):
     return out
 
 def attention_reduced(raw):
-    """What the UNet graph returns, from the recorded raw attention: the conditional branch's column 5, the mean over its 10 heads, as tokens."""
     return raw[-ref.HEADS:, :, ref.FUSE_INDEX].astype(np.float32).mean(0)
 
 def cases(goldens, run, graph):
-    """(name, inputs, expected outputs) for one graph on one run. The UNet is one row a call: both branches of a guided run, each on its own."""
     L = lambda n: load(goldens, run, n); m = json.load(open(os.path.join(goldens, run, "manifest.json"))); steps = m["steps"]; h, w = m["height"] // 8, m["width"] // 8
     if graph == "vae_decoder": return [("decoder", {"latents": L("vae_decoder_input")}, {"picture": L("vae_decoder_output")})]
-    if graph == "vae_encoder":   # the two halves apart: the log variance is near -20, where an error changes a standard deviation of 1e-5 and nothing else
+    if graph == "vae_encoder":
         want = L("vae_encoder_moments_picture"); return [("encoder", {"picture": L("vae_encoder_input")}, {"moments": want, "moments, mean": want[:, :4], "moments, log variance": want[:, 4:]})]
     if graph == "object_encoder":
         return [("object", {"object": L("image_encoder_resized")}, {"fused": L("fused_prompt_states")[:, ref.FUSE_INDEX], "embeds": L("object_embeds")[:, 0]})]
@@ -62,14 +46,12 @@ def compare(run, graph, name, got, want, results):
     if "moments" in got: got = dict(got, **{"moments, mean": got["moments"][:, :4], "moments, log variance": got["moments"][:, 4:]})
     for key, expected in want.items():
         r = line(f"{run} {graph} {name}: {key}", got[key], expected, picture=key == "picture"); r.update(run=run, graph=graph, case=name, output=key); results.append(r)
-        if key == "attention":   # as the pipeline uses it: stretched to its range, and the byte map's threshold
+        if key == "attention":
             h, w = expected.shape[-2:]; stretch = lambda a: ref.attention_bytes((lambda u: (u - u.min()) / (u.max() - u.min()))(ref.half(ref._upsample_bilinear_2x(ref.half(a)))))
             a, b = stretch(np.asarray(got[key], np.float32)), stretch(expected)
             flips = int(((a > 128) != (b > 128)).sum()); print(f"  {'':58s} as the 8-bit map: worst {int(np.abs(a.astype(int) - b.astype(int)).max())} of 255, {flips} of {a.size} cross the fusion's threshold", flush=True)
             results.append({"run": run, "graph": graph, "case": name, "output": "attention bytes", "worst": int(np.abs(a.astype(int) - b.astype(int)).max()), "threshold flips": flips, "of": int(a.size)})
 
-
-# ---- the port in PyTorch -----------------------------------------------------------------------------------------------------------------------
 def build(graph, weights, dtype, norm):
     import torch, objectclear_port as port
     from safetensors.torch import load_file
@@ -119,11 +101,7 @@ def port_mode(a):
         del m
     return results
 
-
-# ---- the converted models, through Core AI -------------------------------------------------------------------------------------------------------
 class Models:
-    """The .aimodel folders of one OUT directory. By default each is loaded as it is asked for and the one before dropped, so no two graphs are resident
-    at once; `resident` keeps every graph once loaded, as a helper that serves several jobs would."""
     FILES = {"vae_decoder": "objectclear-vae-decoder", "vae_encoder": "objectclear-vae-encoder", "object_encoder": "objectclear-object-encoder", "unet": "objectclear-unet"}
     def __init__(self, folder, compute="default", resident=False):
         self.folder, self.compute, self.name, self.fn, self.model, self.resident, self.kept = folder, compute, None, None, None, resident, {}
@@ -167,14 +145,13 @@ async def run_mode(a):
     for run in [r for r in a.runs for _ in range(a.repeat if a.mode == "run" and a.resident else 1)]:
         P = lambda n: np.asarray(Image.open(os.path.join(a.goldens, run, n + ".png"))); L = lambda n: load(a.goldens, run, n)
         m = json.load(open(os.path.join(a.goldens, run, "manifest.json"))); loop = asyncio.get_running_loop(); calls = {"seconds": 0.0}
-        def sync(graph, inputs):   # reference.run is plain Python; each network call is awaited on this loop from its thread
+        def sync(graph, inputs):
             t0 = time.time(); out = asyncio.run_coroutine_threadsafe(models.call(graph, inputs), loop).result(); dt = time.time() - t0
             calls["seconds"] += dt; calls.setdefault(graph, []).append(round(dt, 3)); return out
         def unet(sample, t, s, p, ids):
             o = sync("unet", {"sample": sample, "timestep": np.array([t], np.float32), "states": s, "pooled": p, "time_ids": ids})
             return ref.half(o["noise"]), o["attention"]
         def job():
-            # the reference's loop, with the graph's reduced attention in place of the raw one
             rgb, gray = P("input"), P("mask"); h, w = gray.shape; picture = ref.picture_tensor(rgb); mask = ref.mask_tensor(gray)
             row = sync("object_encoder", {"object": ref.resize_antialias(ref.object_alone(picture, mask))})["fused"]
             fused = ref.fuse_prompt(states, ref.half(row)); moments = ref.half(sync("vae_encoder", {"picture": picture})["moments"])
@@ -207,7 +184,6 @@ async def run_mode(a):
 
 
 async def time_mode(a):
-    """Each graph called `--repeat` times at each of `--sizes` (height x width in pixels), in the order given: the first call at a size, then the warm ones."""
     models = Models(a.models, a.compute); results = []; rng = np.random.default_rng(0)
     for graph in [g for g in a.graphs if g in GRAPHS]:
         for size in a.sizes.split(","):
@@ -225,9 +201,6 @@ async def time_mode(a):
 
 
 async def sizes_mode(a):
-    """The converted graphs against the port in PyTorch (`--device`, `--dtype`) at sizes no recorded run has, on seeded noise: what shows that a symbolic
-    size computes the same graph at every size, landscape as well as portrait. Two processes, so that Core AI's UNet and PyTorch's are never resident
-    together: `--half coreai --write DIR` runs the converted graphs and keeps what they gave, `--half torch --write DIR` runs the port and compares."""
     import gc
     results = []; os.makedirs(a.write, exist_ok=True)
     for graph in [g for g in a.graphs if g in GRAPHS and g != "object_encoder"]:
@@ -256,10 +229,6 @@ async def sizes_mode(a):
 
 
 async def stress_mode(a):
-    """Half precision on pictures made to be hard for SDXL's VAE, whose activations reach thousands: the converted encoder and decoder against the port in
-    float32 (PyTorch on `--device`), at each of `--sizes`. A picture that overflowed would come back not finite, or far from float32.
-    Mind the reference's memory, not the converted model's: PyTorch's float32 VAE took 30.7 GB of footprint on MPS at 1344 x 512 and 16.6 GB on the CPU
-    at 1328 x 512 (measured). Keep the sizes small on a Mac with 24 GB."""
     import torch
     models = Models(a.models, a.compute); results = []; rng = np.random.default_rng(0)
     encoder = build("vae_encoder", a.weights, torch.float32, None).to(a.device); decoder = build("vae_decoder", a.weights, torch.float32, None).to(a.device)
@@ -273,7 +242,7 @@ async def stress_mode(a):
         for name, picture in pictures.items():
             picture = picture[None]; got = (await models.call("vae_encoder", {"picture": picture}))["moments"]; want = reference(encoder, picture)
             r = line(f"{size} {name}: encoder's mean", got[:, :4], want[:, :4]); r.update(size=size, picture=name, graph="vae_encoder"); results.append(r)
-            latents = want[:, :4]      # the float32 mean, so the decoder is judged on its own
+            latents = want[:, :4]
             got = (await models.call("vae_decoder", {"latents": latents}))["picture"]; ref_picture = reference(decoder, latents)
             r = line(f"{size} {name}: decoder's picture", got, ref_picture, picture=True); r.update(size=size, picture=name, graph="vae_decoder"); results.append(r)
     return results

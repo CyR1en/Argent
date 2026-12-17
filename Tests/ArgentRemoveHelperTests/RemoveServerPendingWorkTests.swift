@@ -8,7 +8,6 @@ import Testing
     @Test func aJobThatArrivesDuringPreparationRunsPastTheOldIdleDeadline() async throws {
         let root = try Helper.folder()
         defer { try? FileManager.default.removeItem(at: root) }
-        // The compile takes longer than the idle interval, even if preparation starts as soon as the model loads.
         let helper = Helper(["--fake", "--idle", "3", "--fake-compile-seconds", "8"])
         defer { helper.stopAll() }
         let engine = FolderEngine(root: root, launcher: helper.launcher, unloadLimit: 20)
@@ -38,7 +37,6 @@ import Testing
             guard Self.wait(4, until: { Helper.engineFile(root)?.state == .preparing }),
                   Self.wait(10, until: { Helper.engineFile(root)?.state == .ready || !process.isRunning }),
                   let ready = Helper.engineFile(root) else { return nil }
-            // The helper may briefly say ready before exiting. A later ready beat shows it kept serving.
             _ = Self.wait(5, until: { (Helper.engineFile(root)?.beat ?? 0) > ready.beat || !process.isRunning })
             return engine.state == .ready
         }
@@ -55,7 +53,6 @@ import Testing
         }
     }
 
-    /// Asks `condition` each hundredth of a second, on the calling thread, for `seconds` at most.
     private static func wait(_ seconds: TimeInterval, until condition: () -> Bool) -> Bool {
         let deadline = Date(timeIntervalSinceNow: seconds)
         while Date() < deadline {
@@ -76,7 +73,6 @@ import Testing
         await Helper.until("the helper is ready") { engine.state == .ready }
 
         let folder = root.appendingPathComponent(RemovalFolder.jobsFolder).appendingPathComponent(UUID().uuidString)
-        // A directory at the PNG's path blocks its rename while the job folder and status.json stay writable.
         try FileManager.default.createDirectory(at: folder.appendingPathComponent(outputFile), withIntermediateDirectories: true)
         let job = try Helper.job()
         try Pictures.png(job.image, width: job.width, height: job.height, channels: 3)

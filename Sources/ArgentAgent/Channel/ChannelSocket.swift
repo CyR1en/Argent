@@ -178,10 +178,6 @@ public final class ChannelConnection: Sendable {
         try await send(ChannelPacket(message))
     }
 
-    /// Checks `shouldRelease` on the writer immediately before publishing the packet.
-    /// A refusal throws `ChannelSocketError.releaseRefused` without writing any bytes or closing the stream.
-    /// Once released, the writer finishes the frame even if the task is cancelled or the predicate changes.
-    /// If I/O fails partway through a frame, the writer closes the stream.
     public func send(_ packet: ChannelPacket, if shouldRelease: @escaping @Sendable () -> Bool = { true }) async throws {
         try Task.checkCancellation()
         let parts = try ChannelFraming.parts(of: packet)

@@ -3,12 +3,9 @@ import Darwin
 import Foundation
 import os
 
-/// A lightweight identity for a raw file, built without reading its full pixel data: its case-folded
-/// file name, byte size, EXIF capture timestamp (to the millisecond), and camera model.
 public struct ImportedFrameFingerprint: Sendable, Hashable, Codable {
     public var fileName: String
     public var byteSize: Int64
-    /// Whole milliseconds since 1970 of `ARWFrameInfo.captureDate`, or `nil` when absent.
     public var captureDateMs: Int64?
     public var cameraModel: String
 
@@ -43,9 +40,6 @@ public struct ImportedFrameFingerprint: Sendable, Hashable, Codable {
                     captureDate: frameInfo.captureDate, cameraModel: frameInfo.model)
     }
 
-    /// Whether `other` describes the same raw photo: identical name and size, matching non-nil
-    /// capture timestamp, and compatible camera model when both record one. Undated raws are never
-    /// matched by metadata alone so fixed-size uncompressed raws cannot collide.
     public func matches(_ other: ImportedFrameFingerprint) -> Bool {
         guard fileName == other.fileName, byteSize == other.byteSize else { return false }
         guard let date = captureDateMs, date == other.captureDateMs else { return false }
@@ -61,19 +55,14 @@ public struct ImportedFrameFingerprint: Sendable, Hashable, Codable {
     }
 }
 
-/// What Argent knows of a frame at an import's source.
 public struct AlreadyImportedMatch: Sendable, Equatable, Hashable {
     public enum State: Sendable, Equatable, Hashable {
-        /// The frame is in the roll's folder.
         case inRoll
-        /// Import recorded the frame in a roll whose folder cannot be reached now.
         case notConnected
-        /// The record says the frame left the roll by Remove from Roll.
         case removed
     }
 
     public var rollID: UUID
-    /// The roll's name in the library when the match was made.
     public var rollName: String
     public var state: State
 
@@ -84,18 +73,12 @@ public struct AlreadyImportedMatch: Sendable, Equatable, Hashable {
     }
 }
 
-/// The record of frames copied by Import, kept under Application Support so a frame can be
-/// recognized even while its roll is out of reach. A roll's folder is the authority whenever it can
-/// be reached, so the record must never say more than the folders hold: what it keeps, and the order
-/// its changes are made in, are in docs/M2-shell.md, section 29, and a model of that order is checked
-/// by `.claude/skills/verify-import-record`.
 public final class ImportHistoryStore: @unchecked Sendable {
     public struct Record: Sendable, Equatable, Codable {
         public var fingerprint: ImportedFrameFingerprint
         public var sha256: String?
         public var rollID: UUID
         public var importedAt: Date
-        /// When Remove from Roll took the frame out, or nil while the record says it is there.
         public var removedAt: Date?
 
         public init(fingerprint: ImportedFrameFingerprint, sha256: String?, rollID: UUID,
@@ -109,9 +92,7 @@ public final class ImportHistoryStore: @unchecked Sendable {
     }
 
     public enum ReadIssue: Sendable, Equatable {
-        /// The record could not be read. The store starts with an empty record.
         case damaged
-        /// A later version of Argent wrote the record. This version leaves it as it is.
         case laterVersion
     }
 
@@ -135,7 +116,6 @@ public final class ImportHistoryStore: @unchecked Sendable {
     private let saveDelay: DispatchTimeInterval
     private let write: @Sendable (Data, URL) throws -> Void
 
-    // The queue owns the record and puts loads, changes, and saves in order.
     private var byRoll: [UUID: [String: Record]] = [:]
     private var undoRecords: [UUID: [String: Record]] = [:]
     private var issue: ReadIssue?
@@ -143,13 +123,10 @@ public final class ImportHistoryStore: @unchecked Sendable {
     private var isDirty = false
     private var isSaveDue = false
 
-    /// Application Support/Argent/ImportHistory.json, inside the app's container when sandboxed;
-    /// a test process may not use it (`ApplicationSupport`).
     public static var defaultFile: URL {
         ApplicationSupport.folder.appendingPathComponent("ImportHistory.json")
     }
 
-    /// Schedules the read on the store's queue.
     public convenience init(file: URL = ImportHistoryStore.defaultFile) {
         self.init(file: file, saveDelay: .seconds(1)) { data, file in
             try data.write(to: file, options: .atomic)
@@ -163,13 +140,10 @@ public final class ImportHistoryStore: @unchecked Sendable {
         queue.async { self.load() }
     }
 
-    /// Waits for the initial read.
     public var readIssue: ReadIssue? { queue.sync { issue } }
 
-    /// Every record, including those marked removed. Waits for queued changes.
     public var count: Int { queue.sync { byRoll.values.reduce(0) { $0 + $1.count } } }
 
-    /// Waits for queued changes to this roll.
     public func records(in rollID: UUID) -> [Record] {
         queue.sync { byRoll[rollID].map { Array($0.values) } ?? [] }
     }
@@ -224,17 +198,14 @@ public final class ImportHistoryStore: @unchecked Sendable {
         RollRemoval(self, id: id)
     }
 
-    /// Forgets all records of a roll removed from Rolls.
     public func removeRoll(id: UUID) {
         removal(of: id).apply()
     }
 
-    /// Takes the records of the named frames before they leave the roll. Waits for the change.
     public func takeFrames(named fileNames: Set<String>, from rollID: UUID) -> [Record] {
         queue.sync { removeRecords(named: fileNames, in: rollID) }
     }
 
-    /// Forgets the named records when arriving frames take their place.
     public func forgetFrames(named fileNames: Set<String>, in rollID: UUID) {
         queue.async {
             _ = self.removeRecords(named: fileNames, in: rollID)
@@ -248,8 +219,6 @@ public final class ImportHistoryStore: @unchecked Sendable {
         return taken
     }
 
-    /// Marks just the recorded frames taken out with Remove from Roll.
-    /// Waits for the change and returns the lowercased names newly marked.
     @discardableResult
     public func markRemoved(named fileNames: Set<String>, in rollID: UUID, at date: Date = Date()) -> Set<String> {
         queue.sync {
@@ -265,7 +234,6 @@ public final class ImportHistoryStore: @unchecked Sendable {
         }
     }
 
-    /// Makes the records of frames the Trash refused plain again.
     public func clearRemoved(named fileNames: Set<String>, in rollID: UUID) {
         queue.async {
             var changed = false
@@ -279,7 +247,6 @@ public final class ImportHistoryStore: @unchecked Sendable {
         }
     }
 
-    /// Waits for the queue to save every change already asked for.
     public func flush() {
         // An async submission keeps the write on a worker even when the caller is on the main thread.
         let finished = DispatchSemaphore(value: 0)
@@ -294,7 +261,6 @@ public final class ImportHistoryStore: @unchecked Sendable {
         queue.sync { byRoll }
     }
 
-    /// Reconciles what the lookup saw, leaving records it did not observe and newer changes alone.
     fileprivate func reconcile(stale: [Record], restored: [Record]) {
         guard !stale.isEmpty || !restored.isEmpty else { return }
         queue.async {
@@ -321,7 +287,6 @@ public final class ImportHistoryStore: @unchecked Sendable {
             let data = try Data(contentsOf: file)
             let decoder = JSONDecoder()
             let header = try decoder.decode(Header.self, from: data)
-            // The first version shipped without a format name.
             guard header.format == nil || header.format == Contents.formatName else {
                 preserveDamaged()
                 return
@@ -349,7 +314,6 @@ public final class ImportHistoryStore: @unchecked Sendable {
     private func preserveDamaged() {
         issue = .damaged
         let backup = file.deletingPathExtension().appendingPathExtension("damaged.json")
-        // Both names are beside each other, so the newest damaged record replaces the old one atomically.
         if rename(file.path, backup.path) != 0 {
             let reason = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             canSave = false
@@ -382,8 +346,6 @@ public final class ImportHistoryStore: @unchecked Sendable {
     }
 }
 
-/// Matches candidate import frames against `ImportHistoryStore` and reachable library rolls without
-/// reading full raw files or mounting offline volumes.
 public struct ImportedFrameIndex: Sendable {
     public struct Candidate: Sendable {
         public let id: String
@@ -476,12 +438,9 @@ public struct ImportedFrameIndex: Sendable {
         var inspected = IndexSet()
         var dependents: [ObservedFile: IndexSet] = [:]
         var unreadable = IndexSet()
-        /// The candidates a record or a scan asked of this roll's folder while it could not be reached or listed in
-        /// full. No file stands for that answer, so only asking the folder again can say it is back.
         var unreached = IndexSet()
         var unavailableSources = IndexSet()
 
-        /// The candidates to check in this roll again. A roll the app believes is away is not asked.
         func changedCopies() throws -> IndexSet {
             guard !offline else { return unreadable }
             var changed = unreadable.union(unreached)
@@ -536,9 +495,6 @@ public struct ImportedFrameIndex: Sendable {
         sources = frames
     }
 
-    /// Checks reachable records first, then scans for frames still unmatched. The record answers
-    /// for an unreachable roll or a removed frame only after the reachable rolls have been checked
-    /// (docs/M2-shell.md, section 29).
     public static func findMatches(
         for candidates: [Candidate],
         history: ImportHistoryStore,
@@ -815,7 +771,6 @@ public struct ImportedFrameIndex: Sendable {
         var copy = stat()
         if stat(url.path, &copy) != 0 {
             let error = errno
-            // A drive may go away after its bookmark resolved. Leave its records alone.
             guard access(folder.path, R_OK | X_OK) == 0 else { return .unreachable }
             guard error == ENOENT || error == ENOTDIR else { return .unreadable }
             inspection.dependents[ObservedFile(url: url, stamp: nil), default: []].insert(source.index)

@@ -25,7 +25,6 @@ from PIL import Image, ImageDraw
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import probe  # noqa: E402
 
-# Linear ProPhoto RGB (D50) to linear sRGB (D65), through XYZ and Bradford adaptation.
 PROPHOTO_TO_XYZ = np.array([[0.7976749, 0.1351917, 0.0313534],
                             [0.2880402, 0.7118741, 0.0000857],
                             [0.0000000, 0.0000000, 0.8252100]])
@@ -37,9 +36,6 @@ XYZ_TO_SRGB = np.array([[3.2404542, -1.5371385, -0.4985314],
                         [0.0556434, -0.2040259, 1.0572252]])
 PROPHOTO_TO_SRGB = XYZ_TO_SRGB @ BRADFORD_D50_TO_D65 @ PROPHOTO_TO_XYZ
 EXTREMES = {"exposure": (-2.0, 2.0)} | {c: (-100, 100) for c in probe.CONTROLS}
-# Regions of the probe raw at the scorecard's 1752 x 1168, (left, top, right, bottom): the edges
-# where a local control's halo would show (leaves against the sky, the walls against the gate and
-# the foliage), the dark gate whose noise Shadows and Blacks lift, and the white wall.
 REGIONS = {
     "sky-left": (0, 0, 440, 300),
     "sky-right": (1312, 100, 1752, 400),
@@ -48,9 +44,6 @@ REGIONS = {
     "gate-dark": (620, 868, 1060, 1168),
 }
 
-# Regions at the raw's own 7008 x 4672, 600 x 400 each: leaves against the white building behind
-# them, the white wall under the dark foliage and its tiles, the sign's pole against the wall, the
-# beige wall's bricks against the dark gate, and the gate's shadows.
 FULL_REGIONS = {
     "leaves-building": (160, 240, 760, 640),
     "wall-foliage": (5760, 3320, 6360, 3720),
@@ -61,14 +54,12 @@ FULL_REGIONS = {
 
 
 def encode(linear):
-    """sRGB-encoded 8-bit RGB of linear sRGB."""
     v = np.clip(linear, 0, 1)
     v = np.where(v <= 0.0031308, 12.92 * v, 1.055 * np.power(v, 1 / 2.4) - 0.055)
     return (v * 255 + 0.5).astype(np.uint8)
 
 
 def lightroom_image(path, size):
-    """A Lightroom export as 8-bit sRGB, area-averaged in linear light to `size` (width, height)."""
     img, icc = probe.read_tiff(path)
     linear = np.power(img, probe.icc_gamma(icc)) @ PROPHOTO_TO_SRGB.T
     k = img.shape[1] // size[0]
@@ -85,14 +76,12 @@ def argent_image(path, box=None):
 
 
 def lightroom_crop(path, box):
-    """A region of a Lightroom export at its own pixels, as 8-bit sRGB."""
     img, icc = probe.read_tiff(path)
     linear = np.power(img[box[1]:box[3], box[0]:box[2]], probe.icc_gamma(icc)) @ PROPHOTO_TO_SRGB.T
     return Image.fromarray(encode(linear))
 
 
 def full_sheets(args, scene, out):
-    """Each FULL_REGIONS crop of each control's extremes, Argent's two compilers rendered whole."""
     raw = probe.DATA / "raw" / "raw_00_base.ARW"
     stock = probe.ROOT / "build" / "stocks" / args.stock
     work = probe.DATA / "score" / args.after / "full"
@@ -100,7 +89,6 @@ def full_sheets(args, scene, out):
     controls = args.controls.split(",") if args.controls else list(EXTREMES)
 
     def crops(control, value):
-        """The regions of the two compilers' renders and Lightroom's, by region."""
         cells = {region: [] for region in FULL_REGIONS}
         for version in (args.before_version, args.after_version):
             folder = work / version
@@ -129,7 +117,6 @@ def full_sheets(args, scene, out):
 
 
 def renders(before, after, stock, scene, control, value):
-    """The three renders of a control at a value (control None: the base)."""
     name = "base" if control is None else probe.variant_name(control, value)
     cells = [argent_image(probe.DATA / "score" / label / stock / name / "raw_00_base.tif") for label in (before, after)]
     cells.append(lightroom_image(scene(control, value), cells[0].size))

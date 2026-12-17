@@ -12,7 +12,6 @@ def test_observer_is_the_tabulated_cie_1931_table():
     assert cmf.shape == (81, 3)
     assert WAVELENGTHS[cmf[:, 1].argmax()] == 555 and cmf[:, 1].max() == 1.0
     assert cmf[WAVELENGTHS == 380][0] == pytest.approx((0.001368, 0.000039, 0.006450001))
-    # Column sums on the 5 nm grid, measured in Phase 1.
     assert cmf.sum(axis=0) == pytest.approx(np.full(3, 21.37), abs=0.01)
 
 
@@ -56,11 +55,9 @@ def test_daylight_above_7000_k_uses_the_second_polynomial_and_stays_continuous()
 
 
 def test_blackbody_follows_planck():
-    # Wien's law: the peak of a 5500 K body is near 527 nm per unit wavelength.
     wl = np.arange(300.0, 1200.0, 1.0)
     assert wl[blackbody(5500.0, wl).argmax()] == pytest.approx(527, abs=3)
     assert blackbody(3200.0)[WAVELENGTHS == 560.0][0] == pytest.approx(1.0)
-    # A tungsten lamp is redder than daylight: more red than blue.
     tungsten = blackbody(3200.0)
     assert tungsten[WAVELENGTHS == 650.0][0] > 2 * tungsten[WAVELENGTHS == 450.0][0]
 
@@ -69,7 +66,6 @@ def test_rec2020_matrix_maps_white_to_the_given_white():
     white = xy_to_xyz(*D65_XY)
     matrix = rgb_to_xyz_matrix()
     assert matrix @ np.ones(3) == pytest.approx(white)
-    # Rec. 2020 red has the chromaticity the standard says.
     red = matrix @ np.array([1.0, 0.0, 0.0])
     assert red[0] / red.sum() == pytest.approx(0.708, abs=1e-6)
     assert red[1] / red.sum() == pytest.approx(0.292, abs=1e-6)
@@ -100,7 +96,7 @@ def test_resample_hold_keeps_the_end_values_outside():
 def test_resample_log_interpolates_in_the_log_domain_and_returns_linear():
     source = np.array([400.0, 600.0])
     out = resample_log(source, np.array([0.0, -2.0]))
-    assert out[WAVELENGTHS == 500.0][0] == pytest.approx(0.1)  # halfway in log, not 0.505
+    assert out[WAVELENGTHS == 500.0][0] == pytest.approx(0.1)
     assert out[WAVELENGTHS == 400.0][0] == pytest.approx(1.0)
     assert out[WAVELENGTHS == 390.0][0] == 0.0 and out[WAVELENGTHS == 650.0][0] == 0.0
 
@@ -128,6 +124,5 @@ class TestReflectanceBasis:
         assert weights.T @ basis == pytest.approx(to_xyz, abs=1e-9)
 
     def test_spectra_stay_tame(self):
-        # The ridge exists to stop the narrow Rec. 2020 primaries from swinging to -4.
         basis = reflectance_basis()
         assert basis.min() > -0.7 and basis.max() < 1.6, SMOOTHNESS_RIDGE

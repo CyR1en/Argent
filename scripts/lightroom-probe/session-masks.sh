@@ -1,20 +1,4 @@
 #!/bin/zsh
-# The terminal steps of the Lightroom mask session (SESSION.md). Everything Lightroom does happens through the plug-in's
-# menu command; these are the steps around it.
-#
-#   session-masks.sh plan       the jobs and the time they are planned to take; writes nothing
-#   session-masks.sh prepare    with Lightroom QUIT: make the charts, install the plug-in (the old one is backed up),
-#                               create READY, write the jobs, their inputs, their mask tables and the plan
-#   session-masks.sh status     what the plug-in has done so far
-#   session-masks.sh stop       ask the plug-in to stop at its next item (the same as a STOP file in the jobs folder)
-#   session-masks.sh check      are the exports complete and clean
-#   session-masks.sh analyze    the report: eight questions, in numbers (masks-report/REPORT.md)
-#   session-masks.sh finish     with Lightroom QUIT: take READY away and put the old plug-in back
-#   session-masks.sh clean      delete the cloned inputs and mask tables (the exports and the plan stay)
-#
-# Environment: ARGENT_PROBE_ROOT (default references/lightroom-probe), ARGENT_PROBE_MODULES (Lightroom's Modules folder),
-# ARGENT_PROBE_PY (default .venv/bin/python), ARGENT_PROBE_SAMPLES (default samples/). --allow-running skips the check
-# that Lightroom is not running (only for trying this script somewhere harmless).
 set -euo pipefail
 here=${0:A:h}
 repo=${here:h:h}
@@ -47,7 +31,6 @@ case $cmd in
         need_quit
         [[ -x $py ]] || { echo "no Python at $py (set ARGENT_PROBE_PY, or run from a checkout with .venv)" >&2; exit 1 }
         mkdir -p "$root/charts-dng" "$jobs"
-        # the new charts (always remade: they are deterministic) and the old ones the session also uses, if missing
         run make_charts.py masks "$root/charts-dng"
         [[ -f $root/charts-dng/locality.dng ]] || run make_charts.py locality "$root/charts-dng"
         [[ -f $root/charts-dng/adapt-dark.dng && -f $root/charts-dng/adapt-bright.dng ]] || run make_charts.py adaptation "$root/charts-dng"

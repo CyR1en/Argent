@@ -3,12 +3,7 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// A scene slider step builds nothing (plan section 8): no analysis part on a decode the cache holds and no tone weights, through the
-/// renderer's own `presenceInputs`, with package A's weights and package B's builds. On a tree without them it is skipped: their own
-/// not-built tests say so.
 @Suite struct PresenceSceneStepTests {
-    /// Whether the weights and the three builds make something rather than stop as not built. Any other error runs the suite, so it
-    /// fails where it is.
     static let piecesBuilt: Bool = {
         guard let constants = PresenceConstants.named(Presence.currentVersion) else { return true }
         do {
@@ -27,7 +22,6 @@ import Testing
         }
     }()
 
-    /// A decode the cache keeps (`PresenceAnalyses.keptMinimumLongSide`), with levels across the film's range and fine detail.
     static func frame(_ gpu: GPU) throws -> LinearFrame {
         let (width, height) = (1200, 800)
         let pixels = (0..<(width * height)).map { i -> SIMD3<Float> in

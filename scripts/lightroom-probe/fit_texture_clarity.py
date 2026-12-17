@@ -1,14 +1,6 @@
-"""Texture and Clarity: what Lightroom does, candidate methods, their fit and their scores (Presence program, F1).
-
-    python -I fit_texture_clarity.py measure        Lightroom's renders: gratings, steps, colour, noise, law, combos
-    python -I fit_texture_clarity.py fit            fit every candidate's constants in Lightroom's own terms
-    python -I fit_texture_clarity.py score          score the candidates through Argent's film, both stocks
-    python -I fit_texture_clarity.py all            the three in order
-
-Everything is measured on log2 luminance g. Lightroom's exports are 16-bit ProPhoto (D50), read as linear Y; the charts
-are rebuilt bit for bit by `presence_charts`. A slider's change is the render at a value less the render at 0, never
-against the chart's own values, since the DNG charts take Lightroom's raw tone curve. Results go to the evidence folder
-(`OUT`), as JSON beside `report.md`.
+"""
+A slider's change is the render at a value less the render at 0, never
+against the chart's own values, since the DNG charts take Lightroom's raw tone curve.
 """
 import json
 import sys
@@ -34,9 +26,6 @@ SLIDERS = ("clarity", "texture")
 CHART_VALUES = (-100, -50, -25, 25, 50, 100)
 RAW_VALUES = (-100, -75, -50, -25, -10, 10, 25, 50, 75, 100)
 GRATING_CHARTS = ("p-grating-m4", "p-grating-m2", "p-grating-0", "p-grating-p1.5", "p-grating-0-half")
-
-
-# MARK: Reading
 
 def export_path(job, slider=None, value=None, name=None):
     folder = DATA / f"exports-{job}"
@@ -64,7 +53,6 @@ def _strip(path):
 
 
 def read_rgb(path, rows=None):
-    """Linear ProPhoto RGB (D50) of a Lightroom export, float32, optionally only `rows` (a slice)."""
     offset, h, w, spp = _strip(path)
     m = np.memmap(path, dtype="<u2", mode="r", offset=offset, shape=(h, w, spp))
     part = m[rows] if rows is not None else m
@@ -74,7 +62,6 @@ def read_rgb(path, rows=None):
 
 
 def read_y(path, rows=None):
-    """Linear luminance Y (D50, white 1) of a Lightroom export, float32, read in bands to keep memory low."""
     offset, h, w, spp = _strip(path)
     m = np.memmap(path, dtype="<u2", mode="r", offset=offset, shape=(h, w, spp))
     lo, hi = (0, h) if rows is None else (rows.start or 0, rows.stop or h)
@@ -88,7 +75,6 @@ def read_y(path, rows=None):
 
 
 def log2y(Y):
-    """g = log2 Y with exact black kept as NaN, so log fits leave it out."""
     with np.errstate(divide="ignore"):
         g = np.log2(Y.astype(np.float32))
     g[Y <= 0] = np.nan
@@ -98,12 +84,7 @@ def log2y(Y):
 def layout(chart):
     return json.loads((LAYOUTS / f"{chart}.json").read_text())
 
-
-# MARK: Gratings
-
 def fundamental(profile, period, x0, x):
-    """The complex amplitude of `profile` at the grating's own frequency, phase 0 on the chart's sinusoid
-    sin(2 pi (x - x0 + 0.5) / P): least squares on a constant, the fundamental and the harmonics the pixels hold."""
     t = 2 * np.pi * (x - x0 + 0.5) / period
     columns = [np.ones_like(t)]
     for h in range(1, 4):
@@ -118,9 +99,6 @@ def fundamental(profile, period, x0, x):
 
 
 def grating_cells(chart):
-    """The grating regions of a chart's layout, each with the rows and columns its fundamental is read on: the band's
-    central quarter of rows, away from the bands of other amplitude above and below, and the cell less 1/6 of its width
-    (at least one pixel) on each side."""
     cells = []
     for r in layout(chart)["regions"]:
         if r["kind"] not in ("grating", "luminance grating"):
@@ -136,7 +114,6 @@ def grating_cells(chart):
 
 
 def cell_amplitudes(g, cells):
-    """Complex fundamental of every cell of a log2-luminance image, and whether the cell holds exact black."""
     out, clipped = [], []
     for c in cells:
         rows = g[c["rows"][0]:c["rows"][1], c["cols"][0]:c["cols"][1]]
@@ -148,7 +125,6 @@ def cell_amplitudes(g, cells):
 
 
 def measure_gratings():
-    """Lightroom's gain and phase on every grating cell of every grating chart, per slider and value."""
     table = {}
     for chart in GRATING_CHARTS:
         cells = grating_cells(chart)
@@ -165,14 +141,10 @@ def measure_gratings():
         table[chart] = rows
     return table
 
-
-# MARK: Step edges
-
 STEP_OFFSETS = (-512, -256, -128, -64, -32, -16, -8, -4, -2, -1, 0, 1, 3, 7, 15, 31, 63, 127, 255, 511)
 
 
 def bar_profiles(g, chart):
-    """Each bar's row-mean log2 luminance over its central half of rows, with the bar's layout entry."""
     out = []
     for r in layout(chart)["regions"]:
         if r["kind"] != "bar":
@@ -184,8 +156,6 @@ def bar_profiles(g, chart):
 
 
 def measure_steps(chart="p-steps"):
-    """Lightroom's change across each bar's rising and falling edges, folded so offset 0 is the first pixel on the
-    high side and negative offsets lie on the low side; both edges averaged."""
     base = bar_profiles(log2y(read_y(export_path(chart))), chart)
     table = {"bars": [{k: r[k] for k in ("ground", "groundStops", "stepStops", "highColumns")} for r, _ in base],
              "offsets": list(STEP_OFFSETS)}
@@ -206,11 +176,7 @@ def measure_steps(chart="p-steps"):
             table[f"{slider}{v:+d}"] = rows
     return table
 
-
-# MARK: Candidates. Each makes a detail signal D in stops from linear luminance Y; the stage is g' = g + k(v) D.
-
 def _area(Y, fh, fw):
-    """Exact area average of Y into fh x fw cells, in linear light, as `ToneBaseField`'s guide pass."""
     h, w = Y.shape
     if h % fh == 0 and w % fw == 0:
         return Y.reshape(fh, h // fh, fw, w // fw).mean(axis=(1, 3), dtype=np.float64)
@@ -224,8 +190,6 @@ def field_shape(shape, long_side):
 
 
 def guided_coefficients(Y, long_side, radius_fraction, epsilon, share=0.5):
-    """The self-guided filter's (a, b) of log2 luminance on a field `long_side` pixels long, the field made by area
-    averages in linear light, then boxed at `share` of the radius: `ToneBaseField`'s math with free constants."""
     fh, fw = field_shape(Y.shape, long_side)
     g = np.clip(np.log2(np.sqrt(_area(Y, fh, fw) ** 2 + 1e-12)), -40, 40)
     r = max(1, probe.rounded(radius_fraction * max(fh, fw)))
@@ -237,23 +201,16 @@ def guided_coefficients(Y, long_side, radius_fraction, epsilon, share=0.5):
 
 
 def guided_detail(Y, long_side, radius_fraction, epsilon, share=0.5, g=None):
-    """D = g - (a g + b), (a, b) bilinear from the field, g the pixel's own log2 luminance."""
     a, b = guided_coefficients(Y, long_side, radius_fraction, epsilon, share)
     g = np.log2(np.maximum(Y, 2.0 ** -40)) if g is None else g
     return (g - probe.ToneBase.sample(a, Y.shape) * g - probe.ToneBase.sample(b, Y.shape)).astype(np.float32)
 
-
-# MARK: Colour
-
 def lab_of(rgb):
-    """CIELAB (D50) of linear ProPhoto RGB."""
     import presence_stats
     return presence_stats.lab(rgb.astype(np.float64))
 
 
 def measure_colour(chart="p-colour-texture"):
-    """Per ground and period: the luminance grating's gain (log2 Y), the mean change of C*ab and hue over the
-    luminance grating, and the chroma grating's gain (its fundamental along the ground's own a*b* direction)."""
     regions = [r for r in layout(chart)["regions"] if r["kind"].endswith("grating")]
     lab0 = lab_of(read_rgb(export_path(chart)))
     out = {}
@@ -271,7 +228,6 @@ def measure_colour(chart="p-colour-texture"):
                 hv = np.degrees(np.arctan2(av[..., 2].mean(), av[..., 1].mean()))
                 x = np.arange(x0 + t, x1 - t, dtype=np.float64)
                 if r["kind"] == "chroma grating":
-                    # The swing's a*b* direction is read off the base render, its first principal axis.
                     da0 = a0[..., 1:].mean(axis=0) - a0[..., 1:].mean(axis=(0, 1))
                     axis = np.linalg.svd(da0, full_matrices=False)[2][0]
                     p0, pv = da0 @ axis, (av[..., 1:].mean(axis=0) - av[..., 1:].mean(axis=(0, 1))) @ axis
@@ -285,9 +241,6 @@ def measure_colour(chart="p-colour-texture"):
             out[f"{slider}{v:+d}"] = rows
             del lab
     return out
-
-
-# MARK: The Laplacian pyramid (Burt and Adelson's 5-tap kernel, edges clamped)
 
 K5 = np.array([1, 4, 6, 4, 1], np.float32) / 16
 
@@ -311,7 +264,6 @@ def _up(x, shape):
 
 
 def pyramid(g, levels):
-    """Laplacian levels 0..levels-1 and the Gaussian residual."""
     out, cur = [], g.astype(np.float32)
     for _ in range(levels):
         nxt = _down(cur)
@@ -328,15 +280,10 @@ def collapse(laplacians, residual):
 
 
 def level_period(level):
-    """The period, in the level's full-resolution pixels, at the centre of Laplacian level `level`'s band."""
     return 2.0 ** (level + 1.5)
 
 
 def gated_pyramid_detail(g, long_side, top_fraction, epsilon, gate_from=2, window=2, fine_weight=1.0):
-    """Clarity's positive detail as a band-gated pyramid: every Laplacian level whose band centre lies under
-    `top_fraction` of the frame's long side, each scaled by eps / (E + eps), E the level's local mean of L^2 over a
-    (2 window + 1)^2 box of its own samples; levels under `gate_from` pass ungated, times `fine_weight`. Coarser levels
-    and the residual are left out, so the band's top edge is a share of the frame."""
     top = max(1, int(np.floor(np.log2(top_fraction * long_side) - 1.5)) + 1)
     levels, residual = pyramid(g, top)
     for i, L in enumerate(levels):
@@ -349,15 +296,11 @@ def gated_pyramid_detail(g, long_side, top_fraction, epsilon, gate_from=2, windo
 
 
 def gaussian_highpass_detail(g, sigma):
-    """g less its Gaussian blur of `sigma` pixels (three box passes, as a GPU would make it)."""
     r = max(1, int(round(np.sqrt(12 * sigma ** 2 / 3 + 1) / 2 - 0.5)))
     b = g.astype(np.float64)
     for _ in range(3):
         b = probe.box(b, r)
     return (g - b).astype(np.float32)
-
-
-# MARK: Photographs at the scorecard's resolution
 
 PHOTOS = ("p-raw", "p-photo-hazy", "p-photo-sky", "p-photo-skin", "p-photo-saturated", "p-photo-foliage",
           "p-photo-texture", "p-photo-iso", "p-photo-night", "p-photo-flat", "p-photo-contrast")
@@ -365,8 +308,6 @@ PHOTO_VALUES = (-100, -50, 50, 100)
 
 
 def photo_blocks(job):
-    """Lightroom's renders of a photograph as 4 x 4 block means of linear luminance (the scorecard's samples):
-    {"base": Y0, "clarity+100": Y, ...}, cached in the scratch folder."""
     path = OUT / "scratch" / f"blocks-{job}.npz"
     if path.exists():
         return dict(np.load(path))
@@ -378,10 +319,6 @@ def photo_blocks(job):
     np.savez(path, **out)
     return out
 
-
-# MARK: Candidates as data. A side is one sign of one slider: how D is made, the tone weight m over the base's
-# print L*, and the strength k at |value| 25, 50, 75 and 100 (straight between, 0 at 0).
-
 LSTAR_KNOTS = tuple(range(0, 101, 10))
 
 
@@ -391,7 +328,6 @@ def side(detail, weight=None, law=(0.25, 0.5, 0.75, 1.0), **params):
 
 
 def strength(s, value):
-    """k(v): the side's law, piecewise linear in |v| through 0."""
     return float(np.interp(abs(value), (0, 25, 50, 75, 100), (0.0, *s["law"])))
 
 
@@ -400,8 +336,6 @@ def weight_at(s, lstar):
 
 
 def make_detail(s, Y, g, scale=1.0):
-    """(D, base) in stops for a side, from linear luminance Y and g = log2 Y at the render's own size; `scale` is the
-    render's size over the frame's, which pixel-fixed constants (Texture's) follow."""
     p, long_side = s["params"], max(Y.shape)
     if s["detail"] == "guided":
         a, b = guided_coefficients(Y, p["field"], p["radius"], p["epsilon"], p.get("share", 0.5))
@@ -422,8 +356,6 @@ def make_detail(s, Y, g, scale=1.0):
 
 
 def texture_band(Y, g, p, scale=1.0):
-    """Texture's band: a guided filter whose coefficients come from a field `p['field_scale']` of the frame's full
-    size (capped at the render's), radius `p['radius_px']` frame pixels, knee `p['epsilon']`; D = g - (a g + b)."""
     long_side = max(Y.shape)
     F = min(long_side, max(16, int(round(long_side / scale * p["field_scale"]))))
     a, b = guided_coefficients(Y, F, p["radius_px"] * scale / long_side, p["epsilon"], p.get("share", 0.5))
@@ -436,9 +368,6 @@ CANDIDATES = {}
 
 def candidate(name, slider, positive, negative, note):
     CANDIDATES[name] = {"name": name, "slider": slider, "positive": positive, "negative": negative, "note": note}
-
-
-# MARK: Through Argent's film
 
 import scene_io  # noqa: E402
 
@@ -457,18 +386,13 @@ def raw_of(job):
 
 
 def print_lstar(p, block=probe.BLOCK):
-    """Block L* (4 x 4 means of D50 Y, white 1) of a print array, the scorecard's samples."""
     return probe.lstar(probe.block_mean(p @ PRINT_Y, block).astype(np.float64))
 
 
 class FilmFrame:
-    """One photograph on one stock: Argent's scene, its base print, the print's transfer from scene stops to L*,
-    and Lightroom's renders of the same frame, all on the scorecard's 4 x 4 blocks."""
-
     def __init__(self, job, stock, flags=FLAGS, scale=None, crop=None):
         self.job, self.stock, self.flags = job, stock, tuple(flags) + (("--scale", scale) if scale else ())
         self.crop = crop
-        # A quarter-size render is compared pixel for pixel with the full render's 4 x 4 blocks.
         self.block = probe.BLOCK if scale is None else max(1, int(round(probe.BLOCK * scale)))
         self.raw, self.stock_dir = raw_of(job), STOCKS / stock
         self.scene = scene_io.scene_of(self.raw, self.stock_dir, *self.flags, binary=SPIKE)
@@ -495,13 +419,11 @@ class FilmFrame:
                 self.validc = (self.L0c > 0.5) & (self.L0c < 99.5) & (self.lrc["base"] > 0.5) & (self.lrc["base"] < 99.5)
 
     def delta(self, s, value, detail=None, scale=1.0):
-        """The stage's gain in stops at the render's size for side `s` at `value`: k(v) m(L*_base) D."""
         D, base = detail if detail is not None else make_detail(s, self.Y, self.g, scale)
         Lb = self.T(np.log2(np.maximum(np.exp2(base), 2.0 ** -20) / 0.18))
         return (strength(s, value) * weight_at(s, Lb) * D).astype(np.float32)
 
     def render(self, delta):
-        """Block L* of the print of the scene times 2^delta, and with a crop also the crop's full-size L*."""
         p = scene_io.print_of(self.raw, self.stock_dir, self.scene * np.exp2(delta)[..., None], *self.flags,
                               binary=SPIKE)
         blocks = print_lstar(p, self.block)
@@ -517,9 +439,6 @@ class FilmFrame:
         return self.lr[key] - self.lr["base"]
 
     def floor(self, key):
-        """The score a perfect stage would get: Lightroom's change carried to scene stops through Lightroom's own
-        transfer for this frame, then printed through Argent's, against Lightroom's change. It is what remains when
-        the two base renders differ in tone."""
         ok = (self.lr["base"] > 0.3) & (self.lr["base"] < 99.0)
         T_lr = probe.Transfer(self.x[ok], self.lr["base"][ok])
         dx = T_lr.inverse(np.clip(self.lr[key], 0.0, 100.0)) - T_lr.inverse(self.lr["base"])
@@ -538,14 +457,9 @@ def central_crop(shape, size=2048):
 
 
 def scores(dA, dLR, valid):
-    """Per-block RMSE of Argent's change against Lightroom's (L*), the share of Lightroom's change explained, and the
-    size of Lightroom's change (rms L*)."""
     d, t = (dA - dLR)[valid], dLR[valid]
     return {"rmse": float(np.sqrt(np.mean(d ** 2))), "r2": float(1 - np.sum(d ** 2) / np.sum((t - t.mean()) ** 2)),
             "lr_rms": float(np.sqrt(np.mean(t ** 2))), "mean_error": float(d.mean())}
-
-
-# MARK: Fitting a side's tone weight and law through the film's transfer
 
 def _hat(L):
     L = np.clip(L, LSTAR_KNOTS[0], LSTAR_KNOTS[-1])
@@ -559,9 +473,6 @@ def _hat(L):
 
 
 def fit_rows(frame, s, slider, sign, every=5):
-    """Samples for fitting one side on one frame and stock: the base's L*, the frame's x, D and Lightroom's change at
-    each value of that sign. On the scorecard's blocks, or on the frame's full-size crop when it has one (Texture,
-    whose band the blocks average away). A fixed subsample of valid samples."""
     D, base = make_detail(s, frame.Y, frame.g)
     if frame.crop:
         Ds, x, valid = D[frame.crop].astype(np.float64), frame.xc, frame.validc
@@ -584,8 +495,6 @@ def fit_rows(frame, s, slider, sign, every=5):
 
 
 def fit_side(rows, iterations=10):
-    """Least squares for the tone weight m (on LSTAR_KNOTS, scaled to a mean of 1) and one strength per value:
-    Lightroom's change against T(x + k m D) - T(x), solved by repeated secant linearisation of the frame's T."""
     m = np.ones(len(LSTAR_KNOTS))
     values = sorted({r["value"] for r in rows})
     k = {v: np.sign(v) * abs(v) / 100 for v in values}
@@ -604,11 +513,9 @@ def fit_side(rows, iterations=10):
             X = (k[r["value"]] * r["S"] * r["D"])[:, None] * _hat(r["Lb"])
             XtX += X.T @ X
             Xty += X.T @ r["y"]
-        # A second-difference penalty keeps the end knots, where few blocks fall, on the trend of their neighbours.
         P = np.diff(np.eye(len(m)), 2, axis=0)
         lam = 1e-2 * np.trace(XtX) / len(m)
         m = np.linalg.solve(XtX + lam * (P.T @ P) + 1e-6 * lam * np.eye(len(m)), Xty)
-        # m is scaled to a mean of 1 over the blocks fitted, so k is the average strength.
         scale = float(np.mean(np.concatenate([_hat(r["Lb"]) @ m for r in rows])))
         m = m / scale
         k = {v: kv * scale for v, kv in k.items()}
@@ -620,8 +527,6 @@ def fit_side(rows, iterations=10):
 
 
 def law_from(k, per_frame):
-    """k at |v| = 25, 50, 75, 100: the pooled strength at 100 times the median over frames of each frame's own
-    k(v) / k(100), since the frames that hold the in-between values (the probe raw) adapt to their own strength."""
     sign = int(np.sign(next(iter(k))))
     top = 100 * sign
     ratios = {}
@@ -630,9 +535,6 @@ def law_from(k, per_frame):
     a = np.array(sorted(ratios), float)
     b = np.array([np.median(ratios[int(t)]) for t in a])
     return [float(k[top] * np.interp(t, np.r_[0, a], np.r_[0, b])) for t in (25, 50, 75, 100)]
-
-
-# MARK: The candidates' shapes (their spatial constants, chosen in Lightroom's terms: see the report)
 
 candidate("clarity-guided", "clarity",
           side("guided", field=1024, radius=0.08, epsilon=1.0), side("guided", field=1024, radius=0.02, epsilon=1.0),
@@ -663,8 +565,6 @@ def load_constants():
 
 
 def run_fit(slider, names=None, crop=False):
-    """Fit every candidate of `slider`: tone weight and law per side, through each frame's film transfer, pooled over
-    SCORE_JOBS on both stocks. Writes the constants into constants.json."""
     names = names or [n for n, c in CANDIDATES.items() if c["slider"] == slider]
     rows = {(n, sign): [] for n in names for sign in (1, -1)}
     for job in SCORE_JOBS:
@@ -693,8 +593,6 @@ def run_fit(slider, names=None, crop=False):
 
 def run_score(slider, names=None, values=(-100, -50, 50, 100), jobs=SCORE_JOBS, stocks=SCORE_STOCKS, flags=FLAGS,
               label="film", crop=False):
-    """Render every fitted candidate of `slider` through Argent's film and score its print change against
-    Lightroom's, per frame, stock and value. Writes scores-<slider>-<label>.json and returns the rows."""
     constants = load_constants()["candidates"]
     names = names or [n for n, c in constants.items() if c["slider"] == slider]
     out = []
@@ -726,7 +624,6 @@ def run_score(slider, names=None, values=(-100, -50, 50, 100), jobs=SCORE_JOBS, 
 
 
 def summarise(rows):
-    """Mean of each score over frames and stocks, per candidate and value, and over all values."""
     table = {}
     for r in rows:
         for key in ((r["candidate"], r["value"]), (r["candidate"], "all"), (r["candidate"], r["stock"])):
@@ -735,12 +632,7 @@ def summarise(rows):
     return {f"{n} {v}": {m: round(float(np.mean([x[m] for x in rs])), 3) for m in metrics}
             | {"runs": len(rs)} for (n, v), rs in table.items()}
 
-
-# MARK: Preview scale, the tone step's leak and placement on the print
-
 def run_scale(name, job="p-raw", stock="kodak-portra-400", values=(-100, 100), scale=0.25):
-    """The stage at `scale` against full size: rms over the preview's pixels of (preview's L* change) less (the full
-    render's change on its 4 x 4 blocks, the same grid), in L*."""
     c = load_constants()["candidates"][name]
     full = FilmFrame(job, stock)
     changes = {v: full.render(full.delta(c["positive" if v > 0 else "negative"], v)) - full.L0 for v in values}
@@ -757,9 +649,6 @@ def run_scale(name, job="p-raw", stock="kodak-portra-400", values=(-100, 100), s
 
 
 def leak_estimate(name, job="p-raw", stock="kodak-portra-400", value=100, slope=2.86):
-    """What feeding the staged scene to Auto's tone step costs, inferred: the change of the tone base field
-    (0.015, 0.7 on a 1024 field) between the scene and the staged scene, times the 2.86 L* per stop of base the
-    doubled-scene check measured (README, 'The render as arrays'). Returns rms and p99 in L* over blocks."""
     c = load_constants()["candidates"][name]
     frame = FilmFrame(job, stock)
     Y1 = frame.Y * np.exp2(frame.delta(c["positive" if value > 0 else "negative"], value))
@@ -773,8 +662,6 @@ def leak_estimate(name, job="p-raw", stock="kodak-portra-400", value=100, slope=
 
 
 def run_print_side(name, slider, jobs=SCORE_JOBS, stocks=SCORE_STOCKS, values=(-100, -50, 50, 100)):
-    """The same detail made from the base print's luminance and applied to the print (after the film), its weight
-    and law refitted there (the print's own L* curve is its transfer), scored like the scene stage."""
     c = load_constants()["candidates"][name]
     rows, prints = {1: [], -1: []}, []
     for job in jobs:
@@ -806,19 +693,13 @@ def run_print_side(name, slider, jobs=SCORE_JOBS, stocks=SCORE_STOCKS, values=(-
 
 
 class PrintCurve:
-    """The print's own transfer from log2 of its luminance over 0.18 to L*, exact."""
-
     def __call__(self, x):
         return probe.lstar(0.18 * np.exp2(np.asarray(x, dtype=np.float64)))
 
     def slope(self, x):
         return (self(np.asarray(x) + 1e-3) - self(np.asarray(x) - 1e-3)) / 2e-3
 
-
-# MARK: The command line
-
 def run_measure():
-    """Lightroom's renders, measured: the grating table, the step profiles (folded), the colour chart."""
     steps = {}
     for chart in ("p-steps", "p-steps-half"):
         t = measure_steps(chart)

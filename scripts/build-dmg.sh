@@ -1,22 +1,4 @@
 #!/bin/zsh
-# Packs Argent.app into a drag-to-Applications disk image, build/Argent-<version>.dmg: the app beside an
-# Applications link, over the background in App/DMG (rendered by design/dmg/background.py), with the app's icon on
-# the volume. dmgbuild, pinned by hash in scripts/dmg/requirements.lock, writes the window's layout, so Finder is
-# never scripted. The app and disk image are signed with scripts/sign-identity.sh (Developer ID Application when
-# present, else "Argent Self-Signed", else ad-hoc). With --notarize, both the staged Argent.app and the signed
-# disk image are notarized with Apple and stapled (scripts/notarize.sh), so Gatekeeper accepts both online and offline.
-#
-# The image carries the smart masks' and Remove's models that build/Argent.app holds, about 7 GB, so it takes
-# minutes. Their weights go to nobody else inside an app (decision 24, scripts/README.md): for an image
-# that leaves the owner's Macs (and whenever --notarize is used), --no-models leaves out Contents/Resources/Models
-# and re-signs the copy, and then Sky, Subject and Background offer the mask models' download, and Remove offers
-# its model's.
-#
-#   scripts/build-dmg.sh                            release build, then build/Argent-<version>.dmg with the models
-#   scripts/build-dmg.sh --no-models                the same without them
-#   scripts/build-dmg.sh --no-models --notarize     signed, notarized and stapled disk image for distribution
-#   scripts/build-dmg.sh --skip-build               pack the build/Argent.app already there
-#   scripts/build-dmg.sh --skip-build open          ... then mount the image and show its window
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -47,13 +29,11 @@ if (( notarize )) && [[ $identity == - || $identity == "Argent Self-Signed" ]]; 
   exit 1
 fi
 
-# ArgentVersion, the whole version scripts/build-app.sh took from the tag (0.2.0-beta.1), else the short one.
 version=$(plutil -extract ArgentVersion raw "$app/Contents/Info.plist" 2>/dev/null \
   || plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
 work=build/dmg
 dmg=build/Argent-$version.dmg
 
-# dmgbuild in its own venv, from the same Python as .venv (3.11 or later).
 venv=$work/.venv
 lock=scripts/dmg/requirements.lock
 if [[ ! -x $venv/bin/dmgbuild || ! -f $venv/.lock || $(<$venv/.lock) != $(shasum -a 256 $lock) ]]; then
@@ -64,7 +44,6 @@ if [[ ! -x $venv/bin/dmgbuild || ! -f $venv/.lock || $(<$venv/.lock) != $(shasum
   shasum -a 256 $lock > "$venv/.lock"
 fi
 
-# Stage a clone of the app (cp -c shares its blocks, so even 7 GB costs no disk or time).
 stage=$work/stage
 rm -rf "$stage"
 mkdir -p "$stage"
@@ -76,9 +55,6 @@ if (( ! with_models )) && [[ -d $staged/Contents/Resources/Models ]]; then
   resign=1
 fi
 if (( skip_build )) && { (( notarize )) || [[ -n ${ARGENT_SIGN_IDENTITY:-} ]]; }; then
-  # Decouple release signing from Models/ removal: when repacking a pre-built app for notarization or
-  # under an explicit ARGENT_SIGN_IDENTITY override, always re-sign the staged copy so the app and DMG
-  # carry the exact same identity and timestamp (leaving build/Argent.app untouched).
   resign=1
 fi
 if (( resign )); then
@@ -219,7 +195,6 @@ fi
     sleep 1
   done
 
-  # Check the model-free copy after detach so a lost mount cannot mask a check failure.
   if (( ! contains_models )); then
     check_app "$bundle_copy" || exit $?
   fi

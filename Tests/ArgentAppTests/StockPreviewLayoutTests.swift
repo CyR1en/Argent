@@ -5,8 +5,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// Where the LUT import sheet draws its preview, and at how many pixels (`StockPreviewLayout`): the pane's own, so the
-/// picture is shown one to one on a whole device pixel and never a smaller render stretched.
 @MainActor @Suite struct StockPreviewLayoutTests {
     private static func frame(portrait: Bool = false) -> Frame {
         var info = ARWFrameInfo()
@@ -21,7 +19,6 @@ import Testing
         return try #require(context.makeImage())
     }
 
-    /// The import sheet's pane.
     private static let pane = CGSize(width: 330, height: 300)
 
     @Test func aCroppedFilmRevealsNoUncroppedPreviewAfterTheFade() async throws {
@@ -55,7 +52,6 @@ import Testing
             layers.outgoing = .film(first)
             layers.show(second, stock: preview)
 
-            // A failed resize of this stock keeps its picture. A different revision is another stock.
             layers.discardIfStockChanged(to: preview)
             #expect(layers.image === second.image && layers.outgoing?.image === first.image)
             #expect(layers.picture?.frame == snapshot.frame && layers.picture?.correction == second.correction)
@@ -67,10 +63,8 @@ import Testing
     @Test func rendersAtThePanesOwnPixels() {
         let landscape = Self.frame(), portrait = Self.frame(portrait: true)
         let retina = StockPreviewLayout(pane: Self.pane, displayScale: 2)
-        // As wide as the pane on a 2x display, where 800 pixels were scaled to it.
         #expect(retina.pixels(landscape) == 660 && retina.pixels(portrait) == 600)
         #expect(StockPreviewLayout(pane: Self.pane, displayScale: 1).pixels(landscape) == 330)
-        // Nothing to render for before the pane is laid out.
         #expect(StockPreviewLayout(pane: .zero, displayScale: 2).pixels(landscape) == nil)
     }
 
@@ -85,7 +79,6 @@ import Testing
                 let box = layout.box(frame, showing: made), corner = layout.corner(of: box)
                 #expect(box.width * scale == CGFloat(made.width) && box.height * scale == CGFloat(made.height))
                 #expect((corner.x * scale).rounded() == corner.x * scale && (corner.y * scale).rounded() == corner.y * scale)
-                // In the middle of what the pane leaves, to within a device pixel, and all of it inside the pane.
                 #expect(abs(corner.x - (Self.pane.width - box.width) / 2) < 1 / scale)
                 #expect(abs(corner.y - (Self.pane.height - box.height) / 2) < 1 / scale)
                 #expect(corner.x + box.width <= Self.pane.width && corner.y + box.height <= Self.pane.height)
@@ -96,7 +89,6 @@ import Testing
     @Test func aPictureRenderedForAnotherSizeIsScaledToTheBox() throws {
         let frame = Self.frame()
         let layout = StockPreviewLayout(pane: Self.pane, displayScale: 2)
-        // A raw smaller than the pane's pixels: scaled to the box a render for them comes out at.
         let small = try Self.image(300, 200)
         #expect(layout.box(frame, showing: small) == CGSize(width: 330, height: 220))
         #expect(layout.box(frame, showing: nil) == CGSize(width: 330, height: 220))

@@ -3,21 +3,12 @@ import Foundation
 import ImageIO
 import Vision
 
-/// The app's smart-mask engine: the frame's input picture from `FilmPreviews.maskInputPicture` (task A), Vision's requests on it
-/// (`AppleSegmentation`, task B), the bundled models (`MaskModels`, task A), the water veto (`WaterVeto`, task B) and the new Subject (`SmartSeed.subject`). It makes nothing
-/// on its own: `MaskInference` calls it, one click at a time, inside a turn it holds.
-///
-/// It keeps the last two frames' pictures, the input picture (18.6 MB with the models' contents, also kept by `FilmPreviews`) and
-/// Vision's 8-bit copy of it (17.5 MB at 3:2), so the frame the Masks tab opened on and the one a run is on can differ without a
-/// decode each time. `releasePictures` lets them go, as the tab closes and before a develop.
 public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
-    /// Work from before a trim cannot satisfy a new request for the same scene.
     struct PictureKey: Hashable, Sendable {
         let scene: String
         let generation: UInt64
     }
 
-    /// What a run finds in: the input picture and Vision's one pixel path over it (`AppleSegmentation.Picture`).
     struct Picture: @unchecked Sendable {
         let key: PictureKey
         let frame: Frame
@@ -25,7 +16,6 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
         let vision: AppleSegmentation.Picture
     }
 
-    /// Pictures kept, most recent last.
     static let keptPictures = 2
 
     public let models: MaskModels
@@ -33,23 +23,15 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     private let app: String
     private let lock = NSLock()
     private var pictures: [Picture] = []
-    /// The pictures being made, each shared by whoever asks for it meanwhile and given up when nobody waits for it (`SharedWork`).
     private let making = SharedWork<PictureKey, Picture>()
-    /// Whether the last `find` ran S3OD or ViTMatte, for the queue's settle after it.
     private var releasedModels = false
 
-    /// `app` is what a seed's provenance records as its maker (`RollModel.software`).
     public init(films: FilmPreviews, models: MaskModels, app: String) {
         self.films = films
         self.models = models
         self.app = app
     }
 
-    // MARK: Availability
-
-    /// Every kind needs Vision's requests at the revisions `AppleSegmentation` pins. Sky needs DA3 and EoMT too (the veto is part of it, decision 4), and
-    /// Subject and Background need S3OD, EoMT and ViTMatte: each offers the mask models' download until its own are here. There is no Vision stand-in for
-    /// Subject (the owner, 2026-11-20), and a build without DA3 offers it as it offers the others (the owner, 2026-11-24).
     public func availability(of kind: SmartKind) -> SmartAvailability {
         switch kind {
         case .sky:
@@ -82,7 +64,6 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
                        matte: models.isSubjectAvailable ? (try? models.identity(of: .matte)).map(ModelProvenance.init) : nil)
     }
 
-    /// The tile's words while its models are not here.
     public static func needsModels(_ kind: SmartKind) -> String {
         "\(kind.title) needs the mask models, a one-time download. Click to see their licences and download them."
     }
@@ -92,14 +73,8 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
             ? .available : .unavailable("\(title) needs a Vision request this version of macOS does not have.")
     }
 
-    // MARK: The picture
-
-    /// Selections use the same key as the picture they measure, so a change in the scene reaches both caches.
     public func pictureKey(of frame: Frame, lens: LensSettings) -> String? { films.key(frame, lens: lens) }
 
-    /// The picture is made once for everyone who asks while it is being made: the tab's ask ahead and a click on the same frame
-    /// share it. An asker whose task is cancelled lets go of it, and with nobody left waiting its decode is given up: skipped if it
-    /// has not begun, dropped at its end if it has (`FilmPreviews.maskInputPicture`).
     public func picture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async -> SmartPictureHandle? {
         var previous: FilmPreviews.MaskInputRequest?
         while !stopped(), let request = films.maskInputRequest(frame, retrying: previous) {
@@ -141,8 +116,6 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
 
     public func releasePictures() { lock.withLock { pictures = [] } }
 
-    // MARK: Finding
-
     public func find(_ kind: SmartKind, on handle: SmartPictureHandle, frame _: Frame, sourceSHA256: String,
                      stage: @escaping @Sendable (SmartStage) -> Void) async throws -> (SmartResult, MaskFrame) {
         guard let picture = handle.content as? Picture else { throw MaskError.invalid("a picture this engine did not make") }
@@ -156,9 +129,6 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// The new Subject: the frozen design (`SmartSeed.subject`). Without S3OD, EoMT or ViTMatte it fails and says which: the tile offers the models first
-    /// (`availability(of:)`). "Preparing masks" first when the models were not prepared for this Mac and macOS. S3OD and ViTMatte are loaded, run and let
-    /// go inside the click.
     private func subject(_ picture: Picture, source: SeedSource, stage: @escaping @Sendable (SmartStage) -> Void) async throws -> SmartResult {
         if let missing = models.subjectMissing { throw missing }
         let visionResult = try AppleSegmentation.subject(picture.vision, source: source)
@@ -178,8 +148,6 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
         return try await SmartSeed.subject(vision: visionResult, picture: picture.vision, source: source, rule: rule, models: steps)
     }
 
-    /// What the raw says of its exposure: the frame's own header, and ImageIO's for whatever it lacks, as X2's harness read it (ISO under its several Exif keys).
-    /// A merged frame's raw is its base's.
     static func metadata(of frame: Frame) -> LowLightRule.Metadata {
         var meta = LowLightRule.Metadata(iso: frame.info.iso.map(Double.init), exposureTime: frame.info.exposureTime, fNumber: frame.info.fNumber)
         guard meta.iso == nil || meta.exposureTime == nil || meta.fNumber == nil,
@@ -202,10 +170,6 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// DA3's seed (loaded if need be, and left loaded: the queue decides when it goes), Vision's water gate, and behind it EoMT,
-    /// loaded, run and let go inside the click; then the veto (`SmartSeed.sky`). Without DA3 or EoMT it fails and says which, before anything is prepared:
-    /// the tile offers the models first (`availability(of:)`). "Preparing masks" first when the models were not prepared for this Mac and macOS (on first
-    /// use and after each update; a file read otherwise).
     private func sky(_ picture: Picture, source: SeedSource, stage: @escaping @Sendable (SmartStage) -> Void) async throws -> SmartResult {
         if let missing = models.skyMissing { throw missing }
         if models.needsPreparation {
@@ -236,8 +200,6 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
         return loaded
     }
 
-    /// The frame a seed was made on, as `MaskFrame` records it: the brush's rule (`FilmPreviews.maskFrame`) on the decode the
-    /// input picture was made from.
     static func maskFrame(of frame: Frame, picture: MaskInputPicture) throws -> MaskFrame {
         let source = picture.source
         return try FilmPreviews.maskFrame(of: frame, pictureWidth: source.pictureWidth, pictureHeight: source.pictureHeight,
@@ -246,7 +208,6 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
 }
 
 extension ModelProvenance {
-    /// What a seed's provenance records of a bundled model (`MaskModels.identity(of:)`).
     public init(_ identity: MaskModelIdentity) {
         self.init(recipeID: identity.recipeID, weightsSHA256: identity.weightsSHA256, canarySHA256: identity.canarySHA256,
                   fileSHA256: identity.fileSHA256, options: identity.options)
@@ -254,6 +215,5 @@ extension ModelProvenance {
 }
 
 extension SmartKind {
-    /// In the panel's and the menus' words: "Sky".
     public var title: String { rawValue.capitalized }
 }

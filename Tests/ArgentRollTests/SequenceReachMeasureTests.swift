@@ -7,49 +7,6 @@ import Vision
 import simd
 @testable import ArgentRoll
 
-/// How far the sequence evidence reaches with a finer picture of each frame, or with Vision's
-/// registration, on the development split of the 2026-10-22 benchmark only
-/// (docs/research/auto/sequence-reach.md, section 2). Runs only with ARGENT_MEASURE=1 and the protocol:
-///
-///     ARGENT_MEASURE=1 ARGENT_CUBEPP_GRID=cells \
-///       ARGENT_CUBEPP_COHORT=$PWD/docs/research/auto/gate-protocol/cubepp-cohort-2234.txt \
-///       ARGENT_SEQUENCE_PROTOCOL=<evidence root>/benchmark/protocol.json ARGENT_SEQUENCE_OUT=<folder> \
-///       swift test -c release -Xswiftc -enable-testing --skip-build --filter SequenceReachMeasureTests
-///
-/// The development split is `SequenceEvidenceMeasureTests`' (its loaders, its pairs, its matcher rule:
-/// recall of dev P with false links at most 5 % of dev changed-light pairs and of dev pairs labelled
-/// different within 120 s). No frame of a test session is decoded, described or matched: the 2026-10-22
-/// test split is spent. The loaders read development sessions only; before they run, the run refuses
-/// ARGENT_SEQUENCE_SPLIT (the benchmark's variable) set to anything but `dev`, and after them it checks that
-/// every session they returned is a development one, which guards against a change to them
-/// (`SequenceReachGuardTests` runs the refusal through `measureReach`).
-///
-/// Every setting keeps candidate B's frozen evidence parameters (`Parameters.frozenRender`) and the
-/// matcher's own constants (`SequenceEvidence.Tuning.standard`) except where it names one:
-///
-/// - **today**: `SequenceEvidence.links` as built. This file's copy of the search at 64 cells and one
-///   octave must give the same links bit for bit, and its mapped verification the same match, or the run fails.
-/// - **wider zoom** (ablation): today's 64 cells, scales searched to 2^`octaves`.
-/// - **finer**: `SequenceDescriptor` made the same way from the same analysis grid (240 cells on the long
-///   side), with `longSide` 96 or 120 cells instead of 64; the search's coarse level the deepest whose
-///   frames stay 12 cells long, up to the third; blocks `blockSide` cells of the finer picture.
-/// - **vision**: `VNHomographicImageRegistrationRequest` between the two frames' analysis grids as 8-bit
-///   thumbnails (log2 luminance less the frame's median, 32 levels a stop), the earlier frame the
-///   reference; the homography replaces the search and is verified as the search's alignment is.
-/// - **vision refines**: when none of the search's alignments verifies, its best-scoring one handed to
-///   Vision as a starting point (the later thumbnail warped onto the earlier by it) and the refined
-///   homography verified instead.
-///
-/// **Reach probes** (a7 IV development frames only, synthetic): each frame's sheet decode against a crop
-/// of its own 3840-pixel decode at zoom `z`, resampled to the sheet's size, its light moved by a set
-/// shift of −1 to +1 stop that the camera's exposure is taken to account for; and, for dim light, both
-/// darkened by `d` stops with a 1.25× crop. A probe counts when the pair matches, its colour holds and its
-/// light change is within `lightTolerance`. Crops come from one decode of one instant: no parallax, no
-/// motion, the same noise; they bound reach from above.
-///
-/// ARGENT_REACH_ONLY lists the options to run (comma separated); ARGENT_REACH_PROBES=none skips the
-/// probes. Writes runs.csv, summary.md, pairs.csv and probes.csv under ARGENT_SEQUENCE_OUT, which must lie
-/// outside the repository and the photographs.
 @Suite(.serialized) struct SequenceReachMeasureTests {
     typealias E = SequenceEvidenceMeasureTests
     typealias L = LabBalanceMeasureTests
@@ -63,26 +20,19 @@ import simd
         var description: String
     }
 
-    /// Refuses any split but the development one: the 2026-10-22 test split is spent.
     static func requireDevelopment(_ environment: [String: String]) throws {
         if let split = environment["ARGENT_SEQUENCE_SPLIT"], split != "dev" {
             throw Refusal(description: "this harness reads the development split only; ARGENT_SEQUENCE_SPLIT is \"\(split)\"")
         }
     }
 
-    /// Refuses `sessions` unless the protocol's `units` puts every one in the development split.
     static func requireDevelopment(sessions: [String], units: [String: String]) throws {
         let others = sessions.filter { units[$0] != "dev" }
         if !others.isEmpty { throw Refusal(description: "not development sessions: \(others.sorted().joined(separator: ", "))") }
     }
 
-    /// The finer pictures measured besides today's 64 cells.
     static let longSides = [64, 96, 120]
 
-    // MARK: Pictures
-
-    /// `SequenceDescriptor(grid:)` with `longSide` cells on its long side: the same light, share and
-    /// detail over coarser or finer blocks of the grid. At 64 it is the shipped descriptor bit for bit.
     static func descriptor(_ grid: ExposureAnalyzer.Grid, longSide: Int) -> SequenceDescriptor {
         var d = SequenceDescriptor(grid: ExposureAnalyzer.grid(pixels: [], width: 0, height: 0))
         let gridWidth = grid.width, gridHeight = grid.height
@@ -132,9 +82,6 @@ import simd
         return d
     }
 
-    /// A frame's analysis grid as Vision reads it: each cell's log2 luminance less the frame's median,
-    /// 32 levels a stop about 128, clamped; masked cells (all zero, Cube++'s cube) at 128. Rows from the
-    /// bottom, as the grid's, so a pixel's coordinates are the grid's.
     struct Thumbnail: Sendable {
         var width: Int
         var height: Int
@@ -157,7 +104,6 @@ import simd
             }
         }
 
-        /// The thumbnail as an image, its first row the picture's top.
         var image: CGImage {
             var rows = [UInt8](repeating: 0, count: width * height)
             for r in 0..<height { rows[(height - 1 - r) * width..<(height - r) * width] = bytes[r * width..<(r + 1) * width] }
@@ -167,7 +113,6 @@ import simd
                            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
         }
 
-        /// The value at `p` (pixels from the bottom-left corner), bilinear between pixel centres; 128 outside.
         func sample(_ p: SIMD2<Float>) -> Float {
             let fx = p.x - 0.5, fy = p.y - 0.5
             guard fx.isFinite, fy.isFinite, fx >= -0.5, fy >= -0.5, fx <= Float(width) - 0.5, fy <= Float(height) - 0.5 else { return 128 }
@@ -179,7 +124,6 @@ import simd
         }
     }
 
-    /// One frame as the options read it: its header, its descriptors by long side and its thumbnail.
     struct Picture: Sendable {
         var info: ARWFrameInfo
         var descriptors: [Int: SequenceDescriptor]
@@ -193,14 +137,12 @@ import simd
             thumbnail = Thumbnail(grid)
         }
 
-        /// Level-0 cells of the `longSide` descriptor per thumbnail pixel, on each axis.
         func cellsPerPixel(_ longSide: Int) -> SIMD2<Float> {
             let d = descriptors[longSide]!
             return SIMD2(Float(d.width) / Float(thumbnail.width), Float(d.height) / Float(thumbnail.height))
         }
     }
 
-    /// A grid with its light moved `stops` stops; shares of clipped pixels are left as they were.
     static func shifted(_ grid: ExposureAnalyzer.Grid, stops: Float) -> ExposureAnalyzer.Grid {
         var g = grid
         let k = exp2(stops)
@@ -208,8 +150,6 @@ import simd
         g.light = g.light.map { $0 * k }
         return g
     }
-
-    // MARK: Settings
 
     enum Align: String, Sendable { case shipped, search, vision, refined }
 
@@ -225,8 +165,6 @@ import simd
         var maximumScale: Float { exp2(Float(octaves)) * 1.05 }
     }
 
-    /// Every setting measured, in the summary's order: today, the wider-zoom ablation, the finer
-    /// descriptor, Vision alone and Vision refining the search.
     static func variants() -> [Variant] {
         var list = [Variant(name: "today", option: "today", align: .shipped)]
         list.append(Variant(name: "wider-64x2", option: "wider zoom", octaves: 2))
@@ -258,9 +196,6 @@ import simd
         return list.filter { options.contains($0.option) || $0.option == "today" }
     }
 
-    // MARK: Search
-
-    /// `SequenceEvidence.evaluate` with scales up to `maximumScale`.
     static func evaluate(_ alignment: SequenceEvidence.Alignment, source: Pyramid, target: Pyramid, level: Int,
                          minimumOverlap: Float, maximumScale: Float) -> Double? {
         guard alignment.scale >= 0.99, alignment.scale <= maximumScale,
@@ -278,7 +213,6 @@ import simd
         return SequenceEvidence.score(n: n, sa: sa, sb: sb, saa: saa, sbb: sbb, sab: sab, minimum: 24)?.z
     }
 
-    /// `SequenceEvidence.refine` with scales up to `maximumScale`.
     static func refine(_ alignment: SequenceEvidence.Alignment, source: Pyramid, target: Pyramid, from level: Int,
                        minimumOverlap: Float, maximumScale: Float) -> SequenceEvidence.Alignment? {
         var best = alignment, bestScore = -Double.infinity
@@ -310,9 +244,6 @@ import simd
         return bestScore.isFinite ? best : nil
     }
 
-    /// `SequenceEvidence.match`'s search, its coarse level the deepest whose frames stay 12 cells long
-    /// up to the third (the second for 64 cells, as built) and its scales up to 2^`octaves`: the refined
-    /// alignments, best first, and which way each runs.
     static func search(_ earlier: Pyramid, _ later: Pyramid, _ v: Variant) -> [(alignment: SequenceEvidence.Alignment, earlierIsSource: Bool)] {
         var level = 0
         while level < 3, level + 1 < min(earlier.levels.count, later.levels.count),
@@ -343,10 +274,6 @@ import simd
         }
     }
 
-    // MARK: Mapped verification
-
-    /// `SequenceEvidence.verify` for any mapping of the source's level-0 cells onto the target's, at local
-    /// scale `scale` (one at least) and with the given overlap; the match's alignment holds only the scale.
     static func verify(map: (SIMD2<Float>) -> SIMD2<Float>, scale: Float, overlap: Float, source: Pyramid, target: Pyramid,
                        earlierIsSource: Bool, parameters: SequenceAims.Parameters, tuning: SequenceEvidence.Tuning) -> SequenceEvidence.Match? {
         guard overlap >= parameters.minimumOverlap else { return nil }
@@ -428,13 +355,10 @@ import simd
                                       colour: colour, cells: matched.map { (cells[$0.k], points[$0.k], $0.weight) }, targetLevel: l)
     }
 
-    // MARK: Vision
-
     /// Vision's own queue: one registration at a time, never on the cooperative threads. Called from
     /// them, Vision's work waits for a cooperative thread that the waiting tasks hold, and every
     /// thread stops (run-01 and run-03, 2026-10-22).
     static let visionQueue = DispatchQueue(label: "argent.sequence-reach.vision")
-    /// Vision's own time and calls, on `visionQueue` only: the settings' times a pair include waiting for it.
     nonisolated(unsafe) static var visionTime = (milliseconds: 0.0, calls: 0)
 
     /// Vision's homography from `floating`'s pixels to `reference`'s, both with the origin at the
@@ -451,7 +375,6 @@ import simd
         }
     }
 
-    /// `register`'s work, on `visionQueue` only.
     private static func registered(reference: Thumbnail, floating: Thumbnail) -> simd_float3x3? {
         let request = VNHomographicImageRegistrationRequest(targetedCGImage: floating.image, options: [:])
         do { try VNImageRequestHandler(cgImage: reference.image, options: [:]).perform([request]) } catch { return nil }
@@ -465,7 +388,6 @@ import simd
         return q.z > 1e-6 ? SIMD2(q.x / q.z, q.y / q.z) : SIMD2(.nan, .nan)
     }
 
-    /// `later`'s thumbnail drawn in `earlier`'s pixels by `f`, earlier pixel to later pixel.
     static func warped(_ later: Thumbnail, onto earlier: Thumbnail, by f: (SIMD2<Float>) -> SIMD2<Float>) -> Thumbnail {
         var bytes = [UInt8](repeating: 128, count: earlier.width * earlier.height)
         for y in 0..<earlier.height {
@@ -476,23 +398,18 @@ import simd
         return Thumbnail(width: earlier.width, height: earlier.height, bytes: bytes)
     }
 
-    /// A mapping between two frames in thumbnail pixels, each way, verified as the search's alignments are:
-    /// the frame that shows more of the scene (its cells landing on more than one of the other's at the
-    /// earlier frame's middle) walked cell by cell.
     static func verifyHomography(earlierToLater: @escaping (SIMD2<Float>) -> SIMD2<Float>, laterToEarlier: @escaping (SIMD2<Float>) -> SIMD2<Float>,
                                  earlier: Picture, later: Picture, pyramids: (Pyramid, Pyramid), v: Variant) -> SequenceEvidence.Match? {
         let ke = earlier.cellsPerPixel(v.longSide), kl = later.cellsPerPixel(v.longSide)
         let toLater: (SIMD2<Float>) -> SIMD2<Float> = { earlierToLater($0 / ke) * kl }
         let toEarlier: (SIMD2<Float>) -> SIMD2<Float> = { laterToEarlier($0 / kl) * ke }
         let (pe, pl) = pyramids
-        // The local scale of the earlier-to-later map at the earlier frame's middle.
         let middle = SIMD2(Float(pe.width), Float(pe.height)) / 2
         let o = toLater(middle), dx = toLater(middle + SIMD2(1, 0)) - o, dy = toLater(middle + SIMD2(0, 1)) - o
         let det = dx.x * dy.y - dx.y * dy.x
         guard det.isFinite, det > 0 else { return nil }
         let s = det.squareRoot()
         guard s >= 1 / v.maximumScale, s <= v.maximumScale else { return nil }
-        // The share of each frame that lands in the other; the overlap is the larger, the smaller frame's.
         func coverage(_ from: Pyramid, _ to: Pyramid, _ f: (SIMD2<Float>) -> SIMD2<Float>) -> Float {
             var inside = 0
             for row in 0..<from.height {
@@ -511,7 +428,6 @@ import simd
                      parameters: v.parameters, tuning: v.tuning)
     }
 
-    /// The earlier-to-later map of a search alignment, in thumbnail pixels, and its inverse.
     static func pixelMaps(_ alignment: SequenceEvidence.Alignment, earlierIsSource: Bool, earlier: Picture, later: Picture,
                           pyramids: (Pyramid, Pyramid), longSide: Int) -> (toLater: (SIMD2<Float>) -> SIMD2<Float>, toEarlier: (SIMD2<Float>) -> SIMD2<Float>) {
         let ke = earlier.cellsPerPixel(longSide), kl = later.cellsPerPixel(longSide)
@@ -524,12 +440,8 @@ import simd
                 { alignment.map($0 * kl, width: pl.width, height: pl.height) / ke })
     }
 
-    // MARK: Matching
-
-    /// What a setting found for a pair. `SequenceEvidence.Match` holds only values.
     struct Found: @unchecked Sendable {
         var match: SequenceEvidence.Match
-        /// Which alignment won: the search's, Vision's alone, or Vision's refinement of the search's.
         var how: String
     }
 
@@ -537,8 +449,6 @@ import simd
         b.map { (a.agreeingBlocks, a.correlation) > ($0.agreeingBlocks, $0.correlation) } ?? true
     }
 
-    /// The best verified match of two pictures under `v`; `homography`, Vision's later-to-earlier
-    /// homography of the pair, for `.vision`.
     static func match(_ earlier: Picture, _ later: Picture, pyramids: (Pyramid, Pyramid), v: Variant,
                       homography: simd_float3x3?) -> Found? {
         let (pe, pl) = pyramids
@@ -555,7 +465,6 @@ import simd
         }
     }
 
-    /// The search's alignments, best-scoring first, and the best of them that verifies.
     static func searched(_ pyramids: (Pyramid, Pyramid), _ v: Variant)
         -> (best: Found?, alignments: [(alignment: SequenceEvidence.Alignment, earlierIsSource: Bool)]) {
         let (pe, pl) = pyramids
@@ -571,9 +480,6 @@ import simd
         return (best, alignments)
     }
 
-    /// `match`, with Vision's part of `.vision` and `.refined` done here: for `.refined`, Vision refines
-    /// the search's best-scoring alignment when none of the search's verified, one registration a pair
-    /// at most since Vision takes one request at a time.
     static func matched(_ earlier: Picture, _ later: Picture, pyramids: (Pyramid, Pyramid), v: Variant,
                         homography: simd_float3x3?) async -> Found? {
         guard v.align == .refined else { return match(earlier, later, pyramids: pyramids, v: v, homography: homography) }
@@ -583,16 +489,11 @@ import simd
                              longSide: v.longSide)
         let start = warped(later.thumbnail, onto: earlier.thumbnail, by: maps.toLater)
         guard let h = await register(reference: earlier.thumbnail, floating: start) else { return nil }
-        // h maps the warped later frame onto the earlier: earlier e ↦ later toLater(h⁻¹ e), later l ↦ earlier h(toEarlier l).
         let inverse = h.inverse
         return verifyHomography(earlierToLater: { maps.toLater(apply(inverse, $0)) }, laterToEarlier: { apply(h, maps.toEarlier($0)) },
                                 earlier: earlier, later: later, pyramids: pyramids, v: v).map { Found(match: $0, how: "refined") }
     }
 
-    /// `SequenceEvidence.link`'s tests after the match: no flash change, the light change within
-    /// `lightTolerance`, the colour within the matcher's limits and a confidence above zero. `exposure`,
-    /// when given, is the camera's exposure change in stops (later less earlier, more exposure positive)
-    /// in place of the headers'.
     static func linked(_ earlier: Picture, _ later: Picture, found: Found, gap: Double, v: Variant, exposure: Float? = nil) -> Bool {
         if let a = earlier.info.flashFired, let b = later.info.flashFired, a != b { return false }
         let m = found.match
@@ -614,15 +515,12 @@ import simd
         return SequenceEvidence.clamp(agreement * (3 + correlationMargin) / 4 * (3 + overlapMargin) / 4 * time * ramp * flags) > 0
     }
 
-    // MARK: The development split
-
     struct Session: Sendable {
         var name: String
         var keys: [String]
         var pictures: [Picture]
     }
 
-    /// The pairs `links` compares in a session: each frame against the next `neighbours` within `maximumGap`.
     static func compared(_ session: Session, _ p: SequenceAims.Parameters) -> [(Int, Int, Double)] {
         var pairs: [(Int, Int, Double)] = []
         for i in session.pictures.indices {
@@ -636,11 +534,8 @@ import simd
         return pairs
     }
 
-    /// The development sessions as pictures: Cube++'s from the cache's grids, the a7 IV's from their sheet
-    /// decodes, each checked to give the descriptor the evidence's harness measured.
     static func pictures(cube: E.Split, a7: E.Split) throws -> (sessions: [Session], a7Grids: [String: (ExposureAnalyzer.Grid, URL)]) {
         var byKey: [String: Picture] = [:]
-        // Cube++: the grids `SeriesMeasureTests` reads, development frames only.
         let devKeys = Set(cube.sessions.flatMap(\.shots).map(\.key))
         let infos = Dictionary(uniqueKeysWithValues: cube.sessions.flatMap(\.shots).map { ($0.key, $0) })
         var mismatched = 0
@@ -653,7 +548,6 @@ import simd
             }
         }
         try #require(mismatched == 0, "\(mismatched) Cube++ descriptors differ from the evidence harness's")
-        // a7 IV: the sheet decode, as `SequenceEvidenceMeasureTests.a7Split` measured it.
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
         let decoder = ChosenDecoder(gpu: gpu, choices: DecoderChoices(), contextPerDecode: true, inHouseAtOnce: FilmPreviews.inHouseDecodesAtOnce)
         var a7Grids: [String: (ExposureAnalyzer.Grid, URL)] = [:]
@@ -672,19 +566,15 @@ import simd
             }
         }
         print("REACH a7 IV sheet decodes whose descriptor differs from the evidence harness's cache: \(drift) of \(a7Grids.count)")
-        // Where the decode drifted since the cache, every setting reads today's decode, today's matcher included.
         let sessions = (cube.sessions + a7.sessions).map { s in
             Session(name: s.name, keys: s.shots.map(\.key), pictures: s.shots.map { byKey[$0.key]! })
         }
         return (sessions, a7Grids)
     }
 
-    // MARK: Probes
-
     struct Probe: Sendable {
         var key: String
         var kind: String
-        /// Zoom, and the dim probes' darkening in stops.
         var zoom: Float
         var dim: Float
         var exposure: Float
@@ -692,13 +582,10 @@ import simd
         var later: Picture
     }
 
-    /// Numbers in 0..<1 for `label`, the same on every run.
     static func hashed(_ label: String) -> [Double] {
         SHA256.hash(data: Data(("20261022-reach|" + label).utf8)).map { Double($0) / 256 }
     }
 
-    /// `pixels` (RGBA half floats, `width` by `height`) cropped to the `cw` by `ch` window at (`x0`, `y0`)
-    /// and averaged down (or repeated up) to `ow` by `oh`.
     static func resampled(_ pixels: [Float16], width: Int, height: Int, x0: Double, y0: Double, cw: Double, ch: Double,
                           ow: Int, oh: Int) -> [Float16] {
         var out = [Float16](repeating: 0, count: ow * oh * 4)
@@ -726,7 +613,6 @@ import simd
     static let zooms: [Float] = [1.25, 1.6, 2.0, 2.6, 3.2, 4.0]
     static let dims: [Float] = [3, 5, 7]
 
-    /// The reach probes of every a7 IV development frame.
     static func probes(_ a7Grids: [String: (ExposureAnalyzer.Grid, URL)], infos: [String: ARWFrameInfo]) throws -> [Probe] {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
         let decoder = ChosenDecoder(gpu: gpu, choices: DecoderChoices(), contextPerDecode: true, inHouseAtOnce: FilmPreviews.inHouseDecodesAtOnce)
@@ -766,8 +652,6 @@ import simd
         return probes
     }
 
-    // MARK: Runs
-
     struct Row: Sendable {
         var variant: Variant
         var links: [String: Found]
@@ -779,7 +663,6 @@ import simd
         var different: (Int, Int)
         var boundaries: (Int, Int)
         var chance: (Int, Int)?
-        /// Probes linked, by kind and zoom or darkening.
         var probes: [String: (Int, Int)]
         var probeLinks: [String: Bool]
         var milliseconds: Double
@@ -843,7 +726,6 @@ import simd
             byLabel[label, default: (0, 0)].0 += ok ? 1 : 0
             byLabel[label, default: (0, 0)].1 += 1
         }
-        // Chance links between unrelated synthetic textures, for the search at the setting's picture.
         var chance: (Int, Int)?
         if v.align == .search || v.align == .shipped {
             let height = Int((Float(v.longSide) * 43 / 64).rounded())
@@ -875,7 +757,6 @@ import simd
                    milliseconds: results.1 / Double(max(results.2, 1)), compared: results.2)
     }
 
-    /// Vision's homography for every pair compared, later frame floating on the earlier.
     static func homographies(_ sessions: [Session], _ p: SequenceAims.Parameters) async -> ([String: simd_float3x3], Double) {
         await withTaskGroup(of: ([(String, simd_float3x3)], Double).self) { group in
             for session in sessions {
@@ -898,11 +779,6 @@ import simd
         }
     }
 
-    // MARK: The checks against the matcher as built
-
-    /// This file's search at 64 cells and one octave against `SequenceEvidence.links`, and its mapped
-    /// verification against `SequenceEvidence.verify` on every alignment the search keeps: the number of
-    /// pairs where they differ.
     static func reproduction(_ sessions: [Session]) async -> (links: Int, verify: Int, pairs: Int) {
         let v = Variant(name: "copy-64x1", option: "check")
         return await withTaskGroup(of: (Int, Int, Int).self) { group in
@@ -937,8 +813,6 @@ import simd
         }
     }
 
-    // MARK: Reporting
-
     static func fraction(_ x: (Int, Int)) -> String { "\(x.0)/\(x.1)" }
 
     static let header = "setting,option,longSide,octaves,align,blockSide,agreeingBlocks,feasible,P,P cube,P a7,overlap,changed,different120,"
@@ -955,9 +829,6 @@ import simd
         return fields.joined(separator: ",")
     }
 
-    /// Each option's setting by the matcher rule: the most dev P pairs linked with false links within 5 %
-    /// of the changed-light and the different pairs; ties to the most zoom probes linked at 2.6× or more,
-    /// then the fewest false links, then the order listed.
     static func chosen(_ rows: [Row], option: String) -> Row? {
         rows.filter { $0.variant.option == option && $0.feasible }.enumerated().max { a, b in
             let ka = (a.element.primary.0, a.element.reach, -(a.element.changed.0 + a.element.different.0), -a.offset)
@@ -971,7 +842,6 @@ import simd
         try await Self.measureReach(environment: Self.environment)
     }
 
-    /// The run: refuses any split but dev before it reads anything, then measures every setting.
     static func measureReach(environment: [String: String]) async throws {
         try Self.requireDevelopment(environment)
         let (benchmark, protocolURL) = try E.loadProtocol()
@@ -984,7 +854,6 @@ import simd
         let (sessions, a7Grids) = try Self.pictures(cube: cube, a7: a7)
         print("REACH dev: \(sessions.count) sessions, \(sessions.reduce(0) { $0 + $1.pictures.count }) frames; P \(splits.flatMap(\.primary).count), "
               + "changed \(cube.changed.count), different within 120 s \(cube.different.count), boundaries \(a7.boundaries.count)")
-        // The structured share of each picture, to see what a finer picture does to `minimumDetail`.
         for side in Self.longSides {
             let shares = sessions.flatMap(\.pictures).compactMap { Pyramid($0.descriptors[side]!, minimumDetail: 0.03) }
                 .map { p in Double(p.structured.filter { $0 }.count) / Double(max(p.levels[0].cells.count, 1)) }.sorted()
@@ -1022,7 +891,6 @@ import simd
             rows.append(row)
         }
 
-        // Each P pair and each false link under every setting; each probe under every setting.
         let primary = splits.flatMap(\.primary)
         var pairs = ["kind,id,a,b,seconds," + rows.map(\.variant.name).joined(separator: ",")]
         func describe(_ kind: String, _ list: [E.Pair], onlyLinked: Bool) {
@@ -1068,7 +936,6 @@ import simd
             guard let row = Self.chosen(rows, option: option) else { md += "- \(option): no feasible setting\n"; continue }
             md += "- \(option): \(row.variant.name), P \(Self.fraction(row.primary)), changed \(Self.fraction(row.changed)), "
             md += "different \(Self.fraction(row.different)), zoom probes at 2.6× or more \(row.reach)\n"
-            // What it adds and drops against today, by pair.
             if option != "today", let today = rows.first(where: { $0.variant.option == "today" }) {
                 let gained = primary.filter { row.links[$0.key] != nil && today.links[$0.key] == nil }.map(\.id)
                 let lost = primary.filter { row.links[$0.key] == nil && today.links[$0.key] != nil }.map(\.id)
@@ -1092,7 +959,6 @@ import simd
     }
 
     @Test func theRunRefusesTheTestSplitBeforeReadingAnything() async {
-        // The protocol does not exist: a refusal, not a missing file, shows that nothing was read first.
         await #expect(throws: R.Refusal.self) {
             try await R.measureReach(environment: ["ARGENT_SEQUENCE_SPLIT": "test", "ARGENT_SEQUENCE_PROTOCOL": "/nonexistent/protocol.json"])
         }
@@ -1103,7 +969,6 @@ import simd
         try R.requireDevelopment(sessions: ["S003", "owner-misc-s01"], units: units)
         #expect(throws: R.Refusal.self) { try R.requireDevelopment(sessions: ["S003", "S001"], units: units) }
         #expect(throws: R.Refusal.self) { try R.requireDevelopment(sessions: ["owner-misc-s02"], units: units) }
-        // A session the protocol does not name, such as one of an event's folders, is not development.
         #expect(throws: R.Refusal.self) { try R.requireDevelopment(sessions: ["pixls-samples-s01"], units: units) }
     }
 }

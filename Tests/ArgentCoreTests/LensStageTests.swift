@@ -288,7 +288,6 @@ extension LensStageTests {
         let rendered = try renderer.render(scene, settings: settings, inPlace: true, densities: decoded.image)
         #expect(gpu.texturePool.allocationCount == before)
         decoded = nil
-        // Before picture conversion, the completed render no longer owns the decode's pool lease.
         #expect(densities == nil)
         #expect(gpu.texturePool.idleCount == 0)
         #expect(ExposureAnalyzer.pixels(of: rendered.image.texture) == expected)

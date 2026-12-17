@@ -1,7 +1,4 @@
 """Dump Sony lens-correction tags (0x7031..0x7037) from the raw SubIFD, plus lens info from Exif.
-
-Usage: python -I tags.py FILE...
-A minimal TIFF walker written for this exploration; reads only.
 """
 import struct
 import sys

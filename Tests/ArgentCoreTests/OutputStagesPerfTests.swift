@@ -6,8 +6,6 @@ import QuartzCore
 import Testing
 @testable import ArgentCore
 
-/// A failed blit or probe can leave the destination blank or unchanged.
-/// Surface Metal's diagnostic before checking the terminal state.
 private func completeOutputCommand(_ commandBuffer: MTLCommandBuffer) throws {
     commandBuffer.commit()
     commandBuffer.waitUntilCompleted()
@@ -56,7 +54,6 @@ struct OutputStagesBenchTests {
         let displayTex = rendered.image.texture
         print("BENCH frame: \(decoded.width)x\(decoded.height), rendered: \(displayTex.width)x\(displayTex.height)")
 
-        // 1. OutputGamut
         let gamutStage = try gpu.outputGamutStage()
         let copyBuf = try gpu.texturePool.acquire(width: displayTex.width, height: displayTex.height)
         func blitCopy() throws {
@@ -76,7 +73,6 @@ struct OutputStagesBenchTests {
             _ = try gamutStage.map(copyBuf.texture, into: .sRGB, gamut: .current, inPlace: true)
             _ = t0
         })
-        // Separate pure in-place measurement without blit overhead
         do {
             for _ in 0..<2 {
                 try blitCopy()
@@ -96,7 +92,6 @@ struct OutputStagesBenchTests {
             withExtendedLifetime(out) {}
         })
 
-        // 2. AreaResize
         let resize = try AreaResize(gpu: gpu)
         for target in [2190, 960, 480] {
             let scale = Double(target) / Double(max(displayTex.width, displayTex.height))
@@ -106,7 +101,6 @@ struct OutputStagesBenchTests {
             })
         }
 
-        // 3. ImageEncoder.picture
         let encoder = try ImageEncoder(gpu: gpu)
         report("ImageEncoder.picture 33MP 8-bit", try median(1, 5) {
             let img = try encoder.picture(displayTex, colorSpace: gpu.workingColorSpace, format: .jpeg(quality: 0.92),
@@ -134,7 +128,6 @@ struct OutputStagesBenchTests {
             withExtendedLifetime(img) {}
         })
 
-        // 4. LensStage
         let lensStage = try LensStage(gpu: gpu)
         let lensCorrection = LensResolver.correction(for: Self.sample, settings: .default)
         let sameMaps = lensCorrection.red == lensCorrection.green && lensCorrection.green == lensCorrection.blue
@@ -152,7 +145,6 @@ struct OutputStagesBenchTests {
             withExtendedLifetime(out) {}
         })
 
-        // 5. Defringe
         let defringe = try Defringe(gpu: gpu)
         let defringeParams = try #require(DefringeParameters(try LensSettings.Defringe(purpleAmount: 10, greenAmount: 10)))
         let defringeOut = try gpu.texturePool.acquire(width: decoded.width, height: decoded.height)
@@ -160,7 +152,6 @@ struct OutputStagesBenchTests {
             try defringe.repair(decoded.texture, into: defringeOut.texture, with: defringeParams, scale: 1)
         })
 
-        // 6. GeometryStage
         let geometryStage = try GeometryStage(gpu: gpu)
         let rotResolved = try ResolvedGeometry(try GeometrySettings(straighten: 2.5),
                                                sourceWidth: displayTex.width, sourceHeight: displayTex.height)
@@ -175,7 +166,6 @@ struct OutputStagesBenchTests {
             withExtendedLifetime(out) {}
         })
 
-        // 7. MaskRefiner & MaskFeather
         let refiner = gpu.maskRefiner
         let fieldSize = MaskFieldSize(picture: try MaskSpace(width: decoded.width, height: decoded.height))
         report("MaskRefiner guideFrame 33MP->2048", try median(1, 5) {
@@ -206,7 +196,6 @@ struct OutputStagesBenchTests {
             withExtendedLifetime(f) {}
         })
 
-        // 8. PresenceAnalysisBuilder
         let presenceBuilder = PresenceAnalysisBuilder(device: gpu.device, queue: gpu.queue)
         let presenceConstants = try #require(PresenceConstants.named(Presence.currentVersion))
         report("PresenceAnalysis Clarity 33MP", try median(1, 5) {
@@ -228,11 +217,6 @@ struct OutputStagesBenchTests {
     }
 }
 
-/// The output stages and the pictures made with them against main's (c4850806): its resize and gamut mapping frozen in
-/// `MainOutputStages`, and Core Image's conversions as main called them (`ImageEncoder.surfacePicture` for a JPEG's or HEIC's
-/// surface, `memoryPicture` for a TIFF's, `createCGImage` for a preview's), so neither side of a comparison is the code under
-/// test. Byte for byte, on a real frame where the CC0 samples and the baked stocks are present, and on fields of light that
-/// reach past every space, in every space, under the clip and the mapping, at full size, 2048 pixels and a contact sheet's size.
 @Suite(.serialized) struct OutputStagesParityTests {
     private static let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -242,7 +226,6 @@ struct OutputStagesBenchTests {
         FileManager.default.fileExists(atPath: sample.path) && FileManager.default.fileExists(atPath: portra400.path)
     }
 
-    /// The sample's decode and its Portra 400 print, the light a develop and a preview convert.
     static func realFrame(_ gpu: GPU) throws -> (decoded: LinearFrame, print: RenderedFrame) {
         var options = DecodeOptions()
         options.lensCorrection = false
@@ -254,8 +237,6 @@ struct OutputStagesBenchTests {
         return (decoded, print)
     }
 
-    /// Light in the working space over every hue, chroma and lightness Oklab reaches, past Rec. 2020 and on each space's
-    /// boundary, then the gamut tests' samples and random light from below black to past white, `width` by `height`, in half floats.
     static func field(_ gpu: GPU, width: Int, height: Int, seed: UInt64 = 11) throws -> MTLTexture {
         var floats = [Float16](repeating: 1, count: width * height * 4)
         let samples = GamutTestColour.samples(count: 4096, seed: seed)
@@ -267,7 +248,6 @@ struct OutputStagesBenchTests {
                 if i < samples.count {
                     colour = samples[i]
                 } else if y % 4 != 3 {
-                    // A sweep: hue along x, chroma and lightness down y, the chroma past Rec. 2020's at every lightness.
                     let hue = Double(x) / Double(width) * 2 * .pi + Double(y) * 0.0137
                     let lightness = 0.04 + 1.1 * Double((y / 4) % 37) / 36
                     let chroma = 0.42 * Double(y % 4 + (y / 148) % 8 * 3) / 24
@@ -286,7 +266,6 @@ struct OutputStagesBenchTests {
         return texture
     }
 
-    /// A copy of `texture` the caller may give up.
     static func copy(_ gpu: GPU, _ texture: MTLTexture) throws -> MTLTexture {
         let made = try GPU.makeTexture(device: gpu.device, width: texture.width, height: texture.height, usage: [.shaderRead, .shaderWrite],
                                        pixelFormat: texture.pixelFormat)
@@ -302,7 +281,6 @@ struct OutputStagesBenchTests {
         try #require(output.pixelFormat == input.pixelFormat)
     }
 
-    /// A texture's texels as stored.
     static func texels(_ texture: MTLTexture) -> Data {
         let bytesPerPixel = texture.pixelFormat == .rgba32Float ? 16 : 8
         var data = Data(count: texture.width * texture.height * bytesPerPixel)
@@ -313,7 +291,6 @@ struct OutputStagesBenchTests {
         return data
     }
 
-    /// How many of two textures' half-float samples differ (alpha too), for a message.
     static func differingTexels(_ a: Data, _ b: Data) -> Int {
         guard a.count == b.count else { return -1 }
         return a.withUnsafeBytes { ra in b.withUnsafeBytes { rb in
@@ -324,8 +301,6 @@ struct OutputStagesBenchTests {
         } }
     }
 
-    /// Whether two pictures have the same size, layout and bytes in every row (each row's pixels, not its padding), and if not,
-    /// how many bytes differ.
     static func compare(_ a: CGImage, _ b: CGImage) throws -> (same: Bool, what: String) {
         guard a.width == b.width, a.height == b.height, a.bitsPerPixel == b.bitsPerPixel, a.bitsPerComponent == b.bitsPerComponent,
               a.bitmapInfo == b.bitmapInfo else {
@@ -347,7 +322,6 @@ struct OutputStagesBenchTests {
         } }
     }
 
-    /// Each pixel's red, green and blue samples in `image`'s own layout (8 or 16 bits, any row stride), the fourth skipped, as bytes.
     static func rgbSamples(_ image: CGImage) throws -> Data {
         let data = try #require(image.dataProvider?.data) as Data
         let bytesPerSample = image.bitsPerComponent / 8, bytesPerPixel = image.bitsPerPixel / 8
@@ -379,8 +353,6 @@ struct OutputStagesBenchTests {
         return out
     }
 
-    /// Main's pictures of `texture`: resized (main's kernel), mapped into a copy (main's kernel), converted by Core Image as main
-    /// converted for a preview, a JPEG's or HEIC's surface, and a TIFF.
     static func references(_ gpu: GPU, _ main: MainOutputStages.Kernels, _ encoder: ImageEncoder, _ texture: MTLTexture,
                            space: OutputSpace, gamut: OutputGamut, longEdge: Int?) throws -> (preview: CGImage, surface: CGImage, sixteen: CGImage) {
         var source = texture
@@ -395,10 +367,6 @@ struct OutputStagesBenchTests {
                 try encoder.memoryPicture(image, format: .tiff16, space: space))
     }
 
-    /// The stage maps as main's kernel: into a copy and in place, in half and full floats, on fields reaching past every space,
-    /// and on the sample's decode and print at full size (a print's light is what every picture maps; the decode's reaches
-    /// further). The mapping's bits are a picture's: before this suite, the stage was compared only with itself and a CPU
-    /// reference to a tolerance, and a rewrite of it moved 1927 of 131 million samples of the print into sRGB by a step or two.
     @Test func theStageMapsAsMainsKernel() throws {
         let gpu = try GPU()
         let main = try MainOutputStages.Kernels(gpu: gpu)
@@ -434,10 +402,6 @@ struct OutputStagesBenchTests {
         }
     }
 
-    /// The table the stage takes each hue's cusp from (`OutputGamutStage.cuspTable`) holds the cusp main's search finds, on hues
-    /// taken as a pixel's are (a and b of a colour, over their length; the table's lookup through atan2), at 32 times the
-    /// table's sampling and every chroma from a grey's to past Rec. 2020's. A pixel the table misplaced could be cleared as
-    /// left alone where main moves it; the margins make that need a miss of a hundredth, and this finds none of any size.
     @Test func theCuspTableHoldsMainsSearch() throws {
         let gpu = try GPU()
         let stage = try gpu.outputGamutStage()
@@ -502,17 +466,12 @@ struct OutputStagesBenchTests {
             encoder.setBuffer(counters, offset: 4, index: 4)
             encoder.dispatchThreads(MTLSize(width: hues, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
             encoder.endEncoding()
-            // A probe that failed on the GPU leaves the counters at their zeros, which would read as no miss.
             try completeOutputCommand(commandBuffer)
             let result = counters.contents().bindMemory(to: UInt32.self, capacity: 2)
             #expect(result[0] == 0, "\(space): \(result[0]) of \(hues) hues outside the table's interval, by up to \(Float(bitPattern: result[1]))")
         }
     }
 
-    /// A JPEG's or HEIC's picture, a TIFF's and a preview are main's: the same bytes as Core Image's conversions of main's
-    /// resized and mapped light, on the field and the sample's print, in every space, under the clip and the mapping, at full
-    /// size, 2048 pixels and a contact sheet's 480, and with the texture given up. Before this suite the fused 8-bit conversion
-    /// was compared only on a small field and against the new mapping, and moved 240 to 460 of 98 million samples by a code.
     @Test func thePicturesAreMains() throws {
         let gpu = try GPU()
         let main = try MainOutputStages.Kernels(gpu: gpu)
@@ -549,7 +508,6 @@ struct OutputStagesBenchTests {
                                 #expect(preview.bytesPerRow == reference.preview.bytesPerRow && preview.colorSpace?.name == space.colorSpace.name)
                             }
                         }
-                        // Given up: mapped in place, the same pictures, and the texture holds main's mapped light.
                         try autoreleasepool {
                             let reference = try Self.references(gpu, main, encoder, texture, space: space, gamut: gamut, longEdge: nil)
                             let mainLight = try main.mapped(texture, into: space, gamut: gamut).map(Self.texels) ?? before
@@ -571,11 +529,6 @@ struct OutputStagesBenchTests {
         }
     }
 
-    /// Defringe is main's kernels': the pass marks the pixels either band may weigh and runs main's horizontal sums and repair
-    /// only near them, and the output must be what main's two passes over every pixel make. On the field of light, which crosses
-    /// every hue window's edges, at three scales and two band heights, and on the sample's in-house decode warped by a strong
-    /// lateral-colour map, whose fringes are where a repair that shares the vertical sums across 8 rows moved 1 to 2 of 33 million
-    /// pixels by one half-float step (its `pow` term rounded otherwise than main's).
     @Test func theDefringeIsMains() throws {
         let gpu = try GPU()
         let main = try MainOutputStages.Kernels(gpu: gpu)
@@ -617,8 +570,6 @@ struct OutputStagesBenchTests {
         try compare(warped.texture, "the sample's warp", scales: [1], bandRows: [512])
     }
 
-    /// The resize is main's kernel's, at sizes that take each of its paths (one pass, a column a thread, and two passes), from
-    /// half and full floats.
     @Test func theResizeIsMainsKernel() throws {
         let gpu = try GPU()
         let main = try MainOutputStages.Kernels(gpu: gpu)
@@ -639,8 +590,6 @@ struct OutputStagesBenchTests {
     }
 }
 
-/// Every benchmarked stage's output on the 33 MP sample, written to `ARGENT_BENCH_DUMP` (a folder) as raw bytes, one file a stage, so
-/// two builds' outputs can be compared byte for byte (texels as stored; pictures as their red, green and blue samples).
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_BENCH_DUMP"] != nil))
 struct OutputStagesDumpTests {
     private static let root = URL(fileURLWithPath: #filePath)

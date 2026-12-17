@@ -1,5 +1,3 @@
-"""Bake schema-3 stock manifests and the spectral negative and print lookup tables."""
-
 import ctypes
 import errno
 import json
@@ -28,10 +26,6 @@ from .printing import PaperModel, Printer, bake_print, calibrate, exposure_jacob
 from .profile import MEASURED_STATUSES, StockProfile
 
 SCHEMA = 3
-# Every manifest's emulationRevision, which each stock's digest covers. A change to what a shipped stock renders takes a
-# new one, and scripts/archive-legacy-stocks.sh archives the one it replaces so edits pinned to it render as they did.
-# 2026-12-08-schema3: every capture light exposes through the stock's own exposure matrix (colour audit A1).
-# 2026-12-12-schema3: non-native capture lights fitted to the spectral print, native light unchanged.
 REVISION = "2026-12-12-schema3"
 NEGATIVE_FILE = "negative.cube"
 NEGATIVE_BINARY = "negative.lut3d"
@@ -49,9 +43,8 @@ class BakeResult:
     directory: Path
     size: int
     density_range: float
-    filtration: np.ndarray  # log10 paper exposure offsets of the daylight reference
-    exposure_per_unit: np.ndarray  # log10 paper exposure per unit of each dye at mid-gray
-    # d(log10 paper exposure) / d(Print LUT input) at mid-gray, rows paper layers, columns dyes; None for Neutral
+    filtration: np.ndarray
+    exposure_per_unit: np.ndarray
     exposure_jacobian: np.ndarray | None = None
 
 
@@ -95,13 +88,11 @@ def _exchange_directories(staging: Path, out: Path) -> None:
 
 @contextmanager
 def _stock_output(out: Path):
-    """Prepare a sibling directory, then publish it once all writes have succeeded."""
     out.parent.mkdir(parents=True, exist_ok=True)
     staging = out.with_name(f".argent-bake-{uuid4().hex}")
     staging.mkdir()
     try:
         if out.exists():
-            # Discard outputs owned by a previous bake. Preserve unrelated files.
             previous = out / MANIFEST_FILE
             generated = set(_STOCK_FILES)
             if previous.is_file():
@@ -109,7 +100,6 @@ def _stock_output(out: Path):
                     prior = json.loads(previous.read_text())
                     assets = prior.get("assets") if isinstance(prior, dict) else None
                     if isinstance(assets, dict):
-                        # Only variant LUT names that this baker generates can extend the fixed stock file set.
                         generated.update(
                             name for name in assets
                             if isinstance(name, str)
@@ -172,8 +162,6 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
 
     encoding = encoding if encoding is not None else encoding_for(profile)
     negative = bake_negative(profile, size, encoding)
-    # Process and paper selectors can be combined, so their LUTs share physical dye units.
-    # Spool process grids to disk while computing family_range so only one process grid is resident at a time.
     def spool_processes(initial_range):
         if not profile.processes:
             yield initial_range
@@ -275,7 +263,6 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
                                     exposureEncoding=dict(stopsBelowMidGray=-LOW_EV, stopsAboveMidGray=HIGH_EV,
                                                           midGray=MID_GRAY), softFloorEpsilon=EPSILON,
                                     nativeReferenceGray=profile.native_reference_gray.tolist())
-        # The nested Swift representation applies the native-gray division before its unit-row matrix.
         manifest["negative"]["exposureTransform"] = dict(
             matrix=(exposure_matrix(profile) * profile.native_reference_gray).tolist(),
             nativeReferenceGray=profile.native_reference_gray.tolist(), softFloorEpsilon=EPSILON)
@@ -332,7 +319,6 @@ def bake_stock(profile: StockProfile, paper: PaperModel, out_dir, size: int = 65
             for filename, source in (shared_binaries or {}).items():
                 target_file = staging / filename
                 if source.is_file() and target_file.read_bytes() == source.read_bytes():
-                    # link-and-replace inside staging, after verifying identical serialized LUTs
                     link = staging / (filename + ".shared")
                     try:
                         os.link(source, link)

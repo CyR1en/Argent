@@ -3,14 +3,9 @@ import ArgentRoll
 import Foundation
 import SwiftUI
 
-/// The mask models' download: shown from a Sky, Subject or Background tile while its models are not here, it says what they are and under which terms,
-/// and downloads them only when the user agrees (`MaskModelPack`). The models are not Argent's and not under its licence: the screen is where their
-/// terms are shown, as the licences ask and the owner chose (2026-11-20; Sky's model with them since 2026-11-24). Its state and its screen are every
-/// pack's (`ModelPackDownload`, `ModelPackSheet`); its words are below.
 typealias MaskModelsDownload = ModelPackDownload<MaskModelPack>
 
 extension ModelPackWords {
-    /// What the mask models' screen says.
     static let maskModels = ModelPackWords(
         title: "Mask models",
         intro: """
@@ -27,14 +22,12 @@ extension ModelPackWords {
             Model(name: "Depth Anything 3 Mono-Large", role: "Finds the sky.",
                   terms: "Apache License 2.0, © 2025 The Depth Anything 3 Team. Converted by Argent to run on this Mac."),
         ],
-        // The download's condition as a whole: the first three models' terms ask it, and DA3's Apache-2.0 does not.
         condition: "This download as a whole is offered for non-commercial use only because of the first three models; Depth Anything 3 is under Apache 2.0. The full texts are installed beside the models.",
         installed: "The mask models are installed. Sky, Subject and Background are ready.",
         agreeHelp: "Download the four models and install them for Argent only",
         texts: { MaskModelTexts.all })
 }
 
-/// The bundled licence texts, in `scripts/models/mask-licences.txt` order (`scripts/build-app.sh` copies both), read once.
 private enum MaskModelTexts {
     static let all: [(name: String, text: String)] = {
         guard let resources = Bundle.main.resourceURL else { return [] }
@@ -42,7 +35,6 @@ private enum MaskModelTexts {
     }()
 }
 
-/// The mask models' words by the names the onboarding's step and the suites know them by.
 extension ModelPackDownload where Pack == MaskModelPack {
     static var title: String { ModelPackWords.maskModels.title }
     static var intro: String { ModelPackWords.maskModels.intro }
@@ -51,7 +43,6 @@ extension ModelPackDownload where Pack == MaskModelPack {
     static var texts: [(name: String, text: String)] { ModelPackWords.maskModels.texts() }
 }
 
-/// The mask models' screen, asked for by a Sky, Subject or Background tile or by Settings.
 struct MaskModelsSheet: View {
     @Environment(RollModel.self) private var model
 

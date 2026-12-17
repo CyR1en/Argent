@@ -1,12 +1,3 @@
-"""Displacement field between a raw decode (ours, uncorrected) and a corrected rendering of the same frame.
-
-Usage: python -I register.py ARW CORRECTED.(jpg|npy) OUT.npz [grid_x grid_y patch reach]
-
-ours: a bilinear demosaic of the raw's DefaultCrop, per channel, linear camera RGB, gamma 1/2.2.
-corrected: the camera's embedded JPEG (or a float array of Apple's decode, rows top-down).
-For each grid point and channel, the shift (dx, dy) such that corrected[p + d] matches ours[p],
-by normalized cross-correlation of high-passed patches, refined by a parabola.
-"""
 import os
 import sys
 import numpy as np
@@ -30,7 +21,7 @@ def ours(path):
     (ox, oy), (w, h) = crop_tags(path)
     with rawpy.imread(path) as raw:
         m = raw.raw_image.astype(np.float32)
-        pattern = raw.raw_pattern  # colour index per 2x2 position
+        pattern = raw.raw_pattern
         colors = raw.color_desc
         black = np.array(raw.black_level_per_channel, np.float32)
         white = float(raw.white_level)
@@ -48,7 +39,6 @@ def ours(path):
                 mask |= idx == k
         v = np.where(mask, (m - black[idx]) / (white - black[idx]), 0).astype(np.float32)
         wgt = mask.astype(np.float32)
-        # Bilinear: 3x3 weighted mean of samples of this colour.
         k1 = np.array([0.5, 1.0, 0.5], np.float32)
         def sep(a):
             b = a * k1[1]
@@ -81,14 +71,12 @@ def highpass(p):
 
 
 def ncc_shift(ref, img, cx, cy, side, reach):
-    """Shift d with img[p + d] ~ ref[p] around (cx, cy)."""
     x0, y0 = cx - side // 2, cy - side // 2
     a = highpass(ref[y0:y0 + side, x0:x0 + side])
     a = (a - a.mean())
     a /= np.sqrt((a * a).sum()) + 1e-12
     big = highpass(img[y0 - reach:y0 + side + reach, x0 - reach:x0 + side + reach])
     n = side + 2 * reach
-    # Correlation via FFT, then normalize by the local energy of big.
     fa = np.fft.rfft2(a, (n, n))
     fb = np.fft.rfft2(big, (n, n))
     corr = np.fft.irfft2(np.conj(fa) * fb, (n, n))[:2 * reach + 1, :2 * reach + 1]

@@ -106,7 +106,6 @@ private struct RollLookRequest {
     let balance: RollControls.LabBalance?
     let filter: MonochromeFilter?
     let grade: PaperGrade?
-    /// The film look's choices, each `nil` when the call leaves it: an ID, or `.some(nil)` for the stock's own.
     let process: String??
     let printMedium: String??
     let format: FilmFormat?
@@ -153,9 +152,6 @@ private struct RollLookRequest {
         }
     }
 
-    /// Refuses a film look choice the roll's stock, or the stock the call sets, does not offer, naming its field: an
-    /// unknown process, print medium or capture light, 120 for a stock that renders only 35 mm, and optics for a stock
-    /// without them. Returning to the stock's own is always allowed.
     private func validateFilmLook(for target: Stock?) throws {
         if case let id?? = process, target?.processVariant(id) == nil {
             throw RollLookRefusal(.invalidArguments, field: "process_id")
@@ -235,9 +231,6 @@ private struct RollLookRequest {
         try validateFilmLook(for: target)
     }
 
-    /// The controls the call leaves the roll with. A capture light is kept by the id the call names, the stock's native
-    /// light too: the roll's light is every frame's, and each frame renders it through its own stock
-    /// (`RollControls.filmLook(for:)`), where the native light renders as none.
     private func controls(applyingTo current: RollControls) -> RollControls {
         var updated = current
         if let rating { updated.ratedAt = rating }

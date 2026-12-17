@@ -3,10 +3,8 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Fields made by hand, so the cache is tested without package B's builds: each part a small `rg32Float` texture, as a real one is.
 final class HandMadeAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendable {
     let device: MTLDevice
-    /// Throws for these parts, as a build that fails would.
     var failing: PresenceAnalysis.Parts = []
     private let lock = NSLock()
 
@@ -35,7 +33,6 @@ final class HandMadeAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
 @Suite struct PresenceAnalysisTests {
     static let constants = PresenceConstants.named(Presence.currentVersion)!
 
-    /// A decode of `width` pixels on its long side: a lease of its own, so a serial of its own.
     static func frame(_ gpu: GPU, width: Int = 1024, height: Int = 8) throws -> LinearFrame {
         LinearFrame(image: PooledTexture(unpooled: try gpu.makeTexture(width: width, height: height)), decoderVersion: "test", scale: 1)
     }
@@ -45,8 +42,6 @@ final class HandMadeAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         return (PresenceAnalyses(builder: builder, maximumBytes: maximumBytes), builder)
     }
 
-    /// Warm: the first nonzero scene control builds its part; a step of it, Clarity crossing zero, and another stock's render build
-    /// nothing, since nothing in an analysis depends on a value or a stock.
     @Test func aStepBuildsNothingAndClarityCrossingZeroToo() throws {
         let gpu = try GPU()
         let (cache, _) = Self.cache(gpu)
@@ -62,7 +57,6 @@ final class HandMadeAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
                 "a print control asks for nothing new")
     }
 
-    /// Cold, a missing part: only it is built, and the new analysis shares the parts already made.
     @Test func aMissingPartIsBuiltAloneAndTheRestIsShared() throws {
         let gpu = try GPU()
         let (cache, _) = Self.cache(gpu)
@@ -77,7 +71,6 @@ final class HandMadeAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         #expect(cache.residentBytes == all.bytes, "one analysis kept for the decode, the replaced ones let go")
     }
 
-    /// Cold: another decode, or the same decode under another constants version, builds again.
     @Test func anotherDecodeOrConstantsVersionBuildsAgain() throws {
         let gpu = try GPU()
         let (cache, _) = Self.cache(gpu)
@@ -93,7 +86,6 @@ final class HandMadeAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         #expect(cache.statistics.hits == 1)
     }
 
-    /// Cold, an eviction: the oldest analysis goes past the limit, and its decode builds again.
     @Test func anEvictedAnalysisIsBuiltAgain() throws {
         let gpu = try GPU()
         let (sizing, _) = Self.cache(gpu)
@@ -109,7 +101,6 @@ final class HandMadeAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         #expect(cache.residentBytes == 0)
     }
 
-    /// Cold, a decode under 1024 pixels (the sheet's, the strip's) and a develop's limit of 0: built for each request, never kept.
     @Test func aSmallDecodeAndADevelopKeepNothing() throws {
         let gpu = try GPU()
         let (cache, _) = Self.cache(gpu)
@@ -122,7 +113,6 @@ final class HandMadeAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         #expect(develop.statistics.builds == 4 && develop.statistics.unkept == 2 && develop.residentBytes == 0)
     }
 
-    /// Bytes are what Metal allocated, not the texels times eight.
     @Test func bytesAreWhatMetalAllocated() throws {
         let gpu = try GPU()
         let (cache, _) = Self.cache(gpu)
@@ -133,7 +123,6 @@ final class HandMadeAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         #expect(cache.residentBytes == analysis.bytes)
     }
 
-    /// A build that fails leaves what was kept as it was.
     @Test func aFailedBuildKeepsWhatWasKept() throws {
         let gpu = try GPU()
         let (cache, builder) = Self.cache(gpu)
@@ -144,11 +133,9 @@ final class HandMadeAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         #expect(try cache.analysis(of: frame, parts: .clarity, constants: Self.constants) === kept)
     }
 
-    /// Two lanes asking for one decode's analysis at once build it once.
     @Test func twoLanesBuildOnce() throws {
         let gpu = try GPU()
         let (cache, _) = Self.cache(gpu)
-        /// One decode handed to every lane, as the frame view's and a sheet's renders share one.
         struct Shared: @unchecked Sendable { let frame: LinearFrame }
         let shared = Shared(frame: try Self.frame(gpu))
         DispatchQueue.concurrentPerform(iterations: 8) { _ in
@@ -157,7 +144,6 @@ final class HandMadeAnalysisBuilder: PresenceAnalysisBuilding, @unchecked Sendab
         #expect(cache.statistics.builds == 2 && cache.statistics.hits == 7)
     }
 
-    /// What a develop's gate counts: each part kept and each build's working set, with Metal's rounding, and nothing for print controls.
     @Test func aDevelopCountsEachPartItNeeds() throws {
         let width = 7008, height = 4672
         func bytes(_ values: [Presence.Control: Float]) throws -> Int {

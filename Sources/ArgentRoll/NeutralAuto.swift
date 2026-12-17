@@ -1,32 +1,15 @@
 import ArgentCore
 import Foundation
 
-/// Auto-development rules specific to the Neutral digital stock (`argent-neutral`):
-///
-/// - Mood-preserving white balance: removes unwanted green/magenta and cool casts, trims mild
-///   warmth, and leaves the red-blue balance of strongly warm light (such as sunsets) alone.
-/// - Subtle social-ready polish: adds a small Vibrance (+12) and Clarity (+8) lift when Neutral
-///   develops in Auto mode; `PresencePrint` protects skin tones via its Oklab skin-hue mask.
 public enum NeutralAuto {
     public static let stockID = "argent-neutral"
 
-    /// Small green-against-magenta shifts within `greenMagentaDeadband` stops (~6 mired) are
-    /// normal scene/foliage bounce and left untouched so neutral walls and skin never turn pink.
     public static let greenMagentaDeadband: Float = 0.06
-    /// Share of green-against-magenta cast above the deadband removed (fluorescent / LED tint).
     public static let greenMagentaShare: Float = 0.60
-    /// Bound on green-against-magenta correction, in stops (~26 mired).
     public static let greenMagentaLimit: Float = 0.25
-    /// Small red-against-blue shifts within `redBlueDeadband` stops (~12 mired) are normal
-    /// daylight/sky variance and left untouched so blue skies and neutral walls keep camera color.
     public static let redBlueDeadband: Float = 0.12
-    /// Share of cool (blue) cast above the deadband removed, bounded by `coolLimit` stops so
-    /// bright blue skies do not warm sunny landscapes into yellow.
     public static let coolShare: Float = 0.45
     public static let coolLimit: Float = 0.35
-    /// Mild warm casts up to `warmMoodKnee` stops are trimmed at `mildWarmShare`. The correction
-    /// fades to zero at `warmMoodThreshold` stops so strong golden-hour and sunset light keeps
-    /// its red-blue balance.
     public static let mildWarmShare: Float = 0.55
     public static let warmMoodKnee: Float = 0.45
     public static let warmMoodThreshold: Float = 0.75
@@ -34,8 +17,6 @@ public enum NeutralAuto {
     public static let indoorWarmLimit: Float = 3.5
     static let legacy2026_12_05_1IndoorWarmLimit: Float = 2.1
 
-    /// Subtle auto polish applied to Neutral in Auto mode, kept apart from manual edits so user
-    /// Presence adjustments stack cleanly on top of Auto without losing the polish.
     public static let polishVibrance: Float = 12
     public static let polishClarity: Float = 8
     public static let polishPresence: Presence = try! Presence([
@@ -47,9 +28,6 @@ public enum NeutralAuto {
         stock.id == stockID
     }
 
-    /// The share of `cast` Neutral's Auto white balance takes out: ignores minor foliage/daylight
-    /// variance inside its deadbands, cleans genuine fluorescent and cold casts gently without
-    /// warming blue skies, trims mild indoor warmth, and preserves golden-hour / sunset warmth.
     public static func whiteBalanceCorrection(for cast: SIMD3<Float>, indoor: Float = 0) -> SIMD3<Float> {
         whiteBalanceCorrection(for: cast, indoor: indoor, indoorWarmLimit: indoorWarmLimit)
     }
@@ -115,7 +93,6 @@ public enum NeutralAuto {
         return AutoBalance.cast(redBlue: rb, greenMagenta: gm)
     }
 
-    /// Filtration and tuning frozen for edits pinned to the 2026-10-09-1 resolver.
     static func legacyWhiteBalanceCorrection(for cast: SIMD3<Float>) -> SIMD3<Float> {
         let greenMagentaDeadband: Float = 0.06
         let greenMagentaShare: Float = 0.60
@@ -149,8 +126,6 @@ public enum NeutralAuto {
         return AutoBalance.cast(redBlue: rb, greenMagenta: gm)
     }
 
-    /// Automatic Presence finish for `stock` in Auto mode: subtle skin-protected vibrance and
-    /// clarity for Neutral, identity for all film stocks.
     public static func autoPresence(for stock: Stock, referenceStops: Float) -> AutoPresence {
         guard isNeutral(stock) else { return .identity }
         return AutoPresence(presence: polishPresence, referenceStops: referenceStops)

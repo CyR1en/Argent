@@ -1,17 +1,3 @@
-"""Tests of the mask session kit, with no Lightroom: pytest, from this folder:
-
-    /path/to/.venv/bin/python -I -m pytest -q scripts/lightroom-probe/test_masks.py
-
-* the plan: ids, tables, job files and their time estimate;
-* every job file parses (the plug-in's grammar, mirrored in Python) and every table it names decodes, validates and
-  round-trips in a real Lua 5.1 (micro's embedded interpreter, which is all this Mac has; skipped without it);
-* Probe.lua's runner against a fake Lightroom (the menu command, the catalog guard, STOP, the gate, the read-back);
-* the analysis against synthetic exports (synth_masks.py) with known laws: it must name them, and when one law is flipped it
-  must notice. This is the only test of the analysis possible before the session.
-
-Each synthetic world is about 350 MB of TIFFs under pytest's temp folder; the tests remove them as they go (the unflipped world
-stays until the session ends). `--basetemp=DIR` puts them somewhere else.
-"""
 import json
 import os
 import pty
@@ -48,11 +34,7 @@ SCALE["P"] = 0.1
 def plan():
     return masks_plan.build()
 
-
-# MARK: Charts
-
 def test_existing_charts_are_unchanged():
-    """The size parameter added to make_charts must not change the bytes of the charts already used (hashes of 2026-10-29's pixels)."""
     import hashlib
     px, _ = make_charts.locality()
     assert hashlib.sha256(px.tobytes()).hexdigest()[:16] == "b6665e6805752dc4"
@@ -68,9 +50,6 @@ def test_existing_charts_are_unchanged():
     px, layout = make_charts.mask_flat()
     assert px.shape == (1000, 1600, 3) and np.log2(px[0, 0, 0] / 65535.0) == pytest.approx(-2.5, abs=0.001)
 
-
-# MARK: The plan
-
 def test_plan_is_consistent(plan):
     assert len(plan.items) == sum(len(j.items) for j in plan.jobs)
     assert [j.name for j in plan.jobs] == sorted(j.name for j in plan.jobs), "jobs run in the order of their names"
@@ -80,9 +59,7 @@ def test_plan_is_consistent(plan):
         assert all(c.isalnum() or c in "-_+." for c in item.stem), item.stem
         for corr in item.masks or []:
             assert corr["What"] == "Correction" and corr["CorrectionMasks"]
-    # every global render and mask names a control the analysis knows
     assert {i.meta["q"] for i in plan.items.values()} >= {"Q1", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q2", "PP"}
-    # the references each job needs come from the same job or an earlier one
     order = {j.name: n for n, j in enumerate(plan.jobs)}
     for item in plan.items.values():
         if item.meta.get("role") == "pair-ab":
@@ -96,13 +73,11 @@ def test_the_session_fits_an_hour(plan):
     assert est["total_min"] <= 60, est
     assert est["run_min"] <= 20
     first = {j.name: n for n, j in enumerate(plan.jobs)}
-    # the biggest question (partial coverage) is in the first full job, after the go/no-go
     assert plan.get("R-q1-G1-W+100").job == "m01-partial" and first["m01-partial"] == 1
     assert plan.jobs[0].name == "m00-smoke" and plan.jobs[0].gate >= 1 and len(plan.jobs[0].items) <= 10
 
 
 def python_validate(corrections):
-    """A mirror of MaskJob.validate for the planner's own tables."""
     assert isinstance(corrections, list) and 0 < len(corrections) <= 4
     for c in corrections:
         assert c["What"] == "Correction" and c["CorrectionMasks"]
@@ -120,7 +95,6 @@ def python_validate(corrections):
 
 
 def parse_job(text):
-    """The plug-in's grammar (Probe.lua parse), in Python: lines of tab-separated fields."""
     job = {"items": []}
     for line in text.splitlines():
         fields = line.split("\t")
@@ -171,7 +145,6 @@ def test_every_job_file_parses(plan, staged):
     assert total == len(plan.items)
     stored = json.loads((root / "masks-plan.json").read_text())
     assert set(stored["items"]) == set(plan.items)
-    # the plan reloads to the same plan
     again = masks_plan.load_plan(root / "masks-plan.json")
     assert [i.id for j in again.jobs for i in j.items] == [i.id for j in plan.jobs for i in j.items]
 
@@ -190,11 +163,7 @@ def test_local_scales_follow_the_third_party_measurements():
     inter = masks_plan.intersect(masks_plan.linear((0, 0), (1, 1)))
     assert inter["MaskBlendMode"] == 1 and inter["MaskInverted"] is True, "Intersect is a subtracted, inverted component"
 
-
-# MARK: Lua
-
 def micro_run(script, env, tmp_path, timeout=60):
-    """Runs a Lua script under micro's embedded Lua 5.1 (headless, in a pty, with its own config folder)."""
     cfg = tmp_path / "microcfg"
     cfg.mkdir(exist_ok=True)
     out = Path(env["LRTEST_OUT"])
@@ -242,7 +211,6 @@ def test_lua_maskjob(plan, staged, tmp_path):
 
 
 def flow(tmp_path, scenario, plan, catalog="/scratch/Argent-masks-session.lrcat", before=None, only=("m00-smoke", "m01-partial")):
-    """Probe.lua against the fake Lightroom: a plug-in folder with the jobs folder substituted, jobs staged, run."""
     root, jobs, plug = tmp_path / "root", tmp_path / "jobs", tmp_path / "plugin"
     for p in (root, plug):
         p.mkdir()
@@ -321,9 +289,6 @@ def test_runner_refuses_the_wrong_catalog_and_the_background_poll(plan, tmp_path
     text, root, jobs = flow(sub, "poll", plan)
     assert "applied\t0" in text and len(list(jobs.glob("*.job"))) == 2
 
-
-# MARK: Lens jobs
-
 @needs_micro
 @pytest.mark.parametrize("mode", [None, "lens-defaults", "lens-ranges"])
 @pytest.mark.parametrize("catalog,scenario,allowed", [
@@ -383,9 +348,6 @@ def test_lens_writer_requires_session_catalog(tmp_path, monkeypatch, family):
             other = "Vignetting" if control == "Distortion" else "Distortion"
             assert settings[f"LensProfile{other}Scale"] == "0"
 
-
-# MARK: The models
-
 def test_pchip_is_monotone_and_hits_its_knots():
     x = np.array([-2, -1, -0.5, 0, 0.5, 1, 2.0])
     y = 100 / (1 + np.exp(-(x + 0.2) / 0.8))
@@ -408,7 +370,6 @@ def test_algebras_are_self_consistent():
 
 
 def test_r5_arithmetic_matches_the_closed_form():
-    """RampTables.r5_level against R5's SceneCPU.gains written out for two layers (local first, then global in order)."""
     x = np.linspace(-12, 0, 600)
     base = 100 / (1 + np.exp(-(x + 2.5) / 1.6))
     glob = {("W", 50.0): 100 / (1 + np.exp(-(x + 2.5 - 0.4) / 1.6)), ("H", -50.0): 100 / (1 + np.exp(-(x + 2.5 + 0.3) / 1.6)),
@@ -423,15 +384,10 @@ def test_r5_arithmetic_matches_the_closed_form():
     tt = tt + 0.7 * t.gain("W", 50.0, u + tt)
     tt = tt + 0.4 * t.gain("B", -50.0, u + tt)
     assert np.allclose(level, u + tt)
-    # coverage 0 is the picture as it was; coverage 1 over everything with one layer is the panel
     assert np.allclose(t.r5_lstar(x, x, {}, layers, [0, 0]), base)
     assert np.allclose(t.r5_level(x, x, {}, [{"W": 50.0}], [1.0]), t.r5_level(x, x, {"W": 50.0}, [], []))
 
-
-# MARK: The analysis against known laws
-
 def run_world(tmp_path_factory, world, name, keep=False):
-    """Renders the whole plan under `world` (about 350 MB at the test scale), analyses it, and removes the exports unless `keep`."""
     root = tmp_path_factory.mktemp(name)
     plan = masks_plan.build()
     sm.render_plan(plan, world, root, SCALE)
@@ -459,7 +415,6 @@ def test_check_reads_a_clean_session(base_run):
 
 
 def test_r5_world_is_recovered(base_run):
-    """The synthetic Lightroom obeys exactly what R5 and R8 assumed: the analysis must say so, with errors near its floor."""
     res, _ = base_run
     assert all(r.status == "ok" for r in res.values()), {q: r.status for q, r in res.items()}
     v = {q: r.verdict for q, r in res.items()}
@@ -490,8 +445,6 @@ def test_report_and_summary(base_run, tmp_path):
     assert "## One page" in text and text.count("## Q") == 8
     assert json.loads((tmp_path / "results.json").read_text())["q1"]["verdict"]["law"] == "gain"
 
-
-# law -> (world change, what the analysis must now say). One law at a time, from the R5 world.
 FLIPS = {
     "coverage scales the slider": (dict(coverage="slider"), lambda v: v["q1"]["law"] == "slider" and v["q1"]["current_rule_error"]["max"] > 2),
     "coverage blends in L*": (dict(coverage="blendL"), lambda v: v["q1"]["best"] == "blendL" and v["q1"]["exposure_law"] == "blendL"),
@@ -524,9 +477,6 @@ def test_the_analysis_notices_a_flipped_law(law, tmp_path_factory, base_run):
     base = {q: r.verdict for q, r in base_run[0].items()}
     assert not check(base), f"{law}: the check also passes on the unflipped world, so it proves nothing"
 
-
-# L2's AI masks (ai_masks.py, MODE masks-ai)
-
 FRACTIONS = ai_masks.SERIES[1][1]
 
 
@@ -544,7 +494,6 @@ def test_the_two_series_blend_by_base_luminance():
 
 
 def test_recovery_inverts_a_known_coverage():
-    """The series-inversion on made-up pictures: a tone curve that bends, coverage from 0 to 1, a dark patch with no signal."""
     h, w = 64, 256
     truth = np.tile(np.linspace(0, 1, w, dtype=np.float32), (h, 1))
     scene = np.tile(np.logspace(-3, -0.1, h, dtype=np.float32)[:, None], (1, w))
@@ -558,7 +507,6 @@ def test_recovery_inverts_a_known_coverage():
     alpha, valid = ai_masks.invert_series(base, layers, FRACTIONS, masked)
     assert valid.all()
     assert np.abs(alpha - truth).max() < 0.002
-    # a pixel with no signal is not valid, and is filled from what is around it
     base[10:20, 100:120] = 0
     alpha, valid = ai_masks.invert_series(base, layers, FRACTIONS, masked)
     assert not valid[12, 110] and valid[30, 110]
@@ -568,13 +516,11 @@ def test_recovery_inverts_a_known_coverage():
 
 
 def test_recovery_at_a_flat_end_reads_full_coverage():
-    """A dark pixel whose response clips to black partway along the series, masked at full coverage, reads 1, not the last step below it."""
     base = np.array([[0.002]], np.float32)
     fractions = (0.25, 0.5, 0.75, 1.0)
     layers = [np.array([[v]], np.float32) for v in (0.0005, 0.0, 0.0, 0.0)]
     alpha, valid = ai_masks.invert_series(base, layers, fractions, np.array([[0.0]], np.float32))
     assert alpha[0, 0] == pytest.approx(1.0) and valid[0, 0]
-    # an unmasked pixel in the same series stays at 0
     alpha, _ = ai_masks.invert_series(base, layers, fractions, np.array([[0.002]], np.float32))
     assert alpha[0, 0] == pytest.approx(0.0)
 
@@ -621,7 +567,6 @@ def test_the_ai_job_file_has_what_the_plugin_reads(tmp_path):
 
 @needs_micro
 def test_runner_masks_ai(tmp_path):
-    """MODE masks-ai against the fake Lightroom: a mask per photo where one comes, the states exported, a photo with none recorded."""
     root, jobs, plug = tmp_path / "root", tmp_path / "jobs", tmp_path / "plugin"
     jobs.mkdir()
     plug.mkdir()

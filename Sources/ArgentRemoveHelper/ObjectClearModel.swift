@@ -4,8 +4,6 @@ import CryptoKit
 import Darwin
 import Foundation
 
-/// What the helper alone needs of a graph to run it: its inputs, its outputs and its canary. What names a graph on disk, its file
-/// and the pins its manifest must repeat, is `ArgentCore`'s (`ObjectClearGraph`), which the app and the download read too.
 extension ObjectClearGraph {
     var inputNames: [String] {
         switch self {
@@ -25,14 +23,10 @@ extension ObjectClearGraph {
         }
     }
 
-    /// Whether its height and width are the working size's, compiled for each size at the first call with it.
     var isSized: Bool { self != .objectEncoder }
 
-    /// Seconds of the one-time preparation, for its fraction only: H1's first loads, about 8 s for the UNet and under 1 s each else.
     var preparationWeight: Double { self == .unet ? 8 : 1 }
 
-    /// The canary's inputs: value `i` of a tensor is `((i + salt) * 2654435761 mod 2^32) >> 8` over 2^24, times 2, less 1, at 512
-    /// high and 768 wide (`objectclear_canary.py`), so Swift builds the same bytes as Python.
     var canaryInputs: [(name: String, values: [Float], shape: [Int])] {
         let height = 512, width = 768, h = height / 8, w = width / 8
         func pattern(_ shape: [Int], _ salt: UInt64) -> [Float] {
@@ -55,9 +49,7 @@ extension ObjectClearGraph {
 }
 
 enum ObjectClearError: Error, CustomStringConvertible, Equatable {
-    /// The folder lacks a graph, or holds one the pins do not name: why, and how to build it.
     case unavailable(String)
-    /// A call gave no usable answer: why. Never a picture.
     case failed(String)
 
     var description: String {
@@ -68,15 +60,11 @@ enum ObjectClearError: Error, CustomStringConvertible, Equatable {
     }
 }
 
-/// The model's folder (`ArgentCore`'s `ObjectClearFolder`) as the helper reads it: what it refuses is said as the helper says
-/// everything else it cannot do, and the text states come as the numbers the UNet takes.
 extension ObjectClearFolder {
-    /// `main.hash` of each graph, after checking its manifest against the pins (`check`).
     func checked() throws -> [ObjectClearGraph: String] {
         do { return try check() } catch let refused as Unavailable { throw ObjectClearError.unavailable(refused.why) }
     }
 
-    /// The prompt's fixed states (`1 x 77 x 2048`) and pooled state (`1 x 1280`), checked against their hash.
     func textStates() throws -> (states: [Float], pooled: [Float]) {
         let data: Data
         do { data = try textStatesData() } catch let refused as Unavailable { throw ObjectClearError.unavailable(refused.why) }
@@ -92,21 +80,14 @@ extension ObjectClearFolder {
     }
 }
 
-/// What the pipeline needs of the four networks, so the loop around them is tested on recorded tensors and run on the graphs.
 protocol ObjectClearNetworks: Sendable {
-    /// The object, `1 x 3 x 224 x 224` in [-1, 1], to its fused row, `2048` values.
     func encodeObject(_ object: [Float]) async throws -> [Float]
-    /// The picture, `1 x 3 x H x W`, to its moments, `1 x 8 x h x w`.
     func encodePicture(_ picture: [Float], width: Int, height: Int) async throws -> [Float]
-    /// One UNet call: the noise, `1 x 4 x h x w`, and the reduced attention, `1 x 1 x h/2 x w/2`.
     func unet(sample: [Float], timestep: Float, states: [Float], pooled: [Float], timeIDs: [Float], width: Int, height: Int)
         async throws -> (noise: [Float], attention: [Float])
-    /// The latents, `1 x 4 x h x w`, to the picture, `1 x 3 x H x W`.
     func decode(_ latents: [Float], width: Int, height: Int) async throws -> [Float]
 }
 
-/// The four graphs in Core AI, loaded from a checked folder, with one working size at a time for the three that take it.
-///
 /// A loaded graph keeps on the GPU what it compiled for each size it has seen. H1 found the UNet's fourth size fail with the GPU
 /// out of memory, and every call after it, with no error but outputs of zeros; dropping the model and loading it again for a new
 /// size works. So a new size drops and reloads the sized graphs, and every output is checked: a value that is not a number, or a
@@ -117,9 +98,7 @@ actor ObjectClearRuntime: ObjectClearNetworks {
 
     let folder: ObjectClearFolder
     private var functions: [ObjectClearGraph: InferenceFunction] = [:]
-    /// The size the sized graphs have been called at since they were loaded, width then height.
     private(set) var size: (width: Int, height: Int)?
-    /// Seconds each load and call took, the last of each, for the log and the measurements.
     private(set) var timings: [String: Double] = [:]
 
     init(folder: ObjectClearFolder) {
@@ -128,7 +107,6 @@ actor ObjectClearRuntime: ObjectClearNetworks {
 
     var loaded: Set<ObjectClearGraph> { Set(functions.keys) }
 
-    /// Loads `graphs` not yet loaded, from Core AI's compiled copy where there is one.
     func load(_ graphs: [ObjectClearGraph] = ObjectClearGraph.allCases) async throws {
         for graph in graphs where functions[graph] == nil {
             let started = ContinuousClock.now
@@ -155,13 +133,10 @@ actor ObjectClearRuntime: ObjectClearNetworks {
         if graphs.contains(where: \.isSized) { size = nil }
     }
 
-    /// Whether the sized graphs have been called at this size since they were loaded: if not, their next call compiles for it.
     func isWarm(width: Int, height: Int) -> Bool {
         size.map { $0.width == width && $0.height == height } ?? false
     }
 
-    /// Readies the sized graphs for a size: dropped and loaded again when they have been called at another, so a loaded graph
-    /// never holds two sizes. Returns whether they were dropped.
     @discardableResult func use(width: Int, height: Int) async throws -> Bool {
         if let size, size.width == width && size.height == height { return false }
         let dropped = size != nil
@@ -191,8 +166,6 @@ actor ObjectClearRuntime: ObjectClearNetworks {
         timings["warm"] = (ContinuousClock.now - started).seconds
     }
 
-    // MARK: The networks
-
     func encodeObject(_ object: [Float]) async throws -> [Float] {
         let side = ObjectClear.objectSide
         return try await call(.objectEncoder, [("object", object, [1, 3, side, side])])["fused"]!
@@ -220,8 +193,6 @@ actor ObjectClearRuntime: ObjectClearNetworks {
         let h = height / ObjectClear.latentScale, w = width / ObjectClear.latentScale
         return try await call(.vaeDecoder, [("latents", latents, [1, 4, h, w])])["picture"]!
     }
-
-    // MARK: Calls
 
     /// One call of `graph`, its outputs as floats in their names' order. `checked` refuses an output that is not a number, and a
     /// noise or a picture that is all zeros: H1's out-of-memory GPU answered that way, with nothing thrown.
@@ -258,7 +229,6 @@ actor ObjectClearRuntime: ObjectClearNetworks {
         return result
     }
 
-    /// An output as floats, row-major; honours strides, because Core AI may pad rows.
     static func floats(_ array: NDArray) throws -> [Float] {
         guard array.scalarType == .float32 else { throw ObjectClearError.failed("an output is \(array.scalarType), not 32-bit floats") }
         let total = array.shape.reduce(1, *)
@@ -292,7 +262,6 @@ actor ObjectClearRuntime: ObjectClearNetworks {
         return result
     }
 
-    /// The canary of `graph`: the SHA-256 of its float32 outputs on `canaryInputs`, in output order, as Python hashes them.
     func canary(_ graph: ObjectClearGraph) async throws -> String {
         try await load([graph])
         if graph.isSized { try await use(width: 768, height: 512) }

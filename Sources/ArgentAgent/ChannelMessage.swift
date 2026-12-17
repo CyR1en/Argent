@@ -75,7 +75,6 @@ public struct AgentToolResult: Sendable {
     }
 }
 
-/// The channel's JSON header. A reply's JPEGs follow it as raw bytes in the order of `pictureLengths`.
 public enum ChannelMessage: Codable, Equatable, Sendable {
     case hello(stamp: BuildStamp, hostName: String?)
     case ready(stamp: BuildStamp)

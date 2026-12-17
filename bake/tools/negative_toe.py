@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Print where each stock's negative stops responding in its toe, against a metered mid-gray.
-
-Auto development counts light under five stops below mid-gray as five under (`ExposureAnalyzer
-.floorStops`, and the roll's histograms from the same floor), so that sensor noise below the toe
-does not move a dark frame's level. This reads the datasheet characteristic curves of the six
-stocks and prints, per layer, in stops against the mid-gray the bake places at 11.49 / S, where
-the curve's gradient first reaches a tenth and a quarter of its gradient at mid-gray, and where the
-density first stands 0.02 and 0.05 above the curve's lowest value (docs/provenance.md):
-
-    cd bake && PYTHONPATH=. ../.venv/bin/python tools/negative_toe.py
-"""
 
 import json
 import math

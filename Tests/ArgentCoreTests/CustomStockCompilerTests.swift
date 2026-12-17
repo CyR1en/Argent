@@ -60,9 +60,6 @@ import Testing
         #expect(throws: StockError.self) { try compile(spec) }
     }
 
-    /// A stock derived from a look imported at `CubeImporter.gridSize` is saved, and shown faithfully, on that grid, not
-    /// resampled onto the builder's 65 points; a draft stays a draft. A foundation of 65 points, as every baked stock and
-    /// every look imported before 2026-12-08 is, and a neutral base still compile at 65.
     @Test func aStockDerivedFromAFinerImportKeepsItsGrid() throws {
         let imported = try CubeImporter.bake(.identity(size: 2), id: "user-imported", name: "Imported")
         let spec = CustomStockSpec(derivedFrom: imported)
@@ -277,7 +274,6 @@ import Testing
         let warmPrint = warmBaked.print.sample(encoded: mid)
         #expect(warmPrint.x > neutralPrint.x && warmPrint.z < neutralPrint.z && warmPrint.y > neutralPrint.y)
 
-        // Deriving directly from a 3200 K tungsten stock preserves its capture illuminant.
         let tungsten = Stock(id: "kodak-vision3-500t", displayName: "Tungsten 500", status: "datasheet", boxSpeed: 500,
                              densityRange: 2.0, exposurePerUnit: SIMD3(repeating: 0.85),
                              negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5),

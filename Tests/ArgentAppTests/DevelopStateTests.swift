@@ -40,7 +40,6 @@ import Testing
         try (Data(bytes) + tail).write(to: url, options: .atomic)
     }
 
-    /// Saves a develop of `frame` to `file`, as a develop's receipt reaches the recipe writer, in `library`.
     private static func saveReceipt(for frame: Frame, file: URL, revision: UInt64, library: URL) async throws {
         let stock = Stock(id: "toy", displayName: "Toy", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
                           exposurePerUnit: SIMD3(0.8, 0.8, 0.8), negative: LUT3D.identity(size: 2), print: LUT3D.identity(size: 2))
@@ -53,9 +52,6 @@ import Testing
         _ = try await RecipeWriter.shared.mergeExport(recipe: recipe, for: frame, library: library)
     }
 
-    /// A roll of one header-only raw and a toy stock, opened; `before` gets the roll's folder, the
-    /// destination and the model's library before it opens. The library, of recipes, decisions and
-    /// flags, is the run's own folder, and goes with the roll.
     private static func withExportModel(before: (URL, URL, URL) async throws -> Void = { _, _, _ in },
                                         _ body: (RollModel, URL) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-develop-lifecycle-\(UUID().uuidString)")
@@ -178,7 +174,6 @@ import Testing
 
             model.startDevelop(to: destination)
             let running = try #require(model.developTask)
-            // Listed before the develop's task first runs, and while it waits on restoration.
             #expect(Self.holdsDevelopActivity)
             try await Task.sleep(for: .milliseconds(50))
             #expect(Self.holdsDevelopActivity)
@@ -261,8 +256,6 @@ import Testing
         }
     }
 
-    /// A mask made while a develop runs is an edit like any other: the develop's inputs are older, so when it ends
-    /// the frame is ready to develop again rather than Done.
     @Test func aMaskEditDuringADevelopLeavesDevelopAvailable() async throws {
         try await Self.withExportModel { model, _ in
             let frame = try #require(model.roll?.frames.first)
@@ -324,8 +317,6 @@ import Testing
         }
     }
 
-    /// A develop's receipts become the session's recipes for the frames it wrote, so the next
-    /// develop in the session starts from them, and later roll-level choices are saved for them.
     @Test func aDevelopsReceiptsAreTheSessionsRecipesAfterIt() async throws {
         try await Self.withExportModel { model, destination in
             let frame = try #require(model.selectedFrame)
@@ -344,14 +335,10 @@ import Testing
         }
     }
 
-    /// A raw that cannot be read while the roll's recipes are restored, as a share can fail for a
-    /// moment, leaves its saved adjustments unknown: said readably, and read again before a develop
-    /// rather than refusing every develop of the roll until it is opened again.
     @Test func aRecipeUnreadableAtRestoreIsReadAgainBeforeItBlocksADevelop() async throws {
         try await Self.withExportModel { model, _ in
             let roll = try #require(model.roll), frame = try #require(model.selectedFrame)
             try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: frame.url.path)
-            // Seen now, so the source watcher does not take the change for a replaced raw meanwhile.
             model.forgetChangedSources()
             model.clearManualSession()
             model.restoreManualSession(roll)
@@ -368,8 +355,6 @@ import Testing
         }
     }
 
-    /// A save whose library write failed stays with the recipe writer, whose flush before a
-    /// develop or a quit saves it; the save is then no longer reported as failed.
     @Test func aSaveTheFlushCompletesIsNoLongerAFailure() async throws {
         try await Self.withExportModel { model, _ in
             let frame = try #require(model.selectedFrame)
@@ -445,7 +430,6 @@ import Testing
         try await Self.withProofsExport { model, roll, proofs in
             let finals = proofs.deletingLastPathComponent().appendingPathComponent("Finals", isDirectory: true)
             try FileManager.default.moveItem(at: proofs, to: finals)
-            // A new folder at the old path must not take over the next develop.
             try FileManager.default.createDirectory(at: proofs, withIntermediateDirectories: false)
             for _ in 0..<2 {
                 await model.open(roll.folder)
@@ -462,9 +446,6 @@ import Testing
         }
     }
 
-    /// A copy of a developed roll, as Finder makes one with or without its recipes, shares the
-    /// roll's edits but not its export: it opens with no folder chosen, and developing it into the
-    /// roll's folder writes a file of its own rather than over the roll's (#20).
     @Test(.enabled(if: hasLensGeometrySample), arguments: [true, false])
     func aCopyOfADevelopedRollDoesNotTakeOverItsExport(keepingRecipes: Bool) async throws {
         try await Self.withProofsExport { model, roll, proofs in
@@ -533,13 +514,10 @@ import Testing
         }
     }
 
-    /// On a locked card only the library's working record keeps a develop: opening the roll
-    /// again still restores the folder it developed to.
     @Test func aReadOnlyRollOpensWithTheFolderItLastDevelopedTo() async throws {
         try await Self.withExportModel(before: { roll, destination, library in
             let raw = roll.appendingPathComponent("DSC1.ARW")
             try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: roll.path)
-            // A digest is kept, and restoring trusts the raw's measurement, only once it has settled.
             try await Task.sleep(for: .seconds(2.5))
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
             let file = destination.appendingPathComponent("DSC1.jpg")

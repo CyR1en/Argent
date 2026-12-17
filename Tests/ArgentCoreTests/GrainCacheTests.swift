@@ -13,7 +13,6 @@ import Testing
         ExposureAnalyzer.pixels(of: left) == ExposureAnalyzer.pixels(of: right)
     }
 
-    /// The full-frame S crop and APS-C S output share a bucket; neither can choose its grain.
     @Test(arguments: [(3480, 3504), (3504, 3480)])
     func theFirstRequestDoesNotChangeABucketsGrain(first: Int, second: Int) throws {
         let gpu = try GPU()

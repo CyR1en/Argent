@@ -1,18 +1,6 @@
 """The canary of a converted ObjectClear graph: its output hash on one fixed input, which names what the model computes when the file's own hash cannot
-(conversions are not byte-deterministic). Runs the model through the Python Core AI runtime (USE_OS_COREAI=1) and prints one line per fact:
-  INPUT <sha256 of the float32 inputs, in the graph's input order>
-  CANARY <sha256 of the float32 outputs, in the graph's output order>      or  CANARY unstable: N distinct hashes
-  SHAPES <the outputs' shapes>
-usage: objectclear_canary.py --kind vae_decoder|vae_encoder|object_encoder|unet --model MODEL.aimodel
-
-The input is arithmetic, so that Swift builds the same bytes with no file and no resampler between it and Python. Value i of a tensor (C order) is
-    ((i + salt) * 2654435761 mod 2^32) >> 8, as a float32, / 2^24 * 2 - 1        in [-1, 1), every step exact in float32
-with a salt a tensor. The picture is 512 high and 768 wide (latents 64 x 96), a size no recorded run has:
-  vae_decoder      latents 1 x 4 x 64 x 96 (salt 1)
-  vae_encoder      picture 1 x 3 x 512 x 768 (salt 2)
-  object_encoder   object 1 x 3 x 224 x 224 (salt 3)
-  unet             sample 1 x 9 x 64 x 96 (salt 4), timestep [501], states 1 x 77 x 2048 (salt 5), pooled 1 x 1280 (salt 6), time_ids [512, 768, 0, 0, 512, 768]
-Outputs are hashed as float32, little-endian, C order, one after the other."""
+(conversions are not byte-deterministic).
+"""
 import argparse, asyncio, hashlib, warnings
 warnings.filterwarnings("ignore")
 import numpy as np

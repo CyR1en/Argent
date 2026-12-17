@@ -22,11 +22,6 @@ WIDTH, HEIGHT = 7008, 4672
 
 
 def lens_metadata(path, lens, focal, fnumber, specification):
-    """Append EXIF and a new root IFD to the shared writer's DNG; keep its pixels.
-
-    TIFF offsets stay absolute. The old IFD's entries, including strip offsets
-    and the embedded linear camera matrix, remain valid in the new root.
-    """
     def append_ifd(file, entries):
         entries = sorted(entries)
         start = file.tell()
@@ -60,14 +55,12 @@ def lens_metadata(path, lens, focal, fnumber, specification):
                    make_charts.ascii_(50708, "Sony ILCE-7M4"),
                    make_charts.rational(50736, *specification), make_charts.long_(34665, exif)]
         tags = {entry[0] for entry in replace}
-        # Existing four-byte fields are already inline values or absolute offsets.
         offset = append_ifd(file, [entry for entry in root if entry[0] not in tags] + replace)
         file.seek(4)
         file.write(struct.pack("<I", offset))
 
 
 def fringe_layout(width, height, fringe_width, chroma, dense=False, hue_step=10):
-    """Hue = degrees(atan2((R-B)/sqrt(2), (R-2G+B)/sqrt(6))) modulo 360."""
     regions, bars = [], []
     stimuli = [(hue, fringe_width) for hue in range(0, 360, hue_step)]
     stimuli += [(hue, size) for hue in (0, 180) for size in (2, 6, 12) if size != fringe_width]
@@ -85,8 +78,6 @@ def fringe_layout(width, height, fringe_width, chroma, dense=False, hue_step=10)
         if x - half - 4 * size <= left or x + half + 4 * size >= right or y1 <= y0:
             raise ValueError("fringe chart cells are too small for the requested fringe widths")
         bars.append([x - half, y0, x + half, y1])
-        # The projected offset has constant radius in the neutral-orthogonal
-        # plane. Its neutral component preserves the original two RGB offsets.
         if hue in (0, 180):
             offset = chroma * np.array([1, -1, 1]) * (1 if hue == 0 else -1)
         else:
@@ -97,8 +88,6 @@ def fringe_layout(width, height, fringe_width, chroma, dense=False, hue_step=10)
             raise ValueError("fringe hue wheel exceeds linear RGB range; reduce --chroma")
         metadata = {"colour": {0: "purple", 180: "green"}.get(hue, f"hue-{hue:03}"),
                     "hue_degrees": hue, "rgb_offset": offset.tolist(), "fringe_width_px": size}
-        # Both edges have fringe on the bright side and a neutral reference
-        # beyond it. The matching solid patch below the bar must survive.
         for edge, side in ((x - half, -1), (x + half, 1)):
             a, b = sorted((edge, edge + side * size))
             r0, r1 = sorted((edge + side * size * 3, edge + side * size * 4))
@@ -127,11 +116,6 @@ def fringe(width=WIDTH, height=HEIGHT, fringe_width=6, chroma=0.12, dense=False,
 
 
 def blurred_edges():
-    """Infinite Gaussian steps, sampled at pixel centres in linear sRGB.
-
-    The analysis rectangle is 600 px along the edge and 400 px across it,
-    safely inside each larger rendered box, including the two slanted edges.
-    """
     from scipy.special import ndtr
 
     neutral, sky = [0.9] * 3, [0.35, 0.55, 0.9]

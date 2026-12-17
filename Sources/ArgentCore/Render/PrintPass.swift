@@ -2,7 +2,6 @@ import Metal
 import os
 import Foundation
 
-/// Two aligned float4s followed by three uints; matches Metal's 48-byte struct stride.
 struct ToneCurveParameters {
     var startSlope = SIMD4<Float>(repeating: 1)
     var endSlope = SIMD4<Float>(repeating: 1)
@@ -11,26 +10,17 @@ struct ToneCurveParameters {
     var finiteOutput: UInt32 = 0
 }
 
-/// Mirrors `struct PrintParams` in the Metal source. Layout: four floats or uints for the
-/// offset and the LUT, a float and five uints for grain, then two floats, a uint, three
-/// floats, a float and a uint for capture sharpening, a float for silver paper contrast, a uint for monochrome grain,
-/// then two aligned float4s for the LUT input domain.
 public struct PrintParams: Sendable {
-    /// Added to the negative's densities before the lookup, in the LUT's normalized units.
     public var offsetR: Float
     public var offsetG: Float
     public var offsetB: Float
     public var lutSize: UInt32
-    /// The scale on the stock's sigma48 per pixel; 0 for no grain.
     public var grainScale: Float = 0
     public var grainAX: UInt32 = 0
     public var grainAY: UInt32 = 0
     public var grainBX: UInt32 = 0
     public var grainBY: UInt32 = 0
     public var sigmaCount: UInt32 = 1
-    /// Capture sharpening, read only by the sharpened pipeline: the sensor mask's share of the
-    /// detail and its kernel's taps either side, the soft threshold, the luminance weights, and
-    /// the same two for the mask that takes out the decoder's scaling.
     public var sharpenAmount: Float = 0
     public var sharpenThreshold: Float = 0
     public var sharpenRadius: UInt32 = 0
@@ -52,21 +42,15 @@ public struct PrintParams: Sendable {
     }
 }
 
-/// What the print pass needs for grain: the two noise tiles and the stock's sigma table.
 public struct GrainInputs {
     public let tileA: MTLTexture
     public let tileB: MTLTexture
     public let sigmas: MTLTexture
 }
 
-/// The Print LUT pass: shift the negative's densities by the lab-balance offset, then
-/// look them up in the Print LUT. The input is already in the LUT's domain, so unlike
-/// `LUTPass` there is no log encoding. With a sharpening kernel it sharpens the dye amounts
-/// first (`CaptureSharpening`), before grain goes in.
 public final class PrintPass {
     let pipeline: MTLComputePipelineState
     let sharpenedPipeline: MTLComputePipelineState
-    /// The same two with the tone step (`PrintTone`), which read each pixel's offset from the input's alpha.
     let tonedPipeline: MTLComputePipelineState
     let tonedSharpenedPipeline: MTLComputePipelineState
     private let placeholder: MTLTexture
@@ -74,13 +58,8 @@ public final class PrintPass {
     private let gpu: GPU
     private let curveLock = NSLock()
     private var curveCache: (curves: ToneCurves, texture: MTLTexture, parameters: ToneCurveParameters)?
-    /// The sharpened pipeline's threadgroup side, `SHARPEN_TILE` in the Metal source.
     static let sharpenTile = 16
-    /// Whether this device runs the sharpened kernel: it needs a full 16 by 16 threadgroup,
-    /// and a pipeline allowed fewer threads would trap at dispatch (found in review; 1024 on
-    /// this M4). Without it every render is unsharpened, the same on every render.
     public let canSharpen: Bool
-    /// The same for the toned kernel, which is compiled apart and may be allowed fewer.
     private let canSharpenToned: Bool
     private static let log = Logger(subsystem: "camera.argent.Argent", category: "render")
 
@@ -100,11 +79,6 @@ public final class PrintPass {
         }
     }
 
-    /// `grain` is read only when `params.grainScale` is above zero; without it a 1-pixel
-    /// placeholder is bound. `sharpening`, the two masks' normalized blur kernels one after the
-    /// other, `2 * params.sharpenRadius + 1` taps and then `2 * params.scalingRadius + 1`,
-    /// sharpens the dye amounts first. `toneTable` (`PrintTone.table`) takes the toned kernels. `presence` is Saturation and
-    /// Vibrance after the Print LUT (`PresencePrint`); a bypass by default.
     func encode(input: MTLTexture, output: MTLTexture, lut: MTLTexture, params: PrintParams,
                 grain: GrainInputs? = nil, sharpening: [Float]? = nil,
                 manual: ManualRenderSettings = .identity, toneTable: [SIMD4<Float>]? = nil,
@@ -113,11 +87,8 @@ public final class PrintPass {
         var presenceBlock = presence
         let curves = try curveInputs(manual.adjustments.curves)
         var curveParameters = curves.parameters
-        // A 16-bit render's dye amounts come in 32-bit floats (`DyeStorage`), read by the same kernels made from today's text.
         let floats = input.pixelFormat == DyeStorage.float32.pixelFormat ? try gpu.floatDyePipelines() : nil
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
-        // The kernels must be the size the parameters say and fit the shader's margin; anything
-        // else is a caller's mistake, which would otherwise cache a soft render as sharpened.
         let radii = (Int(params.sharpenRadius), Int(params.scalingRadius))
         if let sharpening {
             precondition(max(radii.0, radii.1) <= CaptureSharpening.maxRadius
@@ -159,8 +130,6 @@ public final class PrintPass {
         encoder.endEncoding()
     }
 
-    /// One 16 KiB table per stock, replaced when the intent changes. No frame-sized
-    /// texture or extra pass is needed; command buffers retain the table they encode.
     private func curveInputs(_ curves: ToneCurves) throws -> (texture: MTLTexture, parameters: ToneCurveParameters) {
         guard curves.hasEffect else { return (placeholder, ToneCurveParameters()) }
         curveLock.lock(); defer { curveLock.unlock() }
@@ -182,8 +151,6 @@ public final class PrintPass {
         }
         var parameters = ToneCurveParameters()
         parameters.tableSize = UInt32(count)
-        // Version 1 keeps its original storage conversion for saved render provenance.
-        // Version 2 guards only the final result, after all curve channels have composed.
         parameters.finiteOutput = curves.version == "2026-10-09-curves-2" ? 1 : 0
         for i in 0..<4 {
             parameters.startSlope[i] = compiled.channels[i].startSlope

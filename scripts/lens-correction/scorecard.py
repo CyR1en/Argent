@@ -180,8 +180,6 @@ def main():
         fractions = set()
         if min(shape) < 1040:
             raise RuntimeError('sample is too small for the HDR edge sweep')
-        # Each axis has four off-centre edges and 65 isolated coverage strips.
-        # RGB holds the three contrasts. Coverage 0 and 1 are hard steps.
         for horizontal in [False, True]:
             length, cross = (h, w) if horizontal else (w, h)
             positions = (np.array([0.1, 0.3, 0.7, 0.9]) * length).astype(int)
@@ -237,13 +235,11 @@ def main():
         edge = run(source, knots)
         yy, xx = np.indices((96, 96))
         baseline = mtf50(1.5 + 0.5*np.tanh((xx-48-(yy-48)/8)/0.8))
-        # Inverse-warping the analytic edge above already removes each region's local scale.
         retention = [mtf50(edge[cy-48:cy+48, cx-48:cx+48, 1]) / baseline for cx, cy in regions]
         med, worst = np.median(retention), min(retention)
         report(4, 'mtf', med >= 0.95 and worst >= 0.90, f'MTF50 median {med:.6f}, worst {worst:.6f}')
 
         full_shape = run(None, one, 1, identity=True).shape[:2]
-        # Fixed scene detail survives a 960-pixel preview and exposes a skipped warp.
         scene(source, full_shape, lambda x, y: (1 + 0.3*np.sin(2*np.pi*(37*x/full_shape[1]+11*y/full_shape[0]))
                                                + 0.2*np.cos(2*np.pi*(17*x/full_shape[1]-43*y/full_shape[0]))
                                                + 0.1*np.sin(2*np.pi*(73*x/full_shape[1]+61*y/full_shape[0])))[..., None])

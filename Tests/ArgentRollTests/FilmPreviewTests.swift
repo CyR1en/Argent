@@ -5,7 +5,6 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// Writes a stock folder with identity LUTs, enough for the loader and the render graph.
 func writeToyStock(id: String, in directory: URL, size: Int = 2) throws {
     let folder = directory.appendingPathComponent(id)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -42,7 +41,6 @@ func temporaryFolder() throws -> URL {
 }
 
 @Suite struct FrameDecodeSideTests {
-    /// The frame view decodes at its picture's own pixels, so the film needs no resize after it.
     @Test func isThePicturesOwnSize() {
         #expect(FilmPreviews.frameDecodeSide(forPixels: 0) == 1)
         for pixels in [1, 513, 900, 2190, 2600, 3500, 5120] {
@@ -57,7 +55,6 @@ func temporaryFolder() throws -> URL {
         queue.maxConcurrentOperationCount = 1
         let gate = DispatchSemaphore(value: 0)
         let ran = Counter()
-        // The first job holds the only slot until the gate opens.
         let first = Task { await QueuedWork.run(on: queue) { () -> Int? in gate.wait(); ran.add(); return 1 } }
         try await Task.sleep(for: .milliseconds(50))
         let second = Task { await QueuedWork.run(on: queue) { () -> Int? in ran.add(); return 2 } }
@@ -69,7 +66,6 @@ func temporaryFolder() throws -> URL {
         #expect(ran.value == 1)
     }
 
-    /// Work given up on once it has begun is told so, and stops part way.
     @Test func cancellingWhileTheWorkRunsTellsItToStop() async throws {
         let queue = OperationQueue()
         let began = Counter()
@@ -90,15 +86,7 @@ func temporaryFolder() throws -> URL {
     }
 }
 
-/// The sheet's decode of a frame no longer wanted stops reading its raw for the disk cache's key
-/// between megabytes, and decodes nothing.
-///
-/// How soon is timed from the request given up on to the end of the decode's operation, on the thread that ended it. The task
-/// that asked is told later, through the queue's completion block and the task's own resumption, each on a thread of the
-/// process's pools, which the suites beside this one keep busy: through them a stop of a few milliseconds came back after
-/// more than 500 ms on a busy Mac, and after 20 s beside CPU-bound work on as many threads as the pools would give.
 @Suite struct FilmPreviewStopTests {
-    /// When an operation ended, by the clock of the thread that ended it.
     private final class Ending: @unchecked Sendable {
         private let lock = NSLock()
         private var instant: ContinuousClock.Instant?
@@ -113,7 +101,6 @@ func temporaryFolder() throws -> URL {
 
         private var seen: ContinuousClock.Instant? { lock.withLock { instant } }
 
-        /// When it ended, once that has been seen: the queue can hand the task that waits on it its answer first.
         func ended() async throws -> ContinuousClock.Instant {
             let deadline = ContinuousClock.now + .seconds(60)
             while ContinuousClock.now < deadline {
@@ -124,8 +111,6 @@ func temporaryFolder() throws -> URL {
         }
     }
 
-    /// The sheet decode under way on `films`' decode queue, once a thread has started it: no sooner than the threads the suites
-    /// beside this one hold let it, so waited for as long as a test can take.
     private static func runningDecode(of films: FilmPreviews) async throws -> Operation {
         let deadline = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < deadline {
@@ -139,7 +124,6 @@ func temporaryFolder() throws -> URL {
         let directory = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: directory) }
         try writeToyStock(id: "kodak-portra-400", in: directory)
-        // A raw too long to read whole in the time the test waits: 4 GB, sparse, so it costs no disk.
         let raw = directory.appendingPathComponent("DSC00001.ARW")
         FileManager.default.createFile(atPath: raw.path, contents: nil)
         let handle = try FileHandle(forWritingTo: raw)
@@ -151,7 +135,6 @@ func temporaryFolder() throws -> URL {
         let frame = Frame(id: 0, url: raw, info: ARWFrameInfo())
         let task = Task { await films.measurement(frame) }
         let ending = Ending(of: try await Self.runningDecode(of: films))
-        // Into the raw by then: a decode given up on before its read began stops before it, and says nothing of the read.
         try await Task.sleep(for: .milliseconds(100))
         let cancelled = ContinuousClock.now
         task.cancel()
@@ -186,8 +169,6 @@ func temporaryFolder() throws -> URL {
     }
 }
 
-/// What measuring a frame comes to: a raw that cannot be decoded, or is gone, is a failure of that
-/// version, told apart from a request given up on.
 @Suite struct MeasurementOutcomeTests {
     private static func header(_ url: URL) throws {
         func u16(_ value: Int) -> [UInt8] { [UInt8(value & 255), UInt8(value >> 8 & 255)] }
@@ -202,20 +183,16 @@ func temporaryFolder() throws -> URL {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let films = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple))
-        // A header and nothing to decode.
         let headerOnly = folder.appendingPathComponent("DSC1.ARW")
         try Self.header(headerOnly)
         let decodable = Frame(id: 0, url: headerOnly, info: try ARWFrameInfo.read(from: headerOnly))
         #expect(await films.measure(decodable) == .failed(SourceStamp.of(headerOnly)))
         #expect(await films.measurement(decodable) == nil && films.cachedMeasurement(decodable) == nil)
-        // Bytes with no header at all.
         let garbage = folder.appendingPathComponent("DSC2.ARW")
         try Data("not a raw".utf8).write(to: garbage)
         #expect(await films.measure(Frame(id: 1, url: garbage, info: ARWFrameInfo())) == .failed(SourceStamp.of(garbage)))
-        // No file.
         let gone = Frame(id: 2, url: folder.appendingPathComponent("DSC3.ARW"), info: ARWFrameInfo())
         #expect(await films.measure(gone) == .failed(nil))
-        // Given up on before it began, and let go by a roll reset while queued.
         let cancelled = Task { () -> FilmPreviews.MeasurementOutcome in
             withUnsafeCurrentTask { $0?.cancel() }
             return await films.measure(decodable)
@@ -249,8 +226,6 @@ func temporaryFolder() throws -> URL {
         }
     }
 
-    /// An entry written under a key from before version 2, when RAW 9 decodes made at once could keep a
-    /// black or garbled tile, is never read for the same raw, decoder and size.
     @Test func anEntryFromBeforeVersion2IsNeverRead() throws {
         let directory = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -275,8 +250,6 @@ private final class Counter: @unchecked Sendable {
     var value: Int { lock.withLock { count } }
 }
 
-/// Runs only where the CC0 samples are present. One test at a time: the frame view's stock switch
-/// is held to the spec's 100 ms by the wall clock, which the suite's other decodes would share.
 @Suite(.rawDecodes, .serialized) struct FilmPreviewSampleTests {
     private static let samples = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples")
@@ -284,7 +257,6 @@ private final class Counter: @unchecked Sendable {
         FileManager.default.fileExists(atPath: samples.appendingPathComponent("ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW").path)
     }
 
-    /// Previews on `route`, the app's own unless a test names another.
     private func previews(route: DecoderRoute = .raw9) throws -> (FilmPreviews, URL) {
         let directory = try temporaryFolder()
         try writeToyStock(id: "kodak-portra-400", in: directory)
@@ -315,7 +287,6 @@ private final class Counter: @unchecked Sendable {
         #expect(await films.film(frame, stock: 7, settings: DevelopSettings(), maxPixelSize: 336) == nil)
     }
 
-    /// A roll opened again renders from the disk cache: the same pixels, no decode.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func aRollOpenedAgainRendersFromTheDiskCache() async throws {
         let directory = try temporaryFolder()
@@ -348,9 +319,6 @@ private final class Counter: @unchecked Sendable {
         print("MEASURE \(roll.frames.count) sheet renders one at a time: decoding \(decodeTime), from the disk cache \(keptTime)")
     }
 
-    /// The frame view and the stock strip ask for the same frame at once, as they do when a
-    /// frame opens: one decode serves both, the strip's picture scaled down from the frame
-    /// view's, and the neutral raw comes from it too.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func theFrameViewAndTheStripShareOneDecode() async throws {
         let (films, directory) = try previews()
@@ -359,7 +327,6 @@ private final class Counter: @unchecked Sendable {
         let frame = try #require(roll.frames.first { $0.name.contains("Large") })
         let clock = ContinuousClock()
         let start = clock.now
-        // The strip asks first here; the order must not matter.
         async let strip = films.film(frame, stock: 0, settings: DevelopSettings(), maxPixelSize: 208, priority: .high,
                                      frameViewSide: FilmPreviews.frameDecodeSide(forPixels: 2190))
         async let large = films.frameFilm(frame, stock: 0, settings: DevelopSettings(), pixels: 2190)
@@ -371,7 +338,6 @@ private final class Counter: @unchecked Sendable {
         #expect(try max(#require(stripFilm).width, #require(stripFilm).height) == 208)
         #expect(try #require(neutralRaw).width == frameFilm?.width)
         #expect(films.hasLinearPreview(frame, lens: .default) && films.hasFrameDecode(frame, lens: .default, pixels: 2190))
-        // Any other window size, smaller or larger, needs a decode of its own size.
         #expect(!films.hasFrameDecode(frame, lens: .default, pixels: 2180) && !films.hasFrameDecode(frame, lens: .default, pixels: 2200))
 
         let switchStart = clock.now
@@ -380,11 +346,8 @@ private final class Counter: @unchecked Sendable {
         let switchTime = clock.now - switchStart
         #expect(switched != nil && films.decodeCount == 1)
         print("MEASURE frame view at 2190 px: first film \(firstFilm.formatted(.units(allowed: [.milliseconds], fractionalPart: .show(length: 1)))), stock switch \(switchTime.formatted(.units(allowed: [.milliseconds], fractionalPart: .show(length: 1))))")
-        // The spec's target for the frame view at display resolution after a change.
         #expect(switchTime < .milliseconds(100))
 
-        // A window resize decodes again at the new size, and the film and the neutral raw come
-        // out at exactly its pixels, from that one decode.
         async let resizedFilm = films.frameFilm(frame, stock: 0, settings: DevelopSettings(), pixels: 1801)
         async let resizedNeutral = films.frameNeutral(frame, lens: .default, pixels: 1801)
         let (smaller, smallerNeutral) = await (resizedFilm, resizedNeutral)
@@ -393,8 +356,6 @@ private final class Counter: @unchecked Sendable {
         #expect(try #require(smallerNeutral).width == 1801 && smallerNeutral?.height == 1201)
     }
 
-    /// Lossless S drops a few pixels at the right and bottom (`RawMode.trim`); the frame view's
-    /// decode makes them up, so its picture is still exactly the window's pixels.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func aLosslessSmallFrameFillsTheFrameView() async throws {
         let (films, directory) = try previews()
@@ -410,8 +371,6 @@ private final class Counter: @unchecked Sendable {
         #expect(films.decodeCount == 2)
     }
 
-    /// Each output colour space's pictures come from the decode the frame already has, are in that
-    /// space, and are never served for another.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func everyOutputSpaceRendersFromTheOneDecode() async throws {
         let (films, directory) = try previews()
@@ -436,8 +395,6 @@ private final class Counter: @unchecked Sendable {
         #expect(sheet.colorSpace?.name == OutputSpace.sRGB.colorSpace.name)
     }
 
-    /// A frame view smaller than the sheet's 960-pixel decode does not hand the sheet its
-    /// decode, which would make the sheet's picture and its measurement smaller.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func aFrameViewSmallerThanTheSheetKeepsItsDecodeToItself() async throws {
         let (films, directory) = try previews()
@@ -455,9 +412,6 @@ private final class Counter: @unchecked Sendable {
         #expect(sheet.width == FilmPreviews.previewLongSide && films.decodeCount == 2)
     }
 
-    /// A sheet that is making a stock shows the frame at its pane's own pixels, from the frame view's decode of them: its
-    /// picture and the frame's film beside it are one decode's, each that many pixels long, and neither is the sheet's
-    /// 960-pixel decode resized.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func aStockBeingMadeIsShownAtItsPanesPixelsFromTheFrameViewsDecode() async throws {
         let (films, directory) = try previews()
@@ -478,10 +432,6 @@ private final class Counter: @unchecked Sendable {
         #expect(imported.width == 660 && films.decodeCount == 3)
     }
 
-    /// A frame is measured from the sheet's own decode whichever view asks first: with the frame
-    /// view's decode up and the strip's picture scaled from it, its measurement and descriptor are
-    /// a fresh sheet decode's, bit for bit (docs/research/auto/sequence-consistency.md, stage 4). A
-    /// measurement a recipe gave stays, and its descriptor is described from the sheet's decode.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func aMeasurementIsTheSheetsWhicheverViewAsksFirst() async throws {
         let roll = await RollScanner.scan(Self.samples)
@@ -512,8 +462,6 @@ private final class Counter: @unchecked Sendable {
         #expect(seeded.cachedMeasurement(frame)?.analysis == recipe && seeded.decodeCount == 1)
     }
 
-    /// The frame view keeps the frame on screen, the one ahead and the one just left, and
-    /// drops the one used longest ago.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func theFrameViewKeepsItsLastThreeDecodes() async throws {
         let (films, directory) = try previews()
@@ -522,21 +470,13 @@ private final class Counter: @unchecked Sendable {
         try #require(frames.count == 4)
         for frame in frames { #expect(await films.frameNeutral(frame, lens: .default, pixels: 600) != nil) }
         #expect(!films.hasFrameDecode(frames[0], lens: .default, pixels: 600))
-        // Looking at frames[1] makes it the most recently used, so frames[2] goes next.
         #expect(films.hasFrameDecode(frames[1], lens: .default, pixels: 600))
-        // frames[0] again, at a new size.
         #expect(await films.frameNeutral(frames[0], lens: .default, pixels: 610) != nil)
         #expect(!films.hasFrameDecode(frames[2], lens: .default, pixels: 600))
         #expect(films.hasFrameDecode(frames[1], lens: .default, pixels: 600) && films.hasFrameDecode(frames[3], lens: .default, pixels: 600))
         #expect(films.decodeCount == 5)
     }
 
-    /// Once its film is up, an Apple frame's scaled decode gives way to the develop's own decode,
-    /// full size in the develop's tiles, area-resized onto the same pixels, and the film, the
-    /// neutral raw and the cache follow it (docs/manual-development-validation.md, "Apple-decoded
-    /// previews, 2026-10-16"). The compressed frame is RAW 9's, refined by RAW 9; lossless S is RAW 8's
-    /// and comes from its full decode with the develop's trim. The tiles are resized as they come, so
-    /// a pixel two tiles share can be a step of a half float off.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples), arguments: [("Raw-Compressed", 1201, "9"), ("Small", 1690, "8")])
     func refiningAnAppleFrameShowsTheDevelopsDecodeResized(_ mode: String, pixels: Int, decoder: String) async throws {
         let (films, directory) = try previews()
@@ -557,7 +497,6 @@ private final class Counter: @unchecked Sendable {
         let tile = version == .learned ? RollDeveloper.learnedDecodeTile : RollDeveloper.decodeTile
         #expect(refined.pins?.scale == 1 && refined.pins?.draftMode == false && refined.pins?.tileSize == tile)
 
-        // What a develop decodes, area-resized onto the same pixels.
         let gpu = try GPU(maxIdlePoolBytes: 0)
         var options = DecodeOptions()
         options.tileSize = tile
@@ -578,7 +517,6 @@ private final class Counter: @unchecked Sendable {
         #expect(shown.count == developed.count && differing.allSatisfy { $0.nextUp == $1 || $0.nextDown == $1 })
         #expect(differing.count * 100 < shown.count)
 
-        // The pictures are made again from it at the same size, and the cache serves them.
         let film = try #require(await films.frameFilm(frame, stock: 0, settings: DevelopSettings(), pixels: pixels))
         let neutral = try #require(await films.frameNeutral(frame, lens: .default, pixels: pixels))
         #expect(film !== fast && neutral !== fastNeutral)
@@ -588,16 +526,12 @@ private final class Counter: @unchecked Sendable {
         #expect(films.cachedFrameNeutral(frame, lens: .default, pixels: pixels) === neutral)
         #expect(films.decodeCount == 1)
 
-        // Asking again changes nothing; another window size decodes again, scaled.
         #expect(await films.refineFrame(frame, lens: .default, pixels: pixels))
         #expect(films.refinementCounts.started == 1)
         #expect(await films.frameFilm(frame, stock: 0, settings: DevelopSettings(), pixels: pixels - 100) != nil)
         #expect(!films.isFrameDecodeRefined(frame, lens: .default, pixels: pixels - 100) && !films.hasFrameDecode(frame, lens: .default, pixels: pixels))
     }
 
-    /// A refined picture outlives its decode: once three other frames have taken the frame view's
-    /// decodes, the frame opened again shows its refined film and neutral raw at once, decoding
-    /// nothing, rather than the scaled decode's (found measuring, 2026-10-16).
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func aRefinedPictureServesAfterItsDecodeIsLetGo() async throws {
         let (films, directory) = try previews()
@@ -622,8 +556,6 @@ private final class Counter: @unchecked Sendable {
         #expect(films.decodeCount == decodes && !films.keepsFrameDecode(frame, lens: .default, pixels: 600))
     }
 
-    /// The in-house decoder's scaled decodes are its full decode area-resized already, and a decode
-    /// of the whole raw is what a develop decodes: neither is refined, nor a frame not yet decoded.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func inHouseAndWholeDecodesAreNotRefined() async throws {
         let (films, directory) = try previews(route: .inHouse)
@@ -635,15 +567,12 @@ private final class Counter: @unchecked Sendable {
         #expect(await !films.refineFrame(medium, lens: .default, pixels: 1201))
         #expect(await films.frameFilm(large, stock: 0, settings: DevelopSettings(), pixels: 1201) != nil)
         #expect(await !films.refineFrame(large, lens: .default, pixels: 1201))
-        // Lossless S is 3504 by 2336 before its trim, so a 3600-pixel frame view has it whole.
         #expect(await films.frameFilm(small, stock: 0, settings: DevelopSettings(), pixels: 3600) != nil)
         #expect(films.frameDecode(of: small, lens: .default, pixels: 3600)?.scale == 1)
         #expect(await !films.refineFrame(small, lens: .default, pixels: 3600))
         #expect(films.refinementCounts.started == 0)
     }
 
-    /// While a develop runs, a frame view decode waits for the develop's frames under way, and no
-    /// frame starts while it waits; then it decodes and the frame view gets its film.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func whileADevelopRunsADecodeWaitsForItsFrames() async throws {
         let (films, directory) = try previews()
@@ -664,11 +593,6 @@ private final class Counter: @unchecked Sendable {
         #expect(films.decodeTurns.counts == (frames: 0, previewsWaiting: 0, previewsRunning: 0))
     }
 
-    /// The decode turns' lock comes before the previews' own (`DecodeTurns`): a develop's frames let in
-    /// and out as fast as they go, each weighing what the previews hold under the turns' lock, beside
-    /// frame view decodes each at a size of its own, kept under the previews' lock as it ends, never
-    /// wait on each other. On RAW 8's route, whose small decodes are quick; the two once deadlocked at
-    /// the first decode. The develop flag is not reset after: where they deadlock, that would hang too.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func aDevelopsFramesAndFrameViewDecodesNeverWaitOnEachOther() async throws {
         let (films, directory) = try previews(route: .apple)
@@ -703,8 +627,6 @@ private final class Counter: @unchecked Sendable {
         print("MEASURE \(admitted.value) frames let in beside \(decoded.value) frame view decodes")
     }
 
-    /// While a develop runs the previews keep what is on screen: the frame view the decode of its frame
-    /// only, and the rendered pictures within `developRenderedBytes`; after it, as before.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func whileADevelopRunsTheFrameViewKeepsOnlyItsFrame() async throws {
         let (films, directory) = try previews()
@@ -720,13 +642,10 @@ private final class Counter: @unchecked Sendable {
         #expect(films.frameDecode(of: frames[1], lens: .default, pixels: 1201) != nil)
         films.isDevelopRunning = false
         #expect(films.renderedCacheLimit > FilmPreviews.developRenderedBytes)
-        // At another size, so it is decoded again rather than taken from the rendered pictures.
         #expect(await films.frameFilm(frames[0], stock: 0, settings: DevelopSettings(), pixels: 1100) != nil)
         #expect(films.frameDecode(of: frames[0], lens: .default, pixels: 1100) != nil && films.frameDecode(of: frames[1], lens: .default, pixels: 1201) != nil)
     }
 
-    /// A refinement does not start while a develop runs and stops between tiles when its caller
-    /// goes or a develop trims the previews; nothing it made is kept.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func aRefinementStopsForADevelopAndWhenItsCallerGoes() async throws {
         let (films, directory) = try previews()
@@ -769,15 +688,10 @@ private final class Counter: @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(20))
         tasks.forEach { $0.cancel() }
         for task in tasks { _ = await task.value }
-        // Only the decodes already running when the cancel came may finish.
         #expect(films.decodeCount <= FilmPreviews.concurrentDecodes)
         print("MEASURE decodes after cancelling \(tasks.count) requests: \(films.decodeCount)")
     }
 
-    /// Changing `learnedDecodeTile` makes RAW 9 refinements and removal inputs decode at the new
-    /// tile and drops kept RAW 9 refinements (both held decodes and refined renders that outlived
-    /// their decode), while leaving RAW 8 refinements untouched and preserving refinements when the
-    /// tile stays the same.
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func refinementAndRemovalInputFollowLearnedDecodeTileAndDropStaleRefinements() async throws {
         let (films, directory) = try previews()
@@ -788,7 +702,6 @@ private final class Counter: @unchecked Sendable {
         let settings = DevelopSettings()
         let pixels = 600
 
-        // Refine both a RAW 9 frame and a RAW 8 frame at 1024 (RAW 8 uses 768).
         #expect(films.learnedDecodeTile == 1024)
         #expect(await films.frameFilm(raw9, stock: 0, settings: settings, pixels: pixels) != nil)
         #expect(await films.refineFrame(raw9, lens: .default, pixels: pixels))
@@ -802,7 +715,6 @@ private final class Counter: @unchecked Sendable {
         #expect(films.frameDecode(of: raw8, lens: .default, pixels: pixels)?.pins?.tileSize == RollDeveloper.decodeTile)
         let raw8Film = try #require(await films.frameFilm(raw8, stock: 0, settings: settings, pixels: pixels))
 
-        // Switching RAW 9's tile to 2048 drops the RAW 9 refined decode and refined pictures, and keeps RAW 8's.
         films.learnedDecodeTile = 2048
         #expect(!films.isFrameDecodeRefined(raw9, lens: .default, pixels: pixels))
         #expect(films.cachedFrameFilm(raw9, stock: 0, settings: settings, pixels: pixels) == nil)
@@ -811,7 +723,6 @@ private final class Counter: @unchecked Sendable {
         #expect(films.isFrameDecodeRefined(raw8, lens: .default, pixels: pixels))
         #expect(films.cachedFrameFilm(raw8, stock: 0, settings: settings, pixels: pixels) === raw8Film)
 
-        // Refining RAW 9 now decodes at 2048; setting the same tile again (e.g. 3 GB -> 4 GB) keeps it.
         #expect(await films.frameFilm(raw9, stock: 0, settings: settings, pixels: pixels) != nil)
         #expect(await films.refineFrame(raw9, lens: .default, pixels: pixels))
         #expect(films.frameDecode(of: raw9, lens: .default, pixels: pixels)?.pins?.tileSize == 2048)
@@ -821,7 +732,6 @@ private final class Counter: @unchecked Sendable {
         #expect(films.isFrameDecodeRefined(raw9, lens: .default, pixels: pixels))
         #expect(films.cachedFrameFilm(raw9, stock: 0, settings: settings, pixels: pixels) === film2048)
 
-        // Even after the refined decode is evicted from `frameLinear`, a tile change still drops its cached picture.
         for other in frames where other.url != raw9.url { _ = await films.frameNeutral(other, lens: .default, pixels: pixels) }
         #expect(!films.keepsFrameDecode(raw9, lens: .default, pixels: pixels))
         #expect(films.cachedFrameFilm(raw9, stock: 0, settings: settings, pixels: pixels) === film2048)
@@ -829,7 +739,6 @@ private final class Counter: @unchecked Sendable {
         #expect(films.cachedFrameFilm(raw9, stock: 0, settings: settings, pixels: pixels) == nil)
         #expect(neutral1024.width > 0)
 
-        // Removal input uses the current RAW 9 tile: match direct full-size decodes at 1024 and at 2048.
         let box = try RemovalPatch.Box(x: 704, y: 704, width: 640, height: 640)
         let gpu = try GPU(maxIdlePoolBytes: 0), stage = try LensStage(gpu: gpu)
         let rawDecoder = AppleRawDecoder(gpu: gpu, contextPerDecode: true)
@@ -850,7 +759,6 @@ private final class Counter: @unchecked Sendable {
         let crop2048 = try await films.removalInput(raw9, lens: .default, box: box)
         #expect(crop2048.rgb == expected2048 && films.lastRemovalInputTile == 2048)
 
-        // Changing the tile while a RAW 9 refinement is in flight drops that refinement.
         films.removeAll()
         films.learnedDecodeTile = 1024
         #expect(await films.frameFilm(raw9, stock: 0, settings: settings, pixels: pixels) != nil)

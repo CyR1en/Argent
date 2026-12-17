@@ -38,8 +38,6 @@ import Testing
         return model
     }
 
-    /// The Stock Builder is one session while it is open, whichever way it was asked for, and nothing of it is left once it
-    /// closes: a stock that was changed asks before it is discarded.
     @Test func theBuilderIsOneSessionUntilItCloses() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
@@ -55,13 +53,11 @@ import Testing
             session.name = "  Harbour Dusk "
             #expect(session.canSave && session.isChanged && session.shownName == "Harbour Dusk")
 
-            // Closing a stock that was changed asks first, and Discard leaves nothing.
             session.close()
             #expect(session.isAskingToDiscard && model.stockBuilderSession === session)
             session.discard()
             #expect(model.stockBuilderSession == nil && model.stockBuilder == nil && !model.isSheetShown)
 
-            // A recipe the presets' sheet hands on opens the same builder, and closing it clears what was handed on.
             let handed = StockBuilderPresentation(name: "Baked", frame: nil)
             model.presetPresentation = .builder(handed)
             let second = try #require(model.stockBuilderSession)
@@ -72,8 +68,6 @@ import Testing
         }
     }
 
-    /// What the builder's panel says of a recipe and does to it: a section's summary and reset, the base's own speed, grain
-    /// and halation, and a monochrome base's channel mix.
     @Test func theBuildersSectionsSummariseAndReset() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
@@ -94,7 +88,6 @@ import Testing
             #expect(session.summary(of: .tone) == "No changes" && session.recipe.contrast == 1 && session.recipe.shadowToe == 0)
 
             session.set(.splitHue(.shadows), to: 240)
-            // A hue with no strength colours nothing.
             #expect(session.changeCount(in: .color) == 0)
             session.set(.splitStrength(.shadows), to: 40)
             session.set(.mixerHue(.green), to: -25)
@@ -111,7 +104,6 @@ import Testing
             session.set(.grainStrength, to: 150)
             #expect(session.recipe.grain.strength == 1.5 && session.summary(of: .grain) == "Strength 150")
 
-            // Another base brings its own speed, grain and halation; a monochrome one a channel mix that never goes dark.
             let toy = try #require(session.baseChoices.first)
             session.changeBase(.derived(stockID: toy.id))
             #expect(session.baseTitle == toy.displayName && session.recipe.boxSpeed == toy.boxSpeed && !session.isBaseMissing)
@@ -129,8 +121,6 @@ import Testing
         }
     }
 
-    /// The Box speed menu holds every speed a box carries over the range a recipe may have, in thirds of a stop, and a recipe's
-    /// own where it is none of them.
     @Test func theBoxSpeedMenuHoldsEverySpeedABoxCarries() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
@@ -140,34 +130,26 @@ import Testing
             let session = try #require(model.stockBuilderSession)
             let speeds = StockBuilderSession.boxSpeeds
             #expect(speeds.first == 50 && speeds.last == 3200 && speeds == speeds.sorted() && Set(speeds).count == speeds.count)
-            // Each a third of a stop from the last, as a box's speeds are rounded.
             for (slower, faster) in zip(speeds, speeds.dropFirst()) {
                 #expect(abs(log2(faster / slower) - 1.0 / 3) < 0.06)
             }
             for common: Float in [50, 100, 125, 160, 200, 250, 400, 500, 800, 1600, 3200] { #expect(speeds.contains(common)) }
             #expect(session.boxSpeeds == speeds)
-            // A speed of the recipe's own, a base's or one typed before the menu, is kept and offered in its place.
             session.recipe.boxSpeed = 75
             #expect(session.boxSpeeds.count == speeds.count + 1 && session.boxSpeeds == session.boxSpeeds.sorted())
             #expect(session.boxSpeeds.contains(75))
 
-            // Custom takes any whole speed a recipe may have, and a text that is none changes nothing.
             #expect(session.setBoxSpeed(typed: " 90 ") && session.recipe.boxSpeed == 90 && session.boxSpeeds.contains(90))
             #expect(session.setBoxSpeed(typed: "ISO 3000") && session.recipe.boxSpeed == 3000)
             for refused in ["", "ISO", "49", "3201", "9999999999999999999999", "64.5", "-100", "fast", "1 00"] {
                 #expect(!session.setBoxSpeed(typed: refused) && session.recipe.boxSpeed == 3000, "\(refused)")
             }
             #expect(StockBuilderSession.boxSpeed(typed: "50") == 50 && StockBuilderSession.boxSpeed(typed: "iso3200") == 3200)
-            // Digits of another script are the same speed.
             #expect(StockBuilderSession.boxSpeed(typed: "٦٤") == 64)
-            // One of the menu's own speeds, typed, is that speed and no extra choice.
             #expect(session.setBoxSpeed(typed: "125") && session.boxSpeeds == speeds)
         }
     }
 
-    /// A speed left in the Custom field is for the recipe it was typed for. Another base and Reset end it even where they leave
-    /// the speed as it was, so a text the field refused does not go on holding Save; and Escape, wherever the keyboard is, puts
-    /// the menu back before it closes the builder.
     @Test func aSpeedBeingTypedEndsWithItsRecipeAndAtEscape() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
@@ -177,18 +159,15 @@ import Testing
             let session = try #require(model.stockBuilderSession)
             session.name = "Draft"
 
-            // Neutral and Monochrome are both ISO 400.
             session.isEnteringBoxSpeed = true
             session.changeBase(.monochrome)
             #expect(session.recipe.boxSpeed == 400 && !session.isEnteringBoxSpeed)
-            // The base it already has changes nothing, and ends nothing.
             session.isEnteringBoxSpeed = true
             session.changeBase(.monochrome)
             #expect(session.isEnteringBoxSpeed)
             session.resetAll()
             #expect(session.recipe.boxSpeed == 400 && !session.isEnteringBoxSpeed)
 
-            // Escape leaves the field first, and the builder at the next: at once, for a stock nothing was done to.
             session.isEnteringBoxSpeed = true
             session.escape()
             #expect(!session.isEnteringBoxSpeed && model.stockBuilderSession === session && !session.isAskingToDiscard)
@@ -197,8 +176,6 @@ import Testing
         }
     }
 
-    /// Save reads what is still being typed in a row (`ValueEntryCommit`). A row that refused its text holds that save, and the
-    /// next one asked for is made.
     @Test(.timeLimit(.minutes(1))) func aSaveARowRefusedWaitsToBeAskedForAgain() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
@@ -231,7 +208,6 @@ import Testing
             let userStocks = fixture.folder.appendingPathComponent("UserStocks", isDirectory: true)
             let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
             await model.open(fixture.roll)
-            // A frame's look can be baked once the roll's edits are restored (`canApplyLookPreset`).
             if let restoration = model.manualRestoreTask { await restoration.value }
             let frame = try #require(model.roll?.frames.first)
             model.manualLoaded.insert(frame.url)
@@ -367,8 +343,6 @@ import Testing
                                   negative: negative, print: .identity(size: 2))
             try nonlinear.write(to: fixture.stocks.appendingPathComponent("toy"))
             let model = Self.makeModel(fixture: fixture, userStocks: fixture.folder.appendingPathComponent("UserStocks"))
-            // The frame's aim is the one given it below. A measurement arriving, which the fixture's raw fails, makes the
-            // aims again from the roll's measurements and drops it (`refreshAims`), so none arrives here.
             model.measureFrame = { _ in .stopped }
             await model.open(fixture.roll)
             if let restoration = model.manualRestoreTask { await restoration.value }
@@ -502,7 +476,6 @@ import Testing
             let initialCount = model.stockNames.count
             let initialVersion = model.stockVersion
 
-            // Save a new user stock and reload.
             let v1 = Self.makeCustomStock(id: "user-amber", displayName: "Amber 400", boxSpeed: 400,
                                           characterLine: "warm amber tones")
             try store.save(v1, specData: Data("{}".utf8))
@@ -520,7 +493,6 @@ import Testing
             #expect(StockCharacter.line(for: model.currentStock) == "warm amber tones")
             let digestV1 = model.stockDigests[amberIndex]
 
-            // An unrelated stock sorting before the active stock changes its index, not the develop.
             let unrelated = Self.makeCustomStock(id: "user-agate", displayName: "Agate 400")
             try store.save(unrelated)
             model.developPhase = .done
@@ -530,7 +502,6 @@ import Testing
             #expect(model.currentStock?.id == "user-amber")
             #expect(model.developPhase == .done)
 
-            // Edit the user stock in place: digest changes, selection stays on user-amber.
             let v2 = Self.makeCustomStock(id: "user-amber", displayName: "Amber 800", boxSpeed: 800)
             try store.save(v2, specData: Data("{}".utf8))
             model.reloadUserStocks()
@@ -542,7 +513,6 @@ import Testing
             #expect(model.stockDigests[updatedIndex] != digestV1)
             #expect(model.missingRollStockID == nil)
 
-            // Delete the selected user stock: falls back cleanly to argent-neutral and records missingRollStockID.
             try store.delete(id: "user-amber")
             model.reloadUserStocks()
 
@@ -554,7 +524,6 @@ import Testing
             #expect(model.installedStockIndex(for: amberItem.id) == nil)
             #expect(amberItem.displayName == "Amber 400")
 
-            // Reinstalling the deleted stock restores it automatically and clears the warning.
             try store.save(v2, specData: Data("{}".utf8))
             model.reloadUserStocks()
 
@@ -774,7 +743,6 @@ import Testing
                 }
             }
             let olderOpen = AsyncStream<Void>.makeStream()
-            // The batch task inherits this value and releases it when it finishes.
             try BatchOpenLifetime.$current.withValue(BatchOpenLifetime(olderOpen.continuation)) {
                 try #require(model.open([presetURL, fixture.roll]))
             }
@@ -830,7 +798,6 @@ import Testing
             let custom = Self.makeCustomStock(id: "user-velvet", displayName: "Velvet 200")
             try store.save(custom)
 
-            // Open roll, select custom stock, and save a recipe referencing user-velvet.
             let model = Self.makeModel(fixture: fixture, userStocks: userStocks)
             let gate = MeasurementGate()
             try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
@@ -841,7 +808,6 @@ import Testing
             try await model.flushManualSaves()
             AutoDecisionStateTests.close(model, gate)
 
-            // Remove the custom stock before reopening the roll.
             try store.delete(id: "user-velvet")
             let reopened = Self.makeModel(fixture: fixture, userStocks: userStocks)
             let again = MeasurementGate()
@@ -854,17 +820,14 @@ import Testing
             #expect(reopened.missingStockReasons.count == 1)
             #expect(reopened.missingStockNotice?.contains("Velvet 200") == true)
 
-            // Frames following the missing roll stock cannot develop through the preview fallback.
             let reopenedFirst = try #require(reopened.roll?.frames.first)
             #expect(reopened.unavailableStockReason(for: reopenedFirst) != nil)
 
-            // Unrelated edits while previewing through fallback preserve the missing stock id in recipes.
             reopened.setRatedAt(.oneStopUnder, for: reopenedFirst)
             try await reopened.flushManualSaves()
             let savedRecipe = RecipeStore.read(for: reopenedFirst, library: fixture.library)
             #expect(savedRecipe?.stock.id == "user-velvet")
 
-            // Choosing a stock explicitly clears the missing-stock state.
             let neutralIndex = try #require(reopened.films?.stocks.firstIndex(where: { $0.id == "argent-neutral" }))
             reopened.selectStock(neutralIndex)
             #expect(reopened.missingRollStockID == nil)

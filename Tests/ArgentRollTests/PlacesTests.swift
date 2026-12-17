@@ -24,14 +24,12 @@ import Testing
         for folder in ["100MSDCF", "10161006", "MISC"] {
             try FileManager.default.createDirectory(at: dcim.appendingPathComponent(folder), withIntermediateDirectories: true)
         }
-        // A card with only JPEGs and companions is not offered.
         try Data().write(to: dcim.appendingPathComponent("100MSDCF/DSC00001.JPG"))
         try Data().write(to: dcim.appendingPathComponent("100MSDCF/._DSC00002.ARW"))
         try Data().write(to: dcim.appendingPathComponent("102MSDCF"))
         #expect(CardScanner.card(on: volume) == nil)
         try Data().write(to: dcim.appendingPathComponent("100MSDCF/DSC00002.ARW"))
         try Data().write(to: dcim.appendingPathComponent("10161006/DSC00003.arw"))
-        // Raws outside a DCF folder are not the camera's.
         try Data().write(to: dcim.appendingPathComponent("MISC/DSC00004.ARW"))
         let card = try #require(CardScanner.card(on: volume, name: "Untitled"))
         #expect(card.rawCount == 2 && card.name == "Untitled" && card.volume == volume)
@@ -80,7 +78,6 @@ import Testing
         #expect(CardScanner.card(on: volume)?.rawCount == 2)
     }
 
-    /// A full card, 500 raws and 500 JPEGs over two folders, is two directory listings.
     @Test func scansAFullCardInMilliseconds() throws {
         let volume = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: volume) }
@@ -110,7 +107,6 @@ import Testing
 
 @Suite struct BookmarkStoreTests {
     private func store(in folder: URL) -> BookmarkStore {
-        // Outside the sandbox a security-scoped bookmark cannot be made; plain ones behave the same.
         BookmarkStore(file: folder.appendingPathComponent("Bookmarks.json"), securityScoped: false)
     }
 
@@ -127,7 +123,6 @@ import Testing
         for (index, roll) in rolls.enumerated() {
             #expect(first.noteOpened(roll, at: Date(timeIntervalSince1970: Double(index))))
         }
-        // Opening one again moves it to the top rather than adding it twice.
         first.noteOpened(rolls[5], at: Date(timeIntervalSince1970: 100))
         let names = first.recents.map(\.name)
         #expect(names.count == BookmarkStore.keptRecents)
@@ -139,15 +134,12 @@ import Testing
         let top = try #require(second.recents.first)
         #expect(second.resolve(top)?.canonicalPath == rolls[5].canonicalPath)
 
-        // A roll that is gone does not resolve; the menu says so rather than opening nothing.
         try FileManager.default.removeItem(at: rolls[11])
         #expect(second.resolve(second.recents[1]) == nil)
         second.clearRecents()
         #expect(store(in: base).recents.isEmpty)
     }
 
-    /// Remove from Recents takes one roll off, by either spelling of its path, keeps the others in their order across launches,
-    /// and leaves the folder alone; opened again, the roll is back at the top.
     @Test func removesOneRecentAndKeepsTheOthersInOrder() throws {
         let base = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -183,7 +175,6 @@ import Testing
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         }
         let first = store(in: base)
-        // Before these rolls have library IDs, their settings use the original path keys.
         #expect(first.rememberDestination(out, forRoll: roll, usesSubfolder: true))
         #expect(first.rememberDestination(out, forRoll: other, usesSubfolder: false))
         let entry = try #require(first.addRoll(roll, origin: .inPlace))
@@ -230,8 +221,6 @@ import Testing
 }
 
 @Suite struct CanonicalPathTests {
-    /// A folder reached through a bookmark comes back as /private/tmp/x where its recipe says
-    /// /tmp/x; a develop has to know its own files either way (found in the running app).
     @Test func aDevelopKnowsItsOwnFilesUnderEitherSpelling() throws {
         let out = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: out) }
@@ -262,7 +251,6 @@ import Testing
         return LinearFrame(image: texture, decoderVersion: "8", scale: 0.125)
     }
 
-    /// An entry keeps the picture's full size, and one written before it was recorded still reads, with none.
     @Test func anEntryKeepsThePicturesSizeAndAnOldOneStillReads() throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -276,7 +264,6 @@ import Testing
         #expect(cache.load("new", pool: gpu.texturePool)?.picture == (try MaskSpace(width: 7008, height: 4672)))
         #expect(cache.load("none", pool: gpu.texturePool)?.picture == nil)
 
-        // The bytes the build before this one wrote: its header has no picture in it.
         let header = #"{"width":12,"height":8,"scale":0.125,"decoderVersion":"8"}"#
         var data = Data("ARGENT-LINEAR-1\n".utf8)
         withUnsafeBytes(of: UInt32(header.utf8.count).littleEndian) { data.append(contentsOf: $0) }
@@ -292,7 +279,6 @@ import Testing
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let gpu = try GPU()
-        // Room for two entries of 768 bytes of pixels and a small header.
         let cache = LinearDiskCache(folder: folder, limitBytes: 2 * 1024)
         cache.store(try frame(gpu, value: 0.25), key: "a")
         cache.store(try frame(gpu, value: 0.5), key: "b")
@@ -305,7 +291,6 @@ import Testing
         #expect(pixel == [0.25, 0.25, 0.25, 0.25])
         #expect(cache.load("missing", pool: gpu.texturePool) == nil)
 
-        // "a" was used last, so a third entry pushes out "b".
         Thread.sleep(forTimeInterval: 0.02)
         _ = cache.load("a", pool: gpu.texturePool)
         cache.store(try frame(gpu, value: 0.75), key: "c")
@@ -314,7 +299,6 @@ import Testing
         #expect(cache.load("b", pool: gpu.texturePool) == nil)
         #expect(cache.load("a", pool: gpu.texturePool) != nil && cache.load("c", pool: gpu.texturePool) != nil)
 
-        // A damaged file is a miss, not a crash.
         try Data("ARGENT-LINEAR-1\n????".utf8).write(to: folder.appendingPathComponent("d.linear"))
         #expect(cache.load("d", pool: gpu.texturePool) == nil)
     }
@@ -329,18 +313,14 @@ import Testing
         func key(_ url: URL, _ side: Int = 960, _ decoder: String = apple) -> String? {
             LinearDiskCache.key(for: url, longSide: side, decoderVersion: decoder)
         }
-        // The same bytes under another name are the same raw; a size or a byte apart are not.
         #expect(key(a) == key(b))
         #expect(key(a) != key(a, 512))
-        // A frame from one decoder, RAW 8, RAW 9 or the in-house one, is never read back for another.
         #expect(key(a) != key(a, 960, InHouseDecoder.version))
         #expect(key(a) != key(a, 960, AppleRawDecoder.learnedDecoderVersion))
         #expect(key(a, 960, InHouseDecoder.version) != key(a, 960, AppleRawDecoder.learnedDecoderVersion))
         try Data(repeating: 1, count: 1001).write(to: b)
         #expect(key(a) != key(b))
         #expect(key(folder.appendingPathComponent("none.ARW")) == nil)
-        // The whole raw is the key: a byte changed in place anywhere at the same size, past the
-        // first 256 KB the key once read, is another raw.
         try Data(repeating: 1, count: 2_000_000).write(to: a)
         let whole = key(a)
         let handle = try FileHandle(forUpdating: a)

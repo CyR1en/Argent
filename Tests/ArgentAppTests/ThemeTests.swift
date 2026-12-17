@@ -3,15 +3,12 @@ import SwiftUI
 import Testing
 @testable import ArgentApp
 
-/// The theme catalog and what the owner's Mode and theme come to: every palette readable, the choice
-/// kept across launches, and a theme without a light version staying dark.
 @MainActor @Suite struct ThemeTests {
     private static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
         let x = ThemePalette.luminance(a), y = ThemePalette.luminance(b)
         return (max(x, y) + 0.05) / (min(x, y) + 0.05)
     }
 
-    /// `color` at `opacity` over `ground`, as the window composites it.
     private static func over(_ color: UInt32, _ opacity: Double, _ ground: UInt32) -> UInt32 {
         ThemePalette.mix(ground, color, opacity)
     }
@@ -25,14 +22,10 @@ import Testing
 
     private static func defaults() -> UserDefaults { ScratchDefaults() }
 
-    /// Crop's aspect tiles stand on the Adjust panel itself: their names secondary at rest, the text's colour under the
-    /// pointer and on the chosen tile's lens, whose glyph is in the selection colour. The lens is a wash of ink in a dark
-    /// version and a segmented track's white thumb in a light one.
     @Test func cropTilesStayReadableInEveryPalette() {
         for (name, version) in Self.allVersions {
             let palette = version.palette
             let ink: UInt32 = palette.isDark ? 0xffffff : 0x000000
-            // The panel is the chrome under a wash of ink (`ManualAdjustmentsView`).
             let panel = Self.over(ink, palette.isDark ? 0.034 : 0.014, palette.chrome)
             let chosen = palette.isDark ? Self.over(ink, CropTileStyle.chosenInk, panel) : Self.over(0xffffff, 0.92, panel)
             let hovered = Self.over(ink, CropTileStyle.hoverInk, panel)
@@ -43,9 +36,6 @@ import Testing
         }
     }
 
-    /// The Masks tab's tiles on the inspector: the theme's text on a tile at rest, hovered and pressed; and a tile that cannot be
-    /// used, dimmed so it reads as such (no fill, a dashed edge, the tertiary text), whose words still read at 4.5 to 1, where a
-    /// button dimmed by opacity would not. And dimmed it is: its words are fainter than a live tile's, and it has no fill.
     @Test func everyPaletteKeepsAMaskTilesWordsReadable() {
         #expect(MaskTileStyle.disabledInk < MaskTileStyle.restInk)
         for (name, version) in Self.allVersions {
@@ -64,8 +54,6 @@ import Testing
         }
     }
 
-    /// The mask list and the panel on the inspector: a row's name and what it does at rest and hovered, a
-    /// mask that is off, and a component's. The hover is `Graphite.hoverFill`'s ink.
     @Test func everyPaletteKeepsAMaskRowsWordsReadable() {
         for (name, version) in Self.allVersions {
             let palette = version.palette
@@ -76,15 +64,12 @@ import Testing
                     #expect(Self.contrast(palette.text, row) >= 4.5, "\(name) row name at \(fill)")
                     #expect(Self.contrast(Self.over(palette.text, palette.secondaryOpacity, row), row) >= 4.5, "\(name) row summary at \(fill)")
                 }
-                // The panel's words on the glass, and the Add mask button, which is the tile's ink.
                 let panel = Self.over(ink, MaskTileStyle.restInk, ground)
                 #expect(Self.contrast(palette.text, panel) >= 4.5, "\(name) panel")
             }
         }
     }
 
-    /// The selection ring, a 2-point line that alone says which row or tile is chosen: 3 to 1 against what it sits on in every theme
-    /// (WCAG's non-text contrast). Catppuccin Latte's lavender gave 2.6 to 2.8 until R moved it (`docs/M2-shell.md` section 16).
     @Test func everyPalettesSelectionRingReads() {
         for (name, version) in Self.allVersions {
             let palette = version.palette
@@ -94,8 +79,6 @@ import Testing
         }
     }
 
-    /// Add, Subtract and Intersect, and the panel's checks, that cannot be used: the tile's treatment, words in the tertiary text on the
-    /// glass at 4.5 to 1, where the 0.42 opacity they had came to 1.9 to 3.6 by calculation, and 1.6 on screen in Middle gray Dark, as `.plain` dimmed them again.
     @Test func everyPaletteKeepsADisabledMaskControlsWordsReadable() {
         for (name, version) in Self.allVersions {
             let palette = version.palette
@@ -122,9 +105,6 @@ import Testing
         }
     }
 
-    /// Settings' index: set a little into the sheet, with a lens under the pane shown and the pointer's highlight under another. A
-    /// pane's name, and how it is set under it in the secondary text, read at 4.5 to 1 on each in every theme. The lens is
-    /// lighter than the ground it is on, so the pane shown reads as raised.
     @Test func everyPaletteKeepsTheSettingsIndexReadable() {
         for (name, version) in Self.allVersions {
             let palette = version.palette
@@ -155,7 +135,6 @@ import Testing
             #expect(Self.contrast(Self.over(palette.text, palette.secondaryOpacity, card), card) >= 4.5, "\(name) secondary on a card")
             #expect(Self.contrast(palette.onPrimary, palette.primaryTop) >= 4.5, "\(name) on the primary's top")
             #expect(Self.contrast(palette.onPrimary, palette.primaryBottom) >= 4.5, "\(name) on the primary's foot")
-            // The flag badge: its flag on the selection colour, a mark rather than text.
             #expect(Self.contrast(palette.onPrimary, palette.selection) >= 3, "\(name) flag")
         }
     }
@@ -227,7 +206,6 @@ import Testing
         #expect(settings.palette.isDark)
         #expect(settings.colorScheme == .dark)
         #expect(settings.staysDarkForWantOfLight)
-        // The Mac's own appearance still reads as light under it.
         settings.setMode(.system)
         #expect(settings.staysDarkForWantOfLight)
         settings.setSystemIsDark(true)
@@ -245,7 +223,6 @@ import Testing
         #expect(settings.palette.workspace == 0x303446)
         settings.setMode(.light)
         #expect(settings.palette.workspace == 0xeff1f5)
-        // Each theme keeps its own.
         settings.selectDarkVersion("storm", of: "tokyo-night")
         settings.setMode(.dark)
         #expect(settings.palette.workspace == 0x24283b)
@@ -302,7 +279,6 @@ import Testing
         #expect(reset.themeID == "tokyo-night")
     }
 
-    /// The reset button lights for each shell setting on its own: one moved off its default, the other two left at theirs.
     @Test func eachShellSettingAloneTakesTheShellOffItsDefaults() {
         let settings = AppearanceSettings(defaults: Self.defaults())
         let changes: [(String, (AppearanceSettings) -> Void)] = [
@@ -486,7 +462,6 @@ import Testing
         defaults.set(0.996, forKey: "appearanceAmbientSurroundIntensity")
         #expect(AppearanceSettings(defaults: defaults).ambientSurroundIntensity == 1)
 
-        // Programmatic non-finite assignments must not recurse infinitely or corrupt saved values.
         let settings = AppearanceSettings(defaults: defaults)
         settings.ambientSurroundIntensity = 0.55
         settings.ambientSurroundIntensity = .nan

@@ -1,6 +1,4 @@
 extension ShaderSource {
-    /// The local tone base (`ToneBaseField`): the field's kernels and `tone_base_log2`, which the
-    /// kernels after it in the library call. `GPU.shaderLibrary()` compiles it before `lut3D`.
     static let toneBase = """
     #include <metal_stdlib>
     using namespace metal;

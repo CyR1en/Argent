@@ -3,13 +3,10 @@ import ArgentRoll
 import Foundation
 import os
 
-/// A frame whose measurement failed for good: the version of its raw that could not be decoded or
-/// its header read, `nil` when the file was gone.
 struct MeasurementFailure: Equatable {
     let source: SourceStamp?
 }
 
-/// The film inputs Auto reads for a roll, captured together before any wait.
 struct AutoFilmSettings {
     let stock: Stock
     let stockDigest: String
@@ -28,38 +25,19 @@ struct AutoFilmSettings {
     }
 }
 
-/// The roll's settled Auto decision (`AutoDecisions`; docs/research/auto/sequence-consistency.md,
-/// "Stage 4 either way").
-///
-/// While the roll is measured each frame shows its own aim (`AutoDecisions.ownAim`), never roll
-/// smoothing over a roll partly measured. Once every frame has a measurement or a failure and the
-/// saved choices are restored, one fixed snapshot of the roll is resolved off the main actor and its
-/// aims published at once, as a new revision, and kept (`AutoDecisionStore`). Opening the roll again
-/// unchanged publishes the kept decision at once, without balancing; measuring a frame again leaves a
-/// settled decision standing. A new revision comes only from a replaced raw, a frame the decision
-/// printed at the fallback that measures now (on open, from its recipe or measured again), Roll >
-/// Rebalance Roll, and a change of stock or controls for a method that reads them. While a changed
-/// roll balances again, its other frames keep their settled aims, and the changed ones show their own.
 extension RollModel {
     nonisolated private static let autoLog = Logger(subsystem: "camera.argent.Argent", category: "auto")
 
-    /// Whether the frame has its measurement, or has failed to be measured for good: either way it
-    /// takes its part in the roll's decision.
     func isMeasured(_ frame: Frame) -> Bool {
         analyses[frame.url] != nil || measurementFailures[frame.url] != nil
     }
 
-    /// Whether the window says the roll is balancing: frames have been measured, and the roll has not
-    /// settled on them yet.
     var isBalancing: Bool {
         roll != nil && currentStock != nil && !isBalanced && !(analyses.isEmpty && measurementFailures.isEmpty)
     }
 
-    /// Roll > Rebalance Roll, once the roll has settled and while it is not developing.
     var canRebalance: Bool { roll != nil && films != nil && isBalanced && !isDeveloping && !isScanning && !isQuitting }
 
-    /// Records that the frame's raw at `source` could not be decoded or its header read, if it is the
-    /// frame's raw as it is now: the frame prints at the fallback aim and the roll can settle.
     func recordFailure(at source: SourceStamp?, for frame: Frame) {
         guard roll?.frames.contains(where: { $0.url == frame.url }) == true, SourceStamp.of(frame.url) == source,
               !isMeasured(frame) else { return }
@@ -67,28 +45,19 @@ extension RollModel {
         measurementArrived(for: frame.url)
     }
 
-    /// A frame's measurement or failure has arrived. A frame the settled decision still covers, being
-    /// measured again, leaves it standing, and so does one it printed at the fallback that fails
-    /// again; any other is a new input, balanced with the rest once every frame has its part. A frame
-    /// that failed and measures now shows its own aim meanwhile.
     func measurementArrived(for url: URL) {
         if analyses[url] != nil, autoDecision?.failed.contains(url) == true { decidedAims[url] = nil }
         if isBalanced, decidedAims[url] != nil { return }
         unsettle()
     }
 
-    /// `url`'s raw is not the one the decision and the measurements were made of: they go, and the
-    /// roll balances again once it is measured.
     func forgetDecision(for url: URL) {
-        // A raw not the one decided on: the decision no longer stands for frames to be admitted into.
         if !merging.admissions.isEmpty { merging.admissions = [] }
         decidedAims[url] = nil
         if measurementFailures[url] != nil { measurementFailures[url] = nil }
         descriptors[url] = nil
     }
 
-    /// The roll's decision no longer holds: a balance under way is for inputs that are not the roll's,
-    /// and another starts once every frame has its part.
     func unsettle() {
         if isBalanced { isBalanced = false }
         balanceGeneration &+= 1
@@ -98,7 +67,6 @@ extension RollModel {
         balanceIfReady()
     }
 
-    /// Forgets the open roll's decision, for another roll.
     func resetAuto() {
         merging.admissions = []
         balanceGeneration &+= 1
@@ -113,8 +81,6 @@ extension RollModel {
         descriptors = [:]
     }
 
-    /// Each frame's aim: the settled decision's, else its own once measured. Set only when it changes,
-    /// so a frame measured again does not redraw every frame on screen.
     func refreshAims() {
         var aims: [URL: PrintAim] = [:]
         for frame in roll?.frames ?? [] {
@@ -127,20 +93,14 @@ extension RollModel {
         if aims != printAims { printAims = aims }
     }
 
-    /// Publishes `record`, the decision the roll settled on before, if it holds for the roll as
-    /// `identities` say its raws are now.
     func restoreDecision(_ record: AutoDecisions.Record, identities: [URL: AutoDecisions.Identity]) {
         guard let roll, let decision = AutoDecisions.restored(
             record, frames: roll.frames, identities: identities,
             stockDigest: stockDigests.indices.contains(stockIndex) ? stockDigests[stockIndex] : nil,
             controls: controls, frameControls: overrides, frameStockDigests: autoStockDigests(roll.frames)) else { return }
-        // Save projected membership after a cull, while retaining the revision that made the aims.
         publish(decision, keeping: decision.record != record)
     }
 
-    /// A settled roll lost files while open. Keep its surviving decisions and revision, and save
-    /// the smaller membership so reopening it cannot rebalance the survivors. The sheet keeps its
-    /// positions until the next scan; missing raws are terminal failures until they return.
     func preserveDecisionAfterRemoving(_ urls: Set<URL>, dropping: Bool = false) -> Bool {
         guard isBalanced, let previous = autoDecision, let roll else { return false }
         let frames = roll.frames.filter { previous.aims[$0.url] != nil && !urls.contains($0.url) }
@@ -151,15 +111,11 @@ extension RollModel {
             previous.record, frames: frames, identities: identities,
             stockDigest: stockDigests.indices.contains(stockIndex) ? stockDigests[stockIndex] : nil,
             controls: controls, frameControls: overrides, frameStockDigests: autoStockDigests(frames)) else { return false }
-        // A frame whose raw has gone stays in the roll, as one that cannot be measured; one taken out of the roll
-        // (`dropping`, `dropFrames`) leaves nothing behind.
         if !dropping { for url in urls { measurementFailures[url] = MeasurementFailure(source: nil) } }
         publish(decision, keeping: true)
         return true
     }
 
-    /// Takes the roll's snapshot and resolves it, once every frame has its measurement or its
-    /// failure, the saved choices are restored and a stock is in use, unless it is settled or doing so.
     func balanceIfReady() {
         guard !isBalanced, balanceTask == nil, let roll, !roll.frames.isEmpty, let stock = currentStock,
               manualRestoreTask == nil else { return }
@@ -172,10 +128,6 @@ extension RollModel {
         }
     }
 
-    /// Frames that arrived in a settled roll (`MergeState.admissions`, RollModel+Merge), once every frame has its part:
-    /// admitted into the roll's decision at their own aims, every other frame keeping its aim and the decision its revision
-    /// (`AutoDecisions.admitting`, docs/bracket-merge-plan.md, 3.4). `false`, and the roll balanced with them, when there are
-    /// none or the decision does not hold every other frame.
     private func admitArrivals(_ frames: [Frame]) -> Bool {
         let waiting = merging.admissions
         guard !waiting.isEmpty else { return false }
@@ -212,9 +164,6 @@ extension RollModel {
     }
 
     func prepareAutoDescriptors(for frames: [Frame], generation: UInt64) async {
-        // A method that reads spatial samples needs each frame's descriptor; a frame whose measurement a recipe
-        // gave has none until the sheet's decode of it is described, its measurement kept. As many at
-        // once as the previews decode.
         if measureFrame == nil, let films {
             var missing = frames.filter { analyses[$0.url] != nil && descriptors[$0.url] == nil }.makeIterator()
             await withTaskGroup(of: (Frame, SequenceDescriptor?).self) { group in
@@ -272,8 +221,6 @@ extension RollModel {
         return (input, snapshot, fingerprint)
     }
 
-    /// Warms `decidedLinks` off the main actor when a balanced Hybrid roll's measured frames and
-    /// descriptors are ready so subsequent commits never block `@MainActor` with scene registration.
     func prepareAutoLinks() async {
         guard isBalanced, let decision = autoDecision, decision.record.method == .hybrid,
               let roll, let stock = currentStock else { return }
@@ -320,9 +267,6 @@ extension RollModel {
         return result
     }
 
-    /// Resolves replacement aims for a proposed batch of accepted film-control writes off `@MainActor`,
-    /// warming `decidedLinks` on a cache miss and returning the snapshot key so the caller can confirm
-    /// the roll state still matches before writing.
     func resolveAutoAims(applying proposedControls: [URL: FrameControls],
                          pinning targets: Set<URL>) async -> (key: AutoAimsKey, aims: [URL: PrintAim])? {
         guard !targets.isEmpty, isBalanced,
@@ -375,8 +319,6 @@ extension RollModel {
         return (key, matchedAutoAims(resolved, frames: frames, mergedControls: merged.controls))
     }
 
-    /// Synchronous replacement aims for changed film controls when pinning a paste or agent edit,
-    /// reusing cached Hybrid links when ready and never running link registration on `@MainActor`.
     func autoAims(applying proposedControls: [URL: FrameControls], pinning targets: Set<URL>? = nil) -> [URL: PrintAim] {
         let pinning = targets ?? Set(proposedControls.keys)
         guard !pinning.isEmpty, isBalanced,
@@ -427,7 +369,6 @@ extension RollModel {
 
     private nonisolated static func autoSnapshot(frames: [Frame], input: SequenceAims.Input, failed: Set<URL>,
                                                  stamps: [URL: SourceStamp?], film: AutoFilmSettings) -> AutoDecisions.Snapshot {
-        // Each raw by its SHA-256 where it is known for the version measured, else by its stamp.
         let identities = Dictionary(uniqueKeysWithValues: frames.map { frame in
             (frame.url, AutoDecisions.Identity(frame, stamp: stamps[frame.url] ?? nil))
         })
@@ -453,20 +394,17 @@ extension RollModel {
         return decision
     }
 
-    /// Puts `decision`'s aims on every frame at once, and keeps it for the roll's next open.
     private func publish(_ decision: AutoDecisions.Decision, keeping: Bool) {
         let moved = autoDecision?.revision != decision.revision
         autoDecision = decision
         decidedAims = decision.aims
         isBalanced = true
         refreshAims()
-        // Reveal in Finder gives way to Develop once the aims a develop printed at are not the roll's.
         if moved, developPhase == .done { developPhase = .idle }
         observeAutoDecision?(decision)
         if keeping, let folder = roll?.folder { keep(decision.record, for: folder) }
     }
 
-    /// Writes `record` as the roll's, after any write before it.
     private func keep(_ record: AutoDecisions.Record, for folder: URL) {
         let store = decisions, previous = decisionSave
         decisionSave = Task.detached(priority: .utility) {
@@ -481,9 +419,6 @@ extension RollModel {
         }
     }
 
-    /// The roll's settled decision: its frames still unmeasured measured at `priority`, then balanced
-    /// if need be. `nil` once the task is cancelled, another roll opens, or the roll cannot be balanced
-    /// (no stock).
     func settledDecision(priority: Operation.QueuePriority = .high) async -> AutoDecisions.Decision? {
         let session = manualGeneration
         while !Task.isCancelled, session == manualGeneration, roll != nil {
@@ -502,8 +437,6 @@ extension RollModel {
             await withTaskGroup(of: Void.self) { group in
                 for frame in unmeasured { group.addTask { await self.analyze(frame, priority: priority) } }
             }
-            // A measurement given up on, its raw changing under it, is made again once the source
-            // watcher has seen the change.
             if roll?.frames.contains(where: { !isMeasured($0) }) == true {
                 try? await Task.sleep(for: .milliseconds(250))
             }
@@ -511,8 +444,6 @@ extension RollModel {
         return nil
     }
 
-    /// Develop uses the live decision only if it matches the film settings captured for the jobs.
-    /// Otherwise reuse the settled measurements, but do not publish the export's decision to the sheet.
     func settledDecision(for film: AutoFilmSettings) async -> AutoDecisions.Decision? {
         guard let settled = await settledDecision(), !Task.isCancelled, let roll else { return nil }
         let frames = roll.frames.filter { settled.aims[$0.url] != nil }
@@ -520,10 +451,6 @@ extension RollModel {
         return await resolveAuto(frames, film: film)
     }
 
-    /// Roll > Rebalance Roll: the roll balanced again from its frames' measurements as they are now,
-    /// in place of the decision it settled on, this session or before, its failed frames measured
-    /// again first. A new revision when anything it rests on differs; the same one otherwise. Its
-    /// other frames keep their settled aims until it settles.
     func rebalanceRoll() {
         guard canRebalance else { return }
         merging.admissions = []
@@ -532,14 +459,10 @@ extension RollModel {
         analyzeRoll()
     }
 
-    /// A stock, Rated at or Lab balance other than the decision's, for a method that reads them,
-    /// balances the roll again, as it does a balance under way, which began with the ones before;
-    /// roll smoothing's decision reads neither and stands.
     func autoControlsChanged() {
         let method = AutoDecisions.method(for: controls)
         guard AutoDecisions.readsStock(method) else { return }
         guard isBalanced else {
-            // Frames waiting to be admitted would be admitted into a decision made with other controls: the roll balances.
             if !merging.admissions.isEmpty {
                 merging.admissions = []
                 unsettle()

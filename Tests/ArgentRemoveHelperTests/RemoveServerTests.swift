@@ -5,9 +5,6 @@ import Foundation
 import Testing
 @testable import ArgentRemoveHelper
 
-/// The helper's process, driven as the app drives it: `FolderEngine` in its launched mode on a temporary folder. With `--fake` it
-/// holds no model and draws what `FakeRemovalEngine` draws, so every rule of the folder is proven in seconds; the same rules with
-/// the graphs are `WithTheGraphs.Server`'s.
 @Suite struct RemoveServerTests {
     @Test func aLaunchedHelperLoadsRunsTellsItsStepsAndGoesWhenUnloaded() async throws {
         let root = try Helper.folder()
@@ -39,7 +36,6 @@ import Testing
         let root = try Helper.folder()
         defer { try? FileManager.default.removeItem(at: root) }
         try Data("loaded".utf8).write(to: root.appendingPathComponent(RemovalFolder.wantFile))
-        // An old wish too: the helper is started only when the app wants the model.
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)],
                                               ofItemAtPath: root.appendingPathComponent(RemovalFolder.wantFile).path)
         let helper = Helper(["--fake"])
@@ -129,7 +125,6 @@ import Testing
         engine.load()
         await Helper.until("ready") { engine.state == .ready }
 
-        // A size nobody announced: the job pays the compile, and says `preparing` until its first step.
         let states = StateLog(engine)
         var started = ContinuousClock.now
         _ = try await engine.run(try Helper.job(width: 64, height: 96, steps: 2)) { _, _ in }
@@ -137,7 +132,6 @@ import Testing
         states.stop()
         #expect(cold >= 1.5 && states.all.contains(.preparing(nil)))
 
-        // Announced while the selection is made: compiled while idle, saying so; the job then runs warm.
         let announced = StateLog(engine)
         engine.prepare(width: 96, height: 64)
         await Helper.until("it has compiled") { announced.all.contains { if case .preparing = $0 { true } else { false } } && engine.state == .ready }
@@ -166,7 +160,6 @@ import Testing
         }
         #expect(helper.processes.count == 2)
 
-        // The file the last process was told stays; a process started on it does not compile for it.
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(RemovalFolder.prepareFile).path))
         let states = StateLog(engine)
         engine.load()
@@ -228,10 +221,6 @@ import Testing
     }
 }
 
-// MARK: Support
-
-/// The helper's executable, built beside the suites (`ARGENT_REMOVE_HELPER` names another, a release build for the measurements),
-/// and the processes a launcher started.
 final class Helper: @unchecked Sendable {
     static let executable: URL = {
         if let path = ProcessInfo.processInfo.environment["ARGENT_REMOVE_HELPER"] { return URL(fileURLWithPath: path) }
@@ -246,7 +235,6 @@ final class Helper: @unchecked Sendable {
     private let lock = NSLock()
     private var started: [Process] = []
 
-    /// `log`, if given, gathers the helper's own lines, which say its times and its footprint.
     init(_ arguments: [String], log: URL? = nil) {
         self.arguments = arguments
         self.log = log
@@ -277,7 +265,6 @@ final class Helper: @unchecked Sendable {
     /// Ends the processes still running, and waits for each to be gone, ten seconds at most. The wait asks the process each
     /// hundredth of a second and is not `waitUntilExit`: twice on 2026-11-18, in whole runs of the suites, that call never
     /// came back from a process that had already gone (the one a test leaves loaded), and the run hung until it was killed.
-    /// A process still there at the ten seconds is killed, and the test that left it is told.
     func stopAll() {
         for process in processes where process.isRunning {
             process.terminate()
@@ -315,7 +302,6 @@ final class Helper: @unchecked Sendable {
         return try RemovalJob(width: width, height: height, image: image, mask: mask, steps: steps, seed: seed)
     }
 
-    /// Waits on the helper's own files, with a bound generous enough for a loaded Mac: a minute, or `seconds`.
     static func until(_ what: String, seconds: Double = 60, sourceLocation: SourceLocation = #_sourceLocation,
                       _ condition: @Sendable () -> Bool) async {
         let deadline = ContinuousClock.now + .seconds(seconds)
@@ -341,7 +327,6 @@ final class Order: @unchecked Sendable {
     var all: [Int] { lock.withLock { items } }
 }
 
-/// Every state an engine says, as it changes, read every 5 ms until stopped.
 final class StateLog: @unchecked Sendable {
     private let lock = NSLock()
     private var states: [RemovalEngineState] = []

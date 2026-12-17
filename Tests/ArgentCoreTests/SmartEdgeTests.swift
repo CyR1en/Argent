@@ -3,7 +3,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Fixtures shared by the edge suites: a picture's selection on a given edge, and a soft alpha at a print's size.
 enum Edge {
     static let picture = try! MaskSpace(width: 7008, height: 4672)
     static let frame = try! MaskFrame(orientation: 1, width: 7008, height: 4672, decoder: .raw9, lensCorrection: true)
@@ -29,7 +28,6 @@ enum Edge {
     }
     static func decode(_ text: String) throws -> MaskSet { try JSONDecoder().decode(MaskSet.self, from: Data(text.utf8)) }
 
-    /// A soft raster with structure at every scale: what a matte's band is, not the flat ramp a sampler flatters.
     static func alpha(width: Int, height: Int) throws -> MaskRaster {
         var plane = [UInt8](repeating: 0, count: width * height)
         for y in 0..<height {
@@ -41,7 +39,6 @@ enum Edge {
         return try MaskRaster(width: width, height: height, plane: plane)
     }
 
-    /// `raster`'s value by the sampler's arithmetic at `uv`, row 0 the picture's bottom as `uv` counts it: bilinear, edges clamped.
     static func bilinear(_ raster: MaskRaster, uv: SIMD2<Float>) -> Float {
         let sx = uv.x * Float(raster.width) - 0.5, sy = uv.y * Float(raster.height) - 0.5
         let x0 = min(max(Int(sx.rounded(.down)), 0), raster.width - 1), x1 = min(x0 + 1, raster.width - 1)
@@ -52,7 +49,6 @@ enum Edge {
         return low + (high - low) * ty
     }
 
-    /// Two very different pictures of the same shape, for what must not read the decode.
     static func pictures(width: Int, height: Int) -> [[SIMD3<Float>]] {
         let scene = Refine.scene(width: width, height: height).pixels
         var noise = [SIMD3<Float>](repeating: .zero, count: width * height), generator = SystemRandomNumberGenerator()
@@ -61,13 +57,11 @@ enum Edge {
     }
 }
 
-/// The record: `edge` written only when not `guided`, with masks schema 4; a build that cannot read 4 refuses and keeps the record.
 @Suite struct SmartEdgeRecordTests {
     @Test func aSelectionOnTodaysPathWritesNoEdge() throws {
         let selection = Edge.selection(.subject, try Edge.ref(width: 512, height: 512), edge: .guided)
         let text = try Edge.json(try Edge.set(selection))
         #expect(!text.contains("edge") && text.contains(#""schema":1"#))
-        // Written and defaulted are one record, one digest.
         #expect(try Edge.set(selection).digest == Edge.set(SmartSelection(kind: .subject, raster: selection.raster, frame: selection.frame)).digest)
     }
 
@@ -79,13 +73,11 @@ enum Edge {
             let read = try Edge.decode(text)
             #expect(read == set && read.digest == set.digest, "\(edge)")
             #expect(MaskSet.schema(of: read.masks) == 4)
-            // A receipt's digest holds no field an older build would drop.
             #expect(try Edge.json(set.digestOnly).contains(#""schema":1"#))
         }
         #expect(MaskSet.schema == 6)
     }
 
-    /// Schema 4 outranks the fields under it; a selection on today's path stays at the schema its other fields need.
     @Test func theSchemaIsWhatTheRecordNeeds() throws {
         let ref = try Edge.ref()
         func schema(_ selection: SmartSelection) throws -> Int { MaskSet.schema(of: try Edge.set(selection).masks) }
@@ -95,7 +87,6 @@ enum Edge {
         #expect(try schema(Edge.selection(.background, ref, edge: .matte)) == 4)
     }
 
-    /// An edge under a schema that cannot name it is what an older build would have dropped: refused and kept, as a Feather under 2 is.
     @Test func anEdgeBelowSchemaFourOrPastItIsRefused() throws {
         let text = try Edge.json(try Edge.set(Edge.selection(.subject, try Edge.ref(), edge: .matte)))
         for lower in 1...3 {
@@ -103,11 +94,9 @@ enum Edge {
             #expect(throws: MaskError.self) { try Edge.decode(at) }
         }
         #expect(throws: MaskError.unsupportedSchema(7)) { try Edge.decode(text.replacingOccurrences(of: #""schema":4"#, with: #""schema":7"#)) }
-        // A kind of edge this build does not know fails the read, so the record is preserved and never read as another.
         #expect(throws: (any Error).self) { try Edge.decode(text.replacingOccurrences(of: #""edge":"matte""#, with: #""edge":"painted""#)) }
     }
 
-    /// Person, Sky and a selection not made yet have today's edge and no other.
     @Test func onlyAMadeSubjectOrBackgroundTakesAnEdge() throws {
         let ref = try Edge.ref()
         for kind in [SmartKind.sky, .person] {
@@ -120,7 +109,6 @@ enum Edge {
         #expect(throws: (any Error).self) { try Edge.decode(unmadeText) }
     }
 
-    /// Part of the digest, and of the render key, only when set; the digest of a selection on today's path is the one it had (golden).
     @Test func anEdgeMovesTheDigestAndTheFieldKey() throws {
         let ref = try Edge.ref()
         let digests = try [SmartEdge.guided, .crisp, .matte].map { try Edge.set(Edge.selection(.subject, ref, edge: $0)).digest }
@@ -131,8 +119,6 @@ enum Edge {
         #expect(try Set([identity(.guided), identity(.crisp), identity(.matte)]).count == 3)
     }
 
-    /// A selection is a measurement of the picture it was made on: Copy and Reapply clear its seed, and with it the edge the click decided.
-    /// The Feather is the user's and stays.
     @Test func anotherPictureClearsTheEdgeWithTheSeed() throws {
         let set = try Edge.set(Edge.selection(.subject, try Edge.ref(), edge: .matte, feather: 30))
         for fresh in [true, false] {
@@ -143,7 +129,6 @@ enum Edge {
         }
     }
 
-    /// The raster names the same pixels whatever the edge, and every raster a set names is collected: a matte's alpha among them.
     @Test func aMatteRasterIsCollectedAndAPrintSizedOneFits() throws {
         let ref = try Edge.ref()
         #expect(RasterRef.sideRange.contains(2560) && RasterRef.sideRange.contains(1709))
@@ -155,20 +140,16 @@ enum Edge {
     }
 }
 
-/// `.crisp`: V7's frozen edge, the filter on a 1024 S3OD seed with radius 0.008, ε 0.02, then a contrast of 2 on the finished coefficients.
 @Suite struct CrispEdgeTests {
     @Test func theConstantsAreFrozen() {
         let crisp = MaskRefineParameters.crisp
         #expect(crisp.radiusShare == 0.008 && crisp.epsilon == 0.02 && crisp.grid == 1 && crisp.contrast == 2)
         #expect(crisp.radius(seedWidth: 1024, seedHeight: 683) == 8 && crisp.radius(seedWidth: 512, seedHeight: 512) == 4)
-        // Today's Subject takes the same filter and no contrast.
         #expect(MaskRefineParameters.of(.subject).contrast == 1)
         let guided = SmartSelection(kind: .subject), crispSelection = SmartSelection(kind: .subject, edge: .crisp)
         #expect(MaskRefineParameters.of(guided) == MaskRefineParameters.subject && MaskRefineParameters.of(crispSelection) == .crisp)
     }
 
-    /// Exactly a ← 2a and b ← 2b − 0.5 on the finished coefficients: the slopes are doubled texel for texel, and the bias within the half
-    /// float's rounding of 2b − 0.5, which the kernel writes back as a half float (V5's own pass).
     @Test func theContrastIsThereOnTheFinishedCoefficients() throws {
         let gpu = try GPU()
         let (pixels, matte) = Refine.scene(width: 1536, height: 1024)
@@ -188,7 +169,6 @@ enum Edge {
         #expect(bias < 0.001)
     }
 
-    /// The contrast about 0.5 on each surface: a pixel's coverage is the crisp field's value at the crisp coefficients, tier 2 and tier 1 alike.
     @Test func crispRendersThroughBothTiers() throws {
         let gpu = try GPU()
         let (pixels, matte) = Refine.scene(width: 2400, height: 1600)
@@ -222,7 +202,6 @@ enum Edge {
     }
 }
 
-/// `.matte`: the stored alpha, no filter, every surface sampling one `r8Unorm` texture bilinearly; no guide frame and no working set are made.
 @Suite struct MatteEdgeTests {
     private func setup(width: Int = 1200, height: Int = 800, alpha: (Int, Int) = (2560, 1707)) throws -> (GPU, FilmRenderer, MaskRaster, [SIMD3<Float>]) {
         let gpu = try GPU()
@@ -235,7 +214,6 @@ enum Edge {
         DevelopSettings(manual: try MaskRender.manual(masks: [Mask(components: [component], adjustments: try ManualAdjustments(exposureEV: exposure))]))
     }
 
-    /// Tier 2: a pixel's coverage is the alpha sampled bilinearly at its uv. Nothing was built, and the texture is 8 bits.
     @Test func tierTwoIsTheAlphaSampledAtThePixel() throws {
         let (gpu, renderer, raster, pixels) = try setup(width: 2400, height: 1600)
         let frame = try MaskRender.frame(gpu, pixels, width: 2400, picture: Edge.picture)
@@ -255,7 +233,6 @@ enum Edge {
         #expect(gpu.maskRefiner.statistics.lastBuild == nil)
     }
 
-    /// Tier 1 for a sheet: the slice is the alpha sampled at each texel's uv, kept in nothing past the render, and no guide frame made.
     @Test func tierOneIsTheAlphaSampledAtTheTexel() throws {
         let (gpu, renderer, raster, _) = try setup(width: 960, height: 640)
         let frame = try MaskRender.frame(gpu, Refine.scene(width: 960, height: 640).pixels, width: 960, picture: Edge.picture)
@@ -277,7 +254,6 @@ enum Edge {
         #expect(gpu.maskRefiner.residentBytes == 0)
     }
 
-    /// Guide independence, bit for bit: on two very different pictures, the matte's coverage is the same, per pixel and in the slice.
     @Test func noMatteReadsThePicture() throws {
         let (gpu, renderer, raster, _) = try setup()
         var perPixel: [[Float]] = [], fields: [[Float]] = []
@@ -292,8 +268,6 @@ enum Edge {
         #expect(gpu.maskRefiner.statistics.builds == 0 && gpu.maskRefiner.statistics.guideFrames == 0)
     }
 
-    /// The same bits across sliders and stocks, on either edge: a matte's coverage is the stored alpha and a crisp edge's the filter on the untouched
-    /// decode, whatever a slider, stock, grain or sharpening says, and nothing is built again.
     @Test(arguments: [SmartEdge.matte, .crisp])
     func theCoverageIsTheSameAcrossSlidersAndStocks(edge: SmartEdge) throws {
         let (gpu, _, alpha, pixels) = try setup()
@@ -318,7 +292,6 @@ enum Edge {
         #expect(gpu.maskRefiner.statistics.builds == (edge == .matte ? 0 : 1))
     }
 
-    /// Background is the alpha inverted; so is Invert; both tiers.
     @Test func backgroundAndInvertAreOneMinusTheAlpha() throws {
         let (gpu, renderer, raster, pixels) = try setup(width: 2400, height: 1600)
         let frame = try MaskRender.frame(gpu, pixels, width: 2400, picture: Edge.picture)
@@ -335,7 +308,6 @@ enum Edge {
         }
     }
 
-    /// Feather blurs the same field a selection on today's path blurs, and takes tier 1; composing with a brush is affine in the alpha, tier 2.
     @Test func featherAndComposition() throws {
         let (gpu, renderer, raster, pixels) = try setup(width: 2400, height: 1600)
         let frame = try MaskRender.frame(gpu, pixels, width: 2400, picture: Edge.picture)
@@ -368,7 +340,6 @@ enum Edge {
         #expect(worst < 0.006)
     }
 
-    /// A lost alpha refuses, on either tier.
     @Test func aLostAlphaRefuses() throws {
         let gpu = try GPU()
         gpu.maskRefiner.seeds = Refine.Seeds([])
@@ -382,7 +353,6 @@ enum Edge {
         }
     }
 
-    /// One alpha for every decode: a second decode of the same picture builds nothing new and reads the same field.
     @Test func everyDecodeOfThePictureSharesOneAlpha() throws {
         let (gpu, renderer, raster, pixels) = try setup()
         let settings = try masked(Edge.component(.subject, raster, edge: .matte))
@@ -390,13 +360,11 @@ enum Edge {
         let resident = gpu.maskRefiner.residentBytes, bakes = gpu.maskFields.statistics.bakes
         _ = try renderer.render(try MaskRender.frame(gpu, pixels, width: 1200, picture: Edge.picture), settings: settings)
         #expect(gpu.maskRefiner.residentBytes == resident && gpu.maskFields.statistics.bakes == bakes)
-        // Its bytes are its own: an r8 alpha and an r16 field.
         let kept = 2560 * 1707 + 2048 * 1365 * 2
         // As Metal allocates them: 0.8 MB of alignment on the two.
         #expect(resident >= kept && resident < kept + (1 << 20), "\(resident)")
     }
 
-    /// Q's sharp overlay reads the print's own coverage.
     @Test func theSharpOverlayIsThePrintsCoverage() throws {
         let (gpu, renderer, raster, pixels) = try setup(width: 2400, height: 1600)
         let frame = try MaskRender.frame(gpu, pixels, width: 2400, picture: Edge.picture)
@@ -416,24 +384,20 @@ enum Edge {
         #expect(worst <= 1, "\(worst)")
     }
 
-    /// What the develop's gate counts: the alpha and its field, and no guide frame or working set for a set of nothing but mattes.
     @Test func aDevelopCountsTheAlphaAndNoFilter() throws {
         let raster = try Edge.ref(width: 2560, height: 1707)
         let picture = Edge.picture, field = MaskFieldSize(picture: picture)
         let exposure = try ManualAdjustments(exposureEV: -1)
         let matte = try MaskSet(masks: [Mask(components: [MaskComponent(shape: .smart(Edge.selection(.subject, raster, edge: .matte)))], adjustments: exposure)])
         #expect(MaskRefiner.developBytes(masks: matte, picture: picture) == raster.width * raster.height + field.width * field.height * 2)
-        // Background shares Subject's alpha.
         let both = try MaskSet(masks: [matte.masks[0], Mask(components: [MaskComponent(shape: .smart(Edge.selection(.background, raster, edge: .matte)))], adjustments: exposure)])
         #expect(MaskRefiner.developBytes(masks: both, picture: picture) == MaskRefiner.developBytes(masks: matte, picture: picture))
-        // A crisp seed's coefficients are the guided filter's, at 1024: under a guide frame and one working set, with no extra pass held.
         let crisp = try MaskSet(masks: [Mask(components: [MaskComponent(shape: .smart(Edge.selection(.subject, try Edge.ref(width: 1024, height: 683), edge: .crisp)))], adjustments: exposure)])
         let guided = try MaskSet(masks: [Mask(components: [MaskComponent(shape: .smart(Edge.selection(.subject, try Edge.ref(width: 1024, height: 683), edge: .guided)))], adjustments: exposure)])
         #expect(MaskRefiner.developBytes(masks: crisp, picture: picture) == MaskRefiner.developBytes(masks: guided, picture: picture))
     }
 }
 
-/// A brush on a mask that holds a Subject, and Follow edges over one, on either edge: the stroke's overlay reads the same field the bake reads.
 @Suite(.serialized) struct SmartEdgeBrushTests {
     @Test(arguments: [SmartEdge.crisp, .matte])
     func aStrokeOverASubjectPaintsAndRenders(edge: SmartEdge) throws {

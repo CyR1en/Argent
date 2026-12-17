@@ -9,10 +9,6 @@ private func toyStock() throws -> Stock {
           exposurePerUnit: SIMD3(0.8, 0.85, 0.8), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5))
 }
 
-/// The app's decoder routes (docs/decoder.md, sections 14 and 18): the sheet's disk cache and a roll's
-/// develops are keyed by the decoder that made each frame, so moving between routes decodes and
-/// develops again exactly the frames whose decoder changes. Runs only where the CC0 samples are
-/// present; each develop decodes at full size.
 @Suite(.serialized, .rawDecodes) struct DecoderSwitchSampleTests {
     private static let samples = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples")
@@ -20,7 +16,6 @@ private func toyStock() throws -> Stock {
     static let compressed = "ILCE-7M4_DSC06677_FullFrame-Raw-Compressed.ARW"
     private static var hasSamples: Bool { FileManager.default.fileExists(atPath: samples.appendingPathComponent(lossless).path) }
 
-    /// A roll folder of hard links to the samples, so recipes land in a scratch folder.
     private func roll(_ names: [String]) async throws -> (Roll, URL) {
         let root = try temporaryFolder()
         let folder = root.appendingPathComponent("roll")
@@ -36,10 +31,6 @@ private func toyStock() throws -> Stock {
         return (await RollScanner.scan(folder), root)
     }
 
-    /// The sheet's decodes on disk are kept per decoder: RAW 9's route decodes again the three frames
-    /// RAW 9 takes (lossless L, uncompressed and compressed) and reads the lossless M and S frames
-    /// back from RAW 8's; the in-house route decodes its two again; each route opened again reads
-    /// everything back.
     @Test(.enabled(if: DecoderSwitchSampleTests.hasSamples))
     func theDiskCacheKeepsEachDecodersFrames() async throws {
         let directory = try temporaryFolder()
@@ -75,10 +66,6 @@ private func toyStock() throws -> Stock {
         #expect(appleAgain.decodeCount == 0 && appleAgain.diskHitCount == 5)
     }
 
-    /// A roll developed by RAW 8 develops its RAW 9 frames again on RAW 9's route, and a develop after
-    /// that skips everything; M8's route develops again the frames whose decoder changes (the lossless
-    /// L frame in-house, the compressed one back to RAW 8), and going back to Apple's decoder develops
-    /// again only the in-house frame. Each develop records its decoder and its read-back.
     @Test(.enabled(if: DecoderSwitchSampleTests.hasSamples))
     func aRollDevelopsAgainExactlyTheFramesWhoseDecoderChanges() async throws {
         let (roll, root) = try await roll([Self.lossless, Self.compressed])
@@ -114,8 +101,6 @@ private func toyStock() throws -> Stock {
         #expect(kinds(try await develop(.inHouse)) == ["skipped", "skipped"])
         #expect(kinds(try await develop(.apple)) == isLossless.map { $0 ? "developed" : "skipped" })
         #expect(decoders() == [apple, apple])
-        // RAW 9's and the in-house develops kept their frame's read-back, as RAW 8's do; RAW 9's
-        // recorded neither a colour amount nor detail, which it does not take.
         let recipe = try #require(RecipeStore.read(for: roll.frames[isLossless.firstIndex(of: true)!], library: library))
         let own = recipe.develops.filter { $0.decode?.decoderVersion == inHouse }
         #expect(own.count == 1 && own[0].readback != nil && own[0].readback == recipe.develops.first?.readback)
@@ -125,9 +110,6 @@ private func toyStock() throws -> Stock {
                 && nines.first?.decode?.moireReduction == nil)
     }
 
-    /// A frame RAW 9 fails on develops through RAW 8, its recipe recording that RAW 9 was meant
-    /// (`Develop.fallbackFrom`), and that develop stands: the next develop skips it, in the same
-    /// session and in the next, as after an in-house failure.
     @Test(.enabled(if: DecoderSwitchSampleTests.hasSamples))
     func aFrameRAW9FailsOnDevelopsThroughRAW8AndStands() async throws {
         let (roll, root) = try await roll([Self.lossless])
@@ -149,15 +131,11 @@ private func toyStock() throws -> Stock {
         let recipe = try #require(RecipeStore.read(for: frame, library: library))
         #expect(recipe.develops.count == 1 && recipe.develops[0].decode?.decoderVersion == AppleRawDecoder.pinnedDecoderVersion)
         #expect(recipe.develops[0].fallbackFrom == AppleRawDecoder.learnedDecoderVersion)
-        // In RAW 8's own tiles, as RAW 8's develops decode.
         #expect(recipe.develops[0].decode?.tileSize == RollDeveloper.decodeTile)
         guard case .alreadyDeveloped = try await develop(failing) else { Issue.record("developed again in the session"); return }
         guard case .alreadyDeveloped = try await develop(DecoderChoices(route: .raw9)) else { Issue.record("developed again in the next"); return }
     }
 
-    /// A frame RAW 9 fails on twice for the machine, not the file, fails rather than develop through
-    /// RAW 8: no develop is recorded to pin it to RAW 8, the session still sends it to RAW 9, and the
-    /// next develop makes it with RAW 9.
     @Test(.enabled(if: DecoderSwitchSampleTests.hasSamples))
     func aFrameRAW9FailsOnForTheMachineFailsAndDevelopsWithRAW9Later() async throws {
         let (roll, root) = try await roll([Self.lossless])

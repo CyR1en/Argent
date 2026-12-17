@@ -84,7 +84,6 @@ import Testing
         var current = original
         current.manual?.adjustments = adjustments
         #expect(current.requiredVersion == 23, "manual.adjustments")
-        // Validation requires the current manual adjustments to match the resolved render.
         current.render.manual = resolved
         try expectVersion23(current, "manual.adjustments")
 

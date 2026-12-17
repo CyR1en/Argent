@@ -5,9 +5,7 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// Synthetic scene-linear cells; no detector, RAW, or photographic evaluation fixtures.
 @Suite struct FaceExposureRegressionTests {
-    /// Published ColorChecker references through the D55 pin (docs/M3-auto.md section 16).
     private func skin(luminance: Float, redBlue: Float, greenMagenta: Float) -> SIMD3<Float> {
         let axes = AutoBalance.cast(redBlue: redBlue, greenMagenta: greenMagenta)
         let rgb = SIMD3<Float>(exp2(axes.x), exp2(axes.y), exp2(axes.z))
@@ -28,7 +26,6 @@ import Testing
             weight: Array(repeating: 1, count: all.count))
     }
 
-    /// Make the metered inset cover exactly this small fixture's cells.
     private var fullInset: CGRect {
         let width = CGFloat(1 / FaceMeter.insetWidth), height = CGFloat(1 / FaceMeter.insetHeight)
         return CGRect(x: (1 - width) / 2, y: (1 - height) / 2, width: width, height: height)
@@ -56,8 +53,6 @@ import Testing
 
     @Test func levelUsesUnclippedSkinLightAndRejectsSpecularCells() throws {
         for rgb in references {
-            // Six skin cells, two bright specular cells, two cells with too little unclipped light.
-            // Accepted cells' all-pixel means are brighter than their unclipped light.
             let light = Array(repeating: rgb, count: 6) + Array(repeating: rgb * 4, count: 3) + [.zero]
             let all = Array(repeating: rgb * 2, count: 6) + Array(repeating: rgb * 4, count: 4)
             let face = try meter(grid(all, light: light, unclipped: [0.75, 0.75, 0.75, 0.75, 0.75, 0.5, 1, 1, 0.49, 0]))
@@ -83,7 +78,6 @@ import Testing
 
     @Test func insufficientSkinFallsBackToAllInsetMeanLog() throws {
         let rgb = references[0]
-        // Fewer than four usable cells, then four usable cells covering less than half the inset.
         for (count, kept) in [(3, 3), (5, 3), (10, 4)] {
             let all = Array(repeating: rgb, count: kept) + Array(repeating: rgb * 4, count: count - kept)
             let light = Array(repeating: rgb, count: kept) + Array(repeating: SIMD3<Float>.zero, count: count - kept)

@@ -48,7 +48,6 @@ public enum ChannelFraming {
         return packet
     }
 
-    // One version byte, then big-endian UInt32 body and header lengths. The body is the JSON header and pictures.
     static func parts(of packet: ChannelPacket) throws -> [Data] {
         let header = try JSONEncoder().encode(WireHeader(packet.message))
         guard header.count <= maxHeaderBytes else { throw ChannelFramingError.tooLarge }

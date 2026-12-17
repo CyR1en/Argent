@@ -18,7 +18,6 @@ private func frame(_ name: String = "DSC00601.ARW", in folder: URL? = nil) -> Fr
                  info: ARWFrameInfo(captureDate: Date(timeIntervalSince1970: 1_697_732_028.776)))
 }
 
-/// The pins this build records for a full-size decode.
 private func pins() -> DecodePins {
     DecodePins(version: DecodePins.currentVersion, decoderVersion: "8", baselineExposure: 0, shadowBias: 0, sharpness: 0,
                boost: 0, boostShadow: 0, gamutMapping: false, highlightRecovery: true, extendedDynamicRange: 1,
@@ -180,8 +179,6 @@ private func pins() -> DecodePins {
         #expect(Recipe.decoded(Data("{}".utf8)) == nil)
     }
 
-    /// A re-bake that changes only the grain or the halation changes the stock's digest, so its
-    /// frames develop again (found in review); a stock without either hashes as before.
     @Test func theDigestCoversGrainAndHalation() throws {
         let base = try toyStock()
         func stock(grain: GrainTable?, halation: Stock.Halation?) -> Stock {
@@ -200,11 +197,6 @@ private func pins() -> DecodePins {
         #expect(stock(grain: grain, halation: halation).digest == digests[3])
     }
 
-    /// A stock's name is not a render setting. Renaming the six, to Argent's own names on
-    /// 2026-10-07 and back to the films' names since, leaves each digest as it was, so a roll
-    /// developed under the old name is not developed again; a sidecar written under the old name
-    /// ("Studio 400") still reads, restores its stock by id, and the next recipe keeps its develop
-    /// record and writes the new name.
     @Test func aRenamedStockKeepsItsDigestAndRecipesWrittenBeforeStillMatch() throws {
         let base = try toyStock()
         func named(_ name: String, film: String? = nil) -> Stock {
@@ -233,7 +225,6 @@ private func pins() -> DecodePins {
         #expect(next.lastDevelopMatches(file: file, output: OutputSettings()))
     }
 
-    /// Develops recorded before grain existed had none; they read as Off.
     @Test func olderOutputSettingsReadAsWithoutGrain() throws {
         let old = Data(#"{"format":"jpeg","size":0,"space":"sRGB"}"#.utf8)
         let decoded = try JSONDecoder().decode(OutputSettings.self, from: old)
@@ -246,8 +237,6 @@ private func pins() -> DecodePins {
         #expect(recipe.render.settings.grainSeed == frame().grainSeed)
     }
 
-    /// The app's develops have capture sharpening and their recipes say so; a recipe written
-    /// before it existed still reads, as a develop without it, and is developed again.
     @Test func recordsSharpeningAndReadsOlderRecipesAsWithout() throws {
         let stock = try toyStock()
         var recipe = Recipe(frame: frame(), byteCount: 1, stock: stock, stockDigest: stock.digest, roll: RollControls(),
@@ -272,8 +261,6 @@ private func pins() -> DecodePins {
         #expect(recipe.lastDevelopMatches(file: file, output: OutputSettings()))
     }
 
-    /// The render settings are the controls resolved for the stock, the frame's own on top of
-    /// the roll's, as the sheet renders them.
     @Test func resolvesTheFramesControlsOverTheRolls() throws {
         let stock = try toyStock()
         let roll = RollControls(ratedAt: .oneStopUnder, labBalance: .neutral)
@@ -301,18 +288,15 @@ private func pins() -> DecodePins {
                                      stockDigest: stock.digest, renderVersion: RenderGraph.version))
         #expect(recipe.lastDevelopMatches(file: file, output: OutputSettings()))
         #expect(!recipe.lastDevelopMatches(file: file, output: OutputSettings(format: .heic)))
-        // Another quality makes another JPEG; TIFF has none, so its slider never asks for a develop again.
         #expect(!recipe.lastDevelopMatches(file: file, output: OutputSettings(quality: 80)))
         var tiff = recipe
         tiff.develops[0].output = OutputSettings(format: .tiff16, quality: 40)
-        // A 16-bit TIFF holds its dye amounts in 32-bit floats and names them (`DyeStorage`): one made before them is made again.
         #expect(!tiff.lastDevelopMatches(file: file, output: OutputSettings(format: .tiff16)))
         tiff.develops[0].renderVersion = RenderGraph.version + DyeStorage.float32.versionSuffix
         #expect(tiff.lastDevelopMatches(file: file, output: OutputSettings(format: .tiff16)))
         #expect(RenderGraph.version(for: recipe.render.settings, stock: stock, dyes: OutputSettings.Format.tiff16.dyes)
                 == RenderGraph.version(for: recipe.render.settings, stock: stock) + "+float-dyes-1")
         #expect(OutputSettings.Format.allCases.filter { $0.dyes == .float32 } == [.tiff16])
-        // A develop made smaller, before every develop was full size, is made again.
         var smaller = recipe
         smaller.develops[0].output.size = .longEdge2048
         #expect(!smaller.lastDevelopMatches(file: file, output: OutputSettings()))
@@ -320,7 +304,6 @@ private func pins() -> DecodePins {
         var rebaked = recipe
         rebaked.stock.digest = "changed"
         #expect(!rebaked.lastDevelopMatches(file: file, output: OutputSettings()))
-        // New settings for the frame: the recipe built for this develop carries the old record.
         let warmer = Recipe(frame: frame(), byteCount: 1, stock: stock, stockDigest: stock.digest,
                             roll: RollControls(labBalance: .warm), own: FrameControls(), previous: recipe)
         #expect(warmer.develops == recipe.develops)
@@ -328,14 +311,11 @@ private func pins() -> DecodePins {
         var oldPins = recipe
         oldPins.develops[0].decode?.version = "2020-01-01"
         #expect(!oldPins.lastDevelopMatches(file: file, output: OutputSettings()))
-        // A develop from the other decoder is made again (review 4).
         var inHouse = recipe
         inHouse.develops[0].decode?.decoderVersion = InHouseDecoder.version
         #expect(!inHouse.lastDevelopMatches(file: file, output: OutputSettings()))
         #expect(inHouse.lastDevelopMatches(file: file, output: OutputSettings(), decoderVersion: InHouseDecoder.version))
         #expect(!recipe.lastDevelopMatches(file: file, output: OutputSettings(), decoderVersion: InHouseDecoder.version))
-        // Apple's made it because the in-house decoder failed on the file: not tried again, until
-        // the in-house decoder changes (review 5).
         var fellBack = recipe
         fellBack.develops[0].fallbackFrom = InHouseDecoder.version
         #expect(fellBack.lastDevelopMatches(file: file, output: OutputSettings(), decoderVersion: InHouseDecoder.version))
@@ -344,7 +324,6 @@ private func pins() -> DecodePins {
         #expect(!fellBack.lastDevelopMatches(file: file, output: OutputSettings(), decoderVersion: InHouseDecoder.version))
         let encoded = try #require(String(data: try recipe.encoded(), encoding: .utf8))
         #expect(!encoded.contains("fallbackFrom"))
-        // A develop from another render graph, or from before the graph was recorded, is made again.
         var oldGraph = recipe
         oldGraph.develops[0].renderVersion = "2020-01-01"
         #expect(!oldGraph.lastDevelopMatches(file: file, output: OutputSettings()))
@@ -410,7 +389,6 @@ private func pins() -> DecodePins {
         var low = OutputSettings()
         low.quality = -5
         #expect(low.quality == 0)
-        // Settings and develops recorded before the slider were at the format's fixed quality.
         for (format, quality) in [("jpeg", 92), ("heic", 90), ("tiff16", 92)] {
             let json = #"{"grain":"off","size":0,"format":"\#(format)","space":"sRGB"}"#
             let read = try JSONDecoder().decode(OutputSettings.self, from: Data(json.utf8))
@@ -465,7 +443,6 @@ private func pins() -> DecodePins {
         stale.analysis = ExposureAnalysis(version: "old", meanStops: 1, validWeight: 1)
         var measured = older
         measured.analysis = ExposureAnalysis(meanStops: -0.3, validWeight: 1)
-        // A measurement this build makes comes back; one from an older analysis does not.
         #expect(RestoredRoll(frames: [a, b], recipes: [measured, stale]).analyses == [a.url: ExposureAnalysis(meanStops: -0.3, validWeight: 1)])
         let restored = RestoredRoll(frames: [a, b, c], recipes: [older, newer, nil])
         #expect(restored.stockID == "toy")
@@ -475,8 +452,6 @@ private func pins() -> DecodePins {
         #expect(RestoredRoll(frames: [a], recipes: [nil]) == RestoredRoll(frames: [], recipes: []))
     }
 
-    /// A frame through a stock of its own records it as the recipe's stock, the roll's beside it, and its own grain in
-    /// the render; the roll reopens on its own stock even when that frame's recipe is the newest.
     @Test func aFrameWithItsOwnStockKeepsTheRollsBesideIt() throws {
         let stock = try toyStock()
         let a = frame("DSC00601.ARW"), b = frame("DSC00602.ARW")
@@ -491,20 +466,16 @@ private func pins() -> DecodePins {
         var follows = Recipe(frame: b, byteCount: 1, stock: stock, stockDigest: stock.digest, roll: RollControls(), own: FrameControls(),
                              rollStock: "ignored", grain: .natural)
         follows.editRevision = 1
-        // A frame that follows the roll keeps no second id: its stock is the roll's.
         #expect(follows.rollStock == nil && follows.render.grain == OutputSettings.Grain.natural.rawValue)
         let restored = RestoredRoll(frames: [a, b], recipes: [recipe, follows])
         #expect(restored.stockID == "kodak-portra-400")
         #expect(restored.overrides == [a.url: own])
-        // A recipe written before frames had their own decodes without them.
         var old = try #require(JSONSerialization.jsonObject(with: follows.encoded()) as? [String: Any])
         old["frame"] = ["labBalance": "warm"]
         let legacy = try Recipe.decodeStrict(JSONSerialization.data(withJSONObject: old))
         #expect(legacy.frame == FrameControls(labBalance: .warm) && legacy.rollStock == nil)
     }
 
-    /// A frame's own grain is the grain its develop records and the next develop compares (`RollDeveloper.output`): a change of the
-    /// roll's grain makes again the frames that follow the roll, and skips one whose own grain it does not reach.
     @Test func aFramesOwnGrainIsTheGrainItsDevelopRecordsAndCompares() throws {
         let stock = try toyStock(), file = URL(fileURLWithPath: "/tmp/out/DSC00601.jpg")
         func developed(own: FrameControls, roll grain: OutputSettings.Grain) -> (RollDeveloper.Job, OutputSettings) {
@@ -517,16 +488,13 @@ private func pins() -> DecodePins {
                                          renderVersion: RenderGraph.version(for: recipe.render.settings)))
             return (RollDeveloper.Job(frame: frame(), recipe: recipe), output)
         }
-        // Its own Off, on a roll at Natural: recorded at Off.
         let (own, recorded) = developed(own: FrameControls(grain: .off), roll: .natural)
         #expect(recorded.grain == .off)
-        // The roll goes to Off: the frame's recipe is the same, and its file is skipped.
         var again = Recipe(frame: frame(), byteCount: 1, stock: stock, stockDigest: stock.digest, roll: RollControls(),
                            own: FrameControls(grain: .off), grain: .off, previous: own.recipe)
         let next = RollDeveloper.Job(frame: frame(), recipe: again)
         #expect(again.render == own.recipe.render)
         #expect(again.lastDevelopMatches(file: file, output: RollDeveloper.output(OutputSettings(grain: .off), for: next)))
-        // A frame that follows the roll is made again.
         let (follows, _) = developed(own: FrameControls(), roll: .natural)
         again = Recipe(frame: frame(), byteCount: 1, stock: stock, stockDigest: stock.digest, roll: RollControls(), own: FrameControls(),
                        grain: .off, previous: follows.recipe)
@@ -534,8 +502,6 @@ private func pins() -> DecodePins {
                                                                                  for: RollDeveloper.Job(frame: frame(), recipe: again))))
     }
 
-    /// A frame's own stock or grain requires recipe version 13, so a build before it refuses the record rather than reopening the
-    /// roll on the frame's stock and saving the frame back without them; a frame with neither keeps the version it needed.
     @Test func aFramesOwnStockOrGrainRequiresVersion13() throws {
         let stock = try toyStock()
         let a = frame("DSC00601.ARW")
@@ -554,7 +520,6 @@ private func pins() -> DecodePins {
         }
     }
 
-    /// `toyStock` with halation, which it has none of.
     private func halatingStock() throws -> Stock {
         let base = try toyStock()
         return Stock(id: base.id, displayName: base.displayName, status: base.status, boxSpeed: base.boxSpeed,
@@ -562,21 +527,16 @@ private func pins() -> DecodePins {
                      print: base.print, halation: Stock.Halation(strength: 0.015, greenShare: 0.25, radiusMicrometres: 180))
     }
 
-    /// A Halation amount requires recipe version 14, a frame's own or a render at any amount but the stock's own, so a build
-    /// before the control refuses the record rather than printing it at the stock's. At 100 a record is the one it was, and a
-    /// stock without halation takes none of the control.
     @Test func aHalationAmountRequiresVersion14() throws {
         let stock = try halatingStock(), a = frame("DSC00601.ARW")
         func recipe(_ stock: Stock, own: FrameControls = FrameControls(), halation: Int = 100) throws -> Recipe {
             try Recipe.make(frame: a, byteCount: 1, stock: stock, stockDigest: stock.digest, roll: RollControls(), own: own,
                             grain: .natural, halation: halation)
         }
-        // The stock's own: no amount recorded, no newer version, and a build before the control reads the record.
         let plain = try recipe(stock)
         #expect(plain.render.halation == "on" && plain.render.halationAmount == nil && plain.render.settings.halationAmount == 1)
         #expect(plain.requiredVersion < 13 && plain.version == plain.requiredVersion)
         #expect(try Recipe.decodeStrict(plain.encoded(), readerVersion: 13) == plain)
-        // The roll's at another value, a frame's own, and a frame's own none.
         let cases: [(FrameControls, Int, Float)] = [(FrameControls(), 150, 1.5), (FrameControls(halation: 40), 100, 0.4),
                                                     (FrameControls(halation: 0), 150, 0)]
         for (own, roll, amount) in cases {
@@ -589,26 +549,20 @@ private func pins() -> DecodePins {
             record.version = 13
             #expect(throws: Recipe.ReadFailure.invalid("a Halation amount requires recipe version 14")) { try record.validate() }
         }
-        // A pin keeps none of the control, which stays live under it.
         let pin = AutomaticBaseline(sourceSHA256: String(repeating: "a", count: 64), stockID: stock.id, stockDigest: stock.digest,
                                     controls: RollControls(), aim: PrintAim(), analysisVersion: ExposureAnalysis.currentVersion,
                                     baseRender: try recipe(stock, halation: 150).render)
         #expect(pin.baseRender.halationAmount == nil && pin.baseRender == plain.render)
-        // A stock without halation: its render does not move with the control.
         let base = try toyStock(), without = try recipe(base, halation: 150)
         #expect(without.render.halation == "off" && without.render.halationAmount == nil && without.requiredVersion < 13)
         #expect(without.render == (try recipe(base)).render)
-        // Output settings saved before the control are at the stock's own, and a value past the range is held to it.
         let saved = try JSONDecoder().decode(OutputSettings.self, from: Data(#"{"grain":"off","size":0,"format":"jpeg","space":"sRGB"}"#.utf8))
         #expect(saved.halation == 100 && OutputSettings(halation: 900).halation == 200 && OutputSettings.halationAmount(-5) == 0)
-        // And written only off it, so a record at the stock's own keeps its bytes.
         let written = { try String(decoding: JSONEncoder().encode($0 as OutputSettings), as: UTF8.self) }
         #expect(try !written(OutputSettings()).contains("halation") && written(OutputSettings(halation: 150)).contains(#""halation":150"#))
         #expect(try JSONDecoder().decode(OutputSettings.self, from: JSONEncoder().encode(OutputSettings(halation: 150))).halation == 150)
     }
 
-    /// A frame's own Halation is the one its develop records and the next develop compares, as its own grain is: a change of the
-    /// roll's makes again the frames that follow the roll, and skips one whose own it does not reach.
     @Test func aFramesOwnHalationIsTheHalationItsDevelopRecordsAndCompares() throws {
         let stock = try halatingStock(), file = URL(fileURLWithPath: "/tmp/out/DSC00601.jpg")
         func recipe(own: FrameControls, roll halation: Int, previous: Recipe? = nil) -> Recipe {
@@ -625,21 +579,16 @@ private func pins() -> DecodePins {
                                        stockDigest: stock.digest, renderVersion: RenderGraph.version(for: made.render.settings)))
             return made
         }
-        // Its own 150, on a roll at 100: recorded at 150.
         let own = developed(own: FrameControls(halation: 150), roll: 100)
         #expect(own.develops.last?.output.halation == 150 && own.render.halationAmount == 1.5)
-        // The roll goes to 60: the frame's recipe is the same, and its file is skipped.
         var again = recipe(own: FrameControls(halation: 150), roll: 60, previous: own)
         #expect(again.render == own.render)
         #expect(again.lastDevelopMatches(file: file, output: output(again, roll: 60)))
-        // A frame that follows the roll is made again.
         let follows = developed(own: FrameControls(), roll: 100)
         again = recipe(own: FrameControls(), roll: 60, previous: follows)
         #expect(again.render != follows.render)
         #expect(!again.lastDevelopMatches(file: file, output: output(again, roll: 60)))
 
-        // A frame on a stock without halation: its develop records the stock's own whatever the roll's is, and writes none of
-        // it, so the roll's moving leaves its file.
         let plain = try toyStock()
         func without(roll halation: Int, own: FrameControls = FrameControls(), previous: Recipe? = nil) -> Recipe {
             Recipe(frame: frame(), byteCount: 1, stock: plain, stockDigest: plain.digest, roll: RollControls(), own: own,
@@ -656,9 +605,6 @@ private func pins() -> DecodePins {
         #expect(next.requiredVersion < 13 && next.lastDevelopMatches(file: file, output: output(next, roll: 60)))
     }
 
-    /// Halation read from a recipe is held to the control's range: a frame's own outside it, or a recorded amount outside it or
-    /// not a number, is refused. An amount written out as 1 is the stock's own and requires nothing, and a recipe back at 100
-    /// that still holds a develop at another amount still requires version 14.
     @Test func halationOutsideItsRangeIsRefusedAndAReceiptsAmountStillRequiresVersion14() throws {
         let stock = try halatingStock(), a = frame("DSC00601.ARW")
         func recipe(own: FrameControls = FrameControls(), halation: Int = 100, previous: Recipe? = nil) throws -> Recipe {
@@ -677,7 +623,6 @@ private func pins() -> DecodePins {
             record.render.halationAmount = amount
             #expect(throws: refused) { try record.validate() }
         }
-        // A develop at 150, then the control back at 100: the frame's render records nothing, and its receipt still does.
         var developed = try recipe(halation: 150)
         developed.develops.append(.init(date: Date(), software: "Argent", output: OutputSettings(halation: 150), file: "/tmp/out/DSC00601.jpg",
                                         width: 10, height: 10, render: developed.render, decode: pins(), readback: nil,
@@ -687,13 +632,11 @@ private func pins() -> DecodePins {
         try back.validate()
         back.develops[0].render.halationAmount = 9
         #expect(throws: refused) { try back.validate() }
-        // Written out as 1, as a hand could: the stock's own, equal to none, and no newer version.
         var written = try recipe()
         let unwritten = written.render
         written.render.halationAmount = 1
         #expect(written.requiredVersion < 13 && written.render == unwritten)
         try written.validate()
-        // A frame's own is held to the range as it is set.
         var own = FrameControls()
         own.setHalation(900, roll: 100)
         #expect(own.halation == 200)
@@ -703,8 +646,6 @@ private func pins() -> DecodePins {
         #expect(own.halation == 0)
     }
 
-    /// Halation stays live under a pin, as grain does: the resolver gives a pinned frame the amount asked now, on a stock with
-    /// halation, and none of it on a stock without.
     @Test func halationStaysLiveUnderAPin() throws {
         let stock = try halatingStock(), plain = try toyStock()
         func pinned(_ stock: Stock, halation: Float) throws -> DevelopSettings {
@@ -723,8 +664,6 @@ private func pins() -> DecodePins {
         #expect(!without.halation && without.halationAmount == 1)
     }
 
-    /// A destination that cannot be written fails every frame at once, before any decode,
-    /// with a line that says so.
     @Test func refusesADestinationItCannotWriteBeforeDecoding() async throws {
         let out = try temporaryFolder(), library = try temporaryFolder()
         defer {
@@ -735,7 +674,6 @@ private func pins() -> DecodePins {
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: out.path)
         let stock = try toyStock()
         let developer = try RollDeveloper(stocks: [stock], software: "Argent test", library: library)
-        // The raw does not exist: a decode would fail with another message.
         let job = RollDeveloper.Job(frame: frame(), recipe: Recipe(frame: frame(), byteCount: 1, stock: stock,
                                                                    stockDigest: stock.digest, roll: RollControls(),
                                                                    own: FrameControls()))
@@ -750,7 +688,6 @@ private func pins() -> DecodePins {
         let a = frame("DSC00601.ARW", in: URL(fileURLWithPath: "/tmp/card/100MSDCF"))
         let b = frame("DSC00601.ARW", in: URL(fileURLWithPath: "/tmp/card/101MSDCF"))
         let c = frame("DSC00602.ARW", in: URL(fileURLWithPath: "/tmp/card/100MSDCF"))
-        // A file nobody developed has c's name; a's own earlier develop has its name.
         try Data().write(to: out.appendingPathComponent("DSC00602.jpg"))
         try Data().write(to: out.appendingPathComponent("DSC00601.jpg"))
         func job(_ f: Frame, ownFile: URL? = nil) -> RollDeveloper.Job {
@@ -768,9 +705,6 @@ private func pins() -> DecodePins {
         #expect(files.map(\.lastPathComponent) == ["DSC00601.jpg", "DSC00601 2.jpg", "DSC00602 2.jpg"])
     }
 
-    /// A develop's file is known by its inode, size and times at its path, not its device, which a
-    /// network share mounted again gives anew: on a share mounted again it is still skipped; written
-    /// over, it is not.
     @Test func aDevelopOnAShareMountedAgainIsStillSkipped() throws {
         let stock = try toyStock()
         let root = try temporaryFolder()
@@ -792,8 +726,6 @@ private func pins() -> DecodePins {
     }
 }
 
-/// Runs only where the CC0 samples are present. Each develop decodes at full size, about 2 s
-/// a frame through RAW 9 (T4, docs/decoder.md) and under 1 s through RAW 8.
 @Suite(.serialized, .rawDecodes) struct DevelopSampleTests {
     private static let samples = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples")
@@ -801,8 +733,6 @@ private func pins() -> DecodePins {
         FileManager.default.fileExists(atPath: samples.appendingPathComponent("ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW").path)
     }
 
-    /// A roll folder of hard links to the samples (the scan skips symbolic links), so recipes
-    /// land in a scratch folder; copies where the scratch folder is on another volume.
     private func roll(_ names: [String]) async throws -> (Roll, URL) {
         let root = try temporaryFolder()
         let folder = root.appendingPathComponent("roll")
@@ -845,7 +775,6 @@ private func pins() -> DecodePins {
         let out = root.appendingPathComponent("out")
         let output = OutputSettings(format: .jpeg, size: .longEdge2048, space: .sRGB)
         let progress = ProgressLog()
-        // The roll's settled Auto decision the jobs print at, which each receipt records.
         let revision = String(repeating: "5", count: 64)
 
         let first = await developer.develop(jobs(roll, developer, stock, own: FrameControls(labBalance: .warm), autoRevision: revision),
@@ -869,24 +798,20 @@ private func pins() -> DecodePins {
             #expect(recipe.develops[0].autoRevision == revision)
             #expect(recipe.frame == FrameControls(labBalance: .warm))
         }
-        // Only the developed images are written to the output folder; no sidecars or partial files.
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).sorted()
                 == files.map(\.lastPathComponent).sorted())
 
-        // The same develop again finds every file there from the same recipe.
         let modified = try files.map { try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
         let second = await developer.develop(jobs(roll, developer, stock, own: FrameControls(labBalance: .warm), autoRevision: revision),
                                              to: out, output: output)
         #expect(second == files.map { .alreadyDeveloped($0) })
         #expect(try files.map { try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate } == modified)
 
-        // A new setting develops every frame again, over its own file.
         let fourth = await developer.develop(jobs(roll, developer, stock, own: FrameControls(labBalance: .cool)),
                                              to: out, output: output)
         #expect(fourth == files.map { .developed($0) })
         #expect(RecipeStore.read(for: roll.frames[0], library: library)?.develops.count == 2)
 
-        // From the sidecar alone, into another folder, the same pixels as its newest develop.
         let refs = try files.map { try Self.pixels($0) }
         let again = root.appendingPathComponent("again")
         let fromSidecar = roll.frames.map { RollDeveloper.Job(frame: $0, recipe: RecipeStore.read(for: $0, library: library)!) }
@@ -898,9 +823,6 @@ private func pins() -> DecodePins {
         developer.trim()
     }
 
-    /// The print written over the decoded frame's own texture, as a develop writes it, is the
-    /// print written to a texture of its own, sample for sample, at full size through each decoder,
-    /// from half-float dye amounts and from the 32-bit ones a 16-bit TIFF develop holds.
     @Test(.enabled(if: DevelopSampleTests.hasSamples))
     func aPrintWrittenOverItsFrameIsTheSame() throws {
         let stock = try toyStock()
@@ -930,9 +852,6 @@ private func pins() -> DecodePins {
         }
     }
 
-    /// A 16-bit TIFF develop prints from 32-bit dye amounts and writes RGB at 48 bits a pixel, with
-    /// no alpha, in the output space's profile; its receipt names the 32-bit dyes, so the same
-    /// develop again finds its file.
     @Test(.enabled(if: DevelopSampleTests.hasSamples))
     func aSixteenBitDevelopWritesRGBFromThirtyTwoBitDyesAndIsFoundAgain() async throws {
         let (roll, root) = try await roll(["ILCE-7M4_DSC06676_FullFrame-LossLess-Compressed-Small.ARW"])
@@ -973,7 +892,6 @@ private func pins() -> DecodePins {
         let (roll, root) = try await roll(names)
         defer { try? FileManager.default.removeItem(at: root) }
         let stock = try toyStock()
-        // Memory enough for both lanes whatever this process holds; the budget's own stop is tested below.
         let developer = try RollDeveloper(stocks: [stock], software: "Argent test", library: root.appendingPathComponent("library"),
                                           memoryTarget: 64 << 30)
         let out = root.appendingPathComponent("out")
@@ -990,8 +908,6 @@ private func pins() -> DecodePins {
             return await developer.develop(jobs(roll, developer, stock), to: out,
                                            output: OutputSettings(size: .longEdge2048))
         }
-        // Source verification and durable recipe publication precede decode. Stop at a
-        // known frame boundary rather than assume a particular machine reaches it in 150 ms.
         let bothDecoding = await withTaskGroup(of: Bool.self) { group in
             group.addTask {
                 var count = 0
@@ -1015,13 +931,11 @@ private func pins() -> DecodePins {
         #expect(bothDecoding, "Both decode lanes did not start before the bounded wait ended")
         developer.observeStage = nil
         let developed = outcomes.compactMap(\.file)
-        // The two frames decoding when the stop came finish; the rest wait for the next develop.
         #expect(developed.count == RollDeveloper.lanes, "\(outcomes)")
         #expect(outcomes.filter { $0 == .stopped }.count == names.count - RollDeveloper.lanes)
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).sorted()
                 == developed.map(\.lastPathComponent).sorted())
 
-        // The next develop picks up the rest and skips the two already there.
         let rest = await developer.develop(jobs(roll, developer, stock), to: out, output: OutputSettings(size: .longEdge2048))
         #expect(rest.filter { if case .alreadyDeveloped = $0 { true } else { false } }.count == RollDeveloper.lanes)
         #expect(rest.filter { if case .developed = $0 { true } else { false } }.count == names.count - RollDeveloper.lanes)
@@ -1029,7 +943,6 @@ private func pins() -> DecodePins {
 }
 
 extension DevelopSampleTests {
-    /// A develop whose recipe holds masks prints through them: only the developed picture goes to the output folder.
     @Test(.enabled(if: DevelopSampleTests.hasSamples))
     func aFrameWithMasksDevelopsThroughThem() async throws {
         let (roll, root) = try await roll(["ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW"])
@@ -1124,7 +1037,6 @@ extension DevelopSampleTests {
         let job = captured
         developer.observeStage = { _, stage, begins in
             if stage == .encode, begins {
-                // Source checks have completed; make only the final working-recipe write fail.
                 do { try Data("not a directory".utf8).write(to: library) }
                 catch { Issue.record("Could not block the recipe library: \(error)") }
             }
@@ -1154,8 +1066,6 @@ extension DevelopSampleTests {
         developer.trim()
     }
 
-    /// A budget with room for no frame beside another develops every frame, one at a time, and a stop
-    /// leaves the frames still waiting to be let in, with no file of theirs.
     @Test(.enabled(if: DevelopSampleTests.hasSamples))
     func aTightBudgetDevelopsOneFrameAtATimeAndStops() async throws {
         let names = ["ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW", "ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW",
@@ -1175,8 +1085,6 @@ extension DevelopSampleTests {
         #expect(inFlight.most == 1)
         #expect(developer.lastAdmissions.map { $0.admitted == names.count && $0.waited > 0 } == true)
 
-        // Cancel after the first frame is admitted, not after a guessed hashing/decoding delay.
-        // Hold its decode until cancellation reaches the waiting operations.
         let again = root.appendingPathComponent("again")
         let (decodeStarted, started) = AsyncStream<Void>.makeStream()
         let resumeDecode = DispatchSemaphore(value: 0)
@@ -1200,10 +1108,6 @@ extension DevelopSampleTests {
                 == stopped.compactMap(\.file).map(\.lastPathComponent).sorted())
     }
 
-    /// A develop at 3000 MiB or above decodes RAW 9 in 2048-pixel tiles, weighs the frame at 2048 in
-    /// the memory gate, records 2048 in the receipt's decode pins and reports it on the developer;
-    /// an explicit tile at init still wins, RAW 8 keeps 768, and a tile change never redoes a file
-    /// already developed.
     @Test(.enabled(if: DevelopSampleTests.hasSamples))
     func aRaisedTargetDevelopsRAW9At2048WeighsAt2048AndRecordsIt() async throws {
         let large = "ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW"
@@ -1227,7 +1131,6 @@ extension DevelopSampleTests {
                 editRevision: 1, editLineage: "tile-test"))
         }
 
-        // Default target (2000 MiB): RAW 9 decodes and weighs at 1024 and records 1024 in the receipt.
         let outDefault = root.appendingPathComponent("out-2000")
         let defaultOutcomes = await developer.develop([try makeJob(raw9Frame)], to: outDefault, output: output, memoryTarget: 2000 << 20)
         guard case .developed(let defaultFile) = defaultOutcomes[0] else { Issue.record("\(defaultOutcomes)"); return }
@@ -1238,12 +1141,10 @@ extension DevelopSampleTests {
         let receipt2000 = try #require(try await writer.load(for: raw9Frame, library: library))
         #expect(receipt2000.develops.last?.decode?.tileSize == 1024)
 
-        // Files already developed at 1024 are skipped at 3000 MiB: changing the tile never redoes them.
         let skipped = await developer.develop([RollDeveloper.Job(frame: raw9Frame, recipe: receipt2000)],
                                               to: outDefault, output: output, memoryTarget: 3000 << 20)
         #expect(skipped == [.alreadyDeveloped(defaultFile)])
 
-        // Raised target (3000 MiB) into a new folder on the same developer: RAW 9 decodes and weighs at 2048 and records 2048.
         let outRaised = root.appendingPathComponent("out-3000")
         let raisedOutcomes = await developer.develop([try makeJob(raw9Frame)], to: outRaised, output: output, memoryTarget: 3000 << 20)
         guard case .developed = raisedOutcomes[0] else { Issue.record("\(raisedOutcomes)"); return }
@@ -1253,7 +1154,6 @@ extension DevelopSampleTests {
         let receipt3000 = try #require(try await writer.load(for: raw9Frame, library: library))
         #expect(receipt3000.develops.last?.decode?.tileSize == 2048)
 
-        // RAW 8 keeps its 768-pixel tile even when the develop's target is raised.
         let raw8Outcomes = await developer.develop([try makeJob(raw8Frame)], to: outRaised, output: output, memoryTarget: 3000 << 20)
         guard case .developed = raw8Outcomes[0] else { Issue.record("\(raw8Outcomes)"); return }
         let raw8Size = RollDeveloper.pixelSize(of: raw8Frame.url)
@@ -1261,7 +1161,6 @@ extension DevelopSampleTests {
         let raw8Receipt = try #require(try await writer.load(for: raw8Frame, library: library))
         #expect(raw8Receipt.develops.last?.decode?.tileSize == 768)
 
-        // An explicit tile at init still wins over the target's rule.
         let pinned = try RollDeveloper(stocks: [stock], software: "Argent test", library: library,
                                        digests: digests, learnedDecodeTile: 1536, memoryTarget: 2000 << 20, recipeWriter: writer)
         let outPinned = root.appendingPathComponent("out-pinned")
@@ -1311,30 +1210,24 @@ private final class InFlight: @unchecked Sendable {
 
     @Test func budgetPrecedencePrefersOverridesThenChoiceThenDefaultRule() {
         let ram24: UInt64 = 24 << 30
-        // Environment override beats UserDefaults override, user choice and default rule.
         #expect(DevelopBudget.resolve(choice: .gb6, environmentOverride: "3500", defaultsOverride: 5000, physicalMemory: ram24)
                 == 3500 << 20)
-        // UserDefaults override beats user choice and default rule.
         #expect(DevelopBudget.resolve(choice: .gb6, environmentOverride: nil, defaultsOverride: 5000, physicalMemory: ram24)
                 == 5000 << 20)
-        // Invalid or non-positive overrides fall through to the next source.
         #expect(DevelopBudget.resolve(choice: .gb4, environmentOverride: "0", defaultsOverride: 3200, physicalMemory: ram24)
                 == 3200 << 20)
         #expect(DevelopBudget.resolve(choice: .gb4, environmentOverride: "not-a-number", defaultsOverride: -1, physicalMemory: ram24)
                 == 4000 << 20)
         #expect(DevelopBudget.resolve(choice: .gb4, environmentOverride: nil, defaultsOverride: true, physicalMemory: ram24)
                 == 4000 << 20)
-        // User choice beats default rule when offered.
         #expect(DevelopBudget.resolve(choice: .gb3, physicalMemory: 12 << 30) == 3000 << 20)
         #expect(DevelopBudget.resolve(choice: .gb4, physicalMemory: 16 << 30) == 4000 << 20)
         #expect(DevelopBudget.resolve(choice: .gb6, physicalMemory: ram24) == 6000 << 20)
-        // Default rule when nothing else is chosen.
         #expect(DevelopBudget.resolve(choice: .default, physicalMemory: 8 << 30) == 1024 << 20)
         #expect(DevelopBudget.resolve(choice: .default, physicalMemory: 12 << 30) == 1536 << 20)
         #expect(DevelopBudget.resolve(choice: .default, physicalMemory: 16 << 30) == 2000 << 20)
         #expect(DevelopBudget.resolve(choice: .default, physicalMemory: 64 << 30) == 2000 << 20)
 
-        // End-to-end key lookup through `target(choice:physicalMemory:environment:defaults:)`.
         let defaults = MemoryDefaults()
         #expect(DevelopBudget.target(choice: .gb4, physicalMemory: ram24, environment: [:], defaults: defaults) == 4000 << 20)
         defaults.set(3500, forKey: DevelopBudget.overrideDefaultsKey)
@@ -1380,26 +1273,22 @@ private final class InFlight: @unchecked Sendable {
                             editRevision: 1, editLineage: "budget-test")
         let job = RollDeveloper.Job(frame: item, recipe: recipe)
 
-        // Passing an explicit budget uses it for the gate without mutating the developer's default.
         _ = await developer.develop([job], to: outDir, output: OutputSettings(), memoryTarget: 4000 << 20)
         #expect(developer.memoryTarget == defaultTarget)
         #expect(developer.lastMemoryTarget == 4000 << 20)
         #expect(developer.lastGateCeiling == (4000 << 20) - DevelopBudget.margin)
         #expect(developer.lastAdmissions?.admitted == 1)
 
-        // A tight per-develop budget on the same developer actually makes the gate wait before admitting.
         _ = await developer.develop([job], to: outDir, output: OutputSettings(), memoryTarget: 1 << 20)
         #expect(developer.lastMemoryTarget == 1 << 20)
         #expect(developer.lastGateCeiling == (1 << 20) - DevelopBudget.margin)
         #expect(developer.lastAdmissions.map { $0.admitted == 1 && $0.waited == 1 } == true)
 
-        // A generous per-develop budget on the same developer admits immediately without waiting.
         _ = await developer.develop([job], to: outDir, output: OutputSettings(), memoryTarget: 6000 << 20)
         #expect(developer.lastMemoryTarget == 6000 << 20)
         #expect(developer.lastGateCeiling == (6000 << 20) - DevelopBudget.margin)
         #expect(developer.lastAdmissions.map { $0.admitted == 1 && $0.waited == 0 } == true)
 
-        // Omitting `memoryTarget` falls back to the developer's own target.
         _ = await developer.develop([job], to: outDir, output: OutputSettings())
         #expect(developer.lastMemoryTarget == defaultTarget)
         #expect(developer.lastGateCeiling == defaultTarget - DevelopBudget.margin)
@@ -1470,12 +1359,9 @@ private final class InFlight: @unchecked Sendable {
         #expect(DevelopBudget.decodeCost(width: 7008, height: 4672, decoder: .raw9, tile: 768) == pixels * 8 + 530 * mb)
         #expect(DevelopBudget.decodeCost(width: 7008, height: 4672, decoder: .raw9, tile: nil) == pixels * 8 + 1080 * mb)
         #expect(DevelopBudget.decodeCost(width: 7008, height: 4672, decoder: .inHouse, tile: 768) == pixels * 8 + pixels * 87 / 10)
-        // The in-house decoder's buffers kept from its last decode are not allocated again.
         #expect(DevelopBudget.decodeCost(width: 7008, height: 4672, decoder: .inHouse, tile: 768, inHouseKept: 300 * mb) == pixels * 8)
     }
 
-    /// A 16-bit develop holds its dye amounts in 32-bit floats (`DyeStorage`): 8 bytes a pixel more than half floats, 262 MB at
-    /// 33 MP, weighed with the frame as its render's cost (`MemoryGate.admit`'s `render`). JPEG and HEIC add nothing.
     @Test func thirtyTwoBitDyesAreChargedToSixteenBitDevelops() throws {
         let stock = try toyStock(), settings = DevelopSettings(), pixels = 7008 * 4672
         #expect(DevelopBudget.floatDyesCost(format: .tiff16, stock: stock, settings: settings, width: 7008, height: 4672) == pixels * 8)
@@ -1488,35 +1374,27 @@ private final class InFlight: @unchecked Sendable {
         #expect(tiff == .init(filmPasses: 0, everyFormat: 0, floatDyes: pixels * 8))
     }
 
-    /// A render's cost is weighed with its frame and counts for the frames after it until its film passes are done, but once
-    /// whatever the frames in flight: renders run one at a time, so the largest still to come counts, not their sum.
     @Test func aRendersCostCountsOnceBesideTheFramesInFlight() {
         let footprint = Footprint(500)
-        // The floor at the reference: no excess, and frames fit under 3000.
         let gate = MemoryGate(ceiling: 3000, maxInFlight: 3, floorReference: 1 << 40, floorQuiet: 0.01,
                               pendingWindow: 0, loneWait: 0.1, footprint: { footprint.value })
-        // Alone, weighed with its render: 2500 + 300 + 300 is over 3000.
         footprint.value = 2500
         #expect(!gate.admit(decode: 300, render: 300, frame: 0, stopped: { true }))
         footprint.value = 2300
         #expect(gate.admit(decode: 300, render: 300, frame: 0, stopped: { true }))
         #expect(gate.renderStillToCome == 300)
-        // Beside frame 0, frame 1's render and frame 0's count once: 2400 + 300 + 300 fits, 2401 does not.
         footprint.value = 2401
         #expect(!gate.admit(decode: 300, render: 300, frame: 1, stopped: { true }))
         footprint.value = 2400
         #expect(gate.admit(decode: 300, render: 300, frame: 1, stopped: { true }))
-        // A smaller render beside them waits on the largest still to come.
         footprint.value = 2401
         #expect(!gate.admit(decode: 300, render: 100, frame: 2, stopped: { true }))
-        // Once their film passes are done, their renders are gone.
         gate.filmPassesDone(frame: 0)
         gate.filmPassesDone(frame: 1)
         #expect(gate.renderStillToCome == 0)
         footprint.value = 2600
         #expect(gate.admit(decode: 300, render: 100, frame: 2, stopped: { true }))
         #expect(gate.renderStillToCome == 100)
-        // Leaving takes a frame's render with it.
         gate.leave(frame: 0); gate.leave(frame: 1); gate.leave(frame: 2)
         #expect(gate.renderStillToCome == 0)
     }
@@ -1525,16 +1403,13 @@ private final class InFlight: @unchecked Sendable {
         #expect(DevelopBudget.plan(for: .jpeg, lanes: 2, pictures: 2, allInHouse: true) == .init(framesInFlight: 4, keepsInHouseBuffers: true))
         #expect(DevelopBudget.plan(for: .heic, lanes: 2, pictures: 2, allInHouse: true) == .init(framesInFlight: 2, keepsInHouseBuffers: true))
         #expect(DevelopBudget.plan(for: .tiff16, lanes: 2, pictures: 1, allInHouse: true) == .init(framesInFlight: 2, keepsInHouseBuffers: false))
-        // Beside Apple's decodes the in-house decoder's buffers go after each decode.
         #expect(DevelopBudget.plan(for: .jpeg, lanes: 2, pictures: 2, allInHouse: false) == .init(framesInFlight: 4, keepsInHouseBuffers: false))
     }
 
     @Test func theGateLetsInWhatFitsBesideTheFootprintAndOneFrameAlways() async {
         let footprint = Footprint(900)
         let gate = MemoryGate(ceiling: 1000, maxInFlight: 2, pendingWindow: 0.2, loneWait: 0.1, footprint: { footprint.value })
-        // Over the ceiling with no other frame in, after waiting for memory on its way back.
         #expect(gate.admit(decode: 300, stopped: { false }))
-        // Beside it only once the footprint has room for its decode.
         let second = Task.detached { gate.admit(decode: 300, stopped: { false }) }
         try? await Task.sleep(for: .milliseconds(100))
         footprint.value = 701
@@ -1542,10 +1417,7 @@ private final class InFlight: @unchecked Sendable {
         #expect(gate.counts.admitted == 1)
         footprint.value = 700
         #expect(await second.value)
-        // Both waited, the first for memory on its way back.
         #expect(gate.counts == (2, 2))
-        // No third while two are in flight, whatever the room; a frame waiting when the develop stops
-        // is not let in.
         footprint.value = 0
         #expect(!gate.admit(decode: 1, stopped: { true }))
         gate.leave()
@@ -1556,13 +1428,9 @@ private final class InFlight: @unchecked Sendable {
         #expect(gate.loneCount == 2)
     }
 
-    /// The previews' decodes and a develop's frames take turns, so the gate never lets a frame in
-    /// beside a preview decode it cannot see coming (docs/manual-development-validation.md,
-    /// "Develops started with the frame view open").
     @Test func theDevelopsFramesAndThePreviewsDecodesTakeTurns() async {
         let turns = DecodeTurns()
         let gate = MemoryGate(ceiling: 1000, maxInFlight: 2, turns: turns, footprint: { 0 })
-        // Outside a develop a preview decode only counts itself in, and holds a develop's first frame back.
         #expect(turns.beginPreview(stopped: { true }))
         let first = Task.detached { gate.admit(decode: 100, stopped: { false }) }
         try? await Task.sleep(for: .milliseconds(100))
@@ -1570,8 +1438,6 @@ private final class InFlight: @unchecked Sendable {
         turns.endPreview()
         #expect(await first.value)
 
-        // While a develop runs a preview decode waits for the frames under way, and no frame starts
-        // while it waits, whatever the room.
         turns.isDevelopRunning = true
         let preview = Task.detached { turns.beginPreview(stopped: { false }) }
         try? await Task.sleep(for: .milliseconds(100))
@@ -1580,7 +1446,6 @@ private final class InFlight: @unchecked Sendable {
         gate.leave()
         #expect(await preview.value)
 
-        // Nor while it runs, nor beside a second one, which waits for the first; then the frame goes in.
         let second = Task.detached { turns.beginPreview(stopped: { false }) }
         let frame = Task.detached { gate.admit(decode: 1, stopped: { false }) }
         try? await Task.sleep(for: .milliseconds(100))
@@ -1590,7 +1455,6 @@ private final class InFlight: @unchecked Sendable {
         turns.endPreview()
         #expect(await frame.value)
 
-        // A preview decode given up on while it waits is not counted.
         #expect(!turns.beginPreview(stopped: { true }))
         #expect(turns.counts == (frames: 1, previewsWaiting: 0, previewsRunning: 0))
         gate.leave()
@@ -1598,27 +1462,21 @@ private final class InFlight: @unchecked Sendable {
         #expect(turns.counts == (frames: 0, previewsWaiting: 0, previewsRunning: 0))
     }
 
-    /// The gate reads the floor it starts from once the previews are quiet, and lowers its ceiling by how
-    /// far the floor, with what the previews hold now, is above the reference (docs/manual-development-
-    /// validation.md, "Develops started with the frame view open").
     @Test func theGateLowersItsCeilingByTheFloorsExcess() async {
         let turns = DecodeTurns()
         let held = Footprint(100), footprint = Footprint(600)
         turns.previewsHeld = { held.value }
         let gate = MemoryGate(ceiling: 2000, maxInFlight: 2, turns: turns, floorReference: 250,
                               floorQuiet: 0.05, floorWaitLimit: 5, pendingWindow: 0.2, loneWait: 0.1, footprint: { footprint.value })
-        // Not while a preview render runs.
         turns.beginRender()
         let first = Task.detached { gate.admit(decode: 300, stopped: { false }) }
         try? await Task.sleep(for: .milliseconds(100))
         #expect(gate.counts.admitted == 0)
         turns.endRender()
         #expect(await first.value)
-        // The footprint less what the previews hold.
         #expect(gate.floorReport.floor == 500)
         #expect(gate.floorReport.quiet)
 
-        // 500 + 100 - 250 = 350 comes off the ceiling: a frame beside the first fits under 1650.
         footprint.value = 1351
         let second = Task.detached { gate.admit(decode: 300, stopped: { false }) }
         try? await Task.sleep(for: .milliseconds(100))
@@ -1627,7 +1485,6 @@ private final class InFlight: @unchecked Sendable {
         #expect(await second.value)
         #expect(gate.floorReport.largestExcess == 350)
 
-        // What the previews take back during the develop comes off it too.
         gate.leave()
         held.value = 200
         footprint.value = 1251
@@ -1638,30 +1495,25 @@ private final class InFlight: @unchecked Sendable {
         #expect(await third.value)
         #expect(gate.floorReport.largestExcess == 450)
 
-        // With none in flight a frame still goes in, whatever the excess, after at most its wait.
         gate.leave()
         gate.leave()
         footprint.value = 5000
         #expect(gate.admit(decode: 300, stopped: { false }))
     }
 
-    // Cover both an ordinary retry and the final reading when the wait expires.
     @Test(arguments: [5.0, 0.000_001])
     func theFirstWaitReleasesOnlyTheMemoryThatCameBack(loneWait: TimeInterval) {
         let footprint = Footprint(900)
         let gate = MemoryGate(ceiling: 1800, maxInFlight: 2, floorReference: 250, pendingWindow: 30,
                               loneWait: loneWait, footprint: { footprint.value })
-        // The first decode cannot fit under 1800 - (900 - 250). The prior roll returns 500 bytes.
         #expect(gate.admit(decode: 400, stopped: { footprint.value = 400; return false }))
         #expect(gate.floorReport.floor == 400)
         #expect(gate.floorReport.largestExcess == 650)
-        // The lowered ceiling is 1650, with 400 live and the first 400 still pending.
         #expect(!gate.admit(decode: 851, stopped: { true }))
         #expect(gate.admit(decode: 850, stopped: { true }))
         gate.leave()
         gate.leave()
 
-        // A later wait, even with no frames in flight, cannot renegotiate the floor.
         footprint.value = 1400
         #expect(gate.admit(decode: 400, stopped: { footprint.value = 300; return false }))
         #expect(gate.floorReport.floor == 400)
@@ -1674,8 +1526,6 @@ private final class InFlight: @unchecked Sendable {
         let gate = MemoryGate(ceiling: 1800, maxInFlight: 2, floorReference: 250, pendingWindow: 30,
                               loneWait: 10, footprint: { footprint.value })
         let deadline = ProcessInfo.processInfo.systemUptime + 5
-        // Both lanes read 900 before the memory comes back. The second needs the new floor
-        // to fit beside the first, even though it started waiting with the old one.
         // admit blocks on a condition. Both lanes must be able to reach it
         // even when the cooperative executor has only one worker.
         @Sendable func start(_ i: Int) async -> Bool {
@@ -1720,15 +1570,9 @@ private final class InFlight: @unchecked Sendable {
         }
     }
 
-    /// A frame let in with none in flight waits, at most `loneWait`, for the footprint with its decode
-    /// to fit, and its decode counts beside the footprint for `pendingWindow` when the next frame is
-    /// weighed: a decode shows in the footprint only 0.17 to 0.42 s after it starts, and two frames let
-    /// in together took S3 over the target (docs/manual-development-validation.md, "Develops started
-    /// with the frame view open").
     @Test func aFrameLetInAloneIsWeighedAndCountedUntilItShows() async {
         func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
         let footprint = Footprint(1800)
-        // A reference above any floor here, so no excess.
         let gate = MemoryGate(ceiling: 2000, maxInFlight: 2, floorReference: 1 << 40, floorQuiet: 0.01,
                               pendingWindow: 1, loneWait: 0.2, footprint: { footprint.value })
         let asked = uptime()
@@ -1737,32 +1581,24 @@ private final class InFlight: @unchecked Sendable {
         #expect(first - asked >= 0.2)
         #expect(gate.loneCount == 1)
 
-        // Beside it, its decode counts until 1 s after it went in: 1500 + 300 + 300 is over 2000.
         footprint.value = 1500
         #expect(!gate.admit(decode: 300, stopped: { true }))
         #expect(gate.admit(decode: 300, stopped: { false }))
         #expect(uptime() - first >= 1)
 
-        // A frame let in beside another is not counted: the next fits at once beside it.
         gate.leave()
         #expect(gate.admit(decode: 300, stopped: { true }))
         #expect(gate.loneCount == 1)
         gate.leave()
         gate.leave()
 
-        // Alone and fitting, a frame goes in at once.
         footprint.value = 0
         #expect(gate.admit(decode: 300, stopped: { true }))
     }
 
-    /// While the floor is above the reference, every frame let in counts its decode until it shows, not
-    /// only one let in alone: in S3 a frame let in beside others, and another 62 ms later beside it, took
-    /// the develop over the target (docs/manual-development-validation.md, "Develops started with the
-    /// frame view open").
     @Test func aboveTheReferenceFloorEveryFrameLetInIsCounted() async {
         func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
         let footprint = Footprint(500)
-        // Floor 500 against a reference of 100: an excess of 400, so frames fit under 2600.
         let gate = MemoryGate(ceiling: 3000, maxInFlight: 2, floorReference: 100, floorQuiet: 0.01,
                               pendingWindow: 1, loneWait: 0.2, footprint: { footprint.value })
         #expect(gate.admit(decode: 300, stopped: { true }))
@@ -1771,7 +1607,6 @@ private final class InFlight: @unchecked Sendable {
         let second = uptime()
         #expect(gate.loneCount == 1)
         #expect(gate.floorReport.largestExcess == 400)
-        // The first leaves; beside the second, its decode counts: 2000 + 300 + 300 is over 2600.
         gate.leave()
         footprint.value = 2000
         #expect(!gate.admit(decode: 300, stopped: { true }))
@@ -1779,26 +1614,18 @@ private final class InFlight: @unchecked Sendable {
         #expect(uptime() - second >= 1)
     }
 
-    /// A decode that shows in the footprint gradually, RAW 9's, counts beside it for what of it has not
-    /// shown yet, from all of it to none over its time, though its frame went in beside others and the floor
-    /// is at the reference: two RAW 9 frames let in 0.14 s apart took 16-bit TIFF develops with frames
-    /// opened during them over the target (docs/manual-development-validation.md, "RAW 9 on the M5 Pro").
     @Test func aDecodeThatShowsGraduallyCountsUntilItHasShown() async {
         func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
         let footprint = Footprint(100)
-        // At the reference floor, and RAW 8's window 0: only the gradual decode is counted.
         let gate = MemoryGate(ceiling: 1500, maxInFlight: 3, floorReference: 1 << 40, floorQuiet: 0.01,
                               pendingWindow: 0, loneWait: 0.1, footprint: { footprint.value })
         #expect(gate.admit(decode: 300, stopped: { true }))
-        // Beside the first, a frame weighed as RAW 8's would fit, and again after it.
         #expect(gate.admit(decode: 800, showsOver: 1, stopped: { true }))
         let gradual = uptime()
-        // 100 + 800 + 700 is over 1500 at once; it fits once 100 of the 800 has had time to show.
         #expect(!gate.admit(decode: 700, stopped: { true }))
         #expect(gate.admit(decode: 700, stopped: { false }))
         #expect(uptime() - gradual >= 0.1)
         gate.leave(); gate.leave(); gate.leave()
-        // Without `showsOver` the same frames go in at once.
         let classic = MemoryGate(ceiling: 1500, maxInFlight: 3, floorReference: 1 << 40, floorQuiet: 0.01,
                                  pendingWindow: 0, loneWait: 0.1, footprint: { footprint.value })
         #expect(classic.admit(decode: 300, stopped: { true }))
@@ -1806,27 +1633,20 @@ private final class InFlight: @unchecked Sendable {
         #expect(classic.admit(decode: 700, stopped: { true }))
     }
 
-    /// While the floor is above the reference, the film passes still to come of a frame in flight count
-    /// beside the footprint until they are done; at or under it they do not (docs/manual-development-
-    /// validation.md, "fix⁗").
     @Test func filmPassesStillToComeCountAboveTheReferenceFloor() {
         let footprint = Footprint(500)
-        // Floor 500, reference 100: frames fit under 3000 - 400 = 2600. No decode pending after 0.
         let gate = MemoryGate(ceiling: 3000, maxInFlight: 2, floorReference: 100, floorQuiet: 0.01,
                               pendingWindow: 0, loneWait: 0.1, footprint: { footprint.value })
         #expect(gate.admit(decode: 300, filmPasses: 400, frame: 0, stopped: { true }))
-        // 1901 + 400 + 300 is over 2600 until frame 0's film passes are done.
         footprint.value = 1901
         #expect(!gate.admit(decode: 300, filmPasses: 400, frame: 1, stopped: { true }))
         gate.filmPassesDone(frame: 0)
         #expect(gate.admit(decode: 300, filmPasses: 400, frame: 1, stopped: { true }))
-        // Leaving takes a frame's film passes with it.
         gate.leave(frame: 0)
         #expect(!gate.admit(decode: 300, filmPasses: 400, frame: 2, stopped: { true }))
         gate.leave(frame: 1)
         gate.leave()
 
-        // At the reference floor nothing is counted so.
         let level = MemoryGate(ceiling: 3000, maxInFlight: 2, floorReference: 1 << 40, floorQuiet: 0.01,
                                pendingWindow: 0, loneWait: 0.1, footprint: { footprint.value })
         footprint.value = 500
@@ -1835,12 +1655,9 @@ private final class InFlight: @unchecked Sendable {
         #expect(level.admit(decode: 300, filmPasses: 400, frame: 1, stopped: { true }))
     }
 
-    /// A decode's end and a trim restart the quiet; the gate reads the floor at its wait's limit whatever
-    /// runs, and a frame stopped before then is not let in.
     @Test func theGateWaitsForTheQuietAtMostItsLimit() async {
         let turns = DecodeTurns()
         func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
-        // Outside a develop a preview decode only counts itself in; the floor waits for its end and then the quiet.
         let afterDecode = MemoryGate(ceiling: 2000, maxInFlight: 2, turns: turns, floorQuiet: 0.2, floorWaitLimit: 5, footprint: { 900 })
         #expect(turns.beginPreview(stopped: { false }))
         let first = Task.detached { afterDecode.admit(decode: 1, stopped: { false }) ? uptime() : 0 }
@@ -1858,7 +1675,6 @@ private final class InFlight: @unchecked Sendable {
         #expect(uptime() - trimmed >= 0.2)
         afterTrim.leave()
 
-        // A render that does not end holds the floor back only to the limit.
         let limited = MemoryGate(ceiling: 2000, maxInFlight: 2, turns: turns, floorQuiet: 0.05, floorWaitLimit: 0.2, footprint: { 900 })
         let stopped = MemoryGate(ceiling: 2000, maxInFlight: 2, turns: turns, floorQuiet: 0.05, floorWaitLimit: 5, footprint: { 0 })
         turns.beginRender()

@@ -2,10 +2,7 @@ import Foundation
 import Testing
 @testable import ArgentCore
 
-/// The CPU sample is the tetrahedral read it always was, bit for bit, the sign of a zero included: a domain whose
-/// minimum is -0 is addressed through `input - domainMin`, which makes an input of -0 a +0, like any other domain.
 @Suite struct LUT3DSignedZeroTests {
-    /// The read as it was written before it was vectorized: clamp, address, cube, and the six tetrahedra.
     private func reference(_ lut: LUT3D, _ encoded: SIMD3<Float>) -> SIMD3<Float> {
         let n = lut.size
         let input = encoded.clamped(lowerBound: lut.domainMin, upperBound: lut.domainMax)
@@ -48,7 +45,6 @@ import Testing
         }
         let specials: [Float] = [0, -0, 1, -1, 0.5, 0.25, 2, -0.5, .leastNonzeroMagnitude, -.leastNonzeroMagnitude, .infinity, -.infinity]
         for size in [2, 3, 9] {
-            // Tables of zeros of both signs, halves and ones, so that many samples are exactly zero.
             var text = "LUT_3D_SIZE \(size)\n" + domain
             for _ in 0..<(size * size * size) {
                 text += (0..<3).map { _ in ["0", "-0", "1", "0.5"][Int(next() % 4)] }.joined(separator: " ") + "\n"
@@ -62,7 +58,6 @@ import Testing
                 let same = (0..<3).allSatisfy { got[$0].bitPattern == want[$0].bitPattern }
                 #expect(same, "size \(size), at \(p): \(got) against \(want)")
                 if !same { return }
-                // Every fixture node is representable in half. Only the final storage rounds.
                 let stored = lut.withSampler { $0.storedSample(p) }
                 let matches = (0..<3).allSatisfy { stored[$0].bitPattern == Float(Float16(want[$0])).bitPattern }
                 #expect(matches, "stored size \(size), at \(p): \(stored) against \(want)")

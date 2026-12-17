@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Run scripts/stock-archive.py on disposable bundled stocks and archived revisions."""
 
 import hashlib
 import json
@@ -20,7 +19,6 @@ def sha(data):
 
 
 def write_stock(folder, stock_id, files, revision="2026-12-08-1", schema=3, declare=None):
-    """A stock folder: files by name, and a manifest naming negative.lut3d, print.lut3d and, when there, endura.lut3d."""
     folder.mkdir(parents=True)
     for name, data in files.items():
         (folder / name).write_bytes(data)
@@ -38,7 +36,6 @@ def write_stock(folder, stock_id, files, revision="2026-12-08-1", schema=3, decl
 
 
 def redeclare(folder, name, data):
-    """A later bake of the bundled stock: name holds data and its manifest declares it."""
     (folder / name).write_bytes(data)
     manifest = json.loads((folder / "stock.json").read_text())
     manifest["assets"][name] = sha(data)
@@ -87,7 +84,6 @@ class StockArchiveTests(unittest.TestCase):
         self.assertEqual(self.check().returncode, 0)
 
     def test_a_bundled_lut_that_no_longer_matches_leaves_the_revision_its_own_copy(self):
-        # A later bake changed the negative: the revision keeps the bytes it was released with.
         redeclare(self.bundled, "negative.lut3d", N2)
         self.revision("kodak-a", {"negative.lut3d": N1, "print.lut3d": P1})
         self.bundle()
@@ -134,7 +130,6 @@ class StockArchiveTests(unittest.TestCase):
         self.assertIn("print.lut3d is missing", result.stderr)
 
     def test_schema_2_revisions_are_copied_whole_and_hidden_files_stay_out(self):
-        # No assets map, so nothing to find a file by: Stock.load reads a schema 2 stock from its own folder only.
         self.revision("kodak-a", {"negative.lut3d": N1, "print.lut3d": P1}, schema=2)
         (self.source / ".stamp").write_text("commit\n")
         self.bundle()

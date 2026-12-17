@@ -5,7 +5,6 @@ import Observation
 import Testing
 @testable import ArgentApp
 
-/// State, observation, entry points, and modal guards for the mask models' licence and download screen (`MaskModelsDownload`).
 @MainActor @Suite(.serialized) struct MaskModelsDownloadTests {
     private func header(_ url: URL) throws {
         func u16(_ n: Int) -> [UInt8] { [UInt8(n & 255), UInt8(n >> 8 & 255)] }
@@ -72,25 +71,20 @@ import Testing
         download.show()
         download.start()
         try await waitFor { gate.isWaiting }
-        // Close while running: download continues in the background.
         download.close()
         #expect(!download.isShown && download.isRunning)
 
-        // Fails while hidden.
         gate.resume()
         try await waitFor { !download.isRunning }
         guard case .failed(let why) = download.phase else { Issue.record("expected failed, got \(download.phase)"); return }
         #expect(why.contains("offline"))
 
-        // Closing while already hidden does not erase the unseen error.
         download.close()
         #expect(download.phase == .failed(why))
 
-        // Reopening shows the unseen error and Try Again instead of erasing it.
         download.show()
         #expect(download.isShown && download.phase == .failed(why))
 
-        // Closing after the user has seen it resets to idle.
         download.close()
         #expect(!download.isShown && download.phase == .idle)
     }
@@ -110,7 +104,6 @@ import Testing
             let index = callbacks.record(step)
             if index == 1 {
                 try? await run1Gate.wait()
-                // Run 1 finishes late without noticing cancellation, simulating a race after cancel + restart.
                 return
             } else {
                 try await run2Gate.wait()
@@ -120,7 +113,6 @@ import Testing
         download.start()
         let gen1 = download.generation
         try await waitFor { run1Gate.isWaiting }
-        // Cancel run 1 and immediately start run 2: run 2 waits for run 1 to return, so two installs never share the folder.
         download.cancel()
         #expect(download.phase == .idle)
         download.start()
@@ -129,14 +121,12 @@ import Testing
         try await Task.sleep(for: .milliseconds(30))
         #expect(callbacks.count == 1 && !run2Gate.isWaiting, "run 2 began while run 1 was still running")
 
-        // A stale step from run 1 is ignored; its late return does not finish run 2, which starts only then.
         download.advance(to: .unpacking, run: gen1)
         #expect(download.phase == .running(.downloading(0)))
         run1Gate.resume()
         try await waitFor { run2Gate.isWaiting }
         #expect(download.phase == .running(.downloading(0)) && installedCount.value == 1)
 
-        // Run 2's progress is clamped, ignores non-finite values, and never moves backwards.
         download.advance(to: .downloading(.nan), run: gen2)
         download.advance(to: .downloading(.infinity), run: gen2)
         download.advance(to: .downloading(-0.5), run: gen2)
@@ -161,14 +151,12 @@ import Testing
         #expect(installedCount.value == 2)
     }
 
-    /// Quit waits for the download to clean up, a running one or one already stopped and still returning, but never past its limit.
     @Test func cancelForQuitWaitsForTheDrainButNotPastItsLimit() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-mask-models-quit-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let returned = CounterBox()
         let stuck = ContinuationGate()
 
-        // One that never notices it was cancelled: Quit goes on at the limit.
         let deaf = MaskModelsDownload()
         deaf.folder = { folder }
         deaf.installer = { _, _, _ in try? await stuck.wait() }
@@ -180,7 +168,6 @@ import Testing
         #expect(waited >= .milliseconds(150) && waited < .seconds(2), "waited \(waited)")
         stuck.resume()
 
-        // One stopped before Quit and still returning: Quit waits for it, though Stop already let go of it.
         let draining = MaskModelsDownload()
         draining.folder = { folder }
         draining.installer = { _, _, _ in
@@ -235,7 +222,6 @@ import Testing
         #expect(model.smartAvailability(.sky) == .available, "Sky's model comes in the same download")
         #expect(model.smartMasks.pins?.subject?.recipeID == "s3od-test")
 
-        // Replacing inference also clears cachedPins and notifies observers.
         let replacedObserved = CounterBox()
         withObservationTracking {
             _ = model.smartMasks.pins
@@ -253,24 +239,20 @@ import Testing
         let (model, frame, folder, _) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
 
-        // Mask > New Subject Mask opens the licence screen and adds no mask.
         model.maskEditor.isPickerOpen = true
         model.perform(.newSmart(.subject))
         #expect(model.maskModels.isShown && !model.maskEditor.isPickerOpen && model.masks(for: frame).isEmpty)
         model.maskModels.close()
 
-        // Mask > New Background Mask does the same.
         model.perform(.newSmart(.background))
         #expect(model.maskModels.isShown && model.masks(for: frame).isEmpty)
         model.maskModels.close()
 
-        // Mask > New Sky Mask too: a build without DA3 offers it with the others.
         model.maskEditor.isPickerOpen = true
         model.perform(.newSmart(.sky))
         #expect(model.maskModels.isShown && !model.maskEditor.isPickerOpen && model.masks(for: frame).isEmpty)
         model.maskModels.close()
 
-        // Try Again on a pending/failed Subject mask opens the licence screen, and on a Sky one: a paste or an Undo can bring one to a build without its models.
         for kind in [SmartKind.subject, .sky] {
             let pending = Mask(components: [MaskComponent(shape: .smart(SmartSelection(kind: kind)))])
             let adjustments = model.manualAdjustments(for: frame)
@@ -295,7 +277,6 @@ import Testing
         let up = model.menuState
         #expect(up.isShowingMaskModels && up.isSheetShown && !up.actsOnRoll && !up.actsOnFrames)
 
-        // Download progress does not trigger menuState observation.
         let gate = ContinuationGate()
         model.maskModels.installer = { _, _, step in
             step(.downloading(0.25))
@@ -357,7 +338,6 @@ private final class ContinuationGate: @unchecked Sendable {
 private final class CallbackBox: @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
-    /// One more install began; its number.
     func record(_ step: @escaping @Sendable (MaskModelPack.Step) -> Void) -> Int {
         lock.withLock {
             calls += 1

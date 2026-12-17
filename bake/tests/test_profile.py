@@ -47,7 +47,7 @@ def test_sensitivity_is_zero_outside_the_measured_range_and_linear_inside():
     data = synthetic.profile_dict()
     data["spectralSensitivity"]["wavelengths"] = [450.0 + 10 * i for i in range(len(data["spectralSensitivity"]["red"]))]
     sensitivity = load_profile(data).sensitivity
-    assert sensitivity[0, 0] == 0.0  # 380 nm is below the first measured wavelength
+    assert sensitivity[0, 0] == 0.0
     assert sensitivity.max() <= 1.0 + 1e-9
 
 
@@ -55,7 +55,7 @@ def test_a_null_in_a_sensitivity_array_means_no_response_there():
     data = synthetic.profile_dict()
     data["spectralSensitivity"]["red"][:5] = [None] * 5
     sensitivity = load_profile(data).sensitivity
-    assert np.all(sensitivity[:9, 0] == 0.0) and sensitivity[10, 0] > 0  # 380 to 420 nm null, 430 nm responds
+    assert np.all(sensitivity[:9, 0] == 0.0) and sensitivity[10, 0] > 0
 
 
 def test_the_placeholder_status_is_refused_with_a_clear_message():
@@ -161,12 +161,10 @@ def test_every_datasheet_stock_loads_with_unmixed_dyes_and_a_base(stocks, name):
     model = profile.negative_model
     assert set(model) >= {"method", "rms", "maxError", "crossTalk", "parameters", "midscaleAmounts"}
     assert np.asarray(model["crossTalk"]).shape == (3, 3)
-    # The sensitivities keep every null as no response and every plotted sample as a response.
     assert np.all(profile.sensitivity.max(axis=0) > 0)
 
 
 def test_sensitivity_nulls_are_kept_as_no_response_in_a_real_profile(stocks):
-    # Gold 200's red layer runs along the plot floor from 455 to 485 nm, which the profile stores as null.
     from argent_bake.spectral import WAVELENGTHS
     gold = stocks["gold200"]
     inside = (WAVELENGTHS >= 455) & (WAVELENGTHS <= 485)

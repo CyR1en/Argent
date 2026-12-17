@@ -4,30 +4,10 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// What a per-frame placement fit reads from FiveK frames outside the gate cohort (M2, docs/M3-auto.md
-/// section 42). Each frame is decoded, measured and rendered exactly as `GateMeasureTests` does, and
-/// for each one this records Auto's measurement, the five experts' mean L* over the whole frame and
-/// over the largest detected face's inset, and the frame's own whole and face L* at a sweep of print
-/// aims. A fit then needs no raw or TIFF. Runs only with ARGENT_MEASURE=1 and ARGENT_FIT_LIST:
-///
-///     ARGENT_MEASURE=1 ARGENT_FIT_LIST=<names.txt> ARGENT_FIT_DATA=<folder> ARGENT_FIT_OUT=<frames.jsonl> \
-///       ARGENT_FIT_COHORT=<fivek-subset/_meta/selection.tsv> swift test -c release --filter PlacementFitMeasureTests
-///
-/// `ARGENT_FIT_DATA` holds `dng/` and `tiff16_a` … `tiff16_e/` as the FiveK site names them. A name
-/// in the gate cohort's selection fails the run, so the cohort stays held out. Frames already in the
-/// output are skipped, so a run resumes. With ARGENT_FIT_DELETE_TIFF=1 each expert TIFF is deleted once
-/// its frame is recorded, and a 240-pixel half-float derivative of its aligned rendition is kept
-/// under `ARGENT_FIT_DATA/derived/`. Each frame drains its own autorelease pool, which this thread
-/// otherwise empties only when the test ends: without one a run grew about 285 MB a frame (824 MB to
-/// 11.9 GB over 40 frames, and past 90 GB on the long runs of 2026-10-18); with it the footprint stays
-/// between 0.4 and 0.8 GB over 99 (2026-10-19, M5 Pro). ARGENT_FIT_MAX still caps the frames one run
-/// records, and a loop of capped runs resumes where the last stopped. Everything written is restricted
-/// derived data: keep it outside Git.
 @Suite(.serialized) struct PlacementFitMeasureTests {
     typealias G = GateMeasureTests
     typealias M = FrameViewMeasureTests
 
-    /// The print aims swept, absolute levels in scene stops (`PrintAim.level`).
     static let aims: [Float] = stride(from: -3.0, through: 3.0, by: 0.125).map { Float($0) }
 
     struct Record: Codable {
@@ -41,8 +21,6 @@ import Testing
         var orientations: [Int]
         var correlations: [Double]
         var expertsWhole: [Double]
-        /// The largest detected face's box and its inset in pixels (rows from the bottom), the gate's
-        /// evaluation region; nil without a face.
         var faceBox: [Float]?
         var faceRegion: [Int]?
         var expertsFace: [Double]?
@@ -107,7 +85,6 @@ import Testing
             }
             return ab / (aa * bb).squareRoot()
         }
-        // As GateMeasureTests.exposureGateOnFiveK aligns an expert's rendition.
         func aligned(_ url: URL, ours: [Double], width: Int, height: Int) throws -> (pixels: [Float16], r: Double, orientation: Int)? {
             guard let image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else { return nil }
             let scaleX = Double(width) / Double(image.extent.width)
@@ -133,7 +110,6 @@ import Testing
             }
             return best
         }
-        /// A 240-pixel box-filtered half-float RGB copy, rows from the bottom.
         func derivative(_ pixels: [Float16], width: Int, height: Int) -> Data {
             let step = max(1, max(width, height) / 240)
             let w = width / step, h = height / step
@@ -156,7 +132,6 @@ import Testing
 
         let cap = environment["ARGENT_FIT_MAX"].flatMap(Int.init) ?? .max
         var recorded = 0, skipped: [String] = []
-        /// Records one frame; the reason it was skipped, or nil once written.
         func measureFrame(_ name: String) throws -> String? {
             let dng = data.appendingPathComponent("dng/\(name).dng")
             let tiffs = G.experts.map { data.appendingPathComponent("tiff16_\($0)/\(name).tif") }

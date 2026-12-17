@@ -4,9 +4,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// The in-house decoder's lens corrections against the camera's own JPEG and Apple's decoder,
-/// behind docs/decoder.md, section 13. Gated like the other measurement suites (ARGENT_MEASURE=1),
-/// in a release build with testing on.
 @Suite(.serialized) struct LensMeasureTests {
     static var enabled: Bool { FrameViewMeasureTests.enabled }
     static let root = FrameViewMeasureTests.root
@@ -16,7 +13,6 @@ import Testing
 
     /// Frames with each kind of lens data: two whose camera was set to correct distortion (0x7036
     /// 17), which Apple's decoder corrects, and three of two lenses set not to (0), which it leaves.
-    /// Only the CC0 frames may choose anything; the rest are evaluation (docs/provenance.md).
     static let frames: [(name: String, url: URL)] = [
         ("CC0 lossless L, FE 50mm F2.5 G at f/5.6, setting 17", M.lossless),
         ("CC0 uncompressed, the same", root.appendingPathComponent("samples/ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW")),
@@ -32,12 +28,6 @@ import Testing
         return options
     }
 
-    /// Where the in-house decode puts the picture against Apple's production decode, with its
-    /// distortion correction and without: on a 15 by 10 grid, the shift of each channel's detail
-    /// (`Registration`, 96-px patches, correlation at least 0.5), by ring of the half diagonal, the
-    /// green's size (median, 95th percentile, largest) and its radial part, and how far red and blue
-    /// sit from green in ours against Apple's (the colour fringes); then the brightness of ours
-    /// over Apple's by ring (vignetting). ARGENT_SCENE filters by file name.
     @Test(.enabled(if: LensMeasureTests.enabled))
     func againstApple() throws {
         let gpu = try GPU()
@@ -75,7 +65,6 @@ import Testing
                                  Stats.percentile(v.map(\.blue), 0.95))
                 }
                 print("MEASURE \(name), \(label) against Apple production, where the detail sits: " + text.joined(separator: "; "))
-                // Brightness by ring, 32-px block means.
                 let block = 32, mo = ours.blockMeans(block, clipAbove: 3), mt = theirs.blockMeans(block, clipAbove: 3)
                 let across = ours.width / block
                 var stops = [[Double]](repeating: [], count: 10)
@@ -93,7 +82,6 @@ import Testing
         }
     }
 
-    /// LC2's decode routes. All measurements stay in the log; a failed route verdict is data.
     @Test(.enabled(if: LensMeasureTests.enabled))
     func routes() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -159,8 +147,6 @@ import Testing
                         let vx = Double(x) - cx, vy = Double(y) - cy, radius = hypot(vx, vy)
                         let predicted = curve.map { radius * abs((1 + $0.value(at: radius / rMax) / 16384)
                             / (1 + $0.value(at: 1) / 16384) - 1) } ?? 0
-                        // Keep the same grid, but search far enough for the file's curve, with
-                        // room for the inverse map and rounding. Multiples of four include zero.
                         let search = a.hasSuffix("-on") && b.hasSuffix("-off") ? max(reach, 4 * Int(ceil((1.25 * predicted + 8) / 4))) : reach
                         let g = Registration.shift(moved, reference, centreX: x, centreY: y, side: side, channel: 1, reach: search)
                         guard g.correlation >= 0.5, abs(g.x) < Double(search), abs(g.y) < Double(search) else { continue }
@@ -171,8 +157,6 @@ import Testing
                                             r.correlation >= 0.5 ? hypot(r.x - g.x, r.y - g.y) : .nan,
                                             b.correlation >= 0.5 ? hypot(b.x - g.x, b.y - g.y) : .nan))
                         if a.hasSuffix("-on"), pair.hasSuffix("-off"), let curve {
-                            // Registration finds on's q for off's x. Predict q - x from the file's
-                            // source map at q, including the corner divisor, without a small-shift approximation.
                             let qx = vx + g.x, qy = vy + g.y
                             let factor = (1 + curve.value(at: hypot(qx, qy) / rMax) / 16384)
                                 / (1 + curve.value(at: 1) / 16384) - 1
@@ -222,7 +206,6 @@ import Testing
                         Stats.median(fit.map { hypot($0.px, $0.py) }))
                 }
                 if b == "inhouse-off" {
-                    // Pearson correlation on each outermost two-row or two-column strip, green.
                     for edge in ["top", "bottom", "left", "right"] {
                         var n = 0.0, sx = 0.0, sy = 0.0, sxx = 0.0, syy = 0.0, sxy = 0.0
                         let horizontal = edge == "top" || edge == "bottom"
@@ -252,12 +235,6 @@ import Testing
         }
     }
 
-    /// The prints, as milestone 2a measured them: the in-house decode against Apple's production
-    /// decode through Portra 400 at box speed with grain, halation and capture sharpening, the same
-    /// grain seed, Delta E 2000 per pixel and on 8-pixel blocks, with the in-house distortion
-    /// correction and without; and Apple's own production print against its print with lens
-    /// correction off, the size of what the correction does. The frames above and the still life
-    /// up the ladder. ARGENT_SCENE filters by file name.
     @Test(.enabled(if: LensMeasureTests.enabled))
     func printsAgainstApple() throws {
         let gpu = try GPU(maxIdlePoolBytes: 600 << 20)
@@ -283,10 +260,6 @@ import Testing
         }
     }
 
-    /// Writes decodes as NumPy files of half-float RGB, rows top down, for the scripts that fit the
-    /// file's correction model: ARGENT_DUMP_FILES lists the raws, ARGENT_DUMP_DIR the folder, and
-    /// ARGENT_DUMP_KINDS any of `apple` (production pins), `apple-lens-off` (production but lens
-    /// correction off), `inhouse` and `inhouse-lens-off`.
     @Test(.enabled(if: LensMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_DUMP_FILES"] != nil))
     func dump() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -310,7 +283,6 @@ import Testing
         }
     }
 
-    /// Half-float RGB, rows top down, as a version 1 NumPy file.
     static func writeNumPy(_ pixels: Pixels, to url: URL) throws {
         var header = "{'descr': '<f2', 'fortran_order': False, 'shape': (\(pixels.height), \(pixels.width), 3), }"
         while (10 + header.count + 1) % 64 != 0 { header += " " }
@@ -331,8 +303,6 @@ import Testing
 }
 
 extension LensMeasureTests {
-    /// Registration of the stage against each Apple decoder's own warp. This is descriptive, not a claim that Apple's reading is
-    /// ground truth: 150 green patches, 96 pixels square, correlation >= 0.5, with search-boundary matches excluded.
     @Test(.enabled(if: LensMeasureTests.enabled))
     func stageAgainstDecoder() throws {
         let samples = Self.root.appendingPathComponent("samples")
@@ -396,7 +366,6 @@ extension LensMeasureTests {
 }
 
 extension LensMeasureTests {
-    /// Isolates the stage from decode and film work at the two frame-view sizes. Run with ARGENT_MEASURE=1.
     @Test(.enabled(if: LensMeasureTests.enabled))
     func stageAtFrameViewSizes() throws {
         let gpu = try GPU(), stage = try LensStage(gpu: gpu)

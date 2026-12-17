@@ -12,8 +12,6 @@ public enum PreviewScoring {
         public var description: String { "Vision gave no \(request) result" }
     }
 
-    /// `image`'s scores, with `orientation` turning it upright as the frame's Exif orientation
-    /// does. The face quality is the best face's, `nil` when Vision finds none.
     public static func scores(of image: CGImage, orientation: CGImagePropertyOrientation) throws -> PreviewScores {
         let faces = VNDetectFaceCaptureQualityRequest()
         faces.revision = faceQualityRevision

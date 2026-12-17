@@ -6,7 +6,6 @@ import Network
 /// was cut up again. `cut` ends the next answer for a name after so many bytes of its body by closing the connection, as a
 /// network that drops does.
 final class RangeServer: @unchecked Sendable {
-    /// One `GET` it answered: the name asked for, and the byte the answer began at.
     struct Request: Equatable, Sendable {
         var name: String
         var from: Int
@@ -45,22 +44,17 @@ final class RangeServer: @unchecked Sendable {
 
     func url(_ name: String) -> URL { URL(string: "http://127.0.0.1:\(port)/\(name)")! }
 
-    /// The next answer for `name` ends after `bytes` of its body, once.
     func cut(_ name: String, after bytes: Int) {
         lock.withLock { cuts[name] = bytes }
     }
 
-    /// What `name` is from now on, or that it is not there.
     func set(_ name: String, to data: Data?) {
         lock.withLock { files[name] = data }
     }
 
-    /// Every `GET` answered so far, in order.
     var requests: [Request] { lock.withLock { asked } }
 
     func stop() { listener.cancel() }
-
-    // MARK: Answering
 
     private func serve(_ connection: NWConnection) {
         connection.start(queue: queue)
@@ -125,7 +119,6 @@ final class RangeServer: @unchecked Sendable {
         send(connection, payload)
     }
 
-    /// Sends and closes: with less than the length it promised, that is a download cut.
     private func send(_ connection: NWConnection, _ payload: Data) {
         connection.send(content: payload, completion: .contentProcessed { _ in connection.cancel() })
     }

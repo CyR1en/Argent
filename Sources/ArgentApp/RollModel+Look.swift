@@ -14,8 +14,6 @@ struct RollLook: Codable, Equatable, Sendable {
         static let labBalance = Self(rawValue: 1 << 2)
         static let monochromeFilter = Self(rawValue: 1 << 3)
         static let paperGrade = Self(rawValue: 1 << 4)
-        /// The roll's film look: its process, print medium, film format, capture light and emulsion optics, which a roll
-        /// has and a frame never does.
         static let filmLook = Self(rawValue: 1 << 5)
         static let controls: Self = [.ratedAt, .labBalance, .monochromeFilter, .paperGrade, .filmLook]
     }
@@ -45,7 +43,6 @@ struct RollLook: Codable, Equatable, Sendable {
 }
 
 extension RollControls {
-    /// Whether the two choose the same film look: process, print medium, film format, capture light and optics.
     func sameFilmLook(as other: Self) -> Bool {
         processID == other.processID && printMediumID == other.printMediumID && filmFormat == other.filmFormat
             && captureIlluminantID == other.captureIlluminantID && spatialOptics == other.spatialOptics
@@ -99,7 +96,6 @@ extension FrameControls {
     }
 }
 
-/// An early Undo step shares the verified starting values once the journal has been read.
 @MainActor final class RestoringFrameLook {
     var edited: FrameLookFields = []
     var verified: FrameControls?
@@ -191,10 +187,6 @@ extension RollModel {
             after.stockDisplayName = stock.displayName
         }
         if let controls { after.controls = controls }
-        // A new stock keeps the roll's film look only where it offers it: an unknown process, print medium or capture
-        // light goes back to the stock's own, a format it does not scale to 35 mm, and optics off where it has none. A
-        // light it offers stays by id even where it is the new stock's native light, since a frame on a stock of its own
-        // still renders the roll's light through that stock.
         if let stockID, stockID != before.stockID, let stock = installedStocks.first(where: { $0.id == stockID }) {
             after.controls = after.controls.offeredFilmLook(for: stock)
         }

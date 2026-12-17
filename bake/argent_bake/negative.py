@@ -1,34 +1,3 @@
-"""The negative: scene light to dye amounts, baked into the Negative LUT.
-
-Stages, in order:
-
-1. and 2. The runtime applies the physical native-reference matrix and homogeneous
-   positive soft floor to compressed, scene-linear Rec. 2020. The native daylight or
-   tungsten gray maps to equal film-record exposures. The film LUT reads their log2
-   stops relative to mid-gray. The synthetic stock retains scene-log coordinates.
-3. Placement. Mid-gray lands at 11.49 / box speed lux-seconds: a meter reading plus the
-   half stop Kodak's gray-card instructions add (see `mid_gray_log_exposure`). Rated at
-   is applied later, in the render graph.
-4. Dye formation, one curve per layer, from log exposure to the amount of the layer's
-   dye. The curves are the sheet's Status M characteristic curves inverted through the
-   densitometer (`profile.py`), so the amounts are what the dyes contribute, not what a
-   densitometer reads.
-5. Inter-layer coupling. A layer that develops heavily inhibits its neighbors, measured
-   against a neutral exposure so the gray axis is untouched and saturation rises. The
-   strengths are fitted so each layer's gamma ratio, separation over neutral exposure in
-   Status M, matches what Kodak's and Fuji's patents measured on commercial films
-   (`gamma_ratios`, `tools/fit_couplers.py`).
-
-The LUT stores amounts divided by a density range, so the Print LUT and the render
-graph read the same normalized units. Amounts are in units of each dye's unit-peak
-spectral density; the manifest's densityRange is the range of those amounts.
-
-The gates at the end of the module check a profile against what its sheet prints: the
-red density of a normally exposed gray card and of the lightest step of a paper gray
-scale, the ISO 5800 speed from the curves, the unmixing fit, and the inversion. The
-`check` command prints them and the tests run them over every stock.
-"""
-
 import math
 from dataclasses import dataclass
 
@@ -49,8 +18,6 @@ REFERENCE_ILLUMINANT = daylight(5503.0)
 
 MID_GRAY = 0.18
 FILM_LOG_ENCODING = LogEncoding(stops_above_mid_gray=8.0)
-# Start above diffuse white (0.18 × 2^3). The tail approaches +5.5 effective stops
-# without reaching it or changing the slope at the knee.
 SHOULDER_START_STOPS = 3.0
 SHOULDER_WIDTH_STOPS = 2.5
 
@@ -61,41 +28,32 @@ LENS_FACTOR = 0.65
 # the card for subjects of normal reflectance.
 GRAY_CARD_FACTOR = math.sqrt(2.0)
 
-# Layer exposure never goes below this fraction of mid-gray's. The LUT's own floor is
-# 2^-8, so this only matters where upsampling produced a negative lobe.
 RELATIVE_FLOOR = 2.0 ** LOW_EV
 
 DENSITY_RANGE_STEP = 0.5
 
-# Gamma ratios are read over a stop either side of mid-gray, on the straight part of every curve.
 GAMMA_RATIO_HALF_RANGE = 0.3
 
-# Keeps the basis spectra small. The tristimulus constraints hold exactly at any value;
-# the ridge only chooses among the spectra that satisfy them. At 1e-6 the Rec. 2020 green
-# primary dips to -4, at 1e-2 every primary stays within about -0.5 to 1.3.
 SMOOTHNESS_RIDGE = 1e-2
 
-# The gates, with the tolerances the tests and the check command apply.
-GRAY_CARD_MARGIN = 0.02  # density the red curve may miss the sheet's window by
+GRAY_CARD_MARGIN = 0.02
 # The lightest step of a KODAK Paper Gray Scale has a nominal density of 0.1 (Kodak's product page,
 # read 2026-10-07): it reflects 10^-0.1, 0.645 log H above the 18 percent card. Its window gets the
-# gray card's margin plus 0.02 D for the step's nominal density, which a red gradient near 0.55
-# turns into about that much density per 0.04 D of step.
 WHITE_STEP_REFLECTANCE = 10.0 ** -0.1
 WHITE_STEP_MARGIN = 0.04
-SPEED_TOLERANCE_STOPS = 0.5  # ISO 5800 speed from the curves against the box speed
+SPEED_TOLERANCE_STOPS = 0.5
 SPEED_POINT_DENSITY = 0.15  # ISO 5800: density above D-min that defines the speed point
-UNMIX_RMS_LIMIT = 0.012  # density, over the sheet's dye plot
-MAGENTA_TO_BLUE_LIMIT = 0.15  # Status M blue per unit magenta
-CYAN_TO_GREEN_LIMIT = 0.22  # Status M green per unit cyan; the dye decomposition is not unique
-INVERSION_TOLERANCE = 1e-6  # density, where no amount is pinned at zero
-PINNED_TOLERANCE = 0.01  # density, in toe rows where the sheet's two plots disagree and an amount pins at zero
-AMOUNT_FALL_TOLERANCE = 0.002  # amounts may fall by this plus whatever the printed curves themselves fall by
+UNMIX_RMS_LIMIT = 0.012
+MAGENTA_TO_BLUE_LIMIT = 0.15
+CYAN_TO_GREEN_LIMIT = 0.22
+INVERSION_TOLERANCE = 1e-6
+PINNED_TOLERANCE = 0.01
+AMOUNT_FALL_TOLERANCE = 0.002
 
 
 @dataclass(frozen=True)
 class NegativeBake:
-    lut: np.ndarray  # (size, size, size, 3), indexed [blue][green][red], normalized dye amounts
+    lut: np.ndarray
     density_range: float
 
 
@@ -107,15 +65,9 @@ class Gate:
 
 
 def reflectance_basis(illuminant: np.ndarray = REFERENCE_ILLUMINANT) -> np.ndarray:
-    """Smooth reflectance spectra for the three Rec. 2020 primaries, as an (n, 3) array.
-
-    Each column is a third of a flat spectrum plus the smoothest, smallest chroma term
-    that gives the primary its tristimulus under `illuminant`. Equal RGB is white for that
-    light, and the chroma terms cancel, so the columns sum to a flat spectrum of one.
-    """
     cmf = cie_1931()
     weights = cmf * illuminant[:, None]
-    weights = weights / (cmf[:, 1] @ illuminant)  # a flat reflectance of one has Y = 1
+    weights = weights / (cmf[:, 1] @ illuminant)
     white = weights.sum(axis=0)
     to_xyz = rgb_to_xyz_matrix(white_xyz=white)
 
@@ -128,8 +80,6 @@ def reflectance_basis(illuminant: np.ndarray = REFERENCE_ILLUMINANT) -> np.ndarr
 
 
 def smooth_basis_matrix(profile: StockProfile) -> np.ndarray:
-    """Layer exposure per unit of each Rec. 2020 primary through the smooth reflectance basis, rows
-    scaled to sum to one: the first bake's upsampler, kept for profiles with no fitted matrix."""
     illuminant = (REFERENCE_ILLUMINANT if profile.capture_illuminant_kelvin is None
                   else blackbody(profile.capture_illuminant_kelvin))
     matrix = profile.sensitivity.T @ (illuminant[:, None] * reflectance_basis(illuminant))
@@ -137,28 +87,16 @@ def smooth_basis_matrix(profile: StockProfile) -> np.ndarray:
 
 
 def exposure_matrix(profile: StockProfile) -> np.ndarray:
-    """Physical Rec. 2020 to layer exposure. Multiplying the stock's native gray gives unity."""
     if profile.exposure_matrix is not None:
         return profile.exposure_matrix
     return smooth_basis_matrix(profile)
 
 
 def mid_gray_log_exposure(box_speed: float) -> float:
-    """log10 lux-seconds at which a scene mid-gray lands on a stock of this box speed: 11.49 / S.
-
-    An ISO 2720 reflected-light meter reading (K 12.5, q 0.65) puts q K / S = 8.1 / S
-    lux-seconds on the film for an 18 percent gray. Kodak's gray-card instructions
-    (publication R-27) say to give half a stop more than a reading off the card for
-    subjects of normal reflectance, and that half stop, GRAY_CARD_FACTOR, takes it to
-    11.49 / S. Phase 1 verified that this lands the red density inside the gray-card
-    window every Kodak sheet prints; the six windows intersect at H times S between 11.0
-    and 11.6, so one constant serves every stock.
-    """
     return math.log10(LENS_FACTOR * METER_CONSTANT * GRAY_CARD_FACTOR / box_speed)
 
 
 def log_exposure(profile: StockProfile, linear_rgb: np.ndarray) -> np.ndarray:
-    """Per-layer log10 exposure for scene-linear Rec. 2020 RGB with shape (..., 3)."""
     matrix = exposure_matrix(profile)
     linear_rgb = np.asarray(linear_rgb)
     luminance = rgb_to_xyz_matrix()[1]
@@ -187,7 +125,6 @@ def uses_modeled_shoulder(profile: StockProfile) -> bool:
 
 
 def shoulder_log_exposure(x: np.ndarray, mid_gray: float) -> np.ndarray:
-    """A smooth, asymptotically flat continuation of the straight scene-exposure response."""
     knee = mid_gray + SHOULDER_START_STOPS * math.log10(2)
     width = SHOULDER_WIDTH_STOPS * math.log10(2)
     above = np.maximum(x - knee, 0.0)
@@ -199,16 +136,10 @@ def encoding_for(profile: StockProfile) -> LogEncoding:
 
 
 def dye_amounts(profile: StockProfile, linear_rgb: np.ndarray) -> np.ndarray:
-    """Amounts of the cyan, magenta and yellow dyes for scene-linear RGB (..., 3).
-
-    Units are each dye's unit-peak spectral density; the base and mask are not included,
-    they are the profile's `base` spectrum.
-    """
     return layer_amounts(profile, log_exposure(profile, linear_rgb))
 
 
 def layer_amounts(profile: StockProfile, x: np.ndarray) -> np.ndarray:
-    """Dye amounts for per-layer log10 exposures (..., 3), red, green and blue layers, couplers applied."""
     adjusted = coupled_exposure(profile, x)
     return np.stack([_amount(profile, k, adjusted[..., k]) for k in range(3)], axis=-1)
 
@@ -217,8 +148,6 @@ def coupled_exposure(profile: StockProfile, x: np.ndarray) -> np.ndarray:
     if not profile.couplers.any():
         return x[..., :3]
     if profile.inhibitor_layer is not None and x.shape[-1] == 3:
-        # Undo the common luminance-dependent soft floor in the three measured records.
-        # raw = d E / 2 - (epsilon * Y)^2 / (2 d E); Y must agree with the recovered RGB.
         mid = mid_gray_log_exposure(profile.box_speed)
         e = 10. ** (x - mid)
         inverse = np.linalg.inv(exposure_matrix(profile))
@@ -236,22 +165,6 @@ def coupled_exposure(profile: StockProfile, x: np.ndarray) -> np.ndarray:
 
 
 def gamma_ratios(profile: StockProfile, half_range: float = GAMMA_RATIO_HALF_RANGE) -> np.ndarray:
-    """Each layer's Status M gamma under a separation exposure over its gamma under white light.
-
-    The measure Kodak's and Fuji's patents publish for colour negatives (docs/research/film.md,
-    section 4.2), read here at mid-scale: the layer's exposure steps `half_range` log H either
-    side of the bake's mid-gray while the other two stay at mid-gray, against all three stepping
-    together, each read in the layer's own Status M channel. White light is untouched by the
-    couplers, so with none the ratio is below one wherever another dye absorbs in the channel,
-    and the couplers raise it.
-
-    EP1693702 reads its gammas from 0.2 to 1.2 above fog with the other layers unexposed. That
-    cannot be read on this model: a layer alone never develops more dye than the white-light
-    curve's top, and alone the green record stops about 1.1 above fog. The patents find the
-    ratio lower in the toe than at mid-scale (US5314792: blue 1.06 to 1.12 in the toe, 1.44 to
-    1.53 at mid-scale), so matching published wide-range ratios at mid-scale errs toward too
-    little interimage (inference).
-    """
     weights = status_weights("M")
     mid = mid_gray_log_exposure(profile.box_speed)
     steps = np.array([mid - half_range, mid + half_range])
@@ -270,18 +183,15 @@ def gamma_ratios(profile: StockProfile, half_range: float = GAMMA_RATIO_HALF_RAN
 
 
 def density_range_for(peak: float) -> float:
-    """The smallest range, in steps of half a unit, that holds `peak`."""
     return max(DENSITY_RANGE_STEP, math.ceil(peak / DENSITY_RANGE_STEP - 1e-9) * DENSITY_RANGE_STEP)
 
 
 def _rgb_grid(axis: np.ndarray) -> np.ndarray:
-    """RGB triples in [blue][green][red] order, with red changing fastest."""
     blue, green, red = np.meshgrid(axis, axis, axis, indexing="ij", copy=False)
     return np.stack((red, green, blue), axis=-1)
 
 
 def input_grid(size: int, encoding: LogEncoding) -> np.ndarray:
-    """Scene-linear RGB at every LUT node, shape (size, size, size, 3), indexed [b][g][r]."""
     return _rgb_grid(encoding.decode(np.linspace(0.0, 1.0, size)))
 
 
@@ -293,12 +203,6 @@ def _density_peaks(profile: StockProfile, grid: np.ndarray) -> tuple[float, floa
 
 
 def density_range(profile: StockProfile, size: int = 65, encoding: LogEncoding | None = None) -> float:
-    """The range the LUTs are normalized to: the largest amount the curves reach on the plot or the
-    Negative LUT's grid reaches, rounded up.
-
-    Keep the plotted top as headroom for lab balance and print exposure, which shift the
-    Print LUT's input upward. Also check the actual LUT grid for saturated colors.
-    """
     peaks = _density_peaks(profile, negative_grid(profile, size, encoding))
     return density_range_for(max(peaks))
 
@@ -323,16 +227,11 @@ def bake_negative(profile: StockProfile, size: int, encoding=None, density_scale
         raise ValueError(f"profile {profile.id}: the couplers push an amount to {lut_peak:.3f}, past the density range {range_}")
     return NegativeBake(lut=grid / range_, density_range=range_)
 
-
-# The gates.
-
 def gray_card_red_density(profile: StockProfile) -> float:
-    """Status M red density of the sheet's red curve at the bake's mid-gray exposure."""
     return float(np.interp(mid_gray_log_exposure(profile.box_speed), profile.log_exposure, profile.curves[:, 0]))
 
 
 def gray_card_window_ok(profile: StockProfile, margin: float = GRAY_CARD_MARGIN) -> bool:
-    """Whether the mid-gray red density lies inside the sheet's gray-card window, widened by `margin`."""
     if profile.gray_card is None:
         return True
     low, high = profile.gray_card
@@ -340,13 +239,11 @@ def gray_card_window_ok(profile: StockProfile, margin: float = GRAY_CARD_MARGIN)
 
 
 def white_step_red_density(profile: StockProfile) -> float:
-    """Status M red density of the sheet's red curve where the paper gray scale's lightest step lands."""
     x = mid_gray_log_exposure(profile.box_speed) + math.log10(WHITE_STEP_REFLECTANCE / MID_GRAY)
     return float(np.interp(x, profile.log_exposure, profile.curves[:, 0]))
 
 
 def white_step_window_ok(profile: StockProfile, margin: float = WHITE_STEP_MARGIN) -> bool:
-    """Whether the lightest gray-scale step's red density lies inside the sheet's window, widened by `margin`."""
     if profile.white_step is None:
         return True
     low, high = profile.white_step
@@ -354,7 +251,6 @@ def white_step_window_ok(profile: StockProfile, margin: float = WHITE_STEP_MARGI
 
 
 def _log_exposure_at_density(profile: StockProfile, layer: int, target: float) -> float:
-    """log H where a layer's curve first reaches `target` density."""
     column = profile.curves[:, layer]
     if target > column[-1]:
         return float("nan")
@@ -380,17 +276,14 @@ def iso5800_speed(profile: StockProfile) -> float:
 
 
 def largest_amount_fall(profile: StockProfile) -> float:
-    """The most any dye amount falls between consecutive samples of the inverted curves."""
     return float(max(0.0, -np.diff(profile.amount_curves, axis=0).min()))
 
 
 def largest_curve_fall(profile: StockProfile) -> float:
-    """The most any printed curve falls between consecutive samples."""
     return float(max(0.0, -np.diff(profile.curves, axis=0).min()))
 
 
 def inversion_residuals(profile: StockProfile) -> tuple[float, float, int]:
-    """(largest residual where every amount is positive, largest residual in pinned rows, pinned row count)."""
     weights = status_weights("M" if profile.densitometry == "statusM" else "A")
     reproduced = status_density(profile.base[None, :] + profile.amount_curves @ profile.dyes.T, weights)
     if profile.density_offset is not None:
@@ -403,12 +296,6 @@ def inversion_residuals(profile: StockProfile) -> tuple[float, float, int]:
 
 
 def check_gates(profile: StockProfile) -> list:
-    """Every gate as a Gate(name, detail, passed), in the order the check command prints them.
-
-    The ISO 5800 speed compares the curves with a box speed a sheet printed, so it is
-    informational for a synthetic profile; the cross-talk limits bound the unmixing prior,
-    so they are informational when the dyes were given explicitly.
-    """
     gates = []
     measured = profile.status in MEASURED_STATUSES
     verify_speed = measured and profile.speed_reference

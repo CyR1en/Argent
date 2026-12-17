@@ -1,21 +1,10 @@
 import ArgentCore
 import Foundation
 
-// argent-remove: the helper that holds the model Remove runs (docs/remove-plan.md, section 4.5). The app starts it on a folder in
-// its container and talks to it through that folder's files: `engine.json` for its state, `want` for whether the model should be
-// loaded, and one folder a job (`RemovalFolder`, which the app reads through `FolderEngine`), and
-// the process's exit is the model unloaded.
-//
-//     argent-remove --root DIR --models DIR       the four Core AI graphs in DIR (Contents/Resources/Models in the app, or the
-//                                                 downloaded model in Application Support's Models)
-//     argent-remove --root DIR --fake             no model: FakeRemovalEngine's drawing, for the suites
 //     argent-remove --root DIR --models DIR --delete-compiled
 //                                                 serves nothing: deletes the copies Core AI compiled of the graphs, which
 //                                                 DIR's ledger names, and ends. The app runs it before it removes a downloaded
 //                                                 model: the cache is this process's, so only it can.
-//
-// Options: --idle SECONDS (600; 0 for never), --stale SECONDS (30), --fake-prepare-seconds, --fake-load-seconds,
-// --fake-step-seconds, --fake-compile-seconds, --fake-prepares.
 
 let usage = "usage: argent-remove --root DIR (--models DIR [--delete-compiled] | --fake) [--idle S] [--stale S]\n"
 var arguments = ArraySlice(CommandLine.arguments.dropFirst())

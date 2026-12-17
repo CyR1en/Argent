@@ -45,20 +45,17 @@ BASIS = ("Record exposure = targetGain * (matrix @ (linearRGB / cameraGray)). Fi
 
 
 def cie_light(name: str) -> np.ndarray:
-    """A CIE illuminant's relative spectral power on the bake grid: "LED-B1", "FL2" or "FL11"."""
     table = spectral.load_data_table(CIE_LIGHTS)
     return np.interp(spectral.WAVELENGTHS, table[:, 0], table[:, 1 + ("LED-B1", "FL2", "FL11").index(name)])
 
 
 def wratten85b() -> np.ndarray:
-    """Kodak WRATTEN 2 No. 85B transmittance on the bake grid; outside 400 to 700 nm its end densities are held."""
     table = spectral.load_data_table(WRATTEN_85B)
     return 10. ** -np.interp(spectral.WAVELENGTHS, table[:, 0], table[:, 1])
 
 
 def digitize_wratten85b(pdf) -> np.ndarray:
-    """No. 85B density at 400 to 700 nm by 10 nm, read from the blue trace of Kodak's 85 Series chart."""
-    import pymupdf  # only to check the committed table against Kodak's chart
+    import pymupdf
 
     with pymupdf.open(pdf) as doc:
         page = doc[0]
@@ -70,7 +67,6 @@ def digitize_wratten85b(pdf) -> np.ndarray:
 
 
 def lights(profile) -> dict:
-    """{key: (display name, the light, the light the film sees)}, each light scaled to D55's luminance."""
     y = spectral.cie_1931()[:, 1]
     choices = {"daylight": ("D55", D55), "tungsten-3200k": ("Tungsten 3200 K", spectral.blackbody(3200.)),
                "led-warm": ("CIE LED-B1", cie_light("LED-B1")), "fluorescent": ("CIE FL2", cie_light("FL2")),
@@ -80,23 +76,15 @@ def lights(profile) -> dict:
     out = {}
     for key, (name, light) in choices.items():
         light = light * ((D55 @ y) / (light @ y))
-        # The emulated filter sits before film only. Retain its absolute optical loss.
         out[key] = (name, light, light * wratten85b() if key == "daylight-85b" else light)
     return out
 
 
 def native_matrix(profile) -> list:
-    """The exposure matrix in the unit-row form the manifest's exposureTransform carries (bake.py)."""
     return (exposure_matrix(profile) * profile.native_reference_gray).tolist()
 
 
 def print_metric(film: Film, exposure: np.ndarray, balance_gain: np.ndarray) -> np.ndarray:
-    """A local quadratic approximation to squared print CIEDE2000 in relative layer errors.
-
-    Print the true exposures and a small change in each layer in one batch. The distances to
-    the original give the diagonal. Polarization gives the cross terms, so a shift common to
-    two layers can cost much less than the same shift in opposite directions.
-    """
     step = 0.002
     probes = np.vstack([exposure] + [exposure * (1 + d) for d in step * np.eye(3)])
     offset = film.amounts(np.full(3, MID_GRAY)) - film.amounts(MID_GRAY * balance_gain)
@@ -115,13 +103,6 @@ def print_metric(film: Film, exposure: np.ndarray, balance_gain: np.ndarray) -> 
 
 
 def fit_matrix(native, rgb, target, gray, metric, weights):
-    """Six free coefficients. Each row change is (a, b, -a-b) so gray stays gray.
-
-    A ridge towards the stock's native response discourages large corrections. Bound the
-    Frobenius norm after camera white balance to 102% of the native route under this same
-    light. For independent, equal-variance RGB errors the bound applies to the combined
-    RMS error in the three layers, each relative to its white exposure.
-    """
     basis = np.kron(np.eye(3), [[1., 0.], [0., 1.], [-1., -1.]]).reshape(3, 3, 6)
     cap = 1.02 * np.linalg.norm(native / gray)
     base = native + (1 - native.sum(axis=1, keepdims=True)) / 3
@@ -144,7 +125,6 @@ def fit_matrix(native, rgb, target, gray, metric, weights):
         candidate = matrix(0)
         if np.linalg.norm(candidate / gray) <= cap:
             return candidate
-        # One multiplier for the whole noise ellipsoid. The norm decreases with it.
         lo, hi = 0., 1.
         while np.linalg.norm(matrix(hi) / gray) > cap:
             hi *= 4
@@ -156,8 +136,6 @@ def fit_matrix(native, rgb, target, gray, metric, weights):
                 hi = mid
         return matrix(hi)
 
-    # Three reweightings for a smooth robust loss at 2 delta E. Rare saturated
-    # reflectances should not determine the colour of the entire print.
     fitted = solve(weights)
     for _ in range(3):
         error = (rgb @ fitted.T - target) / target
@@ -169,15 +147,12 @@ def fit_matrix(native, rgb, target, gray, metric, weights):
 
 
 def capture_response(profile, reflectances=None) -> dict:
-    # Portra Natural is the same physical negative with a creative coupling change.
-    # Preserve that single difference when the photographer switches capture light.
     if profile.id == "kodak-portra-160-natural":
         profile = load_profile(STOCKS / "portra160.json")
     denominator = native_light(profile) @ profile.sensitivity
     native = native_matrix(profile)
     native_key = "tungsten-3200k" if profile.capture_illuminant_kelvin else "daylight"
     data = sets() if reflectances is None else reflectances
-    # The broader natural-object set has twice the total weight of the skin set.
     objects, skin = data["natural"], data["skin"]
     samples = np.vstack((objects, skin))
     weights = np.r_[np.full(len(objects), 1 / len(objects)), np.full(len(skin), 0.5 / len(skin))]
@@ -191,7 +166,6 @@ def capture_response(profile, reflectances=None) -> dict:
         if key != native_key:
             rgb = compress(decode_rgb(samples * (light / D55))) / gray
             target = ((samples * film_light) @ profile.sensitivity) / white
-            # The exposure is physical and fixed. Only the print balance varies.
             exposure = target * gain
 
             def print_average(balance):
@@ -199,9 +173,6 @@ def capture_response(profile, reflectances=None) -> dict:
 
             metric = print_average(gain)
             if key == "daylight":
-                # Bare daylight on tungsten film can leave a pronounced blue cast.
-                # Integrate its cost from no correction to full gray timing with
-                # Simpson's rule. The midpoint in log exposure is sqrt(gain).
                 metric = (metric + 4 * print_average(np.sqrt(gain)) + print_average(np.ones(3))) / 6
             matrix = fit_matrix(np.asarray(native), rgb, target, gray, metric, weights)
         illuminants[key] = dict(displayName=name, matrix=matrix, targetGain=gain.tolist(), cameraGray=gray.tolist())

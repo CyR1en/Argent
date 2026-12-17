@@ -108,11 +108,6 @@ import Testing
         #expect(response.earlier.lightness != response.later.lightness)
     }
 
-    /// Runs where scripts/build-app.sh has baked the stocks. A sequence prints a schema 3 tungsten stock's links as
-    /// `PrintPatchResponse` does on its own under the tone step, whose table and whose burn's colour follow the stock's own
-    /// gray there since 2026-12-10-1 (`PrintTone.stockGray`): whatever a sequence works out once for a stock and reuses
-    /// across its levels has to be worked out for that gray. The samples are the 3200 K gray and a pale colour against it,
-    /// and `PrintToneTests` holds the response itself to the render on the same stock.
     @Test(.enabled(if: RollControlsTests.bakedStock != nil))
     func physicalResponseFollowsATungstenStocksOwnGrayUnderTheToneStep() throws {
         let stocks = StockLibrary.load(from: try #require(RollControlsTests.bakedStock).deletingLastPathComponent()).stocks
@@ -228,19 +223,14 @@ import Testing
     }
 
     @Test func linkedIsoCorrectionsStayOrderedAndBoundedInBothDirections() throws {
-        // In the middle of this chain a small measured step follows a large
-        // one. Treating both steps as distances from the origin reverses it.
         try checkRepeats([-0.002, 0.018, 0.043, 0.052, 0.083],
                          observed: [(0, 1, 0.02), (1, 2, 0.024), (2, 3, 0.005), (3, 4, 0.03)],
                          expected: [-0.002, 0.018, 0.042, 0.047, 0.05])
     }
 
     @Test func overlappingIsoPairsRespectEveryMeasuredDifference() throws {
-        // A stronger spanning pair must not pull the first endpoint past
-        // its share of the smaller, independently measured difference.
         try checkRepeats([-0.02, 0.01, 0.02], observed: [(0, 1, 0.005), (0, 2, 0.04)],
                          expected: [-0.005 * 2 / 3, 0.005 / 3, 0.02])
-        // The short 0–2 step caps frame 2, then frame 1 and its other neighbor.
         try checkRepeats([0.002, 0.018, 0.03, 0.04],
                          observed: [(0, 1, 0.016), (1, 2, 0.012), (0, 2, 0.005), (1, 3, 0.006)],
                          expected: [0, 0.005, 0.005, 0.011])
@@ -327,7 +317,6 @@ import Testing
         var bad = good
         bad[2].shift += 0.201
         #expect(E.cycleChecked(bad).isEmpty)
-        // Same focal length and sampling dimensions, different recorded crop mode.
         var crop = a.info
         crop.lensMetadata.crop = .apsC
         #expect(E.focalRatio(a.info, crop) == 1.5)
@@ -655,9 +644,6 @@ extension SequenceConsistencyMathTests {
         #expect(restored(roll.confirmedBracketMembers,[:]) == nil)
     }
 
-    /// A release timing fixture separate from the deleted, pre-registered development cohort.
-    /// Include real tone tables, matching, solve and allocation. Each four-frame
-    /// session has three measured exposure changes and six possible camera-verified edges.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_SEQUENCE_MATH_COST"] == "1"))
     func fullResolverCostOn340SyntheticFrames() throws {
         var frames: [Frame] = [], analyses: [ExposureAnalysis] = []
@@ -736,8 +722,6 @@ extension SequenceConsistencyMathTests {
 }
 
 extension SequenceConsistencyMathTests {
-    /// The isolated FiveK prior and the linked face law are deliberately different.
-    /// Measure this adversarial last-edge transition separately from the G6 percentile.
     @Test func loneBacklitBystanderLastEdgeReportsTheTail() throws {
         let fs = [frame(0),frame(1)]
         let a = analysis(0,[face(0.0019,level: -2)])

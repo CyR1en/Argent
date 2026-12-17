@@ -1,11 +1,8 @@
-"""Shared G4 slider and G5 develop timing comparisons for alternating pairs."""
-
 from statistics import median, quantiles
 from typing import NamedTuple
 
 SLIDER_PAIRS = 10
 SLIDER_HARD_CAP_MS = 100.0
-# One 120 Hz display refresh (8.333 ms) absorbs grid quantization without hiding a 2-frame slowdown.
 SLIDER_MEDIAN_TOLERANCE_MS = 8.5
 
 DEVELOP_PAIRS = 6

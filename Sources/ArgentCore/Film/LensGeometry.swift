@@ -2,7 +2,6 @@ import CryptoKit
 import Foundation
 import os
 
-/// The green-channel map and framing scale on which a mask was made.
 public struct LensGeometry: Sendable, Hashable, Codable {
     public let table: RadialTable
     public let scale: Double
@@ -73,7 +72,6 @@ public struct MaskLens: Sendable, Hashable {
     }
 }
 
-/// The shared CPU map; shaders only interpolate its ratio table.
 public struct LensRemap: Sendable, Hashable {
     public let from: LensGeometry
     public let to: LensGeometry

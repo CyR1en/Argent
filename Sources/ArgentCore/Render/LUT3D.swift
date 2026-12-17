@@ -6,14 +6,8 @@ import simd
 
 private let hostIsLittleEndian = UInt32(1).littleEndian == 1
 
-/// The log encoding that maps scene-linear light onto a LUT's 0...1 input domain.
-///
-/// Mid-gray (0.18) sits `stopsBelowMidGray / (stopsBelowMidGray + stopsAboveMidGray)`
-/// of the way up. The defaults cover eight stops below and five above. The top was four
-/// until bake contract 2: Apple's highlight recovery extends clipped neutrals to about
+/// Apple's highlight recovery extends clipped neutrals to about
 /// +4.95 EV over 0.18 once the exposure anchor is applied, and a +4 top would clamp them.
-/// The same defaults live in `bake/argent_bake/encoding.py`; change both together. A stock
-/// manifest carries its own numbers, and the loader reads them from there.
 public struct LogEncoding: Sendable, Equatable {
     public var stopsBelowMidGray: Float
     public var stopsAboveMidGray: Float
@@ -37,13 +31,11 @@ public struct LogEncoding: Sendable, Equatable {
     }
 }
 
-/// Mirrors `struct LUTParams` in the Metal source.
 public struct LUTParams: Sendable {
     public var logMin: Float
     public var logMax: Float
     public var midGray: Float
     public var lutSize: UInt32
-    /// Stops added to the scene's exposure before the log encoding. Rated at lands here.
     public var exposureStops: Float = 0
     var silverR: Float = 0
     var silverG: Float = 0
@@ -53,8 +45,6 @@ public struct LUTParams: Sendable {
     var layer = LayerExposureParameters()
 }
 
-/// Shared layout with Metal. Mode 1 addresses the negative directly. Mode 2 stores a scaled
-/// exposure in the existing density surface for spatial transport, before any LUT ceiling.
 struct LayerExposureParameters: Sendable, Equatable {
     var matrix = matrix_identity_float3x3
     var cameraGray = SIMD3<Float>(repeating: 1)
@@ -97,8 +87,6 @@ struct LayerExposureParameters: Sendable, Equatable {
 
 }
 
-/// Precomputed CPU-side evaluator for `LayerExposureParameters` that hoists stock/LUT constants
-/// out of inner loops while preserving bit-identical arithmetic.
 package struct LayerExposureFast: Sendable {
     private let matrix: simd_float3x3
     private let cameraGray: SIMD3<Float>
@@ -130,8 +118,6 @@ package struct LayerExposureFast: Sendable {
         let ex = max(0, e.x + hypot(e.x, epsilon * b.x)) / denom
         let ey = max(0, e.y + hypot(e.y, epsilon * b.y)) / denom
         let ez = max(0, e.z + hypot(e.z, epsilon * b.z)) / denom
-        // A layer inside its exposure range contributes a ratio of at least one.
-        // Keep the shared scale and divide only for channels that can reduce it.
         let x = max(ex, 1e-12), y = max(ey, 1e-12), z = max(ez, 1e-12)
         var scale: Float = 1
         if x > maxExp.x { scale = maxExp.x / x }
@@ -171,14 +157,6 @@ public enum LUTError: Error, CustomStringConvertible {
     }
 }
 
-/// A 3D lookup table. What its axes mean depends on the stage it serves.
-///
-/// The Negative LUT, and the M0 spike's single display LUT, take log-encoded
-/// scene-linear RGB. The Print LUT takes the amounts of the negative's three dyes,
-/// normalized to 0...1 by the stock's density range, and returns display-linear RGB.
-///
-/// Storage is red-fastest, `index = ((b * size) + g) * size + r`, which is both the
-/// `.cube` file order and the Metal 3D texture order (x = R, y = G, z = B).
 public struct LUT3D: Sendable {
     public let size: Int
     public let encoding: LogEncoding
@@ -225,9 +203,6 @@ public struct LUT3D: Sendable {
                   domainMin: SIMD4(domainMin, 0), domainMax: SIMD4(domainMax, 1))
     }
 
-    // MARK: Generators
-
-    /// Output equals the log-encoded input. Useful for tests and for inspecting the encoding.
     public static func identity(size: Int = 17, encoding: LogEncoding = LogEncoding()) -> LUT3D {
         var values = [Float](repeating: 0, count: size * size * size * 3)
         let denominator = Float(size - 1)
@@ -244,9 +219,6 @@ public struct LUT3D: Sendable {
         return try! LUT3D(size: size, encoding: encoding, values: values)
     }
 
-    /// A placeholder "print" until the bake tool produces real stock LUTs:
-    /// a generic filmic tone curve followed by the sRGB transfer function.
-    /// It exists so the M0 spike writes a viewable image, not as a look.
     public static func neutralPrint(size: Int = 33, encoding: LogEncoding = LogEncoding()) -> LUT3D {
         var values = [Float](repeating: 0, count: size * size * size * 3)
         let denominator = Float(size - 1)
@@ -268,7 +240,6 @@ public struct LUT3D: Sendable {
         return try! LUT3D(size: size, encoding: encoding, values: values)
     }
 
-    /// Narkowicz's ACES fit. A stand-in curve, replaced by the stock model in M1.
     static func filmicPlaceholder(_ x: SIMD3<Float>) -> SIMD3<Float> {
         let a: Float = 2.51, b: Float = 0.03, c: Float = 2.43, d: Float = 0.59, e: Float = 0.14
         let y = (x * (a * x + b)) / (x * (c * x + d) + e)
@@ -279,15 +250,11 @@ public struct LUT3D: Sendable {
         c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1 / 2.4) - 0.055
     }
 
-    // MARK: .cube
-
     public static func parseCube(_ text: String, encoding: LogEncoding = LogEncoding()) throws -> LUT3D {
         var text = text
         return try text.withUTF8 { try parseCubeBytes($0, encoding: encoding) }
     }
 
-    // Numeric rows dominate a .cube. Read their three fields directly, retaining Float's rounding,
-    // exponent and signed-zero semantics. Headers, unusual whitespace and errors use the full parser.
     private static func cubeRow(_ row: Slice<UnsafeBufferPointer<UInt8>>) -> SIMD3<Float>? {
         var i = row.startIndex
         @inline(__always) func skipSpace() {
@@ -296,7 +263,6 @@ public struct LUT3D: Sendable {
         @inline(__always) func number() -> Float? {
             skipSpace()
             let start = i
-            // Any other control byte (including NUL) must go through the full parser.
             while i < row.endIndex, row[i] > UInt8(ascii: " ") { i += 1 }
             guard start != i else { return nil }
             return Float(String(decoding: row[start..<i], as: UTF8.self))
@@ -353,8 +319,6 @@ public struct LUT3D: Sendable {
                 guard size == 0, parts.count == 2, let n = Int(parts[1]) else {
                     throw LUTError.malformedCube(line: lineNumber, text: line)
                 }
-                // Bounds before the arithmetic below: a hostile header such as 2147483647
-                // overflows n*n*n*3, an uncatchable trap no caller can survive.
                 guard (2...128).contains(n) else { throw LUTError.badSize(n) }
                 size = n
                 values.reserveCapacity(n * n * n * 3)
@@ -390,15 +354,6 @@ public struct LUT3D: Sendable {
         return out
     }
 
-    // MARK: .lut3d
-
-    /// The binary file `argent-bake` writes beside each `.cube`, bake contract 2.
-    ///
-    /// Little-endian throughout: eight ASCII bytes `ARGLUT3D`, a uint32 version (1), a
-    /// uint32 size (2 to 128), then size cubed times three float32 values in `.cube` order,
-    /// red fastest, R G B per node. Version 2 appends six Float32 values (RGB minima and
-    /// then RGB maxima) for non-unit domains. Parsing is a copy, where a 65 cubed `.cube` costs a few hundred milliseconds
-    /// of text scanning.
     public static let binaryMagic = Data("ARGLUT3D".utf8)
     public static let binaryVersion: UInt32 = 1
     private static let domainBinaryVersion: UInt32 = 2
@@ -444,11 +399,8 @@ public struct LUT3D: Sendable {
         return lut
     }
 
-    /// Reads a `.lut3d` file directly from an open file descriptor into the final `[Float]` storage,
-    /// optionally computing its SHA-256 digest in the same pass without allocating an intermediate `Data` buffer.
     static func parseBinary(fd: Int32, fileSize: Int, encoding: LogEncoding = LogEncoding(),
                             computeDigest: Bool) throws -> (lut: LUT3D, digest: SHA256.Digest?) {
-        // The bytes read so far, header, payload and trailer together: a file that ends early reports how far it reached.
         var consumed = 0
         @inline(__always)
         func readExact(_ dst: UnsafeMutableRawPointer, count: Int) throws {
@@ -524,7 +476,6 @@ public struct LUT3D: Sendable {
         return (lut, digest)
     }
 
-    /// The table in the `.lut3d` layout, the same bytes `argent-bake` writes.
     public func binaryData() -> Data {
         let hasDomain = domainMin != .zero || domainMax != SIMD3(repeating: 1)
         var out = Data(capacity: Self.binaryHeaderLength + (values.count + (hasDomain ? 6 : 0)) * MemoryLayout<Float>.size)
@@ -552,9 +503,6 @@ public struct LUT3D: Sendable {
         withUnsafeBytes(of: value.littleEndian) { Data($0) }
     }
 
-    // MARK: Metal
-
-    /// One idle scratch buffer, the largest a texture upload has left, lent to the next upload it is large enough for.
     final class TextureScratchPool: @unchecked Sendable {
         static let shared = TextureScratchPool()
         private let lock = NSLock()
@@ -577,7 +525,6 @@ public struct LUT3D: Sendable {
         func release(_ buf: UnsafeMutablePointer<Float16>, capacity cap: Int, pooled: Bool) {
             guard pooled else { buf.deallocate(); return }
             lock.lock()
-            // The larger of the two is kept, so a smaller table's buffer does not leave every larger upload to allocate its own.
             if ptr == nil || capacity < cap {
                 let replaced = ptr
                 ptr = buf
@@ -592,8 +539,6 @@ public struct LUT3D: Sendable {
     }
 
     public func makeTexture(device: MTLDevice) throws -> MTLTexture {
-        // `values` is mutable for callers building tables, so enforce the storage contract
-        // again at the GPU boundary rather than relying only on the initializer.
         let count = size * size * size
         guard values.count == count * 3 else {
             throw LUTError.wrongEntryCount(expected: count, found: values.count / 3)
@@ -632,7 +577,6 @@ public struct LUT3D: Sendable {
                     var magnitude = SIMD4<UInt32>.zero
                     var i = z0 * plane
                     let end = z1 * plane
-                    // Four texels at a time: twelve floats in, four half-float RGBA texels out.
                     while i &+ 4 <= end {
                         let a = src.loadUnaligned(fromByteOffset: 12 &* i, as: SIMD4<Float>.self)
                         let b = src.loadUnaligned(fromByteOffset: 12 &* i &+ 16, as: SIMD4<Float>.self)
@@ -703,14 +647,11 @@ public struct LUT3D: Sendable {
         }
     }
 
-    // MARK: CPU reference
-
     private static func isValidDomain(min: SIMD3<Float>, max: SIMD3<Float>) -> Bool {
         let span = max - min
         return span.indices.allSatisfy { span[$0].isFinite && span[$0] > 0 }
     }
 
-    // Decode each coordinate once. A reciprocal multiply moves some nodes on the 97-point import grid.
     static func gridValues(size: Int, decoding: LogEncoding? = nil,
                            transform: @Sendable (SIMD3<Float>) -> SIMD3<Float>) throws -> [Float] {
         let axis = (0..<size).map { index in
@@ -720,7 +661,6 @@ public struct LUT3D: Sendable {
         return try gridValues(axis: axis, transform: transform)
     }
 
-    /// Transform a regular grid, or use the exact source nodes when it is a subgrid.
     /// Each worker writes disjoint blue planes. Check cancellation between bounded
     /// batches on the calling task, since the dispatch workers need not inherit it.
     static func gridValues(axis: [Float], matching source: LUT3D? = nil,
@@ -734,8 +674,6 @@ public struct LUT3D: Sendable {
         if let source, source.values.count != side * side * side * 3 {
             throw LUTError.wrongEntryCount(expected: side * side * side, found: source.values.count / 3)
         }
-        // One batch for a 17-point draft. A 65- or 97-point save also avoids
-        // a final single plane with the latency of a whole batch.
         let batchSize = 17
         return try [Float](unsafeUninitializedCapacity: size * plane) { buffer, initialized in
             let output = UncheckedPointer(pointer: buffer.baseAddress!)
@@ -809,8 +747,6 @@ public struct LUT3D: Sendable {
             return LUT3D.tetrahedral(ptr, at: p, last: last, strideY: strideY, strideZ: strideZ, halfNodes: false)
         }
 
-        // Imported cubes interpolate red, then green, then blue. Keep this ordering and
-        // arithmetic separate from the tetrahedral sampling of a baked stock.
         @inline(__always)
         func sampleTrilinear(encoded: SIMD3<Float>) -> SIMD3<Float> {
             let input = LUT3D.clamp(encoded, domainMin, domainMax)
@@ -827,9 +763,6 @@ public struct LUT3D: Sendable {
             return mix(mix(low0, low1, f.y), mix(high0, high1, f.y), f.z)
         }
 
-        /// Silver negatives sample the body diagonal and silver prints the red axis.
-        /// On either line the other two tetrahedron weights vanish. Round just the two
-        /// participating texels and the interpolated result as Metal does.
         @inline(__always)
         func storedMonochrome(_ value: Float, diagonal: Bool) -> SIMD3<Float> {
             let x = min(1, max(0, value))
@@ -858,8 +791,6 @@ public struct LUT3D: Sendable {
 
     @inline(__always)
     package func withSampler<R>(_ body: (Sampler) throws -> R) rethrows -> R {
-        // Initialization already checked the full product. Only the mutable buffer
-        // can change length between reads.
         precondition(values.count == strideZ &* size)
         return try values.withUnsafeBufferPointer { buf in
             let sampler = Sampler(
@@ -889,12 +820,6 @@ public struct LUT3D: Sendable {
         return above.replacing(with: upper, where: upper .< above)
     }
 
-    /// The tetrahedral read at `p`, in nodes, of the table at `ptr` with `last + 2` nodes a side: the cube of the
-    /// node at or below `p` (truncated, then clamped to the table) split into six tetrahedra by the order of `p`'s
-    /// fractions. Select each weight with the same strict comparisons as the six-case reference,
-    /// including the sign of a zero on a tied axis. The position is a clamped
-    /// address, never NaN, so truncating it in one vector conversion is `Int(_:)` lane by lane. With `halfNodes`,
-    /// each node is first rounded to Float16 as the Metal texture stores it.
     @inlinable
     @inline(__always)
     static func tetrahedral(_ ptr: UnsafePointer<Float>, at p: SIMD3<Float>, last: Int32, strideY: Int, strideZ: Int,
@@ -904,8 +829,6 @@ public struct LUT3D: Sendable {
         let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ (Int(cell.x) &* 3)
         let xy = f.x > f.y, yz = f.y > f.z, xz = f.x > f.z
         let zy = f.z > f.y, zx = f.z > f.x
-        // From the near corner advance the largest fraction. From the far corner
-        // step back along the smallest. Both indices can be computed independently.
         let first = xy ? (xz ? 3 : strideZ) : (zy ? strideZ : strideY)
         let lastStep = xy ? (yz ? strideZ : strideY) : (zx ? 3 : strideZ)
         let o1 = base &+ first
@@ -916,8 +839,6 @@ public struct LUT3D: Sendable {
         let v0 = zFirst ? f.z : hi
         let v1 = zFirst ? hi : (zLast ? lo : f.z)
         let v2 = zLast ? f.z : lo
-        // Each node's three values in the first three lanes of one load; the far corner, which may end the table,
-        // is loaded from the value before it. The fourth lane is carried along and dropped.
         let raw = UnsafeRawPointer(ptr)
         @inline(__always) func rounded(_ v: SIMD4<Float>) -> SIMD4<Float> { halfNodes ? LUT3D.half(v) : v }
         @inline(__always) func node(_ o: Int) -> SIMD4<Float> {
@@ -929,13 +850,10 @@ public struct LUT3D: Sendable {
         return SIMD3<Float>(r.x, r.y, r.z)
     }
 
-    /// `v` rounded to Float16 and back, lane by lane, as `Float(Float16(_:))` rounds each value, in two vector
-    /// conversions.
     @inlinable
     @inline(__always)
     static func half(_ v: SIMD4<Float>) -> SIMD4<Float> { simd_float(simd_half(v)) }
 
-    /// `v` rounded to Float16 and back, as a color attachment stores it.
     @inlinable
     @inline(__always)
     static func half(_ v: SIMD3<Float>) -> SIMD3<Float> {
@@ -943,13 +861,11 @@ public struct LUT3D: Sendable {
         return SIMD3<Float>(r.x, r.y, r.z)
     }
 
-    /// Tetrahedral sample on the CPU, the reference the GPU tests compare against.
     @inlinable
     @inline(__always)
     public func sample(encoded: SIMD3<Float>) -> SIMD3<Float> {
         let input = Self.clamp(encoded, domainMin, domainMax)
         let p = isUnitDomain ? (input * maxIndexFloat) : (((input - domainMin) / domainSpan) * maxIndexFloat)
-        // The read is unchecked and `values` can be changed, so it must still hold every node `size` gives.
         precondition(values.count >= strideZ &* size, "a LUT's values hold every node")
         return values.withUnsafeBufferPointer { buf in
             Self.tetrahedral(buf.baseAddress!, at: p, last: Int32(truncatingIfNeeded: maxIndexInt), strideY: strideY,
@@ -961,7 +877,6 @@ public struct LUT3D: Sendable {
         withSampler { $0.sampleTrilinear(encoded: encoded) }
     }
 
-    /// Includes the node quantization of a Metal LUT texture and the final color attachment store.
     @inlinable
     @inline(__always)
     func storedSample(_ address: SIMD3<Float>) -> SIMD3<Float> {

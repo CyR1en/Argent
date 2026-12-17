@@ -6,10 +6,6 @@ import CoreImage
 import Testing
 @testable import ArgentRoll
 
-/// Auto development's measurements on the a7 IV corpus and two ISO ladders, behind
-/// docs/M3-auto.md. Runs only with ARGENT_MEASURE=1:
-///
-///     ARGENT_MEASURE=1 swift test --filter AutoMeasureTests
 @Suite(.serialized) struct AutoMeasureTests {
     typealias M = FrameViewMeasureTests
 
@@ -49,15 +45,12 @@ import Testing
                     valid[index].append(a.validWeight)
                     line += String(format: "  %+.2f (%3.0f%%)", a.meanStops, a.validWeight * 100)
                 }
-                // A frame given a stop more or less light measures a stop more or less.
                 for factor: Float in [2, 0.5] {
                     let scaled = pixels.enumerated().map { $0.offset % 4 == 3 ? $0.element : Float16(Float($0.element) * factor) }
                     let base = ExposureAnalyzer.analyze(pixels: pixels, width: width, height: height)
                     let moved = ExposureAnalyzer.analyze(pixels: scaled, width: width, height: height)
                     let error = abs(moved.meanStops - base.meanStops - log2(factor))
                     invariance.append(error)
-                    // Where the print follows the level, before and after the change of light: the
-                    // metered rule's bounds, a lift of at most a stop (the rule is in `2a6e696`).
                     let bounds: ClosedRange<Float> = -1...AutoPrint.darkenLimit
                     if bounds.contains(base.meanStops), bounds.contains(base.meanStops + log2(factor)) { inBounds.append(error) }
                 }
@@ -75,8 +68,6 @@ import Testing
         print(String(format: "MEASURE within the print's bounds, within %.3f stops (worst of %d)", inBounds.max() ?? 0, inBounds.count))
     }
 
-    /// Each folder as a roll: its clusters, how far smoothing moves each frame, and how far
-    /// dropping any one frame moves the others (the research's truth-free check, under 0.1).
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func rollSmoothing() async throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -108,7 +99,6 @@ import Testing
             print("MEASURE smoothing \(name.split(separator: "/").last!): \(roll.frames.count) frames in clusters of \(clusters.map(\.count)); gaps \(gaps.map { Int($0) })")
             print(String(format: "MEASURE   frames moved by up to %.2f stops (median %.2f); dropping one frame moves another by up to %.3f",
                          moved.max() ?? 0, moved.sorted()[moved.count / 2], worstDrop))
-            // Why each pair of neighbours in capture order splits or not.
             for (a, b) in zip(roll.frames, roll.frames.dropFirst()) {
                 let p = analyses[a.url]!, q = analyses[b.url]!
                 let ev = (a.info.sceneEV100 ?? 0) - (b.info.sceneEV100 ?? 0)
@@ -126,9 +116,6 @@ import Testing
         }
     }
 
-    /// The shades-of-gray cast against the camera's own auto white balance, both in mired
-    /// against the decode's D55 neutral. The camera's choice is a stand-in for the light, not
-    /// the truth.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func labBalanceAgainstTheCamera() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -164,8 +151,6 @@ import Testing
                      sorted[sorted.count / 2], sorted.last!, cov / (vx * vy).squareRoot(), pairs.count))
     }
 
-    /// What grain costs: making the noise tiles for a new pitch, and the print pass with and
-    /// without grain at full size; then halation and capture sharpening on top.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func grainCost() throws {
         let clock = ContinuousClock()
@@ -185,7 +170,6 @@ import Testing
             for _ in 0..<5 { times.append(try renderer.render(frame, settings: DevelopSettings(grain: grain, grainSeed: 5)).gpuSeconds * 1000) }
             print("MEASURE film passes at 7008 px, grain \(grain): \(M.summary(times))")
         }
-        // Halation's field is its own command buffer, so this times the whole render call.
         for halation in [false, true, false, true] {
             var times: [Double] = []
             for _ in 0..<5 {
@@ -195,7 +179,6 @@ import Testing
             }
             print("MEASURE film render at 7008 px with grain, halation \(halation): \(M.summary(times))")
         }
-        // Capture sharpening on top of both, in the print pass (docs/M3-auto.md, section 7).
         for sharpen in [false, true, false, true] {
             var times: [Double] = [], gpuTimes: [Double] = []
             for _ in 0..<7 {
@@ -208,11 +191,6 @@ import Testing
         }
     }
 
-    /// Faces on the FiveK people subset (research-only, local evaluation; references/corpus):
-    /// each DNG rendered through Portra 400 at its faceless level and with the face rule, and
-    /// the face's L* in each against its L* in expert C's rendition, in the same box. The
-    /// pipelines differ in tone, so the offset means nothing; the spread is what face weighting
-    /// should shrink.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func faceWeightingOnFiveK() throws {
         let folder = M.root.appendingPathComponent("references/corpus/fivek-subset")
@@ -247,8 +225,6 @@ import Testing
             detectTimes.append(M.ms(clock.now - start))
             guard let face = analysis.faces.max(by: { $0.area < $1.area }) else { print("MEASURE fivek \(name): no face"); continue }
             withFaces += 1
-            // The expert's rendition at the same size, as linear Rec. 2020 light.
-            // Upright as the file's orientation says, as the decode is.
             guard let expert = CIImage(contentsOf: tiff, options: [.applyOrientationProperty: true]) else { continue }
             let scale = Double(frame.width) / Double(expert.extent.width)
             guard abs(Double(frame.height) / Double(expert.extent.height) - scale) < 0.02 else {
@@ -306,9 +282,6 @@ import Testing
         print("MEASURE fivek with faces: \(spread(with))")
     }
 
-    // MARK: Capture sharpening
-
-    /// L* of each pixel of a render in display-linear light, or the plain luminance when `linear`.
     static func lightness(_ pixels: [Float16], linear: Bool = false) -> [Float] {
         var out = [Float](repeating: 0, count: pixels.count / 4)
         for i in out.indices {
@@ -318,11 +291,6 @@ import Testing
         return out
     }
 
-    /// A near-vertical edge in `columns` and `rows` of `v`: each row's profile normalized to its
-    /// two ends, aligned on its half-way crossing, and averaged at a twentieth of a pixel.
-    /// Returns the 10 to 90 percent rise in pixels, the overshoot past either plateau (the
-    /// medians of the outer sixths) as a share of the step, and the sigma of the Gaussian whose
-    /// blurred step fits the profile best within 3 pixels of the edge.
     static func edge(_ v: [Float], width: Int, columns: Range<Int>, rows: Range<Int>, reach: Float)
         -> (rise: Float, overshoot: Float, sigma: Float) {
         let step: Float = 0.05, n = columns.count
@@ -367,7 +335,6 @@ import Testing
         return ((xb - xa) * step, max(e.max()! - 1, -e.min()!), best.sigma)
     }
 
-    /// The standard deviation of `v` over a flat patch, a fitted plane taken out.
     static func flatNoise(_ v: [Float], width: Int, columns: Range<Int>, rows: Range<Int>) -> Float {
         var values: [(x: Float, y: Float, v: Float)] = []
         for y in rows { for x in columns { values.append((Float(x), Float(y), v[y * width + x])) } }
@@ -388,7 +355,6 @@ import Testing
         return (squares / n).squareRoot()
     }
 
-    /// The central square of `v`, up to 1024 pixels a side.
     static func centre(_ v: [Float], width: Int) -> (values: [Float], side: Int) {
         let height = v.count / width, side = min(width, height, 1024)
         let x0 = (width - side) / 2, y0 = (height - side) / 2
@@ -398,7 +364,6 @@ import Testing
         return (out, side)
     }
 
-    /// `v`, a `side`-pixel square, blurred by a sampled Gaussian of `sigma`, edges repeated.
     static func blurred(_ v: [Float], side: Int, sigma: Float) -> [Float] {
         let radius = Int((3 * sigma).rounded(.up))
         var weights = (-radius...radius).map { exp(-Float($0 * $0) / (2 * sigma * sigma)) }
@@ -416,8 +381,6 @@ import Testing
         return out
     }
 
-    /// The RMS of the central square in three bands, differences of Gaussians of sigma 0.5 and
-    /// 1, 1 and 2, 2 and 4 pixels, which peak near 0.31, 0.15 and 0.08 cycles per pixel.
     static func bands(_ v: [Float], width: Int) -> [Float] {
         let (square, side) = centre(v, width: width)
         let blurs = [0.5, 1, 2, 4].map { blurred(square, side: side, sigma: $0) }
@@ -428,14 +391,11 @@ import Testing
         }
     }
 
-    /// `texture` area-resized so its longer side is `longSide`, as a develop resizes.
     static func area(_ texture: MTLTexture, longSide: Int, resize: AreaResize) throws -> (pixels: [Float16], width: Int) {
         let out = try resize.resized(texture, scale: Double(longSide) / Double(max(texture.width, texture.height)))
         return (ExposureAnalyzer.pixels(of: out.texture), out.width)
     }
 
-    /// `texture` resized by Core Image's Lanczos so its longer side is `longSide`, as a develop
-    /// resized before the area resize (docs/M3-auto.md, section 9).
     static func lanczos(_ texture: MTLTexture, longSide: Int, gpu: GPU) throws -> (pixels: [Float16], width: Int) {
         let scale = Double(longSide) / Double(max(texture.width, texture.height))
         let source = CIImage(mtlTexture: texture, options: [.colorSpace: gpu.workingColorSpace])!
@@ -449,12 +409,6 @@ import Testing
         return (ExposureAnalyzer.pixels(of: out.texture), out.width)
     }
 
-    /// Capture sharpening on Imaging Resource's a7 IV still life through Portra 400 (docs/M3-auto.md,
-    /// section 7): the decode's own blur on a sharp edge; at full size, two edges of the
-    /// ColorChecker and the flat gray card before and after; the same frame developed at full
-    /// size and resized against rendered from a smaller decode, as the sheet renders it; and
-    /// noise in the card up the ISO ladder. Its cost is in `grainCost`. The frame view, which
-    /// renders a decode at the window's own pixels, is `FrameViewSharpnessMeasureTests`.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func captureSharpening() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -464,8 +418,6 @@ import Testing
         let resize = try AreaResize(gpu: gpu)
         let ladder = M.root.appendingPathComponent("references/corpus/imaging-resource-a7iv-wayback")
         let url = ladder.appendingPathComponent("A7M4hSLI000100NR0.ARW")
-        // Full-size picture coordinates: the right edges of the chart's white and middle-gray
-        // patches against its dark frame, and the gray card at the top.
         let whiteEdge = 3270..<3330, grayEdge = 3595..<3650, edgeRows = 3985..<4040
         let cardColumns = 4600..<4900, cardRows = 60..<280
         func scaled(_ r: Range<Int>, _ s: Float) -> Range<Int> { Int(Float(r.lowerBound) * s)..<Int(Float(r.upperBound) * s) }
@@ -494,10 +446,6 @@ import Testing
         let gain = zip(fullBands[true]!, fullBands[false]!).map { String(format: "%.2f", $0 / $1) }
         print("MEASURE sharpen at 7008 px: band amplitude on over off near 0.31, 0.15, 0.08 cycles/px: \(gain)")
 
-        // The same print size two ways: the full-size develop resized, and a smaller decode
-        // rendered, as the contact sheet's (960) and the frame view's (the window's own pixels)
-        // are. The develop is area-resized, as a long-edge develop is; Lanczos, which resized it
-        // before, is kept for comparison.
         func ratio(_ a: [Float], _ aw: Int, _ b: [Float], _ bw: Int) -> String {
             zip(Self.bands(a, width: aw), Self.bands(b, width: bw)).map { String(format: "%.2f", $0 / $1) }.joined(separator: ", ")
         }
@@ -527,8 +475,6 @@ import Testing
                 print(line)
             }
         }
-        // The sheet's picture made from the frame view's decode, area-resized to 960 before the
-        // film, against the develop area-resized to 960.
         for frameSide in [2048, 3072, 4096] {
             var options = DecodeOptions()
             options.maxLongSide = frameSide
@@ -546,7 +492,6 @@ import Testing
         }
         fullRenders = [:]
 
-        // Noise in the flat card up the ladder, without grain and with it.
         for iso in [100, 800, 3200, 12800, 51200] {
             let name = "A7M4hSLI" + String(format: "%06d", iso) + "NR0.ARW"
             let frame = try decoder.decode(ladder.appendingPathComponent(name), options: DecodeOptions())
@@ -563,10 +508,6 @@ import Testing
         }
     }
 
-    /// The area resize against Core Image's Lanczos on Imaging Resource's still life through
-    /// Portra 400 at 2048 and 4096 px (docs/M3-auto.md, section 9): the chart's dark frame beside
-    /// its white patch, where Lanczos rang, and the edge's rise; then what each costs from 7008
-    /// px, on the GPU and as the whole picture.
     @Test(.enabled(if: FrameViewMeasureTests.enabled))
     func areaResize() throws {
         let gpu = try GPU(maxIdlePoolBytes: 2 << 30)
@@ -575,8 +516,6 @@ import Testing
         let renderer = try FilmRenderer(gpu: gpu, stock: stock)
         let resize = try AreaResize(gpu: gpu)
         let url = M.root.appendingPathComponent("references/corpus/imaging-resource-a7iv-wayback/A7M4hSLI000100NR0.ARW")
-        // The white patch's right edge against the dark frame, in full-size picture coordinates,
-        // white to the left; textures hold their rows bottom up.
         let whiteEdge = 3270..<3330, edgeRows = 3985..<4040
         func scaled(_ r: Range<Int>, _ s: Float) -> Range<Int> { Int(Float(r.lowerBound) * s)..<Int(Float(r.upperBound) * s) }
         func up(_ r: Range<Int>, _ height: Int) -> Range<Int> { (height - r.upperBound)..<(height - r.lowerBound) }
@@ -595,8 +534,6 @@ import Testing
                 for (method, picture) in pictures {
                     let l = Self.lightness(picture.pixels), width = picture.width, height = l.count / width
                     let columns = scaled(whiteEdge, s), rows = up(scaled(edgeRows, s), height)
-                    // The mean L* of each column over the rows: the edge's profile. The dark frame
-                    // runs from the edge to the next patch, which the range ends in.
                     let profile = columns.map { x in rows.map { l[$0 * width + x] }.reduce(0, +) / Float(rows.count) }
                     let white = profile.prefix(max(2, profile.count / 4)).sorted()[max(2, profile.count / 4) / 2]
                     let crossing = profile.firstIndex { $0 < (white + 20) / 2 } ?? 0
@@ -610,8 +547,6 @@ import Testing
             }
         }
 
-        // The previews' resizes, as the app makes them: a render scaled to the frame view's pixels
-        // or a sheet cell's, and the sheet's scene-linear decode scaled from the frame view's.
         let appSettings = DevelopSettings(grain: 1, grainSeed: 5, halation: true, sharpen: true)
         func darkFrame(_ picture: (pixels: [Float16], width: Int)) -> String {
             let l = Self.lightness(picture.pixels), width = picture.width, height = l.count / width
@@ -658,8 +593,6 @@ import Testing
             print(line)
         }
 
-        // Cost from 7008 px: the area resize in one pass and in two (across, then down), and
-        // Lanczos, on the GPU; then the whole 8-bit picture each way.
         let source = try gpu.texturePool.acquire(width: 7008, height: 4672)
         let lanczosEncoder = { (texture: MTLTexture, longSide: Int, output: MTLTexture, commandBuffer: MTLCommandBuffer) in
             let image = CIImage(mtlTexture: texture, options: [.colorSpace: gpu.workingColorSpace])!
@@ -710,15 +643,7 @@ import Testing
     }
 }
 
-/// Moved from ArgentCore's ImageEncoder.swift, where nothing in production has used it since 4a84dea.
 fileprivate extension CIImage {
-    /// The image scaled by `scale` with Lanczos, cropped to whole pixels: `round(width *
-    /// scale)` by `round(height * scale)` from the origin. The edges are clamped first, so the
-    /// filter does not pull in the transparent pixels beyond the image, which darkened the
-    /// outer rows and columns, and a fractional extent is not rounded up into a half-covered
-    /// row (measured: 55 and 112 against 118 on a flat gray before). Lanczos rings beside a
-    /// high-contrast edge, so pictures are resized by area (`AreaResize`); the measurements
-    /// keep this to compare against.
     func lanczosScaled(by scale: CGFloat) -> CIImage {
         let width = (extent.width * scale).rounded(), height = (extent.height * scale).rounded()
         let origin = CGPoint(x: (extent.minX * scale).rounded(), y: (extent.minY * scale).rounded())

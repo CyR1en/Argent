@@ -3,8 +3,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Stocks for the gain-table Light compilers' tests: the toy stock built in code, and each baked stock
-/// the checkout has.
 private func toneStocks() throws -> [Stock] {
     try [ToyStock.make()] + LightCompilerBaselineTests.bakedStocks.map { try Stock.load(from: $0) }
 }
@@ -13,8 +11,6 @@ private func current(_ adjustments: ManualAdjustments, reference: Float = 0) thr
     try ManualRenderSettings(adjustments: adjustments, referenceStops: reference)
 }
 
-/// The same edit on the compiler before the current one, whose Highlights and Shadows read the base
-/// after Exposure.
 private func exposedBase(_ adjustments: ManualAdjustments, reference: Float = 0) throws -> ManualRenderSettings {
     try ManualRenderSettings(adjustments: adjustments, referenceStops: reference, version: ManualRenderSettings.exposedBaseVersion)
 }
@@ -25,7 +21,6 @@ private func half(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
     SIMD3(Float(Float16(rgb.x)), Float(Float16(rgb.y)), Float(Float16(rgb.z)))
 }
 
-/// One control at a value, the others zero.
 private func single(_ control: ManualAdjustments.Control, _ value: Float) throws -> ManualAdjustments {
     try ManualAdjustments.identity.setting(control, to: value)
 }
@@ -46,7 +41,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
             let decoded = try JSONDecoder().decode(ManualRenderSettings.self, from: JSONEncoder().encode(manual))
             #expect(decoded == manual && decoded.version == manual.version)
         }
-        // Identity is one value whichever compiler recorded it, so a reset releases the pin.
         #expect(try ManualRenderSettings(adjustments: .identity, referenceStops: 1, version: ManualRenderSettings.regionsVersion) == .identity)
         #expect(try exposedBase(.identity, reference: 1) == .identity)
         #expect(RenderGraph.version(for: DevelopSettings(manual: old)) == RenderGraph.version + "+manual-2026-10-09-1")
@@ -55,8 +49,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
         #expect(RenderGraph.version(for: DevelopSettings(manual: .identity)) == RenderGraph.version)
     }
 
-    /// Both gain-table compilers go down the tables' path; a missed test here would send recorded edits
-    /// down the regions'.
     @Test func onlyTheGainTableCompilersToneControlsNeedTablesAndOnlyLocalOnesTheBase() throws {
         for version in gainTableVersions {
             func edit(_ values: ManualAdjustments) throws -> ManualRenderSettings {
@@ -75,8 +67,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
         #expect(MemoryLayout<ManualCurveParameters>.stride == 68)
     }
 
-    /// The local table's read: before Exposure on the current compiler, after it, with the global
-    /// table's, on the one before. With Exposure at 0 they are the same bits.
     @Test func theLocalTableReadsTheBaseBeforeExposureOnTheCurrentCompilerOnly() throws {
         for reference: Float in [0, 0.6, -2.5] {
             for exposure: Float in [-3, -0.5, 0, 1, 5] {
@@ -102,7 +92,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
                 #expect(abs(target.change(at: lightness) - rows[row][column]) < 1e-5)
             }
         }
-        // Halfway to the implicit zero row, and halfway between two measured rows.
         let lowest = try #require(LightroomToneTargets.values.firstIndex { $0 > 0 })
         let small = try #require(ManualToneTables.Target(rows, value: LightroomToneTargets.values[lowest] / 2))
         let between = try #require(ManualToneTables.Target(rows, value: (LightroomToneTargets.values[lowest]
@@ -111,7 +100,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
             #expect(abs(small.change(at: lightness) - rows[lowest][column] / 2) < 1e-5)
             #expect(abs(between.change(at: lightness) - (rows[lowest][column] + rows[lowest + 1][column]) / 2) < 1e-5)
         }
-        // No overshoot between columns, and constant beyond the ends.
         for table in [LightroomToneTargets.contrast, LightroomToneTargets.highlights, LightroomToneTargets.shadows,
                       LightroomToneTargets.whites, LightroomToneTargets.blacks] {
             for value in LightroomToneTargets.values {
@@ -129,8 +117,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
         #expect(LightroomToneTargets.lightness.first == 0 && LightroomToneTargets.lightness.last == 100)
     }
 
-    /// T̃ is T, in the print's own lightness, wherever T rises at least the minimum slope, and its
-    /// inverse returns the stops it came from there and everywhere else.
     @Test func theTransferInvertsWhereTheFilmSeparatesTones() throws {
         for stock in try toneStocks() {
             for settings in [DevelopSettings(), DevelopSettings(ratedAt: 200, labBalance: SIMD3(0.2, -0.1, 0.05), printExposure: -0.6)] {
@@ -147,13 +133,11 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
                     if i > 0 { #expect(tables.regularized[i] > tables.regularized[i - 1], "\(stock.id): T̃ rises at sample \(i)") }
                     if abs(tables.regularized[i] - own[i]) < 1e-3 { exact += 1 }
                 }
-                // The film separates tones over several stops; T̃ is exact across them.
                 #expect(Float(exact) * tables.step > 3, "\(stock.id): \(Float(exact) * tables.step) stops exact")
             }
         }
     }
 
-    /// The lightness a neutral flat area gets: its own base, so `xb = x`.
     private func flatLightness(_ manual: ManualRenderSettings, tables: ManualToneTables, x: Float) throws -> (before: Float, after: Float) {
         let gray = 0.18 * exp2(x - manual.referenceStops - manual.adjustments.exposureEV)
         let rgb = SIMD3<Float>(repeating: gray)
@@ -162,8 +146,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
         return (tables.value(tables.transfer, at: x), tables.value(tables.transfer, at: after))
     }
 
-    /// Where the film separates tones and no gain is limited, each control alone moves a flat
-    /// neutral area's lightness, in the print's own scale, by its target.
     @Test func eachControlMeetsItsTargetWhereTheFilmSeparatesTones() throws {
         for stock in try toneStocks() {
             for control in [ManualAdjustments.Control.contrast, .highlights, .shadows, .whites, .blacks] {
@@ -185,7 +167,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
                         guard i >= 1, i + 2 < own.count else { return false }
                         return (i - 1...i + 2).allSatisfy { abs(tables.regularized[$0] - own[$0]) < 1e-3 }
                     }
-                    // Where a measured row dips, the monotone floor, not the target, sets the aim.
                     var floored = [Bool](repeating: false, count: own.count), previous = -Float.infinity
                     for i in own.indices {
                         let r = tables.regularized[i], aim = r + target.change(at: r)
@@ -210,8 +191,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
         }
     }
 
-    /// On the neutral axis: Highlights leaves the print below about L* 40 nearly alone, Shadows
-    /// above about L* 70, and Contrast turns about its pivot.
     @Test func eachControlActsInItsLightnessRegion() throws {
         for stock in try LightCompilerBaselineTests.bakedStocks.map({ try Stock.load(from: $0) }) {
             func effect(_ control: ManualAdjustments.Control, _ value: Float) throws -> [(lightness: Float, change: Float)] {
@@ -251,10 +230,7 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
         }
     }
 
-    /// For a fixed base the map keeps luminance order, over the whole range and every combination
-    /// of extremes, and neither signed, near-zero nor the largest half-float input leaves it finite.
     @Test func theMapRisesWithLightForAFixedBaseAndStaysFinite() throws {
-        // Every control alone at either extreme, and every combination of extremes.
         let corners = (0..<32).map { mask in (0..<5).map { mask & (1 << $0) == 0 ? Float(-100) : 100 } }
         let alone = (0..<10).map { i in (0..<5).map { $0 == i / 2 ? (i % 2 == 0 ? Float(-100) : 100) : 0 } }
         let ramp = ([Float(0), 1e-12, 1e-9, 1e-7] + (0...220).map { 0.18 * exp2(-24 + Float($0) / 7.5) } + [65504, 1e8]).sorted()
@@ -286,9 +262,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
         }
     }
 
-    /// On the current compiler Exposure does not move the local gain: a pixel gets what its base gets
-    /// at Exposure 0. On the compiler before it the same table is read Exposure further along. The global
-    /// table reads the pixel's light after Exposure and the local gain on both.
     @Test func theLocalGainDoesNotMoveWithExposureOnTheCurrentCompiler() throws {
         let rgb = SIMD3<Float>(0.09, 0.2, 0.31)
         let settings = DevelopSettings(ratedAt: 200, printExposure: 0.2)
@@ -334,7 +307,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
                 #expect(try exposure.applyingPrint(to: rgb) == rgb)
             }
         }
-        // The gain-table compilers map nothing on the print; curves still apply there.
         for version in gainTableVersions {
             let tones = try ManualRenderSettings(adjustments: ManualAdjustments(contrast: 80, whites: -60, blacks: 40, curves: curvesOnly.curves),
                                                  referenceStops: 0, version: version)
@@ -363,8 +335,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
 @Suite struct LightToneGPUTests {
     static let width = 96, height = 64
 
-    /// Gradients, flat blocks with sharp edges, a specular patch and signed and zero pixels, so the
-    /// local base differs from the pixels and halation has a source.
     static func pixels() -> [SIMD3<Float>] {
         (0..<(width * height)).map { i -> SIMD3<Float> in
             let x = i % width, y = i / width
@@ -398,7 +368,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
         return stride(from: 0, to: values.count, by: 4).map { SIMD3(Float(values[$0]), Float(values[$0 + 1]), Float(values[$0 + 2])) }
     }
 
-    /// The CPU walk: the base field's reference, the scene map, both LUTs and the print mapping.
     private func reference(_ pixels: [SIMD3<Float>], stock: Stock, settings: DevelopSettings) throws -> [SIMD3<Float>] {
         let input = pixels.map(half)
         let tables = try settings.manual.toneTables(stock: stock, settings: settings)
@@ -412,7 +381,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
             func encode(_ v: Float) -> Float {
                 min(max((log2(max(v, 1e-6) / encoding.midGray) + rated + encoding.stopsBelowMidGray) / encoding.range, 0), 1)
             }
-            // A layer-log stock, which a schema 3 bake is, reads its negative through the layer exposure, as the film pass does.
             let negative = half(stock.negativeCoordinateSpace == .layerLog
                 ? stock.negativeAmounts(exposed: adjusted * exp2(rated), filter: settings.monochromeFilter,
                                         illuminantID: settings.captureIlluminantID)
@@ -456,15 +424,12 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
                     let difference = worst(compiler.actual, compiler.expected)
                     #expect(difference < 0.004, "\(stock.id) \(compiler.version) edit \(index): worst difference \(difference)")
                 }
-                // The tolerance tells the two reads apart wherever they differ, so this checks the GPU's.
                 if values.exposureEV != 0 && (values.highlights != 0 || values.shadows != 0) {
                     let crossed = worst(compilers[0].actual, compilers[1].expected)
                     #expect(crossed > 0.004, "\(stock.id) edit \(index): the compilers differ by only \(crossed)")
                 }
             }
         }
-        // The passes' two frame-sized textures and the base field's three, every render after the
-        // first from the pool.
         #expect(gpu.texturePool.allocationCount == 2 + 3)
     }
 
@@ -492,7 +457,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
             largest = max(largest, b.x)
         }
         #expect(largest > 0.001 && worst < 0.01 * largest, "worst \(worst) of \(largest)")
-        // The other compiler's map makes another field, by more than that tolerance.
         let otherVersion = version == ManualRenderSettings.currentVersion ? ManualRenderSettings.exposedBaseVersion : ManualRenderSettings.currentVersion
         let other = try ManualRenderSettings(adjustments: settings.manual.adjustments, referenceStops: 0.5, version: otherVersion)
         let otherMapped = try zip(pixels, bases).map { try other.applyingScene(to: half($0), baseLog2: $1, tables: tone.tables) }
@@ -502,9 +466,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
         #expect(crossed > 0.01 * largest, "the compilers' fields differ by only \(crossed) of \(largest)")
     }
 
-    /// With Exposure at 0 the current compiler renders the same bytes as the one before it, grain,
-    /// halation and sharpening on, with and without the tone step. So does Exposure with no Highlights or
-    /// Shadows, whose global table reads the same level on both. Only their pair differs.
     @Test func withoutExposureOnTheLocalTableTheCurrentCompilerRendersTheBytesOfTheOneBefore() throws {
         let gpu = try GPU()
         var stocks = [LightCompilerBaselineTests.toyStock()]
@@ -533,7 +494,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
             for stock in stocks {
                 #expect(try digest(same, stock, tone, new) == digest(same, stock, tone, old), "\(stock.id), tone step \(tone.isActive)")
             }
-            // One stock is enough here: the negative pass's test tells the reads apart on all of them.
             for edit in different {
                 #expect(try digest([edit], stocks[0], tone, new) != digest([edit], stocks[0], tone, old), "tone step \(tone.isActive), \(edit.0)")
             }
@@ -556,8 +516,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
         }
     }
 
-    /// Zero values render the automatic image under every compiler, and Exposure alone renders
-    /// the same bytes under each: the later compilers changed the tone controls, not Exposure.
     @Test func zeroValuesAreTheAutomaticImageAndExposureAloneMatchesTheRecordedCompiler() throws {
         let gpu = try GPU()
         let stock = LightCompilerBaselineTests.toyStock()
@@ -581,7 +539,6 @@ private func single(_ control: ManualAdjustments.Control, _ value: Float) throws
         #expect(try render(current(exposure, reference: 0.3)) == (try render(exposedBase(exposure, reference: 0.3))))
     }
 
-    /// The same edit renders the same whether the print goes over the frame or beside it.
     @Test func inPlaceAndSeparateOutputsMatchWithTheCurrentCompiler() throws {
         let gpu = try GPU()
         let renderer = try FilmRenderer(gpu: gpu, stock: LightCompilerBaselineTests.toyStock())

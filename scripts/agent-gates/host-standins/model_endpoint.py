@@ -1,5 +1,3 @@
-"""Loopback model responses for the Claude Code and Codex MCP checks."""
-
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import gzip
 import json

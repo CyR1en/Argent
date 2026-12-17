@@ -1,4 +1,3 @@
-"""Kernel L truth and Lightroom parity, using the unchanged LC3 chart readers."""
 import json
 from pathlib import Path
 import subprocess
@@ -6,15 +5,11 @@ import tempfile
 
 import numpy as np
 
-# Lightroom interprets the chart numbers as camera RGB. Match InHouseColor.cameraToWorking;
-# its common row sum keeps chart white at 1.
+# Lightroom interprets the chart numbers as camera RGB.
 CAMERA_2020 = np.array([[1.121206,.023553,-.146545],[-.042143,1.481152,-.440795],
                         [.005260,-.238506,1.231460]], np.float32) / np.float32(.998214)
 PROPHOTO = np.array([[.8352,.0489,.1159],[.0540,.9289,.0171],[-.0023,.0363,.9660]], np.float32)
 
-# Measured shortfalls of section 0f's Python reference against Lightroom, in the same
-# camera chart and dark-side scene measure used below. Frozen independently of the shader.
-# Columns: Purple 1, 2, 5, 10, 20, Green 10. Zero means no shortfall.
 EDGE_GAPS = {
     f'{state}/{name}': gap
     for name, values in {
@@ -37,7 +32,6 @@ EDGE_GAPS = {
 
 
 def bracket_distance(a, b):
-    """Largest boundary separation, ignoring differences within a sampled bracket."""
     a0 = a[0]
     a1 = a0 + (a[1]-a0) % 360
     return min(max(0, a0-(b[0]+turn+(b[1]-b[0])%360), b[0]+turn-a1) for turn in (-360,0,360))
@@ -169,8 +163,6 @@ def run(args):
                         lr=lr_rows(kind,state,layout) if colour=='purple' or amount==10 else None
                         for i,r in enumerate(rows):
                             name=r['stimulus']['name']
-                            # The chart's purple fringe and its swapped green fringe are both dark-side stimuli.
-                            # Keep that side when testing the opposite colour as well.
                             side='dark'
                             value=r['area'][side]['fraction_removed']
                             target=lr[i]['area'][side]['fraction_removed'] if lr is not None else None
@@ -185,7 +177,6 @@ def run(args):
                             shift=max(map(abs,r['edge_shift_px']),default=0.)
                             report('TRUTH',f'edge-position/{state}/{name}',bool(r['edge_shift_px']) and shift<.1,shift_px=shift,maximum=.1)
                         del image
-                # HDR step: the same Gaussian formula as LC3, at the contract's 2.0 highlight.
                 rgb, hdr_layout=charts.blurred_edges()
                 s=hdr_layout['stimuli'][0]; x0,y0,x1,y1=s['box']
                 rgb[y0:y1,x0:x1]=.02+(rgb[y0:y1,x0:x1]-.02)*(2-.02)/(.9-.02)

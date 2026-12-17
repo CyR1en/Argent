@@ -6,9 +6,6 @@ import Testing
 @testable import ArgentRemoveHelper
 
 extension WithTheGraphs {
-    /// M2's numbers (docs/remove-plan.md, section 7), measured on the helper's process as the app runs it: a release build named by
-    /// `ARGENT_REMOVE_HELPER`, through `FolderEngine`, its own lines read for its footprint. Deletes the helper's compiled copies
-    /// first, to time the one-time preparation. Off unless `ARGENT_REMOVE_MEASURE=1`; it prints, and asserts only what M2 stops on.
     @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_REMOVE_MEASURE"] == "1"))
     struct Measure {
         static func seconds(_ body: () async throws -> Void) async rethrows -> Double {
@@ -37,7 +34,6 @@ extension WithTheGraphs {
             let engine = FolderEngine(root: root, launcher: helper.launcher, unloadLimit: 20)
             let tall = try Server.job(width: 512, height: 1328), other = try Server.job(width: 512, height: 784)
 
-            // The one-time preparation, then the load.
             var states = StateLog(engine)
             var loading = await Self.seconds {
                 engine.load()
@@ -49,7 +45,6 @@ extension WithTheGraphs {
                             preparedSeconds.map { String(format: "%.2f", $0) } ?? "?", Self.kinds(states.all)))
             Self.say("compiled copies: \(Self.bytes(of: cache)) bytes in \(cache.path)")
 
-            // A size nobody announced, then the same size warm.
             var cold = try await Self.seconds { _ = try await engine.run(tall) { _, _ in } }
             Self.say(String(format: "first job at 512 x 1328, 8 steps, no hint: %.2f s", cold))
             var warm: [Double] = []
@@ -58,7 +53,6 @@ extension WithTheGraphs {
             let better = try await Self.seconds { _ = try await engine.run(try Server.job(width: 512, height: 1328, steps: 20, guidance: 2.5)) { _, _ in } }
             Self.say(String(format: "warm 20 steps at 2.5 at 512 x 1328: %.2f s", better))
 
-            // Announced, as the app does once a selection is made.
             let compiling = await Self.seconds {
                 engine.prepare(width: 512, height: 784)
                 await Helper.until("compiling", seconds: 30) { if case .preparing = engine.state { true } else { false } }
@@ -70,7 +64,6 @@ extension WithTheGraphs {
             var gone = await Self.seconds { await engine.unload() }
             Self.say(String(format: "unloaded with the model warm: the process gone %.3f s after the wish", gone))
 
-            // A fresh process with the compiled copies there: the load, and a first job at a size, with and without the hint.
             let engine2 = FolderEngine(root: root, launcher: helper.launcher, unloadLimit: 20)
             states = StateLog(engine2)
             loading = await Self.seconds {
@@ -97,7 +90,6 @@ extension WithTheGraphs {
             Self.say(String(format: "fresh process, 512 x 1328 announced at the load: loaded and compiled in %.2f s, then the job in %.2f s", total, afterHint))
             gone = await Self.seconds { await engine3.unload() }
 
-            // Three sizes in one process, the UNet reloaded for each: the memory must not grow from one to the next.
             let engine4 = FolderEngine(root: root, launcher: helper.launcher, unloadLimit: 20)
             total = try await Self.seconds {
                 for (width, height) in [(512, 512), (768, 512), (1344, 512), (512, 1344)] {
@@ -113,7 +105,6 @@ extension WithTheGraphs {
             #expect((peaks.max() ?? 0) < 12, "M2's stop is 12 GB")
         }
 
-        /// The number after `marker` in the helper's last line that has it.
         static func logged(_ log: URL, _ marker: String) -> Double? {
             loggedAll(log, marker).last
         }

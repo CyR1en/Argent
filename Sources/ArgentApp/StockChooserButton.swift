@@ -1,8 +1,6 @@
 import ArgentCore
 import SwiftUI
 
-/// Opens the film samples on the dock. The cartridge and name follow the roll's stock, or in the frame
-/// view the open frame's, marked when it is the frame's own.
 struct StockChooserButton: View {
     let isExpanded: Bool
     let action: () -> Void
@@ -54,18 +52,14 @@ struct StockChooserButton: View {
                 .contentTransition(.opacity)
         }
         .lineLimit(1)
-        // Keep the adjacent controls still when changing stocks.
         .frame(width: 88, alignment: .leading)
     }
 
-    /// The stock's number key, as the Stock menu has it: the first nine stocks, in library order.
     static func key(for index: Int) -> KeyboardShortcut? {
         guard (0..<9).contains(index) else { return nil }
         return KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [])
     }
 
-    /// "The film stock for the whole roll: every frame develops through it. Keys 1 to 6." In the frame view,
-    /// the open frame's: "This frame's own film stock. The roll's is Portra 400. Keys 1 to 6."
     static func help(stockCount: Int, isFrame: Bool = false, isOwn: Bool = false, roll: String? = nil) -> String {
         let keys = min(stockCount, 9)
         let line = !isFrame ? "The film stock for the whole roll: every frame without its own develops through it."
@@ -82,7 +76,6 @@ struct StockChooserButton: View {
 struct FilmCanister: View {
     let stockID: String?
     var canisterColor: Stock.CanisterColor? = nil
-    /// How many times its 13 by 19 points it is drawn: 1 beside a stock's name, more where the canister is the subject.
     var scale: CGFloat = 1
     var boxSpeed: Float?
 

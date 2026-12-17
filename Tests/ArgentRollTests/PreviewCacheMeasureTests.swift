@@ -5,10 +5,6 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// What an on-disk cache of the sheet's 960-pixel linear decodes would cost against decoding
-/// again, behind docs/M2-shell.md section 8. Runs only with ARGENT_MEASURE=1:
-///
-///     ARGENT_MEASURE=1 swift test --filter PreviewCacheMeasureTests
 @Suite(.serialized) struct PreviewCacheMeasureTests {
     typealias M = FrameViewMeasureTests
 

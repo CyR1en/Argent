@@ -6,9 +6,6 @@ import SwiftUI
 import Testing
 @testable import ArgentApp
 
-/// The "Memory while developing" setting store and its wiring to develops: kept across launches
-/// under its own key, never touching `ArgentDevelopMemoryMB`, ignoring choices a Mac no longer
-/// offers, and resolved fresh at the start of every develop including Resume.
 @MainActor @Suite(.serialized) struct DevelopMemorySettingsTests {
     private static func defaults() -> UserDefaults { ScratchDefaults() }
 
@@ -62,7 +59,6 @@ import Testing
 
     @Test func aStaleOrInvalidSavedChoiceFallsBackToDefault() {
         let defaults = Self.defaults()
-        // Saved on a 24 GB Mac, then restored on smaller Macs that no longer offer it.
         let large = DevelopMemorySettings(defaults: defaults, physicalMemory: 24 << 30, environment: [:])
         large.setChoice(.gb6)
         #expect(large.choice == .gb6)
@@ -75,12 +71,10 @@ import Testing
         #expect(onEight.choice == .default)
         #expect(onEight.resolvedTarget() == 1024 << 20)
 
-        // Programmatically setting an unoffered choice also falls back to default.
         onEight.setChoice(.gb3)
         #expect(onEight.choice == .default)
         #expect(defaults.object(forKey: DevelopBudget.overrideDefaultsKey) == nil)
 
-        // Unknown strings and wrong types fall back to default.
         for bad: Any in ["", "8gb", "unlimited", true, false, 4000, [1, 2]] as [Any] {
             defaults.set(bad, forKey: DevelopMemorySettings.key)
             let restored = DevelopMemorySettings(defaults: defaults, physicalMemory: 24 << 30, environment: [:])
@@ -104,9 +98,6 @@ import Testing
         #expect(withEnv.resolvedTarget() == 2800 << 20)
     }
 
-    /// Every develop resolves the budget when it starts, reusing the same `RollDeveloper`: a change
-    /// between develops takes effect on the next one, a change while a develop is running leaves it
-    /// alone, and Resume resolves the new choice.
     @Test func rollModelResolvesBudgetPerDevelopAndOnResume() async throws {
         try await FlagStateTests.withRoll { fixture in
             let defaults = Self.defaults()
@@ -127,20 +118,17 @@ import Testing
             model.developFolder.usesSubfolder = false
             model.chooseDestination(destination)
 
-            // First develop with 3 GB: reaches the gate on the synthetic frame.
             await FlagStateTests.develop(model) { model.developFrame(frames[0]) }
             let developer = try #require(model.developer)
             #expect(developer.lastMemoryTarget == 3000 << 20)
             #expect(developer.lastGateCeiling == (3000 << 20) - DevelopBudget.margin)
 
-            // Change to 4 GB before the next develop: the same RollDeveloper instance picks it up.
             memory.setChoice(.gb4)
             await FlagStateTests.develop(model) { model.developFrame(frames[0]) }
             #expect(model.developer === developer)
             #expect(developer.lastMemoryTarget == 4000 << 20)
             #expect(developer.lastGateCeiling == (4000 << 20) - DevelopBudget.margin)
 
-            // Change to 6 GB while a develop is already under way and stop it: the running develop keeps 4 GB.
             model.observeDevelopJobs = { _ in
                 memory.setChoice(.gb6)
                 model.stopDevelop()
@@ -150,7 +138,6 @@ import Testing
             #expect(stopped.wasStopped)
             #expect(developer.lastMemoryTarget == 4000 << 20)
 
-            // Resume resolves the new 6 GB choice when it starts, still reusing the same RollDeveloper.
             model.observeDevelopJobs = nil
             await FlagStateTests.develop(model) { model.develop(resuming: stopped) }
             #expect(model.developer === developer)
@@ -183,7 +170,6 @@ import Testing
             memory.setChoice(.default)
             #expect(model.films?.learnedDecodeTile == 1024)
 
-            // A model created with a raised choice already saved starts FilmPreviews at 2048.
             memory.setChoice(.gb4)
             let reopened = RollModel(bookmarks: BookmarkStore(file: fixture.folder.appendingPathComponent("bookmarks-2.json"), securityScoped: false),
                                      stocksDirectory: fixture.stocks, decisions: AutoDecisionStore(library: fixture.library),
@@ -196,7 +182,6 @@ import Testing
         }
     }
 
-    /// The default's segment names its amount, the rule's for the Mac whatever is chosen or overridden, in the choices' units.
     @Test func theDefaultIsNamedByItsAmount() {
         #expect(DevelopMemoryCard.amount(2000 << 20) == "2 GB")
         #expect(DevelopMemoryCard.amount(1536 << 20) == "1.5 GB")

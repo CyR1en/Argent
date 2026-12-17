@@ -18,7 +18,6 @@ import Testing
                     #expect(resolved.containsCrop(edited.crop))
                     #expect(abs(edited.crop.width - edited.crop.height) < 1e-6)
                     #expect(abs(edited.crop.midX - 0.5) < 1e-6 && abs(edited.crop.midY - 0.5) < 1e-6)
-                    // Analytic upper bound for a centered same-aspect rectangle in a rotated source.
                     let radians = abs(Double(angle)) * .pi / 180
                     let fit = 1 / (cos(radians) + sin(radians) * Double(max(width, height)) / Double(min(width, height)))
                     #expect(abs(Double(edited.crop.width) - fit) * Double(min(width, height)) < 4)
@@ -85,8 +84,6 @@ import Testing
         #expect(edit == photo)
     }
 
-    /// A framing made at one angle under a warp can be uncovered at level. Level is then a fit like any other angle's: the
-    /// framing is kept beside it, through a save, and comes back with the angle, however the turn got there.
     @Test func aFramingAWarpLeavesUncoveredAtLevelComesBackWithItsAngle() throws {
         func turn(_ settings: Settings, _ degrees: Float) throws -> Settings {
             try settings.straightened(to: degrees, sourceWidth: 6000, sourceHeight: 4000)

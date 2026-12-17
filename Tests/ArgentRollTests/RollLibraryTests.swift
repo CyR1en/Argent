@@ -5,7 +5,6 @@ import Foundation
 import ImageIO
 import Testing
 
-/// The Rolls page's library as `BookmarkStore` keeps it, and the covers `RollCoverStore` keeps for it.
 @Suite struct RollLibraryTests {
     private func temporaryFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-library-\(UUID().uuidString)")
@@ -66,13 +65,11 @@ import Testing
         library.updateRoll(id: added.id) { $0.name = "Saturday" }
         let again = try #require(library.addRoll(folder, origin: .imported, source: "Untitled"))
         #expect(again.id == added.id && again.name == "Saturday" && again.origin == .imported && again.source == "Untitled")
-        // An in-place add of an imported roll leaves it imported.
         #expect(library.addRoll(folder, origin: .inPlace)?.origin == .imported)
         #expect(library.rolls.count == 1)
         #expect(library.roll(atPath: folder.path)?.id == added.id)
         #expect(library.resolve(again)?.canonicalPath == folder.canonicalPath)
 
-        // Kept across launches; removing forgets it and leaves the folder.
         let reopened = store(in: base)
         #expect(reopened.rolls.map(\.name) == ["Saturday"])
         #expect(reopened.removeRoll(id: added.id))
@@ -81,8 +78,6 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: folder.path))
     }
 
-    /// A store written before the library makes its recents the first rolls, added where they are, oldest first;
-    /// a card opened as a roll, a whole volume, is left out.
     @Test func theRecentsOfAStoreWrittenBeforeTheLibraryBecomeItsFirstRolls() throws {
         let base = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -91,7 +86,6 @@ import Testing
         let first = store(in: base)
         first.noteOpened(older, at: Date(timeIntervalSince1970: 1))
         first.noteOpened(newer, at: Date(timeIntervalSince1970: 2))
-        // As the build before the library wrote it: recents, and no rolls; one recent a card's volume.
         var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: first.file)) as? [String: Any])
         json["rolls"] = nil
         var recents = try #require(json["recents"] as? [[String: Any]])
@@ -106,7 +100,6 @@ import Testing
         #expect(migrated.rolls.map(\.name) == ["Misc", "Titos"])
         #expect(migrated.rolls.allSatisfy { $0.origin == .inPlace && $0.opened != nil })
         #expect(migrated.rolls.map(\.added) == [Date(timeIntervalSince1970: 1), Date(timeIntervalSince1970: 2)])
-        // Written once: the next launch reads the same rolls with the same ids.
         #expect(store(in: base).rolls.map(\.id) == migrated.rolls.map(\.id))
     }
 
@@ -156,8 +149,6 @@ import Testing
     @Test func coversAndTheDateFollowCaptureOrder() throws {
         let base = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: base) }
-        // Fourteen frames, more than the strip shows, named in the reverse of the order they were taken in:
-        // the earliest capture is in the last name, and the shade, and so the red, rises with capture order.
         let total = 14
         for number in 0..<total {
             let captured = String(format: "2026:11:11 10:00:%02d", number)
@@ -167,7 +158,6 @@ import Testing
         }
         let read = try #require(RollCoverStore.read(base))
         #expect(read.frameCount == total)
-        // The earliest is the last name's, which the spread over name order would not have picked first.
         let earliest = try #require(ARWFrameInfo.read(from: base.appendingPathComponent("DSC00014.ARW")).captureDate)
         #expect(read.firstCapture == earliest)
         #expect(read.covers.count == RollCoverStore.count)
@@ -177,8 +167,6 @@ import Testing
         #expect(lowest < 20 && highest > 235)
     }
 
-    /// The covers and the roll's frames come in one order: capture time, undated frames after dated ones, then the
-    /// path with the numbers in it as numbers; an unreadable raw is neither a frame nor a cover.
     @Test func coversFollowTheOrderOfTheRollsFrames() async throws {
         let base = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -203,7 +191,6 @@ import Testing
         #expect(reds == reds.sorted() && Set(reds).count == reds.count)
     }
 
-    /// The red of the middle pixel of `image`, 0 to 255.
     private static func red(of image: CGImage) throws -> Int {
         var pixel = [UInt8](repeating: 0, count: 4)
         let context = try #require(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
@@ -213,8 +200,6 @@ import Testing
         return Int(pixel[0])
     }
 
-    /// A raw with a capture date and an embedded JPEG preview of one shade: a TIFF with the preview's offset and
-    /// length in the first image directory and the date in the Exif one.
     private static func previewARW(captured: String, shade: Double) -> [UInt8] {
         let width = 160, height = 120
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,

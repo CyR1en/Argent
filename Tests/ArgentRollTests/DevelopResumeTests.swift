@@ -73,9 +73,6 @@ import Testing
         #expect(RollDeveloper.files(for: [job], in: folder, output: jpeg) == [previous])
     }
 
-    /// A copy of a roll shares its recipes, receipts and all: an output its record says was developed
-    /// from a raw still elsewhere is that raw's (#20). One from a raw no longer there, or replaced by
-    /// another file, is a moved roll's, and one recorded without its raw is reused as before.
     @Test func recordedOutputsOfARawStillElsewhereAreNotReused() throws {
         let folder = try Self.scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -126,9 +123,6 @@ import Testing
         #expect(try Data(contentsOf: unrelated) == Data("unrelated".utf8))
     }
 
-    /// A develop resumes only at the settled Auto decision it was made at: one at another revision is
-    /// made again, and one made before decisions were settled, which recorded none, still matches
-    /// (docs/research/auto/sequence-consistency.md, stage 4).
     @Test func aDevelopAtAnotherAutoRevisionIsMadeAgain() async throws {
         let folder = try Self.scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -205,8 +199,6 @@ import Testing
             decoderChoices: DecoderChoices(route: .apple), recipeWriter: RecipeWriter(digests: digests))
         let continueChecks = DispatchSemaphore(value: 0)
         developer.observeCheck = { index in
-            // The other two check lanes wait, so only frame 0's completed check can
-            // take ticket 3. Replace its raw before the whole checking batch returns.
             if index == 1 || index == 2 {
                 if continueChecks.wait(timeout: .now() + 5) == .timedOut { Issue.record("Source checks did not reach ticket 3") }
             } else if index == 3 {
@@ -315,8 +307,6 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
     }
 
-    /// A second develop in one session builds its jobs from recipes read before the first one's
-    /// receipts were saved. Its frames' own outputs, replaced by that develop, are still theirs.
     @Test func aJobCapturedBeforeTheLastReceiptStillSkipsTheOutputItRecords() async throws {
         let folder = try Self.scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -325,14 +315,12 @@ import Testing
         try Data("raw stand-in; any attempt to decode it fails".utf8).write(to: raw)
         let file = destination.appendingPathComponent("DSC1.jpg"), library = folder.appendingPathComponent("recipes")
         let digests = SourceDigests(settle: 0), writer = RecipeWriter(digests: digests)
-        // Developed in an earlier session: the recipe the roll opened with records that file.
         try Data("earlier develop".utf8).write(to: file)
         var opened = Self.job(raw, previousOutput: file)
         opened.recipe.develops[0].date = Date(timeIntervalSince1970: 1000)
         opened.recipe.develops[0].outputSource = SourceStamp.of(file)
         opened.recipe.editRevision = 1
         let captured = try await writer.commit(recipe: opened.recipe, for: opened.frame, library: library)
-        // This session's first develop replaced it and saved its receipt.
         try Data("this session's develop".utf8).write(to: file, options: .atomic)
         var receipt = captured
         receipt.develops.append(captured.develops[0])
@@ -347,8 +335,6 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path) == ["DSC1.jpg"])
     }
 
-    /// A destination holding another roll's raw of the frame's name holds that raw's sidecar too.
-    /// Developing there leaves that sidecar untouched and writes no output sidecar of its own.
     @Test func anotherRawsSidecarBesideTheOutputIsLeftUntouchedAndNoOutputSidecarIsWritten() async throws {
         let folder = try Self.scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -415,7 +401,6 @@ import Testing
         #expect(try Data(contentsOf: file) == Data("original output".utf8))
         #expect(try Data(contentsOf: sidecar) == futureBytes)
 
-        // Changing a setting to force re-develop also ignores the stray output sidecar rather than failing on it.
         var changed = job
         changed.recipe.render.printExposure += 0.5
         let outcomes = await developer.develop([changed], to: folder, output: OutputSettings())

@@ -1,8 +1,3 @@
--- Tests of ArgentProbe.lrplugin/MaskJob.lua and a syntax check of Probe.lua, for a plain Lua 5.1.
--- Run by test_masks.py through micro's embedded interpreter (GopherLua, Lua 5.1), which is all this
--- Mac has; there is no Lightroom here, so nothing that imports an Lr module runs.
---   environment: LRTEST_PLUGIN (the .lrplugin folder), LRTEST_TABLES (a file listing JSON tables, one
---   path a line), LRTEST_OUT (where the results go)
 local plugin = assert(os.getenv('LRTEST_PLUGIN'))
 local out = assert(io.open(assert(os.getenv('LRTEST_OUT')), 'w'))
 local failures = 0
@@ -14,13 +9,11 @@ end
 local function run()
   local MaskJob = assert(loadfile(plugin .. '/MaskJob.lua'))()
 
-  -- Probe.lua and the other plug-in files compile (their imports are not run)
   for _, name in ipairs({ 'Probe.lua', 'MaskJob.lua', 'Init.lua', 'RunNow.lua', 'Info.lua' }) do
     local chunk, err = loadfile(plugin .. '/' .. name)
     check('compiles: ' .. name, chunk ~= nil, tostring(err))
   end
 
-  -- JSON basics
   local t = MaskJob.decode('{"a":[1,2.5,-3e2,true,false,"x\\n\\u0041"],"b":{},"c":[],"d":{"e":0.125}}')
   check('decode array', #t.a == 6 and t.a[2] == 2.5 and t.a[3] == -300 and t.a[4] == true and t.a[5] == false)
   check('decode string escapes', t.a[6] == 'x\nA', t.a[6])
@@ -40,7 +33,6 @@ local function run()
     return true
   end
 
-  -- every table the planner wrote decodes, passes the checks and survives a round trip
   local count, bad = 0, 0
   local list = os.getenv('LRTEST_TABLES')
   if list then
@@ -60,7 +52,6 @@ local function run()
     check('all ' .. count .. ' planned tables decode, validate and round-trip', count > 0 and bad == 0, bad .. ' bad')
   end
 
-  -- what the checks must refuse
   local function gradient() return { What = 'Mask/Gradient', MaskActive = true, MaskBlendMode = 0, MaskInverted = false, MaskValue = 1, ZeroX = 0.5, ZeroY = 0.8, FullX = 0.5, FullY = 0.2 } end
   local function correction(masks) return { What = 'Correction', CorrectionAmount = 1, LocalExposure2012 = 0.25, CorrectionMasks = masks } end
   check('a good table passes', #MaskJob.validate({ correction({ gradient() }) }) == 0)
@@ -102,7 +93,6 @@ local function run()
     CorrectionRangeMask = { Type = 2, Version = 3, SampleType = 0, LumRange = '0 0 1 1' } }
   check('accepts a full-coverage luminance range', #MaskJob.validate({ correction({ full }) }) == 0)
 
-  -- the read-back comparison
   local written = { correction({ gradient(), gradient() }) }
   local back = MaskJob.decode(MaskJob.encode(written))
   back[1].CorrectionID = 'x'; back[1].CorrectionMasks[1].MaskValue = 0; back[1].CorrectionMasks[2].MaskSyncID = 'y'
@@ -124,7 +114,6 @@ local function run()
   structure = MaskJob.compare(written, back)
   check('another kind of component is a structural problem', #structure == 1)
 
-  -- AI masks: the state a table is in, the read-modify-write of the local Exposure, the full-coverage table
   local ai = { { What = 'Correction', CorrectionAmount = 0.5, Keep = 'x', CorrectionMasks = {
     { What = 'Mask/Image', MaskSubType = 'sky', MaskDigest = 'abc', MaskBlendMode = 0, MaskInverted = false } } } }
   local count, isAi, hasDigest = MaskJob.aiState(ai)

@@ -4,13 +4,7 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// The Rolls page and the roll's notices, read from the model: the library's rolls and the roll open
-/// now among them, their menu, what the page answers, why an open gave no roll, a card's offer, and
-/// raws the roll could not read, closed for those files only.
 @MainActor @Suite(.serialized) struct OpenRollStateTests {
-    /// A model without stocks whose bookmarks, recipes and flags live in a folder of the run's own,
-    /// and beside it `Roll`, holding `raws` header-only raws and `junk` ARW files that are not raws,
-    /// and `Other`, a roll of one raw.
     private static func withModel(raws: Int = 2, junk: Int = 0,
                                   _ body: (RollModel, _ roll: URL, _ other: URL) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-open-roll-\(UUID().uuidString)")
@@ -31,7 +25,6 @@ import Testing
         await model.flagSave?.value
     }
 
-    /// A raw's header alone, of a unique size so no two runs share a digest: enough for the scan.
     private static func writeHeader(_ url: URL) throws {
         func u16(_ value: Int) -> [UInt8] { [UInt8(value & 255), UInt8(value >> 8 & 255)] }
         func u32(_ value: Int) -> [UInt8] { (0..<4).map { UInt8(value >> (8 * $0) & 255) } }
@@ -48,20 +41,16 @@ import Testing
             await model.open(other)
             await model.open(roll)
             #expect(model.recents.map(\.name) == ["Roll", "Other"])
-            // Both joined the library where they are, with their frames counted; the roll open now is marked.
             #expect(Set(model.library.map(\.name)) == ["Roll", "Other"])
             #expect(model.library.allSatisfy { $0.origin == .inPlace && $0.opened != nil })
             #expect(model.library.first { $0.name == "Roll" }?.frameCount == 2)
             #expect(model.libraryFrameCount == 3)
             #expect(model.openLibraryRoll?.name == "Roll")
-            // Opened again, a roll keeps its place and its id.
             let id = try #require(model.openLibraryRoll?.id)
             await model.open(roll)
             #expect(model.library.count == 2 && model.openLibraryRoll?.id == id)
-            // Kept across launches.
             #expect(Set(BookmarkStore(file: model.bookmarks.file, securityScoped: false).rolls.map(\.name)) == ["Roll", "Other"])
 
-            // Rolls in the rail, then back: the roll stays as it was. A click on the roll open now goes back to it.
             model.showWorkspacePage(.rolls)
             #expect(model.workspacePage == .rolls)
             model.openLibraryRoll(id: id)
@@ -204,18 +193,15 @@ import Testing
             entries.entry("roll.info")?.choose()
             #expect(browser.presentation == .info(entry.id))
             browser.presentation = nil
-            // The roll open now goes back rather than opening again.
             let open = try #require(model.openLibraryRoll)
             #expect(LibraryRollMenu.entries(for: open, model: model, present: present).entry("roll.open")?.title == "Back to Roll")
 
-            // Open is the row's click.
             entries.entry("roll.open")?.choose()
             for _ in 0..<500 where model.roll?.folder.canonicalPath != other.canonicalPath || model.isScanning {
                 try await Task.sleep(for: .milliseconds(10))
             }
             #expect(model.roll?.folder.canonicalPath == other.canonicalPath)
 
-            // Rename… changes the name shown, never the folder's; an empty name changes nothing.
             entries.entry("roll.rename")?.choose()
             #expect(model.renamingRoll == entry.id)
             model.renameLibraryRoll(id: entry.id, to: "  Saturday market ")
@@ -224,7 +210,6 @@ import Testing
             #expect(model.library.first { $0.id == entry.id }?.name == "Saturday market")
             #expect(FileManager.default.fileExists(atPath: other.path))
 
-            // A roll that has gone cannot be shown: the model says so, and its Show in Finder goes off.
             let gone = try #require(model.library.first { $0.name == "Roll" })
             try FileManager.default.removeItem(at: roll)
             model.showLibraryRollInFinder(id: gone.id)
@@ -241,7 +226,6 @@ import Testing
             entries.entry("roll.preview")?.choose()
             #expect(browser.presentation == .preview(gone.id, index: 0))
 
-            // Remove from Rolls: forgotten here, in the store and in Open Recent; the other roll's folder is untouched.
             entries.entry("roll.remove")?.choose()
             #expect(browser.presentation == .remove(gone.id))
             #expect(model.library.contains { $0.id == gone.id })
@@ -278,7 +262,6 @@ import Testing
         }
     }
 
-    /// Show in Finder reveals a roll that is there.
     @Test func showInFinderShowsALibraryRollThatIsThere() async throws {
         try await Self.withModel { model, roll, other in
             await model.open(other)
@@ -339,7 +322,6 @@ import Testing
         }
     }
 
-    /// Removing the roll open now leaves it open; it joins the library again the next time it opens.
     @Test func removingTheOpenRollLeavesItOpenUntilItOpensAgain() async throws {
         try await Self.withModel { model, roll, other in
             await model.open(other)
@@ -377,7 +359,6 @@ import Testing
             #expect(model.roll == nil)
             #expect(model.message == "No ARW files in Roll")
             #expect(model.openRollMessageHint == "Choose another folder, or drop one here.")
-            // Over a roll the message is the notice's, without the page's hint.
             #expect(model.rollNoticeMessage == nil)
             await model.open(other)
             #expect(model.message == nil)
@@ -394,13 +375,10 @@ import Testing
             #expect(model.unreadableNotice == "2 raw files could not be read")
             model.dismissUnreadableNotice()
             #expect(model.unreadableNotice == nil)
-            // Read again unchanged, the roll keeps it closed.
             await model.open(roll)
             #expect(model.unreadableNotice == nil)
-            // A roll with every raw read has none.
             await model.open(other)
             #expect(model.unreadableNotice == nil)
-            // Another raw left out shows it again.
             try Data("not a raw either".utf8).write(to: roll.appendingPathComponent("BAD3.ARW"))
             await model.open(roll)
             #expect(model.unreadableNotice == "3 raw files could not be read")
@@ -430,7 +408,6 @@ import Testing
         }
     }
 
-    /// A roll opening closes the Import roll sheet, so it is not left over the roll.
     @Test func opensCloseTheImportRollSheet() async throws {
         try await Self.withModel { model, roll, other in
             model.showImportSource()
@@ -440,7 +417,6 @@ import Testing
         }
     }
 
-    /// The notice's Open roll, for the roll open now, reads it again with the frames just copied into it.
     @Test func aNoticeAboutTheRollOpenNowReadsItAgain() async throws {
         try await Self.withModel { model, roll, other in
             await model.open(roll)
@@ -458,7 +434,6 @@ import Testing
         }
     }
 
-    /// The notice's Open roll, for another roll, opens that one.
     @Test func aNoticeAboutAnotherRollOpensIt() async throws {
         try await Self.withModel { model, roll, other in
             await model.open(other)

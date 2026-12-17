@@ -5,11 +5,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// Gates G0 and G4 of docs/bracket-merge-plan.md section 6 on `BracketSynth`'s brackets of the CC0
-/// uncompressed sample, decoded by the app's default decoder and merged by `BracketMerge`. Gated like the
-/// other measurement suites:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --filter BracketMergeMeasureTests/<test>
 @Suite(.serialized, .syntheticRaws) struct BracketMergeMeasureTests {
     static var enabled: Bool { ProcessInfo.processInfo.environment["ARGENT_MEASURE"] != nil }
 
@@ -31,7 +26,6 @@ import Testing
         SIMD3(Float(pixels[4 * i]), Float(pixels[4 * i + 1]), Float(pixels[4 * i + 2]))
     }
 
-    /// A robust standard deviation: the median absolute deviation from the median, scaled to a normal's.
     static func deviation(_ values: [Float]) -> Float {
         guard !values.isEmpty else { return .nan }
         let sorted = values.sorted(), median = sorted[sorted.count / 2]
@@ -39,11 +33,6 @@ import Testing
         return 1.4826 * spread[spread.count / 2]
     }
 
-    // MARK: G0
-
-    /// 3, 5 and 9 frame brackets at ±1, ±2 and ±3 stops, each member opened by the app's default decoder
-    /// and the in-house one, and each step between neighbours decoded as that many stops over the
-    /// mid-tones, as `BracketSynthTests` checks its three.
     @Test(.enabled(if: enabled))
     func bracketsOpen() throws {
         let gpu = try GPU()
@@ -82,23 +71,6 @@ import Testing
         }
     }
 
-    // MARK: G4
-
-    /// Two brackets of three, two stops apart, each written from the sample with modelled noise and merged with
-    /// the middle member as the base, at full size and at 2048 pixels.
-    ///
-    /// Shadows: a bracket whose base is 3 stops under the sample, so the sample's own mid-tones lie 5 stops
-    /// under mid-gray, written twice from two seeds. There (a stop either side), the noise of the merge against
-    /// the base's alone, each from the two seeds' difference (the scene cancels), robustly; the brighter member's
-    /// alone after gain is printed beside them. The exposure ratio predicts the fall through `BodyNoise`: each
-    /// member's luminance variance at the pixel's light, combined as the merge weighs them. Pass: the measured
-    /// fall, in stops, is at least 0.7 of the predicted.
-    ///
-    /// Highlights: a bracket whose base is a stop over the sample, so its darkest member holds light the base
-    /// clips and the sample did not. Where the base reads at or past its clip and the darkest member's light, at
-    /// the base's exposure, lies under +5 stops over mid-gray and under 0.8 of the sample's own clip (above it
-    /// the sample clipped, and there is no scene to match), the merge against the darkest member after gain, by
-    /// light and by hue. Pass: within 0.01 stop at the median, and 0.03 at the 99th percentile of each.
     @Test(.enabled(if: enabled))
     func worthIt() throws {
         let gpu = try GPU()
@@ -133,7 +105,6 @@ import Testing
         for size in sizes {
             let longSide = size == "full" ? nil : Int(size)
 
-            // Shadows.
             do {
                 var darks: [[Float16]] = [], bases: [[Float16]] = [], brights: [[Float16]] = [], merges: [[Float16]] = []
                 for urls in shadows {
@@ -161,7 +132,6 @@ import Testing
                 let dark = Self.deviation(darkDifferences), base = Self.deviation(baseDifferences)
                 let bright = Self.deviation(brightDifferences), merge = Self.deviation(mergeDifferences)
                 let measuredFall = Double(log2(base / merge)), predictedFall = 0.5 * log2(predictedBase / predictedMerge)
-                // The least noise any weighing of these three decodes could leave, were their noise independent.
                 let best = 1 / (1 / (dark * dark) + 1 / (base * base) + 1 / (bright * bright)).squareRoot()
                 print(String(format: "G4 %@, ISO %.0f, %d shadow pixels 5 stops under mid-gray: noise falls %.3f stops, the ratio predicts %.3f (%.2f of it)",
                              String(size), iso, baseDifferences.count, measuredFall, predictedFall, measuredFall / predictedFall))
@@ -172,14 +142,12 @@ import Testing
                 #expect(measuredFall >= 0.7 * predictedFall, "\(size): \(measuredFall) against \(predictedFall)")
             }
 
-            // Highlights: the base and the darkest member decoded again, as the merge read them.
             let result = try merged(highlights, longSide)
             let ceiling = result.ceilingStops
             let merge = ExposureAnalyzer.pixels(of: result.frame.texture)
             let base = ExposureAnalyzer.pixels(of: try decoder.decode(highlights[1], options: Self.options(longSide: longSide)).texture)
             let dark = ExposureAnalyzer.pixels(of: try decoder.decode(highlights[0], options: Self.options(longSide: longSide)).texture)
             let gain = Float(exp2(2.0))
-            // The sample's clip at the base's exposure, a stop over it.
             let sampleClip = clip * 2
             var light: [Float] = [], red: [Float] = [], blue: [Float] = []
             var byLight: [Int: (Int, Float, Float)] = [:]

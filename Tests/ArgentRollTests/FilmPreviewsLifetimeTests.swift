@@ -8,7 +8,6 @@ import Testing
         case frame, sheet
     }
 
-    /// The previews' idle pool is a sixty-fourth of the Mac's memory, between 64 and 384 MiB.
     @Test func theIdlePoolFollowsTheMacsMemoryBetweenItsBounds() {
         let gibibyte: UInt64 = 1 << 30
         #expect(FilmPreviews.idlePoolBytes(physicalMemory: 2 * gibibyte) == 64 << 20)
@@ -19,8 +18,6 @@ import Testing
         #expect(FilmPreviews.idlePoolBytes(physicalMemory: .max) == 384 << 20)
     }
 
-    /// A develop's trim lets the stocks' film passes go; a `prepareStocks` begun before it keeps none of what it makes, and one
-    /// begun after it makes them all again.
     @Test func aPreparationBegunBeforeADevelopsTrimKeepsNothingAfterIt() throws {
         func stock(_ id: String) -> Stock {
             Stock(id: id, displayName: id, status: "synthetic", boxSpeed: 400, densityRange: 2.5,
@@ -51,7 +48,6 @@ import Testing
     func finishingAQueuedDecodeLetsThePreviewsGo(request: Request, cancelled: Bool) async throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        // A missing raw goes through the queue but never schedules the decoder's idle trim.
         let frame = Frame(id: 0, url: folder.appendingPathComponent("missing.ARW"), info: ARWFrameInfo())
         weak var released: FilmPreviews?
         do {

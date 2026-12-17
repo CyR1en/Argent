@@ -8,66 +8,27 @@ import Testing
 import UniformTypeIdentifiers
 @testable import ArgentRoll
 
-/// Stage 1 of docs/auto-exposure-consistency-plan.md, reproduce and classify: what makes neighbouring
-/// frames print at visibly different brightness today, before anything changes. Each frame is measured
-/// the two ways the app can measure it, from the sheet's own 960-pixel decode (`FilmPreviews`' direct
-/// decode) and from the frame view's decode area-resized to 960; its aim is taken apart into the fitted
-/// placement's terms, smoothed with the whole roll measured and with the frames arriving in seeded
-/// random orders, as `RollModel.analyses` smooths them; and it is rendered through the production
-/// renderer. Each neighbouring and skip-one pair is then lined up by `DiagnosticMatcher`, and a pair it
-/// calls the same subject in the same light has its matched region's rendered difference taken apart
-/// into the camera's exposure change the print did not undo, placement responding to framing and to
-/// faces, smoothing, and what the stock's curve adds. Runs only with ARGENT_MEASURE=1:
-///
-///     ARGENT_MEASURE=1 ARGENT_DIAGNOSE_ROLL=<folder of raws> ARGENT_DIAGNOSE_OUT=<folder> \
-///       swift test -c release -Xswiftc -enable-testing --skip-build --filter RollDiagnosticsMeasureTests
-///     ARGENT_MEASURE=1 ARGENT_DIAGNOSE_OUT=<folder> ARGENT_CUBEPP_COHORT=docs/research/auto/gate-protocol/cubepp-cohort-2234.txt \
-///       swift test -c release -Xswiftc -enable-testing --skip-build --filter RollDiagnosticsMeasureTests
-///
-/// `rollDiagnostics` runs with ARGENT_DIAGNOSE_ROLL, and `cubeppDiagnostics` with ARGENT_CUBEPP_COHORT
-/// and without it, so the two never write into one folder. Each writes report.json, pairs.csv and
-/// summary.md; the roll also its contact sheets and a tile a frame under frames/.
-///
-/// The roll is read and never written: its stock and controls come from its newest recipe when it has
-/// sidecars, read beside the raws (`RestoredRoll`), and Portra 400 on Auto at box speed otherwise.
-/// ARGENT_DIAGNOSE_ORDERS sets the arrival orders (20), ARGENT_DIAGNOSE_FRAME_SIDE the frame view's
-/// decode (2560 pixels, a typical window) and ARGENT_DIAGNOSE_CHECK how many frames are measured again
-/// through `FilmPreviews` itself to show the replica is the app's measurement (2). Everything written
-/// is derived from the photographs: the output folder must lie outside the repository and the roll.
 @Suite(.serialized) struct RollDiagnosticsMeasureTests {
     typealias G = GateMeasureTests
     typealias L = LabBalanceMeasureTests
     typealias M = FrameViewMeasureTests
     typealias S = SeriesMeasureTests
 
-    /// The matcher's same-subject, same-light test: correlation, overlap, and light changed by at most
-    /// this many stops once the camera's exposure change is taken out (the probe's thresholds).
     static let linkCorrelation = 0.8
     static let linkOverlap = 0.3
     static let linkLight = 0.5
-    /// On Cube++ the best alignment of two different scenes sits near the smallest overlap allowed, and
-    /// half the frame or more separates same light from changed light far better (`cubeppDiagnostics`):
-    /// reported beside the link as its strict form.
     static let strictOverlap = 0.5
-    /// A visible jump: a linked pair's matched region printed more than this many L* apart, about
-    /// 0.15 scene stop at mid-gray on the Portras (docs/research/film-sim/print.md, section 4).
     static let jumpLightness = 3.0
-    /// A frame whose shown aim moved more than this from its final one while the roll was measured.
     static let loadingRisk: Float = 0.1
-    /// A frame whose two decode routes give aims further apart than this.
     static let routeRisk: Float = 0.05
-    /// Half the step, in scene stops, over which a region's print slope is taken.
     static let slopeStep: Float = 0.125
 
     static var environment: [String: String] { ProcessInfo.processInfo.environment }
 
-    /// The frame view's decode for a typical window: `FilmPreviews.frameDecodeSide` of a picture 2560
-    /// pixels long.
     static var frameViewSide: Int {
         FilmPreviews.frameDecodeSide(forPixels: Int(environment["ARGENT_DIAGNOSE_FRAME_SIDE"] ?? "") ?? 2560)
     }
 
-    /// ARGENT_DIAGNOSE_OUT, made if need be; refused inside the repository or any of `refusing`.
     static func outputFolder(refusing folders: [URL]) throws -> URL {
         let out = URL(fileURLWithPath: try #require(environment["ARGENT_DIAGNOSE_OUT"], "ARGENT_DIAGNOSE_OUT names the output folder"))
         let path = out.canonicalPath + "/"
@@ -77,8 +38,6 @@ import UniformTypeIdentifiers
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         return out
     }
-
-    // MARK: Records
 
     struct Header: Codable {
         var file: String
@@ -92,7 +51,6 @@ import UniformTypeIdentifiers
         var flash: Bool?
     }
 
-    /// A measurement and the aim `FittedPlacement` makes of it.
     struct AnalysisRecord: Codable {
         var width: Int
         var height: Int
@@ -105,7 +63,6 @@ import UniformTypeIdentifiers
         var histogram: [Double]
     }
 
-    /// The frame view's measurement against the sheet's.
     struct Route: Codable {
         var measurement: AnalysisRecord
         var deltaMeanStops: Double
@@ -113,9 +70,6 @@ import UniformTypeIdentifiers
         var deltaAim: Double
     }
 
-    /// `FittedPlacement`'s features and each coefficient's term, and the terms summed: the whole
-    /// frame's (intercept to reach), the faces' (`faceWeight`, `faceOffset`, `faceFrameLevel`), the raw
-    /// aim and the bounded one.
     struct Placement: Codable {
         var features: [String: Double]
         var terms: [String: Double]
@@ -129,9 +83,7 @@ import UniformTypeIdentifiers
         var box: [Double]
         var area: Double
         var levelStops: Double
-        /// `skinArea / area`; `nil` with the fallback.
         var skinShare: Double?
-        /// Too little skin: the level is the whole inset's.
         var fallback: Bool
     }
 
@@ -140,7 +92,6 @@ import UniformTypeIdentifiers
         var fired: Bool
     }
 
-    /// Each of `RollSmoothing.splits`' rules against the previous frame, on its own.
     struct Split: Codable {
         var time: Rule
         var ev: Rule
@@ -154,16 +105,12 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// The aim shown while the roll was being measured, over the arrival orders.
     struct Loading: Codable {
         var orders: Int
-        /// The aim first shown, in each order.
         var firstShown: [Double]
         var changesMean: Double
         var changesMax: Int
-        /// The largest |shown − final| over every order.
         var maxDeviation: Double
-        /// The same in capture order, as the low-priority sweep queues the roll.
         var captureOrderChanges: Int
         var captureOrderMaxDeviation: Double
     }
@@ -173,8 +120,6 @@ import UniformTypeIdentifiers
         var face: Double?
     }
 
-    /// Mean L* of the 960 decode rendered at the final aim and at the frame's own: with halation and
-    /// sharpening off, and as `DevelopmentResolver.resolve` sets them; grain off in both.
     struct Rendered: Codable {
         var final: Lightness
         var independent: Lightness
@@ -182,7 +127,6 @@ import UniformTypeIdentifiers
         var productionIndependent: Lightness
     }
 
-    /// What the frame's sidecar says, read and not written.
     struct RecipeNote: Codable {
         var stock: String
         var controls: String
@@ -192,7 +136,6 @@ import UniformTypeIdentifiers
         var manual: Bool
     }
 
-    /// The replica against `FilmPreviews.measurement` itself.
     struct Check: Codable {
         var sheetIdentical: Bool
         var sheetDeltaAim: Double?
@@ -230,25 +173,15 @@ import UniformTypeIdentifiers
         var translation: [Double]
         var cells: Int
         var inliers: Int
-        /// Median log2 luminance of frame j less frame i over aligned cells, and its MAD.
         var shift: Double
         var mad: Double
-        /// `shift` less the camera's exposure change; positive when the scene got brighter.
         var light: Double?
-        /// The matched cells' mean L* in each frame at its final aim, and the difference.
         var regionLightness: [Double]
         var deltaRegionLightness: Double
         var deltaRegionLightnessIndependent: Double
-        /// The region's L* per stop of print aim, negative: a higher aim prints darker.
         var slope: Double
     }
 
-    /// m = (a_j − a_i) − d taken apart. `terms` as the aims are built: the whole frame's and the
-    /// faces' terms of the independent aim, its bound, smoothing, the camera's exposure change and the
-    /// light's (each as it enters m). `counterfactual` against frame i re-exposed by d: what the aim
-    /// does when only the exposure changes (`exposureNotFollowed`, zero for a placement that undid it),
-    /// what it does for the rest of the difference, frame then faces, and smoothing. `contributions`
-    /// are those in L* (slope × term) with what rendering adds beyond the slope.
     struct Attribution: Codable {
         var mismatch: Double
         var terms: [String: Double]
@@ -294,9 +227,6 @@ import UniformTypeIdentifiers
         var pairs: [PairRecord]
     }
 
-    // MARK: The roll
-
-    /// What one frame's measurement keeps for the rest of the run.
     struct Measured {
         var frame: Frame
         var sheet: LinearFrame
@@ -316,7 +246,6 @@ import UniformTypeIdentifiers
         let roll = await RollScanner.scan(folder)
         try #require(!roll.frames.isEmpty, "no readable raws in \(folder.path)")
 
-        // The stock and controls the roll was left with, from its sidecars; nothing is written.
         let recipes = roll.frames.map { frame -> Recipe? in
             guard let data = try? Data(contentsOf: RecipeStore.besideRaw(frame.url)), let recipe = Recipe.decoded(data),
                   recipe.raw.fileName == frame.url.lastPathComponent else { return nil }
@@ -338,7 +267,6 @@ import UniformTypeIdentifiers
         let renderer = try FilmRenderer(gpu: gpu, stock: stock)
         let digest = stock.digest
 
-        // 1. Each frame measured from the sheet's decode and from the frame view's.
         var measured: [Measured] = []
         for frame in roll.frames {
             let one = try autoreleasepool { try Self.measure(frame, side: side, decoder: decoder, resize: resize, gpu: gpu) }
@@ -353,7 +281,6 @@ import UniformTypeIdentifiers
         }
         let loading = Self.loading(frames, analyses: analyses, final: aims, orders: orders)
 
-        // 2. Each frame rendered at its final aim and at its own.
         var records: [FrameRecord] = []
         var tiles: [CGImage?] = []
         let tileFolder = out.appendingPathComponent("frames")
@@ -401,14 +328,11 @@ import UniformTypeIdentifiers
             if let split = record.split { #expect(split.splits == !split.fired.isEmpty, "each rule alone agrees with RollSmoothing.splits") }
         }
 
-        // 3. The replica against the app's own measurement, a few frames, both routes.
         let checked = min(frames.count, Int(Self.environment["ARGENT_DIAGNOSE_CHECK"] ?? "") ?? 2)
         if checked > 0 {
             let sheetFilms = try FilmPreviews(stocks: []), frameFilms = try FilmPreviews(stocks: [])
             for index in 0..<checked {
                 let viaSheet = await sheetFilms.measurement(frames[index])?.analysis
-                // Since stage 4 the app measures from the sheet's decode alone: with the frame view's
-                // decode held first, it still gives the sheet's measurement, not the replica's path (c).
                 _ = await frameFilms.frameNeutral(frames[index], lens: .default, pixels: side)
                 let viaFrame = await frameFilms.measurement(frames[index])?.analysis
                 let m = measured[index]
@@ -420,7 +344,6 @@ import UniformTypeIdentifiers
             }
         }
 
-        // 4. Neighbouring and skip-one pairs.
         var pairs: [PairRecord] = []
         for (kind, gap) in [("neighbour", 1), ("skip", 2)] where frames.count > gap {
             for j in gap..<frames.count {
@@ -430,7 +353,6 @@ import UniformTypeIdentifiers
             }
         }
 
-        // 5. What was found, written outside the repository.
         let report = Report(roll: folder.path, stock: "\(stock.displayName) (\(stock.id))", controls: describe(rollControls),
                             controlsFrom: restored.controls == nil ? "default (no recipe)" : "newest of \(recipes.compactMap { $0 }.count) recipes",
                             overrides: restored.overrides.count, decoderRoute: "\(choices.route)", frameViewSide: side, orders: orders,
@@ -446,9 +368,6 @@ import UniformTypeIdentifiers
         print(summary)
     }
 
-    /// `frame` decoded and measured as the sheet measures it (`FilmPreviews`' direct decode, path (a)),
-    /// and as the frame view's decode of `side` pixels area-resized to the sheet's size measures it
-    /// (path (c)), with the sheet's analysis grid rebuilt for the matcher.
     static func measure(_ frame: Frame, side: Int, decoder: ChosenDecoder, resize: AreaResize, gpu: GPU) throws -> Measured {
         var options = DecodeOptions()
         options.maxLongSide = FilmPreviews.previewLongSide
@@ -465,7 +384,6 @@ import UniformTypeIdentifiers
                         grid: grid, map: DiagnosticMatcher.map(grid))
     }
 
-    /// `FilmPreviews.downscaled`: area-resized so its longer side is `longSide`, still scene-linear.
     static func downscaled(_ frame: LinearFrame, longSide: Int, resize: AreaResize) throws -> LinearFrame {
         let scale = Double(longSide) / Double(max(frame.width, frame.height))
         guard scale < 1 else { return frame }
@@ -499,7 +417,6 @@ import UniformTypeIdentifiers
     static let frameFeatures = ["intercept", "level", "reach"]
     static let featureNames = frameFeatures + ["faceWeight", "faceOffset", "faceFrameLevel"]
 
-    /// `FittedPlacement`'s terms of `a`: each coefficient times its feature.
     static func terms(_ a: ExposureAnalysis) -> [Float] {
         zip(FittedPlacement.coefficients, FittedPlacement.Features(a).vector).map { $0 * $1 }
     }
@@ -524,7 +441,6 @@ import UniformTypeIdentifiers
                    printLevel: recipe.printLevel.map(Double.init), manual: recipe.manual != nil)
     }
 
-    /// `RollSmoothing.splits`' rules between `last` and `next`, each on its own.
     static func split(_ last: Frame, _ next: Frame, analyses: [URL: ExposureAnalysis]) -> Split {
         var seconds: Double?
         if let a = last.info.captureDate, let b = next.info.captureDate { seconds = abs(b.timeIntervalSince(a)) }
@@ -544,7 +460,6 @@ import UniformTypeIdentifiers
                      splits: RollSmoothing.splits(last, next, analyses: analyses))
     }
 
-    /// SplitMix64, so the arrival orders are the same on every run.
     struct SeededGenerator: RandomNumberGenerator {
         var state: UInt64
         mutating func next() -> UInt64 {
@@ -556,10 +471,8 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// The fixed seeds of the arrival orders.
     static func seeds(_ count: Int) -> [UInt64] { (0..<count).map { 0x5EED_0000 &+ UInt64($0) &* 7919 } }
 
-    /// `frames`' indices in an order drawn from `seed` (Fisher-Yates).
     static func order(_ count: Int, seed: UInt64) -> [Int] {
         var generator = SeededGenerator(state: seed), order = Array(0..<count)
         for i in stride(from: count - 1, to: 0, by: -1) {
@@ -568,9 +481,6 @@ import UniformTypeIdentifiers
         return order
     }
 
-    /// Each frame's shown aim while `analyses` arrive in `order`, the roll smoothed after each arrival
-    /// as `RollModel.analyses.didSet` smooths it: how often it moved after it was first shown, the
-    /// most it lay from `final`, and what was first shown.
     static func arrivals(_ frames: [Frame], analyses: [URL: ExposureAnalysis], final: [URL: PrintAim],
                          order: [Int]) -> (changes: [Int], deviation: [Float], first: [Float]) {
         var arrived: [URL: ExposureAnalysis] = [:]
@@ -606,17 +516,10 @@ import UniformTypeIdentifiers
         }
     }
 
-    // MARK: Pairs
-
-    /// `rgb`, scene-linear, printed through `stock` with `settings` on the CPU as the render graph's
-    /// LUT passes print it without halation, sharpening or grain: the rating's exposure, the Negative
-    /// LUT, the print offset, the Print LUT; its L* (`GateMeasureTests.lightness`). All three are those of the process and
-    /// print medium `settings` name, as `PrintPatchResponse` resolves them.
     static func printedLightness(_ rgb: SIMD3<Float>, _ settings: DevelopSettings, stock: Stock) -> Double {
         let stock = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
         let dyes: SIMD3<Float>
         if stock.negativeCoordinateSpace == .layerLog {
-            // A layer-log stock, which a schema 3 bake is, reads its negative through the layer exposure, as the film pass does.
             dyes = stock.sampleNegative(scene: rgb, settings: settings)
         } else {
             let encoding = stock.negative.encoding
@@ -625,19 +528,14 @@ import UniformTypeIdentifiers
         }
         let offset = settings.printOffset(for: stock)
         let address = (dyes + offset).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1))
-        // A layer-log stock's print is read as the film pass stores it, in half floats at the LUT's nodes and at the pixel
-        // (`LUT3D.storedSample`), which `PrintPatchResponse` has done since schema 3.
         let printed = stock.negativeCoordinateSpace == .layerLog ? stock.print.storedSample(address) : stock.print.sample(encoded: address)
         return G.lightness(Double((printed * Rec2020.luma).sum()))
     }
 
-    /// The mean printed L* of `cells` with `settings`.
     static func regionLightness(_ cells: [SIMD3<Float>], _ settings: DevelopSettings, stock: Stock) -> Double {
         G.mean(cells.map { printedLightness($0, settings, stock: stock) })
     }
 
-    /// `analysis`' grid as if the camera had given it `stops` more exposure, measured again with its
-    /// faces metered over the same boxes: the frame's own content at the other frame's exposure.
     static func reexposed(_ grid: ExposureAnalyzer.Grid, faces: [FaceMeasure], by stops: Float) -> ExposureAnalysis {
         var g = grid
         let scale = exp2(stops)
@@ -696,7 +594,6 @@ import UniformTypeIdentifiers
         record.jump = record.linked && abs(lb - la) > jumpLightness
         guard record.linked, let camera, let light else { return record }
 
-        // m = (a_j − a_i) − d, as the aims are built.
         let d = match.shift
         let mismatch = Double(aims.1.level - aims.0.level - d)
         let ta = terms(a.analysis), tb = terms(b.analysis)
@@ -704,7 +601,6 @@ import UniformTypeIdentifiers
         let faces = Double(tb.dropFirst(frameFeatures.count).reduce(0, +) - ta.dropFirst(frameFeatures.count).reduce(0, +))
         let clamp = Double((ib.level - tb.reduce(0, +)) - (ia.level - ta.reduce(0, +)))
         let smoothing = Double((aims.1.level - ib.level) - (aims.0.level - ia.level))
-        // Against frame i re-exposed by d: what the aim did for the exposure alone, and for the rest.
         let shifted = reexposed(a.grid, faces: a.analysis.faces, by: d)
         let ts = terms(shifted), shiftedAim = AutoPrint.levelStops(shifted)
         let notFollowed = Double(shiftedAim - ia.level - d)
@@ -726,14 +622,11 @@ import UniformTypeIdentifiers
     static let causeNames = ["exposureNotFollowed": "exposure not followed", "framingWhole": "framing (whole frame)",
                              "framingFaces": "faces", "smoothing": "smoothing", "rendering": "rendering"]
 
-    /// The largest contribution with the difference's sign, or the largest of all when none has it.
     static func cause(_ contributions: [String: Double], delta: Double) -> String {
         let sorted = contributions.sorted { abs($0.value) > abs($1.value) || (abs($0.value) == abs($1.value) && $0.key < $1.key) }
         let key = sorted.first { $0.value * delta > 0 }?.key ?? sorted.first?.key ?? "rendering"
         return causeNames[key] ?? key
     }
-
-    // MARK: Output
 
     static var encoder: JSONEncoder {
         let encoder = JSONEncoder()
@@ -765,8 +658,6 @@ import UniformTypeIdentifiers
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// The tile of display-linear working-space `pixels` (rows from the bottom), its longer side
-    /// `longSide`, in sRGB.
     static func tile(_ pixels: [Float16], width: Int, height: Int, gpu: GPU, longSide: Int) -> CGImage? {
         let data = pixels.withUnsafeBytes { Data($0) }
         let scale = Double(longSide) / Double(max(width, height))
@@ -792,9 +683,6 @@ import UniformTypeIdentifiers
         CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes)), context)
     }
 
-    /// Contact sheets of the frames in capture order, 48 to a sheet, each tile labelled with its name,
-    /// cluster, aims, the split that fired from the previous frame, its whole-frame L*, and the matched
-    /// region's L* against the previous frame with the attributed cause when that is a jump.
     static func contactSheets(_ records: [FrameRecord], pairs: [PairRecord], tiles: [CGImage?], title: String, to out: URL) throws {
         let columns = 6, rows = 8, cellWidth = 336, imageHeight = 224, labelHeight = 66, margin = 16, heading = 28
         let neighbours = Dictionary(pairs.filter { $0.kind == "neighbour" }.map { ($0.j, $0) }, uniquingKeysWith: { a, _ in a })
@@ -823,7 +711,6 @@ import UniformTypeIdentifiers
                                                    width: w, height: h))
                 }
                 let split = record.split.map { $0.fired.isEmpty ? "joined" : "split " + $0.fired.joined(separator: "+") } ?? "start"
-                // A long name keeps its frame number: "ILCE-7M4_DSC06673_FullFrame-…" from the camera's own part.
                 var name = record.name
                 if name.count > 24, let underscore = name.firstIndex(of: "_") { name = String(name[name.index(after: underscore)...]) }
                 if name.count > 24 { name = name.prefix(23) + "…" }
@@ -845,7 +732,6 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// Median, 90th percentile and largest of `values`' magnitudes, or of `values` with `signed`.
     static func spread(_ values: [Double], signed: Bool = false) -> String {
         let s = (signed ? values : values.map(abs)).filter(\.isFinite).sorted()
         guard let last = s.last else { return "–" }
@@ -969,15 +855,12 @@ import UniformTypeIdentifiers
         return md
     }
 
-    // MARK: Cube++
-
     struct CubePair: Codable {
         var camera: String
         var from: String
         var to: String
         var seconds: Double
         var deltaEV: Double
-        /// SeriesMeasureTests' label from the cube: same, changed or between.
         var light: String
         var deltaAbsoluteGray: Double
         var deltaGray: Double
@@ -987,8 +870,6 @@ import UniformTypeIdentifiers
         var grayLightness: [Double]
         var deltaGrayLightness: Double
         var match: MatchRecord?
-        /// m = Δa − Δg taken apart: the exposure the print did not undo, placement responding to
-        /// framing, smoothing; in stops and in L* (slope × term), with what rendering adds.
         var mismatch: Double
         var terms: [String: Double]
         var contributions: [String: Double]
@@ -1015,7 +896,6 @@ import UniformTypeIdentifiers
             let maps = shots.map { DiagnosticMatcher.map($0.frame.analysisGrid) }
             for j in shots.indices.dropFirst() where shots[j].date.timeIntervalSince(shots[j - 1].date) <= 600 {
                 let i = j - 1, a = shots[i], b = shots[j]
-                // SeriesMeasureTests' label, from the cube's light.
                 let light = abs(a.absoluteGray - b.absoluteGray)
                 let (rbA, gA) = AutoBalance.axes(a.light), (rbB, gB) = AutoBalance.axes(b.light)
                 let redBlue = Double(abs(rbA - rbB) / AutoBalance.stopsPerMired), green = Double(abs(gA - gB))
@@ -1024,7 +904,6 @@ import UniformTypeIdentifiers
                 let a0 = (AutoPrint.levelStops(analyses[i]), AutoPrint.levelStops(analyses[j]))
                 let final = (aims[frames[i].url]!.level, aims[frames[j].url]!.level)
                 let grays = (lightness(a.gray, level: final.0), lightness(b.gray, level: final.1))
-                // m = Δa − Δg against frame i re-exposed by the cube's Δg.
                 let dg = b.gray - a.gray
                 let shiftedAim = AutoPrint.levelStops(S.analysis(a, shift: dg))
                 let notFollowed = Double(shiftedAim - a0.0) - dg
@@ -1139,28 +1018,16 @@ import UniformTypeIdentifiers
     }
 }
 
-/// A DIAGNOSTIC matcher: a probe for `RollDiagnosticsMeasureTests`, not the product's matching, which
-/// the plan's stages 2 and 3 build. It lines two frames up by a similarity without rotation, a scale of
-/// 0.5x to 2x in eighth-octave steps and a translation, on log-luminance maps of about 64 columns made
-/// from their analysis grids, and scores each alignment by the normalized cross-correlation over the
-/// cells both frames see unclipped and above the analysis floor, each map's mean over them taken out, so
-/// an exposure shift leaves the score alone. Coarse to fine: every alignment on maps a quarter the size,
-/// then the best three refined. It cannot tell a moved subject from a changed scene or two similar
-/// layouts apart, nor turn a frame; `cubeppDiagnostics` measures how well it separates measured light.
 enum DiagnosticMatcher {
-    /// A frame's log2 luminance and mean light on a coarse grid, rows from the bottom; NaN where a cell
-    /// is clipped, at the floor, or masked (all zero).
     struct Map {
         var width: Int
         var height: Int
         var log: [Float]
         var rgb: [SIMD3<Float>]
-        /// The valid cells' centres, as fractions of the map's width, with their index.
         var cells: [(x: Float, y: Float, index: Int)]
 
         var aspect: Float { Float(height) / Float(width) }
 
-        /// The cell under `x`, `y` (fractions of the width), when it is on the map and valid.
         func value(_ x: Float, _ y: Float) -> (Int, Float)? {
             let fx = x * Float(width), fy = y * Float(width)
             guard fx >= 0, fy >= 0, fx < Float(width), fy < Float(height) else { return nil }
@@ -1175,7 +1042,6 @@ enum DiagnosticMatcher {
         var tx: Float
         var ty: Float
         var correlation: Double
-        /// The smaller of the shares of each frame the other covers.
         var overlap: Double
         var cells: Int
     }
@@ -1183,11 +1049,8 @@ enum DiagnosticMatcher {
     struct Match {
         var alignment: Alignment
         var cells: Int
-        /// The median of frame j's log2 luminance less frame i's over aligned cells, and its MAD.
         var shift: Float
         var mad: Float
-        /// Aligned cells within three robust deviations (a quarter stop at least) of `shift`: each
-        /// frame's mean light there.
         var inliers: [(SIMD3<Float>, SIMD3<Float>)]
     }
 
@@ -1200,8 +1063,6 @@ enum DiagnosticMatcher {
         return Map(width: width, height: height, log: log, rgb: rgb, cells: cells)
     }
 
-    /// `grid` in blocks of cells about `columns` across: a block is valid when three quarters of its
-    /// cells are wholly unclipped, not masked and above the analysis floor, and holds their mean light.
     static func map(_ grid: ExposureAnalyzer.Grid, columns: Int = 64) -> Map {
         let factor = max(1, Int((Double(grid.width) / Double(columns)).rounded()))
         let width = max(1, grid.width / factor), height = max(1, grid.height / factor)
@@ -1226,7 +1087,6 @@ enum DiagnosticMatcher {
         return make(width: width, height: height, rgb: rgb, valid: valid)
     }
 
-    /// `map` in blocks of `factor` by `factor`, valid where half a block is.
     static func coarse(_ map: Map, factor: Int = 4) -> Map {
         let width = max(1, map.width / factor), height = max(1, map.height / factor)
         var rgb = [SIMD3<Float>](repeating: .zero, count: width * height), valid = [Bool](repeating: false, count: width * height)
@@ -1247,8 +1107,6 @@ enum DiagnosticMatcher {
         return make(width: width, height: height, rgb: rgb, valid: valid)
     }
 
-    /// The smaller of the shares of `a` and of `b` that each other covers when `a`'s point p lands on
-    /// `b`'s s·p + t.
     static func overlap(_ a: Map, _ b: Map, scale s: Float, tx: Float, ty: Float) -> Double {
         let x = max(0, min(1, (1 - tx) / s) - max(0, -tx / s))
         let y = max(0, min(a.aspect, (b.aspect - ty) / s) - max(0, -ty / s))
@@ -1256,7 +1114,6 @@ enum DiagnosticMatcher {
         return min(area / Double(a.aspect), area * Double(s * s) / Double(b.aspect))
     }
 
-    /// The normalized cross-correlation of `a`'s valid cells with the cells of `b` they land on.
     static func correlation(_ a: Map, _ b: Map, scale s: Float, tx: Float, ty: Float, minimumCells: Int) -> (r: Double, n: Int)? {
         var n = 0.0, sa = 0.0, sb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0
         for cell in a.cells {
@@ -1275,8 +1132,6 @@ enum DiagnosticMatcher {
         return (covariance / (varianceA * varianceB).squareRoot(), Int(n))
     }
 
-    /// The best alignment of `a` onto `b` that covers at least the link's overlap of each, or `nil` for none: the
-    /// highest correlation wins, so a smaller overlap allowed would win on chance agreement of few cells.
     static func align(_ a: Map, _ b: Map) -> Alignment? {
         let ca = coarse(a), cb = coarse(b)
         let minimumOverlap = RollDiagnosticsMeasureTests.linkOverlap
@@ -1324,7 +1179,6 @@ enum DiagnosticMatcher {
         return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
     }
 
-    /// `a` aligned onto `b`, with the exposure shift between them and the cells that agree with it.
     static func match(_ a: Map, _ b: Map) -> Match? {
         guard let alignment = align(a, b) else { return nil }
         var differences: [Float] = [], pairs: [(SIMD3<Float>, SIMD3<Float>)] = []

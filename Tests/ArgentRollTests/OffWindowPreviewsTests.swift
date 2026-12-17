@@ -48,7 +48,6 @@ struct OffWindowPreviewsTests {
             try #require(await films.frameFilm(frame, stock: 0, settings: settings, space: .displayP3, pixels: pixels))
         }
 
-        // A little-endian DNG with one 16-bit Bayer strip.
         private static func raw() -> Data {
             func short(_ values: UInt16...) -> Data { words(values) }
             func long(_ values: UInt32...) -> Data { words(values) }

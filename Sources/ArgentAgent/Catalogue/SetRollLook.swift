@@ -89,7 +89,6 @@ extension AgentCatalogue {
                 "spatial_optics": rollLookField(rollLookBoolean),
             ])),
         ]
-        // Keep the branches distinct when the result builder drops unknown fields.
         let forbidden = rollLookField(ToolSchema(["not": .object([:])]), required: false)
         fields["save"] = save.map { rollLookField(rollLookChoice([$0])) } ?? forbidden
         fields["next"] = save == "save_failed"
@@ -111,8 +110,6 @@ extension AgentCatalogue {
     private static let rollLookGrade = rollLookInteger(-1, 5)
     private static let rollLookFormat = rollLookChoice(["35mm", "120"])
     private static let rollLookBoolean = ToolSchema(["type": .string("boolean")])
-    /// The film look's IDs as a call sends them, kept to the type alone for the catalogue's budget: the handler refuses an
-    /// empty one, or one the stock does not list, naming its field.
     private static let rollLookString = ToolSchema(["type": .string("string")])
 
     private static func rollLookField(_ schema: ToolSchema, required: Bool = true) -> ToolField {

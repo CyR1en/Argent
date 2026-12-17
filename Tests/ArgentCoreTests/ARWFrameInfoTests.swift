@@ -6,8 +6,6 @@ import Testing
 @testable import ArgentCore
 
 @Suite struct ARWFrameInfoTests {
-    /// An a7 IV-shaped file: IFD0 with the preview JPEG, the model, orientation and Exif; IFD1
-    /// with a thumbnail; IFD2 with a larger JPEG; and the Exif IFD outside the chain.
     private func syntheticARW(orientation: UInt16 = 8) -> Data {
         var builder = TIFFBuilder()
         builder.blobs = [TIFFBuilder.jpeg(width: 96, height: 64), TIFFBuilder.jpeg(width: 24, height: 16),
@@ -44,7 +42,6 @@ import Testing
         let full = try #require(info.fullSizePreview)
         #expect(full.length > preview.length)
 
-        // The preview decodes upright: 96 by 64 stored, orientation 8, so 64 wide by 96 tall.
         let image = try EmbeddedJPEG.image(at: preview, in: url, maxPixelSize: 512, orientation: info.orientation)
         #expect(image.width == 64 && image.height == 96)
         let large = try EmbeddedJPEG.image(at: full, in: url, maxPixelSize: 96, orientation: .up)
@@ -66,7 +63,6 @@ import Testing
         #expect(throws: (any Error).self) { try ARWFrameInfo.read(from: url) }
     }
 
-    /// RGBA bytes of an image drawn into a plain 8-bit context.
     private func pixels(_ image: CGImage) -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
         let context = CGContext(data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8,
@@ -77,7 +73,6 @@ import Testing
     }
 
     @Test func orientsEveryExifCaseAsCoreImageDoes() throws {
-        // A 3 by 2 image with six distinct colours, so every flip and turn is visible.
         var source = [UInt8](repeating: 255, count: 3 * 2 * 4)
         let colours: [(UInt8, UInt8, UInt8)] = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (0, 255, 255), (255, 0, 255)]
         for (i, c) in colours.enumerated() { (source[i * 4], source[i * 4 + 1], source[i * 4 + 2]) = c }

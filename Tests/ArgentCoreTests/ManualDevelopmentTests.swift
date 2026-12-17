@@ -44,8 +44,6 @@ import Testing
         }
     }
 
-    /// Exposure widened from ±3 to Lightroom's ±5 EV on 2026-10-29: every value saved before still
-    /// decodes as it was, and the compiler of that time renders the new ends.
     @Test func exposureTakesLightroomsRangeAndKeepsEverySavedValue() throws {
         for hundredths in stride(from: -300, through: 300, by: 5) {
             let value = Float(hundredths) / 100
@@ -312,8 +310,6 @@ import Testing
         let values = read(output.texture)
         #expect(values.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite })
         #expect(values[32 * 64 + 32].x > 1000)
-        // The strongest stock at the Halation control's most, 0.14 twice over: the halo passes a half float, and is held at
-        // its largest, where an infinite texel would make the pixels beside it NaN in the Negative LUT pass.
         let strongest = try field.field(for: source, exposureStops: 2,
             halation: Stock.Halation(strength: 0.28, greenShare: 0.06, radiusMicrometres: 270), manual: manual)
         let most = read(strongest.texture)

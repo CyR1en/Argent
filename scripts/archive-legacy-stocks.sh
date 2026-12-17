@@ -1,20 +1,11 @@
 #!/bin/zsh
-# Provisions archived stock revisions outside the disposable build/stocks tree so clean checkouts, rebakes and
-# release builds always bundle every released revision a pinned recipe may name (StockArchive): the Schema 2 stocks
-# pre-Schema-3 recipes name, and each Schema 3 emulationRevision a later bake replaced. A revision is the bake tree of
-# the commit that released it, baked again at 65^3 and filed as Archive/<id>/<Stock.digest>/ with every file it
-# needs, checked to load (scripts/stock-archive.py check); the app loads one only when its digest matches. Each
-# provisioned commit is a line of the stamp file, and a stamped revision that no longer checks is baked again.
-# scripts/build-app.sh bundles them, sharing the files the bundled stocks hold byte for byte.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ARCHIVE_ROOT="${ARGENT_STOCK_ARCHIVE_DIR:-build/stock-archives}/Archive"
 STAMP_FILE="$ARCHIVE_ROOT/.stamp"
-# Absolute, as the bake runs it inside the released commit's tree.
 PYTHON="${${ARGENT_PYTHON:-.venv/bin/python}:a}"
 
-# Schema 2, the last bake before Schema 3.
 LEGACY_COMMIT="39cb1fc71cb22f55bdb1da3ecfa543ec7e0e8ba4"
 typeset -A LEGACY_DIGESTS=(
   argent-neutral            7a848b927208c2749667c5056ae7619b67423a664fb8cdb59b2cf940096fe007
@@ -34,9 +25,6 @@ typeset -A LEGACY_DIGESTS=(
   kodak-vision3-500t-cinema 3d726a30984ef342842b507a49c84c0d1e2637a371661b032587c64c33cdad2a
 )
 
-# 2026-12-06-schema3 as main released it (its bake tree is the same from 00f9646c to 08870c3e), replaced by
-# 2026-12-08-schema3, where every capture light exposes through the stock's own matrix. Only the manifests differ: the
-# LUTs are byte-identical.
 SCHEMA3_20261206_COMMIT="08870c3e90853f919f626d00658f1d2f8555b42f"
 typeset -A SCHEMA3_20261206_DIGESTS=(
   argent-neutral            dae5bfa1eb3742b802ac76755ec3547e5566c768abbcb70eae100915b40e049f
@@ -56,7 +44,6 @@ typeset -A SCHEMA3_20261206_DIGESTS=(
   kodak-vision3-500t-cinema f2a9e95d6e196f39eeeef80cb798e92249478c27f5db89382ca79f6256565ec2
 )
 
-# 2026-12-08-schema3, before capture lights gained a print-weighted fit. Its LUTs are unchanged.
 SCHEMA3_20261208_COMMIT="c69a7893b2acb9f79e917b9a2a3ccf021dffe46b"
 typeset -A SCHEMA3_20261208_DIGESTS=(
   argent-neutral            5d8c04d4dc68c8ef281cfb8316a4718525f12a76a2db591a4b2930406f9ebe72
@@ -76,7 +63,6 @@ typeset -A SCHEMA3_20261208_DIGESTS=(
   kodak-vision3-500t-cinema dac87246538e612b6bb63f4995016fd8f3ed2f5fe377eb7014b17feaf60b84d3
 )
 
-# Every archived revision: its commit, then the name of its digest table.
 REVISIONS=("$LEGACY_COMMIT" LEGACY_DIGESTS "$SCHEMA3_20261206_COMMIT" SCHEMA3_20261206_DIGESTS
            "$SCHEMA3_20261208_COMMIT" SCHEMA3_20261208_DIGESTS)
 

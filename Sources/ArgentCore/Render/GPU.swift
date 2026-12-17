@@ -7,8 +7,6 @@ public enum GPUError: Error, CustomStringConvertible {
     case noColorSpace
     case textureAllocation
     case shaderFunctionMissing(String)
-    /// A command buffer gave no compute encoder; the pass would leave its output as the pool
-    /// handed it over, another frame's pixels, so it fails instead.
     case noEncoder
 
     public var description: String {
@@ -23,27 +21,17 @@ public enum GPUError: Error, CustomStringConvertible {
     }
 }
 
-/// The working space's Rec. 2020 luminance weights, red, green and blue: the one copy in Swift. The
-/// Metal sources (`Shaders.swift`, `BayerDemosaic.swift`) carry the same literals, and `GrayCard`
-/// the same in double precision.
 public enum Rec2020 {
     public static let luma = SIMD3<Float>(0.2627, 0.6780, 0.0593)
 }
 
-/// The shared Metal device, command queue, and Core Image context for one pipeline.
-///
-/// One `GPU` per pipeline. It is not thread-safe, apart from the texture pool; its owners
-/// (`RollDeveloper`, `FilmPreviews`, the spike) queue the work on it.
 public final class GPU {
     public let device: MTLDevice
     public let queue: MTLCommandQueue
-    /// The Core Image context work on this GPU shares, unless it asks for its own (`makeContext`).
     public var ciContext: CIContext { contextLock.withLock { context } }
     private var context: CIContext
-    /// The context Apple's RAW 9 decodes share (`learnedContext`), made on first use.
     private var learned: CIContext?
     private let contextLock = NSLock()
-    /// Scene-linear working space with Rec. 2020 primaries, as the spec requires.
     public let workingColorSpace: CGColorSpace
     /// The working space Apple's RAW 9 decodes run in: extended linear sRGB. RAW 9 renders wrong colour
     /// in a wide working space (linear Rec. 2020 collapses red and turns a frame cyan; linear Display P3
@@ -52,20 +40,12 @@ public final class GPU {
     /// sRGB in half floats and is converted to `workingColorSpace` as it is written: colours outside
     /// sRGB are negative there and come through the conversion.
     public let learnedWorkingColorSpace: CGColorSpace
-    /// Display-referred output space for exports.
     public let outputColorSpace: CGColorSpace
-    /// Frame-sized textures shared by the decoder and the render graph.
     public let texturePool: TexturePool
     let maxIdlePoolBytes: Int
-    /// Grain noise tiles by output pitch, shared by every renderer on this device.
     public let grainField: GrainField
-    /// Masks' coverage fields, shared by every renderer on this device. Nothing of it is made until a frame has masks.
     public let maskFields: MaskFieldCache
-    /// Smart masks' refinement, shared by every renderer on this device: the guided filter's coefficients per seed and decode, and
-    /// where seeds come from (`MaskRefiner.seeds`). Nothing of it is made until a frame has a smart mask.
     public let maskRefiner: MaskRefiner
-    /// Presence's analyses of decodes, shared by every renderer on this device, so a stock switch or a drag keeps them: one a decode,
-    /// made the first time a render of it has Texture, Clarity or Dehaze set. Nothing of it is made until then.
     public let presenceAnalyses: PresenceAnalyses
     private let libraryLock = NSLock()
     private var compiledLibrary: MTLLibrary?
@@ -81,7 +61,6 @@ public final class GPU {
     private let displayConvertLock = NSLock()
     private var displayConvert: DisplayConvertStage?
 
-    /// `maxIdlePoolBytes` caps what the texture pool keeps between uses; see `TexturePool`.
     public init(maxIdlePoolBytes: Int = 800_000_000) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw GPUError.noDevice }
         guard let queue = device.makeCommandQueue() else { throw GPUError.noCommandQueue }
@@ -111,7 +90,6 @@ public final class GPU {
         let made = Self.makeContext(device: device, workingColorSpace: workingColorSpace)
         contextLock.withLock {
             context = made
-            // RAW 9's is made again when next wanted.
             learned = nil
         }
         displayConvertLock.withLock {
@@ -119,13 +97,10 @@ public final class GPU {
         }
     }
 
-    /// A Core Image context like `ciContext`, for work whose memory should go when it is done.
     public func makeContext() -> CIContext {
         Self.makeContext(device: device, workingColorSpace: workingColorSpace)
     }
 
-    /// The Core Image context Apple's RAW 9 decodes share, working in `learnedWorkingColorSpace`;
-    /// `renewContext` replaces it with the shared one.
     public var learnedContext: CIContext {
         contextLock.withLock {
             if let learned { return learned }
@@ -135,7 +110,6 @@ public final class GPU {
         }
     }
 
-    /// A context like `learnedContext`, for a RAW 9 decode whose memory should go when it is done.
     public func makeLearnedContext() -> CIContext {
         Self.makeContext(device: device, workingColorSpace: learnedWorkingColorSpace)
     }
@@ -149,11 +123,9 @@ public final class GPU {
         ])
     }
 
-    /// The shader library, compiled from source on first use and shared by every pass.
     public func shaderLibrary() throws -> MTLLibrary {
         try libraryLock.withLock {
             if let compiledLibrary { return compiledLibrary }
-            // The local base field's functions first, so the Negative LUT's kernels can call them.
             let library = try device.makeLibrary(source: [ShaderSource.toneBase, ShaderSource.lut3D, ShaderSource.printTone].joined(separator: "\n"),
                                                  options: nil)
             compiledLibrary = library
@@ -161,7 +133,6 @@ public final class GPU {
         }
     }
 
-    /// The film passes' pipelines from `shaderLibrary()`, made the first time a pass asks and shared by every pass on this GPU after.
     func filmPipelines() throws -> FilmPipelines {
         try filmPipelineLock.withLock {
             if let filmPipelineSet { return filmPipelineSet }
@@ -171,11 +142,8 @@ public final class GPU {
         }
     }
 
-    /// Whether the shared film pipelines have been built on this GPU yet.
     var hasFilmPipelines: Bool { filmPipelineLock.withLock { filmPipelineSet != nil } }
 
-    /// The masked kernels' pipelines, compiled in a library of their own the first time a frame has masks (plan section 4, rule 4), so
-    /// `shaderLibrary()`'s source does not change and a frame without masks compiles and binds nothing of them. Lanes may ask at once.
     func localMaskPipelines() throws -> LocalMaskPipelines {
         try localMaskLock.withLock {
             if let localMask { return localMask }
@@ -185,11 +153,8 @@ public final class GPU {
         }
     }
 
-    /// Whether a frame with masks has been rendered on this GPU yet.
     var hasLocalMaskPipelines: Bool { localMaskLock.withLock { localMask != nil } }
 
-    /// The 32-bit dye-amount kernels' pipelines (`DyeStorage.float32`), compiled in a library of their own the first time a 16-bit
-    /// render asks, so `shaderLibrary()`'s source does not change and nothing else compiles or binds them. Lanes may ask at once.
     func floatDyePipelines() throws -> FloatDyePipelines {
         try floatDyeLock.withLock {
             if let floatDyeSet { return floatDyeSet }
@@ -199,7 +164,6 @@ public final class GPU {
         }
     }
 
-    /// The same for the masked Negative LUT kernels, the first time a 16-bit render has masks.
     func floatDyeMaskPipelines() throws -> FloatDyeMaskPipelines {
         try floatDyeLock.withLock {
             if let floatDyeMaskSet { return floatDyeMaskSet }
@@ -209,11 +173,8 @@ public final class GPU {
         }
     }
 
-    /// Whether a 16-bit render has compiled the 32-bit dye-amount kernels on this GPU yet.
     var hasFloatDyePipelines: Bool { floatDyeLock.withLock { floatDyeSet != nil } }
 
-    /// The output gamut mapping's stage (`OutputGamut`), compiled in a library of its own the first time a picture maps, so
-    /// `shaderLibrary()`'s source does not change and a picture that clips compiles nothing of it. Callers may ask at once.
     public func outputGamutStage() throws -> OutputGamutStage {
         try outputGamutLock.withLock {
             if let outputGamut { return outputGamut }
@@ -232,11 +193,6 @@ public final class GPU {
         }
     }
 
-    /// `texture`, display-linear light in the working primaries, as an 8-bit preview in `space`: its longer side at most
-    /// `maxPixelSize` (area-resized in linear light by `resize`), colours `space` cannot hold brought in by `gamut`, and
-    /// converted by Core Image, all in one command buffer. The bytes main's `FilmPreviews.displayImage` made with
-    /// `createCGImage` (`DisplayConvertStage.displayImage`); with `ownsTexture`, an unresized `texture` is mapped in place, as
-    /// main mapped a texture its caller gave up. Core Image converts in `context`, or in `ciContext` where none is given.
     public func displayImage(_ texture: MTLTexture, space: OutputSpace, gamut: OutputGamut,
                              maxPixelSize: Int, resize: AreaResize, ownsTexture: Bool = false,
                              context: CIContext? = nil) throws -> CGImage {
@@ -244,8 +200,6 @@ public final class GPU {
                                                resize: resize, ownsTexture: ownsTexture, context: context)
     }
 
-    /// A 2D `rgba16Float` texture in shared memory (Apple silicon only, so shared is free).
-    /// Frame-sized work should come from `texturePool` instead.
     public func makeTexture(width: Int, height: Int,
                             usage: MTLTextureUsage = [.shaderRead, .shaderWrite]) throws -> MTLTexture {
         try Self.makeTexture(device: device, width: width, height: height, usage: usage)
@@ -263,7 +217,6 @@ public final class GPU {
 }
 
 extension MTLComputeCommandEncoder {
-    /// Dispatches one thread per pixel of a `width` by `height` image.
     func dispatchPixels(_ pipeline: MTLComputePipelineState, width: Int, height: Int) {
         let threadWidth = pipeline.threadExecutionWidth
         let threadHeight = max(1, pipeline.maxTotalThreadsPerThreadgroup / threadWidth)

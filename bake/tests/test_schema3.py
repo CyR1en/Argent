@@ -1,4 +1,3 @@
-"""Acceptance gates on the measured records, inverse development, and serialized half LUTs."""
 import hashlib
 import json
 import struct
@@ -58,7 +57,6 @@ def test_native_gray_capture_and_grain_over_schema3_domain(stocks, name):
     if p.capture_illuminant_kelvin:
         assert np.allclose(gains, 1, atol=1e-12, rtol=0)
         assert not np.allclose(p.exposure_matrix.sum(axis=1), 1, atol=.1)
-    # Signed fits keep the gray axis and orientation and bound total noise gain after white balance.
     unit_rows = negative.exposure_matrix(p) * p.native_reference_gray
     assert np.linalg.det(unit_rows) > 0
     np.testing.assert_allclose(unit_rows.sum(axis=1), 1, rtol=0, atol=1e-5)
@@ -69,8 +67,6 @@ def test_native_gray_capture_and_grain_over_schema3_domain(stocks, name):
         np.testing.assert_allclose(matrix.sum(axis=1), 1, rtol=0, atol=1e-5)
         assert np.linalg.norm(matrix / gray) <= 1.020001 * np.linalg.norm(unit_rows / gray)
         assert min(np.min(light["targetGain"]), np.min(light["cameraGray"])) > 0
-    # The native light's entry is the native transform as the app reads it (Float), so choosing it renders exactly
-    # as choosing no light.
     native = p.capture_response["illuminants"][p.capture_response["nativeIlluminant"]]
     assert np.array_equal(native["matrix"], unit_rows)
     assert native["targetGain"] == [1.0, 1.0, 1.0]
@@ -179,7 +175,6 @@ def test_dpii_and_push_traces_and_process_assets(stocks, tmp_path):
     assert [pr["id"] for pr in manifest["processes"]] == ["push-1","push-2"]
     for pr in manifest["processes"]:
         assert pr["densityRange"] == manifest["densityRange"]
-        # Each process prints through its own Jacobian, beside its exposurePerUnit, as the base print does.
         assert pr["exposureJacobian"] == pr["print"]["exposureJacobian"]
         assert -np.diag(pr["exposureJacobian"]) == pytest.approx(np.array(pr["exposurePerUnit"]) * pr["densityRange"], abs=1e-5)
         assert pr["exposureJacobian"] != manifest["print"]["exposureJacobian"]

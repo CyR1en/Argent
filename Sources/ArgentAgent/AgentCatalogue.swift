@@ -69,8 +69,6 @@ public struct ToolDescriptor: Sendable {
     public let readOnly: Bool
     public let inputSchema: ToolSchema
     public let outputSchema: ToolSchema
-    /// Synthetic arguments and a result for G1. Use made-up values for every path, name, and ID.
-    /// Only the standalone fixture uses this data. Shipped replies come from the tool handlers.
     public let example: ToolExample?
     public let laterForms: [ToolDescriptor]
 
@@ -121,9 +119,7 @@ public enum AgentCatalogue {
         all.filter { $0.stage <= stage }.map { $0.form(at: stage) }
     }
 
-    // The guide's own file supplies the overload without the fallback parameter.
     public static func instructions(for stage: AgentStage, fallback: Void = ()) -> String? { nil }
 
-    // The mask tools add stage-three fields to status and get_frame from their own catalogue file.
     static func addingMaskFields(to tool: ToolDescriptor, fallback: Void = ()) -> ToolDescriptor { tool }
 }

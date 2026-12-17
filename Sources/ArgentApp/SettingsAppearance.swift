@@ -1,12 +1,10 @@
 import SwiftUI
 
 struct SettingsAppearance: View {
-    /// Theme tile fills held to 4.5 to 1 across every palette (`ThemeTests`).
     static let tileRestInk = 0.05, tileHoverInk = 0.07, tileBadgeInk = 0.03
 
     let settings: AppearanceSettings
     var compact = false
-    /// A Settings pane with little room: Mode's track is shorter, and the themes are two to a row.
     @Environment(\.settingsIsCompact) private var isNarrow
 
     var body: some View {
@@ -63,7 +61,6 @@ struct SettingsAppearance: View {
                 .font(Graphite.Typeface.row)
                 .foregroundStyle(Graphite.text)
                 .accessibilityAddTraits(.isHeader)
-            // The note whole or not at all: beside a control in a narrow pane there may be no room for it.
             ViewThatFits(in: .horizontal) {
                 Text(verbatim: note)
                     .font(Graphite.Typeface.small)

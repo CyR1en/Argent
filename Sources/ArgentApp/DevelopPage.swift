@@ -3,17 +3,10 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The roll's Develop page, in the workspace (the rail's Develop, Command-D): the frames a develop covers
-/// in the contact sheet's own grid, under its filter row, which is which frames develop. Each frame is
-/// shown as it will be written, in the colour space chosen beside it, and marked with what came of it in
-/// the develop running or the last one (`RollModel.developMarks`). Where the files go, as what, and the
-/// Develop button are in the panel beside the workspace (`DevelopPanel`), where Adjust's inspector stands
-/// in the frame view. A double click or Return opens a frame on the roll, to change it before it develops.
 struct DevelopPage: View {
     let roll: Roll
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The notices' height at the top: the grid starts under them.
     @State private var noticesHeight: CGFloat = 0
 
     var body: some View {
@@ -21,14 +14,11 @@ struct DevelopPage: View {
             VStack(spacing: 0) {
                 Color.clear.frame(height: ContactSheet.Spacing.pageTop)
                 SheetFilterBar()
-                    // Over the grid, whose faded edge runs under the row's foot.
                     .zIndex(1)
-                // Room for the notices floating under the filter row, so they never cover a frame.
                 Color.clear.frame(height: noticesHeight > 0.5 ? noticesHeight + Graphite.Metric.s : 0)
                 ContactSheet(roll: roll, marks: model.developMarks, name: "Frames to develop")
                     .padding(.top, -ContactSheet.Spacing.topOverlap)
             }
-            // The proofing surround is the photographs' surround.
             .background(model.graySurround ? Palette.gray18 : Color.clear)
             NoticeStack(height: $noticesHeight)
                 .padding(.top, ContactSheet.Spacing.pageTop)
@@ -39,17 +29,10 @@ struct DevelopPage: View {
     }
 }
 
-/// The Develop page's panel, a glass column beside the workspace as the Adjust inspector is: what a
-/// develop covers and through what; the folder its files go to, the roll's own once chosen; the format,
-/// quality, colour space and grain they are written with, kept for every roll (`RollModel.output`); and
-/// at its foot where a develop stands and the one button for its next action (`DevelopPrimary`): Develop
-/// the frames shown, Stop while one runs, Resume, Develop again, Reveal in Finder. The choices are a
-/// develop's when it starts, so they wait while one runs.
 struct DevelopPanel: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Above the heading: the workspace's content edge, as the Adjust inspector's is.
     private static let top = Graphite.Metric.edge
 
     var body: some View {
@@ -73,7 +56,6 @@ struct DevelopPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollBounceBehavior(.basedOnSize)
-            // The status and the button stay at the panel's foot, in reach in a short window.
             footer
                 .padding(.horizontal, Graphite.Metric.inspectorPadding)
                 .padding(.bottom, Graphite.Metric.inspectorPadding)
@@ -85,8 +67,6 @@ struct DevelopPanel: View {
         .accessibilityLabel("Develop")
         .animation(reduceMotion ? nil : Motion.stateChange, value: model.developStatus)
     }
-
-    // MARK: Heading
 
     private var heading: some View {
         HStack(alignment: .top, spacing: Graphite.Metric.m) {
@@ -103,13 +83,10 @@ struct DevelopPanel: View {
             .accessibilityElement(children: .combine)
             Spacer(minLength: Graphite.Metric.s)
             CloseButton(help: "Close Develop") { model.closeDevelopPage() }
-                // Escape anywhere on the page, as a panel's close does; an open pop-up takes it first.
                 .keyboardShortcut(.cancelAction)
                 .padding(.top, 1)
         }
     }
-
-    // MARK: Save to
 
     @ViewBuilder private var saveTo: some View {
         @Bindable var model = model
@@ -118,15 +95,11 @@ struct DevelopPanel: View {
         }
     }
 
-    // MARK: Output
-
     private var options: some View {
         @Bindable var model = model
         let frames = model.framesToDevelop()
         return DevelopOutputRows(output: $model.output, frame: frames.count == 1 ? frames[0] : nil)
     }
-
-    // MARK: Status and button
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -140,9 +113,6 @@ struct DevelopPanel: View {
         }
     }
 
-    /// Where a develop stands. Its first line is one line whatever the state, so the spinner of a develop under way
-    /// gives way in place to the check of one that finished, which is drawn on, and the words change under it; what
-    /// follows the line is the state's own.
     private var status: some View {
         let status = model.developStatus
         let isDeveloping = if case .developing = status { true } else { false }
@@ -169,8 +139,6 @@ struct DevelopPanel: View {
         }
     }
 
-    /// The status line's symbol: the check of a develop that finished, which a develop under way keeps under its
-    /// spinner so that it is the one drawn on when the spinner goes.
     private static func symbol(_ status: DevelopStatus?) -> String {
         switch status {
         case nil: "lock"
@@ -179,7 +147,6 @@ struct DevelopPanel: View {
         }
     }
 
-    /// The line's words: a develop under way says whether it is still balancing the roll.
     private func statusTitle(_ status: DevelopStatus) -> String {
         if case .developing(let progress, _) = status {
             return DevelopStatusText.title(.developing(progress, balancing: model.isDevelopBalancing))
@@ -187,7 +154,6 @@ struct DevelopPanel: View {
         return DevelopStatusText.title(status)
     }
 
-    /// Hands the button back to Develop with the frames shown.
     @ViewBuilder private var closeIssues: some View {
         Spacer(minLength: 0)
         CloseButton(help: "Hide this until the next develop finishes") { model.areIssuesDismissed = true }
@@ -195,7 +161,6 @@ struct DevelopPanel: View {
 
     @ViewBuilder private func developing(_ progress: DevelopProgress) -> some View {
         let state = DevelopStatus.developing(progress, balancing: model.isDevelopBalancing)
-        // The count rolls from one frame to the next.
         Text(verbatim: DevelopStatusText.counts(state))
             .font(Graphite.Typeface.label.monospacedDigit())
             .foregroundStyle(Graphite.secondaryText)
@@ -206,15 +171,12 @@ struct DevelopPanel: View {
             .progressViewStyle(DevelopBarStyle())
             .accessibilityLabel("Develop progress")
             .accessibilityValue(progress.label)
-        // "JPEG · Display P3 · Portra 400": what the develop writes, and through what.
         Text(verbatim: model.runningDevelopSummary)
             .font(Graphite.Typeface.small)
             .foregroundStyle(Graphite.secondaryText)
             .lineLimit(1)
     }
 
-    /// A develop that stopped or left frames behind: what happened, why, the frames' own reasons in
-    /// Details, and a close beside its first line, which hands the button back to Develop with the frames shown.
     @ViewBuilder private func unfinished(_ state: DevelopStatus, report: DevelopReport) -> some View {
         counts(state, report: report)
         if let detail = DevelopStatusText.detail(state) {
@@ -226,7 +188,6 @@ struct DevelopPanel: View {
                 .help(detail)
         }
         DevelopDetailsButton()
-            // The quiet button's own inset, so its title starts on the lines above it.
             .padding(.leading, -8)
     }
 
@@ -250,15 +211,12 @@ struct DevelopPanel: View {
     }
 }
 
-/// Destination controls shared by the Develop panel and Quick Develop. Choose selects the parent folder.
 struct DevelopFolderField: View {
     @Binding var choice: DevelopFolder
     private var folder: URL { choice.base }
-    /// A develop is under way: the folder is looked for again when it ends, since a develop makes it.
     var isDeveloping = false
     let choose: (URL) -> Void
     @Environment(\.colorSchemeContrast) private var contrast
-    /// Whether the folder shown is there yet; asked off the main thread, since it may be on a slow volume.
     @State private var folderExists = true
 
     var body: some View {
@@ -322,7 +280,6 @@ struct DevelopFolderField: View {
         }
     }
 
-    /// The folder is looked for again when another is chosen and when a develop, which makes it, ends.
     private struct FolderCheck: Equatable {
         var folder: URL
         var phase: Bool
@@ -343,16 +300,11 @@ struct DevelopFolderField: View {
     }
 }
 
-/// Format, Quality, Color space and Grain, each a label beside its control: the Develop page's panel binds them to the
-/// choices kept for every roll (`RollModel.output`), and the quick develop dialog to its own until Develop is pressed.
 struct DevelopOutputRows: View {
     @Binding var output: OutputSettings
     var frame: Frame? = nil
-    /// The quick develop dialog's frames' own grain (`RollModel.quickDevelopGrain`): one frame's, shown in place of the roll's
-    /// and not changed here, and a line under the row on what it reaches.
     var ownGrain: QuickDevelopGrain? = nil
 
-    /// A row's label, beside its control.
     private static let labelWidth: CGFloat = 84
 
     var body: some View {
@@ -405,11 +357,6 @@ struct DevelopOutputRows: View {
     }
 }
 
-/// The button at the foot of the Develop page's panel: the one next action of a develop
-/// (`DevelopPrimary`), as wide as the panel. "Develop 24" develops the frames shown; while the roll
-/// develops it reads Stop, plainly, and stops it after the frames in progress; "Resume" goes on with a
-/// stopped develop's frames, "Develop again" retries frames that failed, and "Reveal in Finder" shows a
-/// finished develop's files. The status over it says the rest.
 struct DevelopPageButton: View {
     @Environment(RollModel.self) private var model
 
@@ -418,7 +365,6 @@ struct DevelopPageButton: View {
         let stops = if case .stop = primary { true } else { false }
         let help = primary.help(filtered: model.flagFilter != .all)
         Button(action: model.performDevelopPrimary) {
-            // A count in the title rolls ("Develop 24" to "Develop 23"); another action's title comes on a short fade.
             RollingText(text: stops ? "Stop" : primary.title)
                 .monospacedDigit()
                 .frame(maxWidth: .infinity)
@@ -484,8 +430,6 @@ private struct PanelActionButton: View {
     }
 }
 
-/// Details ⌄: the frames a develop did not finish and why, and the raws left out of the roll,
-/// in a popover (`IssueDetails`).
 struct DevelopDetailsButton: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -508,13 +452,11 @@ struct DevelopDetailsButton: View {
         .help("The frames not developed and what went wrong")
         .accessibilityValue(model.isIssueDetailsShown ? "Shown" : "Hidden")
         .popover(isPresented: $model.isIssueDetailsShown, arrowEdge: .leading) {
-            // The system's popover, on its own glass.
             IssueDetails()
         }
     }
 }
 
-/// A develop's bar: a thin track and the frames finished in the primary colour.
 private struct DevelopBarStyle: ProgressViewStyle {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -533,9 +475,6 @@ private struct DevelopBarStyle: ProgressViewStyle {
     }
 }
 
-/// A frame's mark on the Develop page's grid, at its picture's lower right: a check once the develop
-/// has its file, on a dark disc so it reads on any picture, or an exclamation mark on the selection
-/// colour where the develop could not write it. Plain fills, which an inactive window keeps.
 struct DevelopMarkBadge: View {
     let mark: DevelopMark
     let side: CGFloat

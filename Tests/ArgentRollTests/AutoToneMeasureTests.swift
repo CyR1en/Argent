@@ -7,17 +7,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// What the Auto tone step is fitted from (docs/research/auto/balance-research.md, section 7c): each
-/// frame through Portra 400 at box speed over a grid of print aims, burns and dodges, with the print's
-/// tone distribution on 240-pixel cells and its mean L* in bands of the decode's scene stops. A fit then
-/// needs no raw. Observational, and it runs only with ARGENT_MEASURE=1 and ARGENT_TONESWEEP_OUT:
-///
-///     ARGENT_MEASURE=1 ARGENT_TONESWEEP_OUT=<folder> ARGENT_TONESWEEP_LISTS=a7:<raws.txt>,fivek:<dngs.txt> \
-///       swift test -c release -Xswiftc -enable-testing --skip-build --filter AutoToneMeasureTests
-///
-/// ARGENT_TONESWEEP_EVERY takes every Nth frame, for a pilot. ARGENT_TONESWEEP_SHAPE overrides the curve
-/// with nine comma-separated knots: burn rise, burn fall and keep, dodge rise and fall. Everything written is
-/// derived data from raws whose terms may forbid redistribution: keep it outside Git.
 @Suite(.serialized) struct AutoToneMeasureTests {
     typealias M = FrameViewMeasureTests
     typealias G = GateMeasureTests
@@ -25,7 +14,6 @@ import Testing
     static let aims: [Float] = stride(from: -1.75, through: 1.25, by: 0.25).map { Float($0) }
     static let burns: [Float] = [0, 0.3, 0.6, 0.9, 1.2, 1.5]
     static let dodges: [Float] = [0, 0.15, 0.3, 0.45]
-    /// The bands of the decode's scene stops the print is measured in.
     static let bandEdges: [Double] = stride(from: -5.0, through: 5.0, by: 1.0).map { $0 }
 
     struct Row: Codable {
@@ -49,13 +37,9 @@ import Testing
         var aims: [Float]
         var burns: [Float]
         var dodges: [Float]
-        /// By aim, burn and dodge: mean, p10, p25, p50, p75, p90, the share at L* 97 or more, the largest
-        /// face's L* (-1 without one), then each band's mean L* (-1 for a band with too few cells).
         var values: [[Double]]
     }
 
-    /// A 240-pixel box-filtered half-float RGB copy, its width and height first, as `PlacementFitMeasureTests` keeps
-    /// the experts' renditions, rows from the bottom.
     static func derivative(_ pixels: [Float16], width: Int, height: Int) -> [Float16] {
         let step = max(1, max(width, height) / 240)
         let w = width / step, h = height / step
@@ -84,9 +68,6 @@ import Testing
                                support: PrintTone.Shape.v2026_11_05_2.support)
     }
 
-    /// The frozen rule, rendered: each frame at the shipped path's own aim and tone through Portra 400 at box speed
-    /// and at the roll's two under, for scoring against the sweep's interpolation and the references. FiveK's frames
-    /// take ARGENT_TONEFROZEN_FIVEK_OFFSET, their own intercept. Writes the same statistics, and a tile per frame.
     @Test(.enabled(if: FrameViewMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_TONEFROZEN_OUT"] != nil))
     func frozen() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -145,8 +126,6 @@ import Testing
         print("TONEFROZEN done \(entries.count)")
     }
 
-    /// Trying curves on skies: each listed frame through each variant in ARGENT_SKY_VARIANTS, a JSON list of label, burn and
-    /// dodge multipliers, an aim offset and nine knots, beside Lightroom's export, on one sheet, with each band's L* and spread.
     @Test(.enabled(if: FrameViewMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_SKY_OUT"] != nil))
     func skyVariants() throws {
         struct Variant: Codable { var label: String; var burn: Float; var dodge: Float; var aim: Float; var knots: [Float]; var addBurn: Float?; var reach: [Float]?; var colour: Float? }
@@ -232,8 +211,6 @@ import Testing
         try D.writePNG(try #require(context.makeImage()), to: out.appendingPathComponent("variants.png"))
     }
 
-    /// What holding a gray's colour changes, on real frames: each frame at the frozen aim, with and without the hold, in bands
-    /// of the decode's scene stops, as mean a*, b* and C* of the print. ARGENT_TONECOLOUR_OUT is the file.
     @Test(.enabled(if: FrameViewMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_TONECOLOUR_OUT"] != nil))
     func colour() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -246,7 +223,6 @@ import Testing
         let renderer = try FilmRenderer(gpu: gpu, stock: stock)
         var options = DecodeOptions()
         options.maxLongSide = FilmPreviews.previewLongSide
-        // Rec. 2020 to XYZ, D65.
         func lab(_ r: Double, _ g: Double, _ b: Double) -> (Double, Double, Double) {
             let x = 0.636958 * r + 0.144617 * g + 0.168881 * b, y = 0.262700 * r + 0.677998 * g + 0.059302 * b, z = 0.028073 * g + 1.060985 * b
             func f(_ t: Double) -> Double { t > 216.0 / 24389 ? cbrt(t) : (841.0 / 108) * t + 4.0 / 29 }
@@ -288,8 +264,6 @@ import Testing
         try JSONSerialization.data(withJSONObject: rows).write(to: outURL)
     }
 
-    /// What the tone step adds to a render, at the sheet's size and a develop's, on one raw: the whole render's wall time
-    /// without it and with it, and the base field's own GPU time.
     @Test(.enabled(if: FrameViewMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_TONECOST_RAW"] != nil))
     func cost() throws {
         let raw = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["ARGENT_TONECOST_RAW"]))
@@ -319,7 +293,6 @@ import Testing
             _ = try median(.identity)
             let plain = try median(.identity)
             let toned = try median(PrintTone(burn: 0.3, dodge: 0.1, referenceStops: 0.1))
-            // A frame's first toned render also builds its table.
             var builds: [Double] = []
             for i in 0..<21 {
                 let start = Date()
@@ -330,10 +303,6 @@ import Testing
         }
     }
 
-    /// A sheet for the owner to judge by eye: frames of the roll as Auto printed them before the tone step, as it prints
-    /// them now, at box speed and at the roll's two under, beside Lightroom's Auto and the camera's JPEG. The new aims are
-    /// the roll's own, through `RollSmoothing`, as the app settles them; the old come from ARGENT_BEFORE, a frame's
-    /// name to its aim. Grain is on, as the app's prints have it.
     @Test(.enabled(if: FrameViewMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_BEFOREAFTER_OUT"] != nil))
     func beforeAfter() async throws {
         let environment = ProcessInfo.processInfo.environment
@@ -449,7 +418,6 @@ import Testing
                 let f = FittedPlacement.Features(analysis)
                 let cast = AutoBalance.cast(analysis)
                 let face = analysis.faces.max(by: { $0.area < $1.area }).map { GateEvaluationProtocol.Face($0, width: w, height: h) }
-                // The same cells in every rendering, placed by the decode's light.
                 let decode = Self.derivative(ExposureAnalyzer.pixels(of: frame.texture), width: w, height: h)
                 let cellCount = (decode.count - 2) / 3
                 var band = [Int](repeating: -1, count: cellCount)

@@ -1,10 +1,4 @@
 #!/bin/zsh
-# Clones or updates Argent's design notes, research and records into docs/. They are a separate private
-# repository; this public one ignores docs/, and code comments cite the notes by path (docs/<file>).
-# Nothing in the build, the app or the tests needs them. Cloning needs read access to the private repository
-# through gh or git's own credentials.
-#
-#   scripts/docs.sh        clone docs/, or bring it up to date
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

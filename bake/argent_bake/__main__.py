@@ -21,11 +21,6 @@ def _output_error(out_dir, error: OSError) -> int:
 
 
 def _bake_one(profile, out_dir, size: int, shared_binaries=None) -> int:
-    """Bake one loaded profile into `out_dir`, printing what the bake found. Returns the exit code.
-
-    The gates run first, the same ones `check` prints, and a profile that fails one is not
-    baked: a stock that misses its own sheet must not reach the app.
-    """
     from .bake import bake_stock, paper_named
     from .negative import check_gates
     from .printing import CalibrationError
@@ -179,7 +174,7 @@ def main(argv=None) -> int:
                         failed += item.passed is not None and not item.passed
                         state = "report" if item.passed is None else ("pass" if item.passed else "FAIL")
                         print(f"  {state:6s}{item.name}: {item.detail}")
-            except ValueError as error:  # a paper the bake does not know: nothing to report
+            except ValueError as error:
                 failed += 1
                 print(f"print tone: failed ({error})")
         return 0 if not failed else 1

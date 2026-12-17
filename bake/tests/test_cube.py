@@ -18,7 +18,7 @@ def test_round_trip(tmp_path):
     assert size == 3 and len(rows) == 27
     assert rows[1] == pytest.approx((0.5, 0.0, 0.0))
     assert rows[3] == pytest.approx((0.0, 0.25, 0.0))
-    assert rows[9] == pytest.approx((0.0, 0.0, 0.125))  # blue is 0.5 on the middle plane, scaled by 0.25
+    assert rows[9] == pytest.approx((0.0, 0.0, 0.125))
     assert path.read_text().splitlines()[:2] == ['TITLE "round trip"', "LUT_3D_SIZE 3"]
 
 
@@ -36,7 +36,6 @@ def test_binary_round_trip_and_layout(tmp_path):
     assert data[:8] == b"ARGLUT3D"
     assert struct.unpack("<II", data[8:16]) == (1, 3)
     assert len(data) == 16 + 4 * 3 * 27
-    # Node ((b * size) + g) * size + r, three little-endian float32 values: node 2 is red 1.0.
     assert struct.unpack("<3f", data[16 + 24:16 + 36]) == (1.0, 0.0, 0.0)
     assert struct.unpack("<3f", data[16 + 9 * 12:16 + 10 * 12]) == pytest.approx((0.0, 0.0, 0.125))
     size, rows = read_binary(str(path))
@@ -57,7 +56,7 @@ def test_binary_and_cube_agree(tmp_path):
 
 @pytest.mark.parametrize("dtype", [np.float32, ">f8"])
 def test_array_writers_match_iterable_writers(tmp_path, dtype):
-    size = 11  # Covers a full text chunk and a partial chunk.
+    size = 11
     rows = np.asfortranarray(list(grid(size, lambda r, g, b: (r / 3, g / 7, b / 11 - 0.5))), dtype=dtype)
     for name, values in (("array", rows), ("iterable", rows.tolist())):
         write_cube(str(tmp_path / f"{name}.cube"), size, "matching rows", values)

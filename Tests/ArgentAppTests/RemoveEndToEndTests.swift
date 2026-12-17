@@ -6,12 +6,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// Remove through the app's own steps (`LiveRemovalSteps`), end to end on the CC0 sample: the real pipeline, the previews' real
-/// crop, a `FakeRemovalEngine` in a real `RemovalQueue`, and a real `PatchStore` in the fixture's library. No model runs.
-///
-/// Off until the packages it calls are merged: package A's `FilmPreviews.removalInput`, package B's `PatchStore.store` and `load`
-/// and the recipe writer's pack beside the raw, package C's `RemovalPipeline.plan`, `plan(retrying:)`, `prepare` and `finish`, and
-/// package D's `RemovalQueue.run`. Until then each of them throws `RemovalError.notBuilt`.
 @MainActor @Suite(.serialized) struct RemoveEndToEndTests {
     @Test(.enabled(if: hasLensGeometrySample)) func aPaintedObjectBecomesAStoredPatchInTheEditAndTheRecipe() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
@@ -34,7 +28,6 @@ import Testing
             model.selection = frame.id
             try #require(model.canAdjust(frame))
 
-            // Painted, so no system model is asked for: a stroke across the middle of the picture, and Return.
             model.removeTabShown(for: frame)
             model.setRemoveSnapsToObject(false)
             model.remove.brushSize = 6
@@ -45,7 +38,6 @@ import Testing
             let first = try #require(model.manualAdjustments(for: frame).removals.first, "\(model.clipboardNotice?.details ?? [])")
             #expect(model.manualUndoManager?.undoActionName == "Remove Object" && engine.counts.runs == 1)
 
-            // Its patch is in the library, checked, at the model's size, over a box of the decode around the stroke.
             let store = PatchStore(library: fixture.library)
             let patch = try store.load(first.patch)
             #expect(patch.ref == first.patch && patch.width.isMultiple(of: RemovalPatch.sideMultiple) && patch.height.isMultiple(of: RemovalPatch.sideMultiple))
@@ -60,13 +52,11 @@ import Testing
             #expect(row.id == first.id && !row.isPending && row.caption != .missing && row.caption != .olderDecode)
             #expect(model.removalOutline(first.id, on: frame) != nil)
 
-            // Undo and Redo move between stored patches and run nothing.
             model.manualUndoManager?.undo()
             #expect(model.manualEdits[frame.url] == nil)
             model.manualUndoManager?.redo()
             #expect(model.manualAdjustments(for: frame).removals == [first] && engine.counts.runs == 1)
 
-            // A second object, planned with the first in the lens settings; then the first made again at Better's settings.
             model.paintRemoval([CGPoint(x: 0.2, y: 0.3), CGPoint(x: 0.25, y: 0.3)], on: frame)
             model.commitRemoval(on: frame)
             await model.removalsSettled()
@@ -80,7 +70,6 @@ import Testing
             #expect(model.removalRows(for: frame).allSatisfy { !$0.isPending && $0.caption?.isBusy != true })
             #expect(again.allSatisfy { store.contains($0.patch.id) })
 
-            // Saved: the recipe names both, and their pack is beside the raw before it.
             try await model.flushManualSaves()
             #expect(model.manualRecipes[frame.url]?.manual?.adjustments.removals == again)
             #expect(FileManager.default.fileExists(atPath: RecipeStore.patchesBesideRaw(frame.url).path))

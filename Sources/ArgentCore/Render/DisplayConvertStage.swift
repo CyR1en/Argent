@@ -4,8 +4,6 @@ import CoreVideo
 import Foundation
 import Metal
 
-/// Bounded pool of shared `MTLBuffer`s backing zero-copy `CGDataProvider` images (`rgba8` previews and `rgba16` TIFFs).
-/// Respects `TexturePool.maxIdleBytes`: when idle bytes are 0 (memory-gate tests), returned buffers are released immediately.
 final class SharedDisplayBufferPool: @unchecked Sendable {
     private final class ReleaseBox {
         let buffer: MTLBuffer
@@ -66,12 +64,8 @@ final class SharedDisplayBufferPool: @unchecked Sendable {
         }
     }
 
-    /// Buffers waiting for reuse, for tests.
     var idleCount: Int { lock.withLock { idle.count } }
 
-    /// A `CGImage` `make` lays over a zero-copy provider of `buffer`'s first `size` bytes, which gives `buffer` back to the
-    /// pool when the image goes. Where the image cannot be made the provider gives it back as it goes, and only it: `buffer`
-    /// is the pool's again exactly once, never twice, which would hand it to two pictures at the same time.
     func image(over buffer: MTLBuffer, size: Int, _ make: (CGDataProvider) -> CGImage?) throws -> CGImage {
         guard let provider = makeDataProvider(for: buffer, size: size) else {
             recycle(buffer)
@@ -81,9 +75,6 @@ final class SharedDisplayBufferPool: @unchecked Sendable {
         return image
     }
 
-    /// Zeroes the bytes past each of `rows` rows' first `used` in `buffer`, laid out `bytesPerRow` apart: the GPU writes only a
-    /// row's pixels, and a pooled buffer's padding would otherwise keep what an earlier picture of another width left there,
-    /// in the bytes `CGImage.dataProvider` gives.
     static func clearPadding(of buffer: MTLBuffer, rows: Int, bytesPerRow: Int, used: Int) {
         let padding = bytesPerRow - used
         guard padding > 0 else { return }
@@ -91,7 +82,6 @@ final class SharedDisplayBufferPool: @unchecked Sendable {
         for row in 0..<rows { memset(base + row * bytesPerRow + used, 0, padding) }
     }
 
-    /// Wraps `buffer` in a zero-copy `CGDataProvider` that recycles `buffer` back into this pool when the `CGImage` drops.
     func makeDataProvider(for buffer: MTLBuffer, size: Int) -> CGDataProvider? {
         let box = ReleaseBox(buffer: buffer, pool: self)
         let info = Unmanaged.passRetained(box).toOpaque()
@@ -103,8 +93,6 @@ final class SharedDisplayBufferPool: @unchecked Sendable {
     }
 }
 
-/// A BGRA8 IOSurface picture's pixel buffer and the texture the GPU writes it through. `mapping` keeps the texture cache's entry
-/// alive until the GPU is done with it.
 struct DisplaySurface {
     let pixelBuffer: CVPixelBuffer
     let texture: MTLTexture
@@ -119,7 +107,6 @@ final class DisplaySurfacePool: @unchecked Sendable {
         let width: Int
         let height: Int
 
-        /// A buffer's pixels, four bytes each.
         var byteCount: Int { width * height * 4 }
     }
 
@@ -135,14 +122,8 @@ final class DisplaySurfacePool: @unchecked Sendable {
         self.maxIdleBytes = maxIdleBytes
     }
 
-    /// Bytes of a buffer of each size pooled, for tests: what the pools keep idle once their buffers are given back, the most
-    /// `maxIdleBytes` lets them. The count is a buffer a size: two pictures of one size made at once leave that size's pool
-    /// two, the second until it has idled for the pool's buffer age, ten seconds.
     var pooledByteCount: Int { lock.withLock { order.reduce(0) { $0 + $1.byteCount } } }
 
-    /// A surface of `width` by `height`: from a pool of its size, made where none is and the pools' sizes, a buffer of each,
-    /// fit in `maxIdleBytes` with it (the oldest sizes' pools let go to make room); a surface of its own where they do not
-    /// keep idle surfaces, or one of this size is larger than they may keep.
     func acquire(width: Int, height: Int) throws -> DisplaySurface {
         let key = Key(width: width, height: height), limit = maxIdleBytes()
         guard limit > 0, key.byteCount <= limit else {
@@ -169,7 +150,6 @@ final class DisplaySurfacePool: @unchecked Sendable {
                 textureCache = made
             }
             let cache = textureCache!
-            // Lets go of the mappings of buffers no longer handed out.
             CVMetalTextureCacheFlush(cache, 0)
             if let existing = pools[key] {
                 if let idx = order.firstIndex(of: key) { order.remove(at: idx) }
@@ -222,10 +202,6 @@ final class DisplaySurfacePool: @unchecked Sendable {
     }
 }
 
-/// The output conversion behind `ImageEncoder.picture` (JPEG, HEIC, 16-bit TIFF) and `GPU.displayImage` (previews): an optional
-/// area resize, the output gamut mapping and Core Image's conversion of display-linear working light into the output space, encoded
-/// into one command buffer, into reused memory a `CGImage` reads where it lies.
-///
 /// The conversion is Core Image's own, the same render of the same mapped light main made in `ImageEncoder.surfacePicture`, its
 /// preview's `createCGImage` and `memoryPicture`, so the bytes are those (`OutputStagesParityTests`, on a real frame): only where it
 /// renders to and when it waits changed. A shader of our own was 3 times faster at the conversion but not Core Image's to the bit
@@ -240,15 +216,11 @@ final class DisplayConvertStage: @unchecked Sendable {
         device = gpu.device
         queue = gpu.queue
         let pool = gpu.texturePool, maxIdle = gpu.maxIdlePoolBytes
-        // Kept between uses only as the texture pool keeps its own, so a develop's or a memory gate's policy holds for these too.
         let idleLimit = { pool.keepsIdleTextures ? maxIdle : 0 }
         bufferPool = SharedDisplayBufferPool(device: device, maxIdleBytes: idleLimit)
         surfacePool = DisplaySurfacePool(device: device, maxIdleBytes: idleLimit)
     }
 
-    /// The size `texture` comes to with its longer side at most `longEdge`, as `ImageEncoder.picture` and the previews size it
-    /// (`AreaResize.size` at `longEdge` over the longer side, where that is below 1), and a pooled texture of it to resize into, or
-    /// `texture`'s own size and `nil` where it is no larger.
     private func resizeTarget(_ texture: MTLTexture, longEdge: Int?, gpu: GPU) throws -> (width: Int, height: Int, resized: PooledTexture?) {
         guard let longEdge else { return (texture.width, texture.height, nil) }
         let scale = Double(longEdge) / Double(max(texture.width, texture.height))
@@ -257,9 +229,6 @@ final class DisplayConvertStage: @unchecked Sendable {
         return (size.width, size.height, try gpu.texturePool.acquire(width: size.width, height: size.height))
     }
 
-    /// Encodes the resize of `texture` into `resized` (where there is one) and the gamut mapping of the result, as main's
-    /// `ImageEncoder.picture` ran them: the resized picture, or a texture the caller gives up, mapped in place, another into a
-    /// copy. Returns the texture holding the mapped light and the copy to hold until the command buffer is done.
     private func encodeMapped(_ texture: MTLTexture, resized: PooledTexture?, space: OutputSpace, gamut: OutputGamut, givenUp: Bool,
                               gpu: GPU, resize: AreaResize, commandBuffer: MTLCommandBuffer) throws -> (MTLTexture, PooledTexture?) {
         var source = texture
@@ -273,8 +242,6 @@ final class DisplayConvertStage: @unchecked Sendable {
         return (mapped?.texture ?? source, mapped)
     }
 
-    /// Encodes Core Image's conversion of `source` (display-linear light in the working space) into `destination`, an 8-bit
-    /// texture of its size, top row first, in `space`, by `context` where the caller has one of its own and the GPU's otherwise.
     private func encodeConversion(_ source: MTLTexture, into destination: MTLTexture, space: OutputSpace, gpu: GPU,
                                   context: CIContext? = nil, commandBuffer: MTLCommandBuffer) throws {
         guard let image = CIImage(mtlTexture: source, options: [.colorSpace: gpu.workingColorSpace]) else {
@@ -285,9 +252,6 @@ final class DisplayConvertStage: @unchecked Sendable {
                                           colorSpace: space.colorSpace)
     }
 
-    /// A JPEG's or HEIC's picture of `texture` (display-linear light in the working space): resized, mapped and converted into a
-    /// pooled BGRA8 IOSurface in one command buffer, then handed to ImageIO through Core Image as `ImageEncoder.surfacePicture`
-    /// hands its surface, the same bytes.
     func surfacePicture(_ texture: MTLTexture, gpu: GPU, resize: AreaResize, space: OutputSpace, longEdge: Int?, gamut: OutputGamut,
                         consumingTexture: Bool) throws -> CGImage {
         let (width, height, resized) = try resizeTarget(texture, longEdge: longEdge, gpu: gpu)
@@ -349,10 +313,6 @@ final class DisplayConvertStage: @unchecked Sendable {
         surfacePool.removeAll()
     }
 
-    /// A 16-bit TIFF's picture (RGBX, 16 bits a sample, little-endian), as `ImageEncoder.memoryPicture` makes it from main's
-    /// mapped light: resized (through `linearize` first for a source in another space), mapped and converted by Core Image into
-    /// a pooled shared buffer through an `rgba16Unorm` texture, in one command buffer, read where it lies. The same samples as
-    /// `createCGImage(..., format: .RGBA16)`.
     func memoryPicture16(_ texture: MTLTexture, colorSpace: CGColorSpace, gpu: GPU, resize: AreaResize,
                          space: OutputSpace, longEdge: Int?, gamut: OutputGamut,
                          consumingTexture: Bool, linearize: ((MTLTexture, CGColorSpace) throws -> PooledTexture)?) throws -> CGImage {

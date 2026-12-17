@@ -4,9 +4,7 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Synthetic frames and grids; no RAW or detector.
 @Suite struct SequenceDescriptorTests {
-    /// A frame of `width` by `height` whose light is `rgb(x, y)`, rows from the picture's bottom.
     private func frame(_ width: Int, _ height: Int, _ rgb: (Int, Int) -> SIMD3<Float>) -> [Float16] {
         var pixels = [Float16](repeating: 1, count: width * height * 4)
         for y in 0..<height {
@@ -22,7 +20,6 @@ import Testing
         ExposureAnalyzer.grid(pixels: frame(width, height, rgb), width: width, height: height)
     }
 
-    /// A grid of `width` by `height` cells whose light is `rgb(column, row)`, none clipped.
     private func cells(_ width: Int, _ height: Int, _ rgb: (Int, Int) -> SIMD3<Float>) -> ExposureAnalyzer.Grid {
         let all = (0..<width * height).map { rgb($0 % width, $0 / width) }
         return ExposureAnalyzer.Grid(width: width, height: height, step: 1, frameWidth: width, frameHeight: height,
@@ -30,14 +27,10 @@ import Testing
                                      weight: Array(repeating: 1, count: all.count))
     }
 
-    /// Textured light from two and a half stops under to nearly two over mid-gray, a little warm;
-    /// a stop more of it stays under the decoder's clip.
     private let scene: (Int, Int) -> SIMD3<Float> = { x, y in
         SIMD3<Float>(1.1, 1, 0.9) * 0.18 * exp2(Float(x % 17) / 4 - 2.5 + Float(y % 5) / 10)
     }
 
-    /// A flat frame's descriptor is its light everywhere, nothing clipped and no detail: 3/16 sums
-    /// and divides exactly.
     @Test func aFlatFrameIsFlat() {
         let light = SIMD3<Float>(0.25, 0.1875, 0.125)
         let descriptor = SequenceDescriptor(grid: grid(960, 640) { _, _ in light })
@@ -50,8 +43,6 @@ import Testing
         #expect(descriptor.detail.allSatisfy { $0 == 0 })
     }
 
-    /// A stop more light on the same scene doubles each cell's light and leaves its texture as it
-    /// was, while it stays under the decoder's clip.
     @Test func aStopOfLightIsAStop() {
         let base = SequenceDescriptor(grid: grid(960, 640, scene))
         let brighter = SequenceDescriptor(grid: grid(960, 640) { self.scene($0, $1) * 2 })
@@ -61,8 +52,6 @@ import Testing
         #expect(base.detail.allSatisfy { $0 > 0.1 })
     }
 
-    /// The spans of a descriptor's columns or rows tile the grid's from first to last, none empty,
-    /// for every grid up to 300 cells a side and every descriptor no larger.
     @Test func everyGridCellIsHeldOnce() {
         var tiled = true
         for gridCount in 1...300 {
@@ -79,8 +68,6 @@ import Testing
         #expect(tiled)
     }
 
-    /// Each descriptor cell holds the block its documented integer bounds give: on a grid whose
-    /// light is its column and row, a cell's mean is the middle of its block.
     @Test func cellsHoldTheirDocumentedBlocks() {
         for (width, height) in [(240, 160), (316, 211), (157, 101), (160, 240), (65, 3)] {
             let descriptor = SequenceDescriptor(grid: cells(width, height) { SIMD3(Float($0), Float($1), 1) })
@@ -96,10 +83,7 @@ import Testing
         }
     }
 
-    /// An upright portrait decode gives a portrait descriptor, its rows from the picture's bottom;
-    /// a lossless S decode, a few pixels short and sampled every three, keeps the sheet's shape.
     @Test func keepsTheDecodesShape() {
-        // Light in the bottom quarter of the picture, the first rows of its texture.
         let portrait = SequenceDescriptor(grid: grid(640, 960) { _, y in SIMD3(repeating: y < 240 ? 0.75 : 0.1875) })
         #expect(portrait.width == 43 && portrait.height == 64)
         #expect(portrait.rgb[0] == 0.75 && portrait.rgb[(63 * 43) * 3] == 0.1875)
@@ -109,11 +93,7 @@ import Testing
         #expect(landscape.width == 64 && landscape.height == 43)
     }
 
-    /// Clipped light counts in a cell's light, as the renderer sees it, and its share shows in the
-    /// cell's unclipped share: a sky clipped over the picture's bottom quarter, and a frame whose
-    /// every cell has one clipped pixel in sixteen.
     @Test func clippedHighlightsShowInTheUnclippedShare() {
-        // Eight is past every raw mode's clip; the frame's brightest light sits there.
         let sky = grid(960, 640) { _, y in SIMD3(repeating: y < 160 ? 8 : 0.1875) }
         let descriptor = SequenceDescriptor(grid: sky)
         for v in 0..<descriptor.height {
@@ -129,8 +109,6 @@ import Testing
         #expect(specks.detail.allSatisfy { $0 == 0 })
     }
 
-    /// A grid no larger than the descriptor is kept cell for cell; a line of a frame is one row;
-    /// a frame of no pixels has no cells.
     @Test func smallGridsAreKept() {
         let small = grid(40, 27, scene)
         let kept = SequenceDescriptor(grid: small)
@@ -151,7 +129,6 @@ import Testing
         #expect(none.width == 0 && none.height == 0 && none.rgb.isEmpty && none.unclipped.isEmpty && none.detail.isEmpty)
     }
 
-    /// The same pixels give the same descriptor, bit for bit.
     @Test func isDeterministic() {
         let pixels = frame(960, 640, scene)
         let first = SequenceDescriptor(grid: ExposureAnalyzer.grid(pixels: pixels, width: 960, height: 640))
@@ -161,12 +138,9 @@ import Testing
         #expect(first.detail.map(\.bitPattern) == second.detail.map(\.bitPattern))
     }
 
-    /// `measure` gives what `analyze` gives, bit for bit, and what the analysis was before it:
-    /// the grid's analysis, faces looked for, and the descriptor of that grid.
     @Test func measureIsAnalyzeAndTheGridsDescriptor() throws {
         let gpu = try GPU()
         let width = 960, height = 640
-        // The scene with a clipped patch, so the clip and the trims both take part.
         var pixels = frame(width, height) { x, y in x > 700 && y > 500 ? SIMD3(repeating: 8) : self.scene(x, y) }
         for i in stride(from: 3, to: pixels.count, by: 4) { pixels[i] = 1 }
         let texture = try gpu.texturePool.acquire(width: width, height: height)

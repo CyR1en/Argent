@@ -1,7 +1,6 @@
 import ArgentCore
 import Foundation
 
-/// Refines a settled aim only when measured detail is weak in its predicted print.
 enum AutoDetail {
     private struct Patch {
         let rgb: SIMD3<Float>
@@ -29,9 +28,6 @@ enum AutoDetail {
             prior.deficit - deficit >= prior.minimumGain
         }
 
-        // Begin at 1/16 paper stop for borderline texture. Where the shortfall
-        // exceeds the risk threshold by two useful gains, try 3/16 in one go.
-        // Every trial still has to protect faces, midtones and both tails.
         var firstDodge: Float {
             let share = min(1, (deficit - Self.risk) / (2 * minimumGain))
             return minimumLift + 0.125 * share
@@ -51,9 +47,6 @@ enum AutoDetail {
     private static let shadowTop = 0.18 * exp2(shadowLimit + maximumSeparation)
     private static let minimumSpan = 0.18 * (exp2(shadowLimit + minimumSeparation) - exp2(shadowLimit))
 
-    /// Some RAW formats have no calibrated noise model. On broad, verified overlaps,
-    /// measure how much the same shadows differ at least one ISO stop apart. Use the
-    /// clearest comparison for each frame. A missing estimate keeps the high-ISO cut.
     static func shadowContrasts(in input: SequenceAims.Input, links: [SequenceAims.Link],
                                 lightTolerance: Float) -> [URL: Float] {
         var result: [URL: Float] = [:]
@@ -73,8 +66,6 @@ enum AutoDetail {
             var count = 0, regions = 0
             for i in samples.indices where link.weights[i] > 0 && link.weights[i].isFinite {
                 let y = (samples[i] * Rec2020.luma).sum()
-                // Only the luminance band a newly eligible edge can span, from −4 stops
-                // up to the old cutoff plus the largest allowed separation.
                 guard y >= 0.18 / 16, y <= shadowTop, (0..<16).contains(link.regions[i]) else { continue }
                 let z = (reference[i] * Rec2020.luma).sum() * scale
                 low = min(low, max(y, z))
@@ -83,10 +74,6 @@ enum AutoDetail {
                 count += 1
                 regions |= 1 << link.regions[i]
             }
-            // The captures must share a shadow at −3 stops or below and span at least
-            // the faintest edge accepted at the old cutoff. Once confirmed, use the
-            // RMS disagreement per patch. The two ends of an edge contribute two
-            // variances. Perfect agreement gives both frames the same contrast test.
             guard count >= 8, regions.nonzeroBitCount >= 2, low <= 0.18 / 8,
                   high - low >= minimumSpan, squaredError.isFinite else { continue }
             let contrast = 4 * sqrt(2 * squaredError / Float(count))
@@ -95,10 +82,6 @@ enum AutoDetail {
         return result
     }
 
-    /// Two almost identical exposures can cross the detail threshold in different
-    /// directions as ISO changes. Limit only the extra lift, using the other
-    /// exposures' independent decisions. Never lend a lift to a noisy frame.
-    /// The usable links are ordered by frame pair. Count each neighbour once.
     static func repeatLiftLimits(in input: SequenceAims.Input, links: [SequenceAims.Link],
                                  lifts: [Float]) -> [Int: Float] {
         struct Support {
@@ -135,7 +118,6 @@ enum AutoDetail {
                         stock: Stock, controls: RollControls, iso: Int?, shadowContrast: Float = .infinity,
                         maximumLift: Float = .infinity) -> PrintAim {
         let w = descriptor.width, h = descriptor.height
-        // The sides are checked before they are multiplied: a descriptor's are public, and a product past `Int` traps.
         guard (1...SequenceDescriptor.longSide).contains(w), (1...SequenceDescriptor.longSide).contains(h) else { return prior }
         let count = w * h
         guard descriptor.rgb.count == 3 * count, descriptor.detail.count == count,
@@ -189,7 +171,6 @@ enum AutoDetail {
                         for x in 0..<w {
                             let i = rowStart &+ x
                             guard uPtr[i] >= 0.9, let a = pPtr[i] else { continue }
-                            // Both patches must be in the same tail before their colour matters.
                             let relative = a.stops - prior.level
                             guard abs(relative) >= tailStart else { continue }
                             let detI = dPtr[i]
@@ -215,8 +196,6 @@ enum AutoDetail {
                   let skin = face.skin, skin.count == 3 else { return nil }
             return makePatch(SIMD3(skin[0], skin[1], skin[2]))
         }
-        // Burn and dodge change only the tone. A level move needs fresh gray compensation and filtration,
-        // but all trials share the same process, print, rating and capture light.
         let base = controls.settings(for: stock, aim: prior)
         let resolved = (try? stock.resolved(processID: base.processID, printMediumID: base.printMediumID)) ?? stock
         lazy var negatives = PrintTone.negativeTable(resolvedStock: resolved, settings: base)
@@ -279,13 +258,11 @@ enum AutoDetail {
             }
         }
         if darkNow.isAtRisk, prior.dodge < FittedTone.dodgeLimit, maximumLift >= minimumLift {
-            // A lower repeat limit must pass the same gain and protection checks.
             let cap = min(prior.dodge + maximumLift, FittedTone.dodgeLimit)
             let first = maximumLift.isFinite ? cap : min(prior.dodge + darkNow.firstDodge, cap)
             let eighth = min(prior.dodge + 0.125, cap)
             let small = min(prior.dodge + minimumLift, cap)
             let large = min(prior.dodge + 0.25, cap)
-            // At the dodge limit several proposals can be the same print.
             for (index, value) in [first, eighth, small, large].enumerated() {
                 if index > 0 && value == first || index > 1 && value == eighth { continue }
                 var candidate = aim

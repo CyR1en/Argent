@@ -2,15 +2,12 @@ import Foundation
 import Testing
 @testable import ArgentCore
 
-/// The removal that needs no model (`RemovalPipeline.healed`, docs/remove-plan.md, section 18): a speck on a smooth sky is
-/// filled from the sky round it, and anything else is left to the model.
 @Suite struct RemovalHealTests {
     typealias Pipeline = RemovalPipeline
 
     static let frameWidth = 3000, frameHeight = 2000
     static let made = Date(timeIntervalSince1970: 1_800_000_000)
 
-    /// A value in -1 to 1 that depends on the pixel and the channel and on nothing else.
     static func chance(_ x: Int, _ y: Int, _ k: Int) -> Float {
         var z = UInt64(truncatingIfNeeded: x &* 73_856_093 ^ y &* 19_349_663 ^ k &* 83_492_791) &+ 0x9E37_79B9_7F4A_7C15
         z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
@@ -19,7 +16,6 @@ import Testing
         return Float(z >> 40) / Float(1 << 24) * 2 - 1
     }
 
-    /// A blue sky with no grain: a level that bends across the frame, as a sky does toward a lens's corner.
     static func sky(_ x: Int, _ y: Int) -> [Float] {
         let u = Float(x) / Float(frameWidth), v = Float(y) / Float(frameHeight)
         let level = 0.2 * (1 + 0.25 * u + 0.15 * v + 0.1 * u * u - 0.05 * u * v)
@@ -28,8 +24,6 @@ import Testing
 
     enum Scene { case sky, weave, horizon, shadow, stripes, faintStripes }
 
-    /// The frame's light at a pixel: the sky with grain of 1 % of its level, a speck of dust that darkens it wherever `object`
-    /// says, and what the scene adds.
     static func light(_ x: Int, _ y: Int, object: Bool, scene: Scene, objectMiddle: (x: Int, y: Int)) -> [Float] {
         var value = sky(x, y)
         switch scene {
@@ -38,15 +32,11 @@ import Testing
             let weave = 1 + 0.15 * sin(Float(x) / 7) * cos(Float(y) / 11)
             value = value.map { $0 * weave }
         case .horizon:
-            // A darker land from 110 pixels under the object's middle: 30 pixels under its edge, inside the ring.
             if y > objectMiddle.y + 110 { value = value.map { $0 * 0.7 } }
         case .shadow:
-            // The object's shadow, a tenth darker, to its right and outside its mask.
             let dx = x - objectMiddle.x, dy = y - objectMiddle.y
             if dx > 0 && dx < 140 && abs(dy) < 40 { value = value.map { $0 * 0.9 } }
         case .stripes, .faintStripes:
-            // Stripes nine pixels apart, a fifth of the level or a twentieth: a box of nine averages them away and a mean
-            // of three hardly sees them, so neither the departure nor the grain says they are there.
             let stripe = 1 + (scene == .stripes ? 0.2 : 0.05) * sin(2 * Float.pi * Float(x) / 9)
             value = value.map { $0 * stripe }
         }
@@ -54,7 +44,6 @@ import Testing
         return object ? value.map { $0 * 0.85 } : value
     }
 
-    /// A disc 160 pixels across at the frame's (1200, 1040), selected on a picture a quarter of the frame's size.
     static func prepared(_ scene: Scene, seed: UInt64 = 7) throws -> Pipeline.Prepared {
         let width = 750, height = 500
         var coverage = [UInt8](repeating: 0, count: width * height)
@@ -89,12 +78,9 @@ import Testing
         let inside = hole.indices.filter { hole[$0] != 0 }
         #expect(inside.count > 20_000 && inside.count < 40_000)
 
-        // Outside the hole the patch is the crop, to a half float's rounding.
         for p in 0..<(w * h) where hole[p] == 0 {
             for k in 0..<3 { #expect(patch.rgb[p * 3 + k] == Float16(prepared.original[p * 3 + k])) }
         }
-        // Inside it the speck is gone: the fill is the sky that was under it, in its level, to a fifth of a percent over the
-        // hole and within the grain at every pixel.
         var fillSum = [Double](repeating: 0, count: 3), skySum = fillSum, dustSum = fillSum
         var worst: Float = 0, grainSquares = 0.0
         for p in inside {
@@ -110,14 +96,11 @@ import Testing
             #expect(dustSum[k] / skySum[k] < 0.9, "the speck was there")
         }
         #expect(worst < 0.05, "\(worst)")
-        // And it has the sky's grain, 1 % of the level, not a smooth disc.
         let grain = Float((grainSquares / Double(inside.count * 3)).squareRoot())
         #expect(grain > 0.008 && grain < 0.013, "\(grain)")
 
-        // The alphas are the model's path's: the object is the mask the model would have had, the effects the hole.
         #expect(patch.objectAlpha.map { $0 >= 128 ? 255 : 0 } == job.mask && patch.effectsAlpha.map { $0 >= 128 ? 255 : 0 } == hole)
         #expect(patch.effectsAlpha.indices.allSatisfy { patch.effectsAlpha[$0] >= patch.objectAlpha[$0] })
-        // The notes say no model drew it, and making it again reads back the same mask.
         let notes = patch.notes
         #expect(notes.engine == Pipeline.healEngine && notes.weights == nil && notes.steps == nil && notes.guidance == nil)
         #expect(notes.seed == 7 && notes.decoder == "test-decoder-1" && notes.frameWidth == 3000 && notes.frameHeight == 2000)
@@ -140,9 +123,7 @@ import Testing
         let surround = try #require(Pipeline.surround(of: Self.hole(prepared), in: prepared.original, width: job.width, height: job.height))
         #expect(surround.isSmooth)
         #expect(surround.departure < 0.004 && surround.largest < 0.02, "\(surround.departure) \(surround.largest)")
-        // All it keeps beyond its fit is its grain, and the fit inside the hole stays within what the ring shows.
         #expect(surround.total < 0.012 && surround.total < 1.3 * surround.grain && surround.beyond == 0, "\(surround.total) \(surround.beyond)")
-        // What a 3 by 3 mean leaves of grain of 1 %: a little under it.
         #expect(surround.grain > 0.007 && surround.grain < 0.011, "\(surround.grain)")
         #expect(surround.ring.count { $0 != 0 } > 20_000)
     }
@@ -156,7 +137,6 @@ import Testing
         #expect(try Pipeline.healed(prepared, faces: []) == nil)
     }
 
-    /// Stripes pass the two measures that are smoothed, and are caught by what the ring keeps in all against its grain.
     @Test func regularStripesAreToldFromGrainByHowMuchOfThemIsFine() throws {
         for (scene, least) in [(Scene.stripes, Float(5)), (.faintStripes, 3)] {
             let prepared = try Self.prepared(scene)
@@ -167,8 +147,6 @@ import Testing
         }
     }
 
-    /// What lies beyond the ring is not read: a field four times as bright, from the first pixel past the ring, leaves a
-    /// flat fill flat. Before, the smoothing taken from each tile reached past the ring and put a dark mark in the fill.
     @Test func nothingBeyondTheRingReachesTheFill() throws {
         let w = 512, h = 512
         var hole = [UInt8](repeating: 0, count: w * h)
@@ -190,8 +168,6 @@ import Testing
         }
     }
 
-    /// A hole against the frame's edge has a ring on one side, and a fit that bends there is not carried across the hole:
-    /// a ring falling from 0.25 to 0.225, bending as it goes, would give a fill under nothing at the far edge.
     @Test func aHoleAgainstTheFramesEdgeIsNotFilledFromOneSide() throws {
         let w = 512, h = 512
         var hole = [UInt8](repeating: 0, count: w * h), original = [Float](repeating: 0, count: w * h * 3)
@@ -205,7 +181,6 @@ import Testing
         #expect(surround.trend[0] < 0, "the fit at the far edge: \(surround.trend[0])")
         #expect(surround.beyond > 1 && !surround.isSmooth, "\(surround.beyond)")
 
-        // The same ring round a hole it surrounds, at the top of a bowl, is within what the ring shows.
         var middle = [UInt8](repeating: 0, count: w * h), bowl = [Float](repeating: 0, count: w * h * 3)
         for y in 0..<h { for x in 0..<w {
             let dx = Float(x - 256) / 256, dy = Float(y - 256) / 256
@@ -226,7 +201,6 @@ import Testing
     }
 
     @Test func aHoleThatLeavesNoRingIsLeftToTheModel() {
-        // The whole raster, and all of it but a corner.
         let w = 128, h = 128
         let flat = [Float](repeating: 0.2, count: w * h * 3)
         #expect(Pipeline.surround(of: [UInt8](repeating: 255, count: w * h), in: flat, width: w, height: h) == nil)

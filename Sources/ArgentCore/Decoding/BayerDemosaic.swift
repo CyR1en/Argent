@@ -1,75 +1,30 @@
 import Metal
 
-/// The in-house decoder's GPU half: a Bayer mosaic in a buffer to scene-linear Rec. 2020 in a
-/// frame texture, with or without noise reduction.
-///
-/// The demosaic loads a tile of the mosaic with a margin into threadgroup memory, normalized by the
-/// black and white levels and white-balanced, then interpolates green at red and blue sites by
-/// Hamilton and Adams's rule (the smoother of the horizontal and vertical estimates, each corrected
-/// by the site's own second difference), faded to the plain mean of the four greens where the
-/// differences are no larger than the sensor's noise would make them, then red and blue from colour
-/// differences against that green: the two neighbours at a green site, the four diagonals at a red
-/// or blue one. Clipped highlights are rebuilt toward neutral, the colour matrix and the exposure
-/// gain applied.
-///
-/// Without noise reduction that is one pass, writing each pixel upright in the frame textures'
-/// bottom-to-top row order (Core Image's, so the frame lies as Apple's does). With it, the frame is
-/// a decimated Laplacian pyramid in luminance and two colour ratios (docs/decoder.md, section 10),
-/// samples far outside their neighbours pulled in first where the noise is extreme: one pass
-/// demosaics and reduces straight to the half-size level, so the full-size frame is
-/// never held twice; smaller passes reduce to the coarsest level and rebuild each finer one, keeping
-/// of each level's detail what stands above the noise in its neighbourhood; and a last pass
-/// demosaics again, keeps the full-size detail the same way, adds the rebuilt half-size level and
-/// writes the frame. The pyramid's levels come from the texture pool; the full-size frame is the
-/// only full-size texture.
 public final class BayerDemosaic {
-    /// What the kernel needs about the mosaic and the colour, laid out as `DemosaicParams` in
-    /// `ShaderSource.demosaic`, field for field.
     public struct Parameters: Equatable {
-        /// Samples per mosaic row.
         public var pitch: UInt32 = 0
-        /// The crop's origin in the mosaic and its size, before orientation.
         public var originX: UInt32 = 0
         public var originY: UInt32 = 0
         public var width: UInt32 = 0
         public var height: UInt32 = 0
-        /// The valid area: reads beyond it reflect back inside, keeping the CFA phase.
         public var limitX: UInt32 = 0
         public var limitY: UInt32 = 0
-        /// Exif orientation, 1 to 8.
         public var orientation: UInt32 = 1
-        /// Colour at each CFA position, `(y & 1) * 2 + (x & 1)` in mosaic coordinates.
         public var colour: (UInt32, UInt32, UInt32, UInt32) = (0, 1, 1, 2)
-        /// Black level and the scale to white-balanced units, per CFA position: a sample `s` becomes
-        /// `(s - black) * scale`, `scale` being the colour's white-balance gain over `white - black`.
         public var black: (Float, Float, Float, Float) = (0, 0, 0, 0)
         public var scale: (Float, Float, Float, Float) = (1, 1, 1, 1)
-        /// A saturated sample in white-balanced units, per colour: the colour's gain.
         public var clip: (Float, Float, Float) = (1, 1, 1)
-        /// The share of `clip` where highlight reconstruction begins to blend in.
         public var highlightStart: Float = 0.9
-        /// White-balanced camera RGB to the working space, row-major, the exposure gain folded in.
         public var matrix: (Float, Float, Float, Float, Float, Float, Float, Float, Float) = (1, 0, 0, 0, 1, 0, 0, 0, 1)
-        /// The variance of a white-balanced sample `v` of each colour is `noiseShot * v + noiseRead`;
-        /// all zero, the demosaic is plain Hamilton-Adams.
         public var noiseShot: (Float, Float, Float) = (0, 0, 0)
         public var noiseRead: (Float, Float, Float) = (0, 0, 0)
-        /// Hamilton-Adams's correction fades in as a site's differences go from `flatLow` to
-        /// `flatHigh` times what noise alone would give them.
         public var flatLow: Float = 1.5
         public var flatHigh: Float = 3
-        /// A sample further than this many noise deviations outside its eight same-colour
-        /// neighbours' range is pulled to its edge; 0 leaves every sample alone.
         public var impulse: Float = 0
-        /// The noise reduction's colour channels are red and blue less luminance `y` over
-        /// `y + sqrt(liftShot * y + liftRead)` (`NoiseLevel`).
         public var liftShot: Float = 0
         public var liftRead: Float = 0
-        /// The rows rendered, `rowOffset` up to `rowEnd`, of `height`; the dispatch covers them.
         public var rowOffset: Int32 = 0
         public var rowEnd: Int32 = .max
-        /// 0 writes the frame upright; 1 writes rows `rowOffset` up to `rowEnd` as they lie, into a
-        /// band texture whose first row is `rowOffset`, for the lens correction to resample.
         public var toBand: UInt32 = 0
 
         public init() {}
@@ -79,25 +34,11 @@ public final class BayerDemosaic {
         }
     }
 
-    /// One detail level's noise reduction, laid out as `NoiseLevel` in the shader. The pyramid's
-    /// channels are luminance `y` and the colour ratios `(r - y) / base` and `(b - y) / base`, with
-    /// `base = y + sqrt(liftShot * y + liftRead)`, a multiple of the noise added: luminance noise
-    /// left in a clean pixel scales its colour rather than adding grey to it, and where the noise
-    /// is as large as the signal the ratio stays bounded. A coefficient of channel `c` whose
-    /// neighbourhood's mean square is `e`, where the local luminance is `y`, is kept by `1 - t / e`,
-    /// at least 0, with `t = slope[c] * y + floor[c]`, over `base` squared for the colour channels:
-    /// the squared threshold, the strength squared times the noise's variance there. The two
-    /// colour channels share one gain, from their sums. A level keeps at least `inherit` (and
-    /// `inheritColour`) times what the coarser level kept of its luminance there, so an edge,
-    /// plain at the coarse levels where the noise is weak, keeps its fine detail.
     public struct NoiseLevel: Equatable {
         public var slope: (Float, Float, Float) = (0, 0, 0)
         public var floor: (Float, Float, Float) = (0, 0, 0)
         public var liftShot: Float = 0
         public var liftRead: Float = 0
-        /// The share of the coarser level's luminance keep that this level keeps at least, of
-        /// its luminance and its colour. 0 at the coarsest rebuilt level, whose coarser level is
-        /// the reduced one and carries no keep.
         public var inherit: Float = 0
         public var inheritColour: Float = 0
 
@@ -108,11 +49,9 @@ public final class BayerDemosaic {
         }
     }
 
-    /// The colour strength raised near neutral, for the rebuild kernels that take it (`ColourGain` in
-    /// the shader): a level's colour strength times `1 + neutral * exp(-|c|^2 / width^2)`, `c` the
-    /// coarser level's colour ratios where the coefficient lies. Apple's decoder takes nearly all the
+    /// Apple's decoder takes nearly all the
     /// colour noise out of neutral areas and keeps more of it on coloured ones (docs/decoder.md,
-    /// section 17). A decode without it runs the kernels that never had it.
+    /// section 17).
     public struct ColourGain: Equatable {
         public var neutral: Float = 0
         public var width: Float = 1
@@ -123,7 +62,6 @@ public final class BayerDemosaic {
         }
     }
 
-    /// The lens correction's parameters for one band, laid out as `WarpParams` in the shader.
     struct WarpParameters {
         var width: UInt32 = 0
         var height: UInt32 = 0
@@ -137,7 +75,6 @@ public final class BayerDemosaic {
         var count: UInt32 = 0
         var knots: (Float, Float, Float, Float, Float, Float, Float, Float,
                     Float, Float, Float, Float, Float, Float, Float, Float) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        /// The band's column and row of the crop's (0, 0).
         var bandX: Int32 = 0
         var bandY: Int32 = 0
         var bandWidth: UInt32 = 0
@@ -159,12 +96,10 @@ public final class BayerDemosaic {
         }
     }
 
-    /// Output size for a crop of `width` by `height` under Exif `orientation`.
     public static func outputSize(width: Int, height: Int, orientation: Int) -> (width: Int, height: Int) {
         orientation >= 5 && orientation <= 8 ? (height, width) : (width, height)
     }
 
-    /// The size of each pyramid level after the full-size one: halved, rounded up, `levels` times.
     static func pyramidSizes(width: Int, height: Int, levels: Int) -> [(width: Int, height: Int)] {
         var sizes: [(width: Int, height: Int)] = []
         var w = width, h = height
@@ -176,18 +111,13 @@ public final class BayerDemosaic {
         return sizes
     }
 
-    /// The kernels' tile side, `DM_TILE` in the shader.
     static let tile = 16
     /// The last pass's tile, `NR_TILE_X` by `NR_TILE_Y` in the shader, a thread a pixel: twice the
     /// others' width, so twice the threads share its loads (5 percent faster on a 33 MP frame, measured;
     /// wider or taller tiles need more threadgroup memory than a group may have).
     static let wideRebuildTile = (width: 32, height: 16)
-    /// The last pass's tile where its pipelines cannot run `wideRebuildTile`'s 512 threads a group:
-    /// the others' 16 by 16, which every pass needs anyway. A pixel's value does not depend on the
-    /// tile it falls in, so either gives the same frame.
     static let narrowRebuildTile = (width: tile, height: tile)
 
-    /// The tile this instance's last pass runs.
     let rebuildTile: (width: Int, height: Int)
 
     private let device: MTLDevice
@@ -195,22 +125,16 @@ public final class BayerDemosaic {
     private let demosaicReduce: MTLComputePipelineState
     private let reduce: MTLComputePipelineState
     private let rebuild: MTLComputePipelineState
-    /// The last pass's pipeline, on `rebuildTile`; dispatch it with `rebuildGroups` and `rebuildThreads`.
     let demosaicRebuild: MTLComputePipelineState
     private let rebuildGain: MTLComputePipelineState
     private let demosaicRebuildGain: MTLComputePipelineState
     private let lensWarp: MTLComputePipelineState
     let library: MTLLibrary
 
-    /// Compiles the kernels; call it on one thread.
     public convenience init(device: MTLDevice) throws {
         try self.init(device: device, rebuildTile: nil)
     }
 
-    /// Compiles the kernels. Without `forced` the last pass runs `wideRebuildTile` where its
-    /// pipelines run that many threads a group and `narrowRebuildTile` where they do not; with it,
-    /// for tests, the last pass runs `forced`, whose sides must be even (the Bayer pattern repeats
-    /// every two pixels) and whose threads this GPU must run a group.
     init(device: MTLDevice, rebuildTile forced: (width: Int, height: Int)?) throws {
         self.device = device
         let library = try device.makeLibrary(source: ShaderSource.demosaic, options: nil)
@@ -236,8 +160,6 @@ public final class BayerDemosaic {
             demosaicRebuildGain = lastGain
             rebuildTile = Self.wideRebuildTile
         } else {
-            // A GPU that runs fewer threads a group for these kernels still runs the last pass, on
-            // the narrow tile, compiled from the same source with NR_TILE_X set to its width.
             let tile = forced ?? Self.narrowRebuildTile
             guard tile.width > 0, tile.height > 0, tile.width % 2 == 0, tile.height % 2 == 0 else {
                 throw InHouseDecodeError.device("the last pass's tile must have even sides, not \(tile.width) by \(tile.height)")
@@ -251,7 +173,6 @@ public final class BayerDemosaic {
         }
     }
 
-    /// Demosaics `mosaic` into `output`, which must be `outputSize(...)` of the crop.
     public func encode(mosaic: MTLBuffer, parameters: Parameters, output: MTLTexture, into commandBuffer: MTLCommandBuffer) throws {
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
         var p = parameters
@@ -263,10 +184,6 @@ public final class BayerDemosaic {
         encoder.endEncoding()
     }
 
-    /// Demosaics `mosaic` into `output` with noise reduction: `levels` holds one entry per detail
-    /// level from the full-size one, so the pyramid has `levels.count` reduced levels. The
-    /// pyramid's textures come from `pool` and are returned; hold them until the command buffer
-    /// has completed.
     public func encode(mosaic: MTLBuffer, parameters: Parameters, levels: [NoiseLevel], colourGain: ColourGain? = nil,
                        output: MTLTexture, pool: TexturePool, into commandBuffer: MTLCommandBuffer) throws -> [PooledTexture] {
         let pyramid = try Pyramid(parameters: parameters, levels: levels, pool: pool)
@@ -277,13 +194,6 @@ public final class BayerDemosaic {
         return pyramid.textures
     }
 
-    /// Demosaics `mosaic`, with noise reduction when `levels` is given, and corrects the lens's
-    /// distortion by `warp` into `output`, `outputSize` of the warp's crop under the parameters'
-    /// orientation. `parameters` describe the region rendered, the crop widened by `margin` on each
-    /// side, which the warp's reads stay inside. The region is rendered a band of rows at a time, the
-    /// uncorrected rows the warp's `bandRows` corrected rows read, into one band texture from `pool`,
-    /// and each band resampled into the frame upright, so no second full-size frame is held. Returns
-    /// the textures to hold until the command buffer has completed.
     public func encode(mosaic: MTLBuffer, parameters: Parameters, levels: [NoiseLevel]?, colourGain: ColourGain? = nil,
                        warp: LensWarp, margin: (x: Int, y: Int), output: MTLTexture, pool: TexturePool,
                        into commandBuffer: MTLCommandBuffer) throws -> [PooledTexture] {
@@ -334,8 +244,6 @@ public final class BayerDemosaic {
         return held
     }
 
-    /// The noise reduction's pyramid levels for a region, each as reduced and then as rebuilt; the
-    /// coarsest is its own rebuild.
     struct Pyramid {
         var sizes: [(width: Int, height: Int)]
         var reduced: [PooledTexture]
@@ -350,8 +258,6 @@ public final class BayerDemosaic {
         }
     }
 
-    /// Everything but the last pass: the region demosaiced and reduced, and every level rebuilt
-    /// down to the half-size one.
     private func encodePyramid(_ pyramid: Pyramid, mosaic: MTLBuffer, parameters: Parameters, levels: [NoiseLevel],
                                gain: ColourGain?, encoder: MTLComputeCommandEncoder) {
         let sizes = pyramid.sizes, reduced = pyramid.reduced, rebuilt = pyramid.rebuilt
@@ -384,8 +290,6 @@ public final class BayerDemosaic {
         }
     }
 
-    /// The last pass: demosaics again, keeps the full-size detail and writes the frame upright, or
-    /// the parameters' rows into a band.
     private func encodeLast(_ pyramid: Pyramid, mosaic: MTLBuffer, parameters: Parameters, level: NoiseLevel,
                             gain: ColourGain?, output: MTLTexture, encoder: MTLComputeCommandEncoder) {
         var p = parameters, finest = level, colourGain = gain ?? ColourGain()
@@ -407,7 +311,6 @@ public final class BayerDemosaic {
         MTLSize(width: (width + tile - 1) / tile, height: (height + tile - 1) / tile, depth: 1)
     }
 
-    /// The last pass's threads a group and groups for `width` by `height` pixels.
     var rebuildThreads: MTLSize { MTLSize(width: rebuildTile.width, height: rebuildTile.height, depth: 1) }
 
     func rebuildGroups(_ width: Int, _ height: Int) -> MTLSize {

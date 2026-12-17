@@ -1,14 +1,4 @@
 extension ShaderSource {
-    /// The tone step's kernels (`PrintTone`), compiled after `lut3D`. Each is made from an untoned kernel's own text, so
-    /// a change to one reaches the other, and the untoned kernels stay as they are: a print without a tone step
-    /// keeps its bytes (`LightCompilerBaselineTests`).
-    ///
-    /// The Negative LUT pass has the frame's light, so it writes each pixel's local base, in stops against 0.18, to the
-    /// density's alpha, and takes from the light going in the share of colour the table's `w` gives for that base. Under Dehaze
-    /// that base is the untouched one taken through Dehaze's map (`presence_dehazed_base`), so the step reads the level of the light
-    /// it acts on. The print pass looks up the offset for that base in the render's table (`PrintToneTable`), per
-    /// channel, and adds it to the dye amounts, so it moves the print's exposure as print exposure does, and grain, keyed to
-    /// the film's own amounts, is not moved.
     static let printTone: String = """
 
     // Where the table's first entry and its spacing sit, in stops against 0.18, and the gray a burn takes colour toward
@@ -1105,10 +1095,6 @@ extension ShaderSource {
 
     """
 
-    /// The strip grain's kernels (`DyeCloudPrint.Strips`), for a preview's renders that may hold strips and a develop's whole-frame
-    /// renders. They are compiled in a library of their own (`cloudStripLibrary`, `CloudStripPipelines`), when a develop warms up or the
-    /// first time a preview's render asks, so `shaderLibrary()`'s source does not change and a render without structural grain binds
-    /// none of them.
     static let cloudStripKernels = """
     // The strips a structural print reads its grain from, a band of rows at a time, so each reference cell's innovations and
     // their blurs are made once rather than once for every tile that reads them, to the bit: `cloud_strip_horizontal` makes
@@ -1583,7 +1569,6 @@ extension ShaderSource {
          localBaseLines + "\n        float3 encoded = encode_log(print_tone_colour(scene_at(float3(pixel.rgb), \(sceneArguments)), float(localBase), toneTable, toneInfo), params);"),
     ]
 
-    // Halation is the film's own glow, so it joins after the burn has taken its colour.
     private static let halationNegativeEdits = negativeEdits + [
         ("float3 linear = scene_at(float3(pixel.rgb), \(sceneArguments));",
          localBaseLines + "\n        float3 linear = print_tone_colour(scene_at(float3(pixel.rgb), \(sceneArguments)), float(localBase), toneTable, toneInfo);"),
@@ -1595,8 +1580,6 @@ extension ShaderSource {
         ("silver_storage(stored, params), pixel.a), gid);", "silver_storage(stored, params), half(1.0f)), gid);"),
     ]
 
-    /// `name`'s kernel from `lut3D`, called `name_toned`, with `edits` made. Each edit must apply: a kernel that no longer
-    /// reads as expected fails when the library is built, in every test that renders.
     private static func toned(_ name: String, edits: [(String, String)]) -> String {
         let opening = "kernel void \(name)("
         guard let start = lut3D.range(of: opening), let end = lut3D.range(of: "\n}\n", range: start.upperBound..<lut3D.endIndex) else {

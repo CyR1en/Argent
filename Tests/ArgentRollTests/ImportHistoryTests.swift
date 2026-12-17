@@ -376,16 +376,13 @@ import Testing
         try raw2.write(to: card2)
         try raw3.write(to: card3)
 
-        // raw2 exists in an in-place library roll; raw3 has same filename & byte size but different capture date.
         try raw2.write(to: inPlaceRollDir.appendingPathComponent("DSC00002.ARW"))
         try raw3DifferentDate.write(to: inPlaceRollDir.appendingPathComponent("DSC00003.ARW"))
 
         let bookmarks = BookmarkStore(file: dir.appendingPathComponent("bookmarks.json"), securityScoped: false)
         let inPlaceEntry = try #require(bookmarks.addRoll(inPlaceRollDir, name: "In-Place Roll", origin: .inPlace))
-        // Adding the card's own DCF subfolder to the library must not cause its originals to match themselves.
         _ = bookmarks.addRoll(cardDir, name: "100MSDCF", origin: .inPlace)
 
-        // raw1 is recorded only in history (simulating an offline drive).
         let history = ImportHistoryStore(file: dir.appendingPathComponent("history.json"))
         let offlineRoll = try #require(bookmarks.addRoll(offlineRollDir, name: "Offline Roll", origin: .imported))
         let fp1 = try #require(ImportedFrameFingerprint.read(from: card1))
@@ -460,7 +457,6 @@ import Testing
         let record = try lookup.record(for: original, in: roll.entry.id)
         lookup.history.record([record])
 
-        // A current record needs the right name and size, without opening the copy's header.
         let differentCapture = Self.minimalARW(captured: "2026:11:15 10:00:00")
         try differentCapture.write(to: copy)
         var resolved: [UUID] = []
@@ -916,8 +912,6 @@ import Testing
         #expect(updated[source.path]?.rollID == first.entry.id)
     }
 
-    /// The library is the same from one lookup to the next, so only the roll's own folder can say it is back. A
-    /// bookmark may fail to resolve, or resolve to a folder whose drive has just gone.
     @Test(arguments: [false, true], [false, true])
     func aRollThatCouldNotBeReachedIsAskedAgainUntilItAnswers(recorded: Bool, resolved: Bool) throws {
         let lookup = try Lookup()
@@ -1003,8 +997,6 @@ import Testing
         #expect(reached == fresh)
     }
 
-    /// A roll the app believes is away is not asked. One that only failed to answer is asked again about its own
-    /// record, once, and the frame that lost its match elsewhere is not looked for in it.
     @Test(arguments: [false, true])
     func losingAMatchAddsNoWorkForAnUnrelatedRecordInARollThatIsAway(knownOffline: Bool) throws {
         let lookup = try Lookup()

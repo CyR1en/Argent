@@ -2,7 +2,6 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The command bar's frame center: a lazy strip and the open frame's flag.
 struct FilmstripDock: View {
     @Environment(RollModel.self) private var model
 
@@ -23,46 +22,28 @@ struct FilmstripDock: View {
     }
 }
 
-/// How the filmstrip's thumbnails sit in its room: whole thumbnails only, as many as fit, and which
-/// of them shows first so the open frame is in view. Moving through the roll by keys scrolls the
-/// strip only when the open frame would leave it, a thumbnail before reaching its end, so the strip
-/// keeps still under most presses and the next frame either way is always in view.
 struct FilmstripWindow: Equatable {
-    /// The frames the strip holds.
     var count: Int
-    /// The whole thumbnails its room shows.
     var slots: Int
 
-    /// A 3:2 thumbnail, 32 points tall inside the command bar's 40-point center.
     static let thumbnail: CGFloat = 48
     static let gap: CGFloat = 4
-    /// Room at each end for the open frame's ring.
     static let inset: CGFloat = 3
     static var pitch: CGFloat { thumbnail + gap }
 
-    /// How many whole thumbnails fit across `width` points, one at the least.
     static func slots(fitting width: CGFloat) -> Int {
         max(1, Int(((width - 2 * inset + gap) / pitch).rounded(.down)))
     }
 
-    /// The strip's width: its thumbnails, never more than it holds, and the ring's room.
     var width: CGFloat {
         let shown = CGFloat(max(1, min(slots, count)))
         return shown * Self.pitch - Self.gap + 2 * Self.inset
     }
 
-    /// Every thumbnail the strip holds, side by side, with the ring's room.
     var contentWidth: CGFloat { CGFloat(max(1, count)) * Self.pitch - Self.gap + 2 * Self.inset }
 
-    /// The strip's width in `room`: all of it while the strip holds more than its whole thumbnails,
-    /// the next one fading at the edge rather than leaving a gap before the flag; its thumbnails
-    /// alone when they all fit.
     func shownWidth(in room: CGFloat) -> CGFloat { min(max(room, 0), contentWidth) }
 
-    /// The first thumbnail to show so the one at `selected` is in view: centred when the strip
-    /// is first placed (`first` is `nil`), else `first` itself while `selected` stays clear of
-    /// the ends, or moved just enough to keep one more thumbnail beyond it when the strip shows
-    /// five or more.
     func first(showing selected: Int, from first: Int?) -> Int {
         let last = max(0, count - slots)
         guard count > 0 else { return 0 }
@@ -75,8 +56,6 @@ struct FilmstripWindow: Equatable {
         return min(max(target, 0), last)
     }
 
-    /// Keep the selected thumbnail and its ring wholly visible, including after a fractional
-    /// trackpad scroll or a resize that leaves the number of whole slots unchanged.
     func scrollOffset(showing selected: Int, from offset: CGFloat?, in room: CGFloat) -> CGFloat {
         guard count > 0 else { return 0 }
         let selected = min(max(selected, 0), count - 1)
@@ -95,9 +74,6 @@ struct FilmstripWindow: Equatable {
         return min(max(target, 0), limit)
     }
 
-    /// Where `selected` sits among `frames` for scrolling: its index, or for an open frame the
-    /// filter leaves out, the index of the first shown after it in capture order, so the strip
-    /// rests where the frame would be.
     static func index(of selected: Frame.ID?, in frames: [Frame]) -> Int? {
         guard let selected, !frames.isEmpty else { return nil }
         if let index = frames.firstIndex(where: { $0.id == selected }) { return index }
@@ -105,11 +81,7 @@ struct FilmstripWindow: Equatable {
     }
 }
 
-/// The strip of thumbnails, scrolled to keep the open frame in view (`FilmstripWindow`). Its cells
-/// are lazy: only the thumbnails in view, and a few either side, load their pictures, at the strip's
-/// own small size and low priority, so the open frame's render comes first.
 private struct Filmstrip: View {
-    /// The room the dock gives the strip.
     let room: CGFloat
     let frames: [Frame]
     let selection: Frame.ID?
@@ -117,10 +89,8 @@ private struct Filmstrip: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var position: ScrollPosition
-    /// How far the strip is scrolled, a scroll of the trackpad's included.
     @State private var offset: CGFloat
 
-    /// Start on the selected frame. Scrolling there after insertion can expose the start of the roll for a beat.
     init(room: CGFloat, frames: [Frame], selection: Frame.ID?) {
         self.room = room
         self.frames = frames
@@ -144,7 +114,6 @@ private struct Filmstrip: View {
             }
             .padding(.horizontal, FilmstripWindow.inset)
             .frame(height: FilmstripWindow.thumbnail * 2 / 3 + 2 * FilmstripWindow.inset)
-            // The open frame's ring: one, which goes along the strip to the next frame opened.
             .overlay(alignment: .topLeading) {
                 if let open = frames.firstIndex(where: { $0.id == selection }) {
                     RoundedRectangle(cornerRadius: Metrics.cornerRadius + 2, style: .continuous)
@@ -170,8 +139,6 @@ private struct Filmstrip: View {
         .accessibilityLabel("Filmstrip")
     }
 
-    /// Fades the strip's ends where thumbnails continue past them, so a part thumbnail reads as more
-    /// to scroll to rather than as one cut off.
     private func edgeFade(_ window: FilmstripWindow) -> some View {
         let fade: CGFloat = 8
         let shown = window.shownWidth(in: room)
@@ -194,31 +161,19 @@ private struct Filmstrip: View {
     }
 }
 
-/// One frame on the strip: its FrameCell, with the marks the sheet gives it, the dot of a frame with its own settings and
-/// the flag, which lands on it as it is flagged. A click opens it; the open frame's ring is the strip's (`Filmstrip`).
-///
-/// A right-click or a Control-click opens its frame's menu (`FrameMenu`) and does not open the frame: the open frame
-/// stays, its photograph and inspector with it, so Copy Adjustments from a neighbour and then Paste Adjustments
-/// here is two right-clicks, not a trip away and back. A thin ring in the selection colour marks the thumbnail the
-/// menu is for while it is open. The menu is AppKit's (`ContextMenuArea`), which says when it opens and closes,
-/// and is made only then.
 private struct FilmstripThumbnail: View {
     let frame: Frame
     let stock: Int?
     let number: Int
-    /// "3 of 24", among the frames shown.
     let position: String
     let isOpen: Bool
     @Environment(RollModel.self) private var model
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
-    /// Its menu is open.
     @State private var isMenuShown = false
     @State private var menuAnchor = ContextMenuAnchor()
 
-    /// Opens this frame as the arrows would reach it, so the frame ahead in that direction is the
-    /// one decoded ahead (`RollModel.travel`).
     private func open() {
         let shown = model.shownFrames
         if let from = shown.firstIndex(where: { $0.id == model.selection }),
@@ -229,13 +184,11 @@ private struct FilmstripThumbnail: View {
         }
     }
 
-    /// The thin ring of the thumbnail a menu is open for, in the selection colour; the pointer's in gray.
     private var ringColor: Color {
         if isMenuShown { return Graphite.dockAccent }
         return contrast == .increased ? Graphite.strongBorder : Graphite.secondaryText.opacity(0.6)
     }
 
-    // Keep adjacent prints at the same brightness. The rings carry selection and hover.
     private var picture: some View {
         FrameCell(frame: frame, width: FilmstripWindow.thumbnail, stock: stock, priority: .low)
             .overlay(alignment: .bottomLeading) {
@@ -250,7 +203,6 @@ private struct FilmstripThumbnail: View {
             }
     }
 
-    /// A merged frame's mark, the sheet's pill's symbol on a small tile (docs/bracket-merge-plan.md, 4.3), on the picture.
     @ViewBuilder private func mergedMark(insets: (horizontal: CGFloat, vertical: CGFloat)) -> some View {
         if frame.isMerged {
             MergedFrameTile()
@@ -259,7 +211,6 @@ private struct FilmstripThumbnail: View {
         }
     }
 
-    /// What VoiceOver says of it: its name and place, a merged frame's count, its own settings or adjustments, its flag.
     private func accessibilityText(hasOwn: Bool, isFlagged: Bool) -> String {
         var text = "\(frame.name), \(position)"
         if let merge = frame.merge { text += ", merged frame of \(merge.members.count)" }
@@ -275,7 +226,6 @@ private struct FilmstripThumbnail: View {
         Button { open() } label: {
             picture
                 .overlay(alignment: .bottomTrailing) {
-                    // A frame with its own Rated at, Lab balance or Light and Curve: the sheet's dot.
                     if hasOwn {
                         Circle().fill(Graphite.dockAccent)
                             .frame(width: 4, height: 4)
@@ -284,7 +234,6 @@ private struct FilmstripThumbnail: View {
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    // The sheet's flag badge, small, on the picture.
                     if isFlagged {
                         FlagBadge(side: 9)
                             .padding(.leading, 3 + insets.horizontal)
@@ -294,7 +243,6 @@ private struct FilmstripThumbnail: View {
                 }
                 .overlay(alignment: .topTrailing) { mergedMark(insets: insets) }
                 .overlay {
-                    // Not on the open frame, which the strip's own ring is round.
                     ring.strokeBorder(ringColor, lineWidth: 1)
                         .padding(-2)
                         .opacity(!isOpen && (isHovered || isMenuShown) ? 1 : 0)
@@ -312,8 +260,6 @@ private struct FilmstripThumbnail: View {
         .accessibilityLabel(accessibilityText(hasOwn: hasOwn, isFlagged: isFlagged))
         .accessibilityAddTraits(isOpen ? [.isSelected, .isImage] : .isImage)
         .accessibilityHint(isOpen ? "" : "Opens this frame.")
-        // The menu's rows a frame not open has nowhere else: the menu bar's act on the open frame. Offered whether or
-        // not they can act, which is asked when one is chosen and never as the strip is drawn.
         .accessibilityAction(named: isFlagged ? "Unflag" : "Flag") { model.toggleFlag(frame) }
         .accessibilityAction(named: "Copy Adjustments") { model.copyAdjustmentsByAction(from: frame) }
         .accessibilityAction(named: "Paste Adjustments") { model.pasteAdjustmentsByAction(to: frame) }
@@ -321,8 +267,6 @@ private struct FilmstripThumbnail: View {
     }
 }
 
-/// The open frame's flag: flagged frames are the ones Develop takes under the Flagged filter. The flag fills in place and
-/// springs as the frame is flagged.
 private struct FlagToggle: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
@@ -337,8 +281,6 @@ private struct FlagToggle: View {
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? false : isFlagged)
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isFlagged)
-                // Another frame's flag is another flag, shown as it is: a step from a flagged frame to one that is not
-                // flags nothing, and neither fills nor springs.
                 .id(frame.id)
                 .frame(width: 14)
         }

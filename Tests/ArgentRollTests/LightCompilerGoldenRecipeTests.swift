@@ -4,22 +4,10 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// Recipes keep their bytes across a Light compiler: what a recipe holds is only its edit's recorded
-/// compiler, so one with no edit does not name a compiler at all, and an edit recorded on an older
-/// compiler reads and writes as it did. The digests are `Recipe.encoded()` at recipe version 5 on main,
-/// before `2026-11-06-1` (research R6's `golden-v5.txt`, and this suite on main at 3f67969).
 @Suite struct LightCompilerGoldenRecipeTests {
     private struct Scene {
-        /// The render graph the golden recipes' receipts were written under (`main` 3f67969, before
-        /// scene gamut compression moved `RenderGraph.version` to `2026-11-19-1`). Fixing only the
-        /// leading base version keeps the fixture's bytes independent of later render changes while
-        /// still checking the compiler and feature suffixes `RenderGraph.version(for:)` appends.
         static let recordedRenderGraph = "2026-10-09-1"
-        /// The tone step's version the golden recipes were written under, kept as `2026-10-29-1` is.
         static let recordedTone = "2026-11-05-2"
-        /// The exposure analysis and the Auto resolver the golden recipes were written under, kept as the render graph
-        /// is. An edit keeps the resolver it was pinned on and that resolver's filtration (`DevelopmentResolver.resolve`),
-        /// and a frame with no edit is given it here, so a later Auto leaves the fixture's bytes alone.
         static let recordedAnalysis = "2026-11-05-1"
         static let recordedResolver = "2026-10-09-1"
 
@@ -42,7 +30,6 @@ import Testing
             sha = try SourceDigests(settle: 0).digest(of: raw).sha256
         }
 
-        /// What the recorded resolver made of `aim`.
         func recordedRender(_ aim: PrintAim) -> Recipe.Render {
             Recipe.Render(settings: controls.legacySettings(for: stock, aim: aim, neutralCorrection: NeutralAuto.legacyWhiteBalanceCorrection),
                           grain: .off)
@@ -55,7 +42,6 @@ import Testing
                                      baseRender: recordedRender(aim), origin: origin)
         }
 
-        /// A recipe with fixed revision, lineage and receipts, so its bytes are the same on every run.
         func recipe(_ manual: ManualEdit?, held: ManualEdit? = nil, aim override: PrintAim? = nil, receipts: Int = 0,
                     tone: String? = nil) throws -> Recipe {
             var recipe = try Recipe.make(frame: frame, byteCount: 4096, stock: stock, stockDigest: stock.digest, roll: controls, own: FrameControls(),
@@ -76,7 +62,6 @@ import Testing
             return recipe
         }
 
-        /// The six shapes, each edit on `compiler` and the tone step on `tone`, or on what a new frame takes when they are nil.
         func shapes(compiler: String?, tone: String? = nil) throws -> [(name: String, recipe: Recipe)] {
             let light = try ManualAdjustments(exposureEV: 0.7, contrast: 10, highlights: -20)
             let curves = try ManualAdjustments(exposureEV: 0.2, curves: ToneCurves(tone: ToneCurves.Preset.softContrast.curve))
@@ -109,7 +94,6 @@ import Testing
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Written fresh, and read and written again.
     @Test func recipesOnTheRecordedCompilerKeepTheirBytes() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -120,15 +104,12 @@ import Testing
         }
     }
 
-    /// A new edit takes the current compiler, and a new tone step the current tone version, and that is all that changes in
-    /// its recipe. A recipe with neither names neither, so its bytes do not move at all.
     @Test func aNewEditDiffersOnlyInItsCompilerAndNoEditNotAtAll() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
         let current = ManualRenderSettings.currentVersion
         for (name, recipe) in try scene.shapes(compiler: nil) {
             let bytes = try recipe.encoded(), text = String(decoding: bytes, as: UTF8.self)
-            // The tone step's version, set back to the one recorded: the rest of the recipe is what it was.
             var asRecorded = recipe
             #expect(asRecorded.render.tone.map { $0.version == PrintTone.currentVersion } ?? true, "\(name) takes the current tone step")
             asRecorded.render.tone?.version = Scene.recordedTone

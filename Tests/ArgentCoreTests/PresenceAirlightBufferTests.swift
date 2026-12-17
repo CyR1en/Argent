@@ -1,7 +1,6 @@
 import Testing
 @testable import ArgentCore
 
-/// Exercise the same Float buffers as the GPU path against the independent, sorted Double reference.
 struct PresenceAirlightBufferTests {
     private static func check(_ minima: [Float], colours: [SIMD4<Float>], quantile: Float, brightShare: Float = 0) {
         let constants = PresenceAnalysisBuilderTests.constants(dehaze: .init(
@@ -31,7 +30,6 @@ struct PresenceAirlightBufferTests {
         }
     }
 
-    /// The top of a gradient can fall in any block, including a partial one. Equal minima can select the whole field.
     @Test(arguments: [1, 3, 4, 5, 1025, 1027, 2051, 4103, 8213, 17539])
     func gradientsAndTiesMatchTheSort(count: Int) {
         let ramp = (0..<count).map { Float($0) / Float(count) }

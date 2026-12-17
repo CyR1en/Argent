@@ -1,16 +1,4 @@
 #!/bin/zsh
-# Submits an .app bundle (zipped temporarily with ditto) or a .dmg to Apple's notary service with
-# xcrun notarytool, waits for acceptance, dumps the notarization log on any failure, then staples
-# and validates the ticket on the original target.
-#
-# Authentication priority:
-#   1. Explicit flags: --key FILE --key-id ID --issuer UUID   OR   --keychain-profile NAME
-#   2. Environment:    ARGENT_NOTARY_KEY, ARGENT_NOTARY_KEY_ID, ARGENT_NOTARY_ISSUER
-#   3. Environment:    ARGENT_NOTARY_PROFILE (default: argent-notary)
-#
-#   scripts/notarize.sh build/Argent.app
-#   scripts/notarize.sh build/Argent-0.1.0.dmg --keychain-profile argent-notary
-#   scripts/notarize.sh build/Argent-0.1.0.dmg --key /path/to/notary.p8 --key-id ID --issuer UUID
 set -euo pipefail
 
 usage() {
@@ -38,7 +26,6 @@ done
 
 [[ -e $target ]] || { print -u2 "error: notarize target not found: $target"; exit 1; }
 
-# Find Xcode's notarytool when xcode-select points at the Command Line Tools.
 if ! xcrun --find notarytool >/dev/null 2>&1; then
   for xcode in /Applications/Xcode*.app(N); do
     if [[ -x $xcode/Contents/Developer/usr/bin/notarytool ]]; then
@@ -49,7 +36,6 @@ if ! xcrun --find notarytool >/dev/null 2>&1; then
 fi
 xcrun --find notarytool >/dev/null 2>&1 || { print -u2 "error: xcrun notarytool not found; install Xcode"; exit 1; }
 
-# Resolve authentication arguments.
 auth_args=()
 if [[ -n $key || -n $key_id || -n $issuer ]]; then
   [[ -n $key && -n $key_id && -n $issuer ]] || { print -u2 "error: --key, --key-id and --issuer must all be provided"; exit 2; }
@@ -96,7 +82,6 @@ while true; do
     break
   fi
 
-  # Retry only transient upload/network failures (no Apple submission id returned yet).
   if [[ -z $submission_id ]] && (( attempt < max_attempts )); then
     delay=$(( attempt * 10 ))
     print -u2 "note: notarization upload failed for ${target:t} (attempt $attempt/$max_attempts, exit=$rc); retrying in ${delay}s..."

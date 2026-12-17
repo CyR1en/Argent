@@ -66,7 +66,6 @@ package struct MCPValidation {
     }
 
     static func validatesClientCapabilities(_ value: AgentValue, against schema: AgentObject) -> Bool {
-        // The wire limit allows a larger capability tree than the tool argument budget.
         var validation = Self(root: schema, remaining: 2 * 1_024 * 1_024, maximumDepth: 4_096)
         return (try? validation.check(value, .object(schema), field: "capabilities", depth: 0)) != nil
     }

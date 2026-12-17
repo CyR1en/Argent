@@ -18,7 +18,6 @@ import Testing
         return (slider, actions)
     }
 
-    /// The Light tab's eleven sliders, and a curve region's before them, in a window, Exposure focused.
     private func window() -> (NSWindow, [ManualAdjustments.Slider: AdjustmentSliderControl], AdjustmentSliderControl) {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 520), styleMask: [.titled],
@@ -41,7 +40,6 @@ import Testing
     }
 
     private func typed(_ text: String, flags: NSEvent.ModifierFlags = [], keyCode: UInt16 = 0) throws -> NSEvent {
-        // + and _ are Shift-= and Shift-−, unless + comes from the keypad.
         let shifted = (text == "+" || text == "_") && !flags.contains(.numericPad)
         return try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
             modifierFlags: shifted ? flags.union(.shift) : flags, timestamp: 0, windowNumber: 0, context: nil,
@@ -114,7 +112,6 @@ import Testing
             #expect(Float(slider.doubleValue) == value, "\(key)")
         }
         #expect(actions.values.count == expected.count && actions.phases.count == expected.count * 2)
-        // Arrows keep Argent's fine step, from wherever = and − left the value.
         slider.keyDown(with: try key(.rightArrow))
         #expect(Float(slider.doubleValue) == 0.61)
         slider.keyDown(with: try key(.end))
@@ -130,15 +127,12 @@ import Testing
             slider.keyDown(with: try typed(key))
             #expect(slider.doubleValue == value, "\(key)")
         }
-        // Keypad + without Shift is the small step.
         slider.keyDown(with: try typed("+", flags: .numericPad))
         #expect(slider.doubleValue == -15)
         let before = actions.values.count
-        // Command and Control keep their menu shortcuts (Zoom In is ⌘+).
         slider.keyDown(with: try typed("=", flags: .command))
         slider.keyDown(with: try typed("-", flags: .control))
         #expect(slider.doubleValue == -15 && actions.values.count == before)
-        // A curve region's slider borrows the range but not Lightroom's keys.
         let (region, regionActions) = fixture(.shadows)
         region.spec.group = nil
         region.keyDown(with: try typed("="))
@@ -146,7 +140,6 @@ import Testing
         #expect(region.doubleValue == 1 && regionActions.values.count == 1)
     }
 
-    /// One walk round the Light tab's eleven: Light's six, on into Presence's five, and round the end, in the tab's order.
     @Test func periodAndCommaMoveFocusRoundTheLightTabsElevenSliders() throws {
         let (window, sliders, region) = window()
         defer { window.close() }
@@ -161,13 +154,11 @@ import Testing
         #expect(window.firstResponder === sliders[.light(.exposure)])
         sliders[.light(.exposure)]?.keyDown(with: try typed(",", keyCode: 43))
         #expect(window.firstResponder === sliders[.presence(.saturation)])
-        // Back out of Presence into Light.
         #expect(window.makeFirstResponder(sliders[.presence(.texture)]))
         sliders[.presence(.texture)]?.keyDown(with: try typed(",", keyCode: 43))
         #expect(window.firstResponder === sliders[.light(.blacks)])
         #expect(window.makeFirstResponder(sliders[.light(.exposure)]))
         for _ in 0..<3 { focused()?.keyDown(with: try typed(".", keyCode: 47)) }
-        // Shadows is the Light slider, never the curve region's that borrows its range.
         #expect(window.firstResponder === sliders[.light(.shadows)] && window.firstResponder !== region)
         #expect(sliders.values.allSatisfy { $0.doubleValue == 0 })
     }
@@ -176,31 +167,25 @@ import Testing
         let (window, sliders, _) = window()
         defer { window.close() }
         let exposure = try #require(sliders[.light(.exposure)])
-        // Its own wait and pointer, so no suite running beside it can change either.
         exposure.optionWait = .milliseconds(1)
         exposure.isPointerOverArmedCanvas = { false }
         var shown: [Bool] = []
         exposure.onClipping = { shown.append($0) }
         exposure.flagsChanged(with: try modifiers(.option))
-        // The wait is the slider's own task; a loaded machine can hold it past any fixed sleep (B3: 100 ms lost it in a full `swift test`).
         for _ in 0..<500 where shown.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(shown == [true] && exposure.isClipping)
-        // Shift added keeps it; Option released ends it.
         exposure.flagsChanged(with: try modifiers([.option, .shift]))
         exposure.flagsChanged(with: try modifiers([]))
         #expect(shown == [true, false] && !exposure.isClipping)
-        // A chord such as ⌥⌘1 never shows it, and Option released early cancels the wait.
         exposure.flagsChanged(with: try modifiers([.option, .command]))
         exposure.flagsChanged(with: try modifiers(.option))
         exposure.flagsChanged(with: try modifiers([]))
         try await Task.sleep(for: .milliseconds(100))
         #expect(shown == [true, false])
-        // A key step made with Option shows it at once; losing focus ends it.
         exposure.keyDown(with: try typed("=", flags: .option))
         #expect(shown == [true, false, true] && Float(exposure.doubleValue) == 0.1)
         exposure.keyDown(with: try typed(".", keyCode: 47))
         #expect(window.firstResponder === sliders[.light(.contrast)] && shown == [true, false, true, false])
-        // Disabled, it never shows.
         let contrast = try #require(sliders[.light(.contrast)])
         contrast.isEnabled = false
         contrast.onClipping = { shown.append($0) }
@@ -215,9 +200,7 @@ import Testing
     }
 }
 
-/// The spec the sliders share: the Light tab's six as they always were, and what a mask's Amount needs.
 extension AdjustmentSliderTests {
-    /// The row's words, restated as they stood before the row was made generic.
     private func formattedAsItWas(_ value: Float, _ control: ManualAdjustments.Control) -> String {
         value.formatted(.number.precision(.fractionLength(control == .exposure ? 2 : 0))
             .sign(strategy: .always(includingZero: false)))
@@ -231,7 +214,6 @@ extension AdjustmentSliderTests {
             #expect(spec.arrowStep == control.arrowStep && spec.clipping == control.clipping)
             #expect(spec.keyStep(large: false) == control.keyStep(large: false) && spec.keyStep(large: true) == control.keyStep(large: true))
             #expect(spec.order == ManualAdjustments.Control.allCases.firstIndex(of: control))
-            // The track as it was: filled from its centre, the mark on it.
             #expect(spec.fillOrigin == 0.5 && spec.markFraction == 0.5)
             #expect(spec.fraction(of: control.range.lowerBound) == 0 && spec.fraction(of: control.range.upperBound) == 1)
             for value in [control.range.lowerBound, -1.5, 0, 0.33, 37, control.range.upperBound] where control.range.contains(value) {
@@ -248,7 +230,6 @@ extension AdjustmentSliderTests {
         #expect(region.sliderHelp("Shape it.") == "Shape it. Double-click to reset. Arrows step it, Shift in larger steps. Hold Option as you drag to see clipped shadows.")
     }
 
-    /// What the Light tab's help tags and VoiceOver hints say, word for word.
     @Test func theLightRowsSayWhatTheySaid() {
         let keys = " Double-click to reset. Arrows, = and − step it, Shift in larger steps; . and , move to the next or previous slider."
         for control in ManualAdjustments.Control.allCases {
@@ -263,8 +244,6 @@ extension AdjustmentSliderTests {
         #expect(ManualAdjustments.Control.exposure.adjustmentHelp == "Change scene exposure entering the film, in EV. +1 EV doubles the light; Rated at remains independent.")
     }
 
-    /// Presence's five: -100 to +100 in whole steps, after Light's six in the tab's walk, with no clipping view, so their help
-    /// promises none and Option shows nothing on them.
     @Test func aPresenceSpecIsItsControlsAfterLightsSixWithNoClippingView() {
         let keys = " Double-click to reset. Arrows, = and − step it, Shift in larger steps; . and , move to the next or previous slider."
         for (index, control) in Presence.Control.allCases.enumerated() {
@@ -282,7 +261,6 @@ extension AdjustmentSliderTests {
         }
     }
 
-    /// A Presence slider steps as Light's ±100 controls do: arrows 1, = and − 5, Shift 20.
     @Test func aPresenceSliderStepsAsLightsTonesDo() throws {
         let (slider, actions) = fixture(.whites)
         slider.spec = .light(.presence(.vibrance))
@@ -304,23 +282,18 @@ extension AdjustmentSliderTests {
         #expect(amount.range == 0...200 && amount.defaultValue == 100 && amount.polarity == .unipolar)
         #expect(amount.title == "Amount" && amount.group == .mask && amount.clipping == nil)
         #expect(amount.snapped(150.4) == 150 && amount.snapped(-3) == 0 && amount.snapped(260) == 200)
-        // No sign and no unit: "100", as the wireframe has it, never a percentage.
         #expect(amount.spoken(100) == 100.formatted() && amount.formatted(0) == 0.formatted())
-        // Filled from the lower end, the mark on the default.
         #expect(amount.fillOrigin == 0 && amount.markFraction == 0.5)
         #expect(amount.fraction(of: 100) == 0.5 && amount.fraction(of: 150) == 0.75)
         #expect(amount.scrubbed(from: 100, steps: 12.7) == 112 && amount.scrubbed(from: 195, steps: 40) == 200)
-        // A unipolar slider from its own default has nothing to mark.
         var size = amount
         size.defaultValue = 0
         #expect(size.markFraction == nil && size.fillOrigin == 0)
-        // Bipolar, on a range not centred on its default: the fill and mark stand at the default.
         var lopsided = AdjustmentSliderSpec.light(.contrast)
         lopsided.range = -50...150
         #expect(lopsided.fillOrigin == 0.25 && lopsided.markFraction == 0.25)
     }
 
-    /// A balance slider's track is drawn in the two colours it pushes between; no other row's is tinted.
     @Test func onlyAMasksBalanceRowsAreTinted() {
         #expect(AdjustmentSliderSpec.maskBalance(.warmth).tint == .warmth && AdjustmentSliderSpec.maskBalance(.magenta).tint == .magenta)
         #expect(AdjustmentSliderSpec.maskAmount.tint == nil)
@@ -334,8 +307,6 @@ extension AdjustmentSliderTests {
         }
     }
 
-    /// A hue range's two ends: each read on the whole strip, with the control's own default, steps and place in the Lens
-    /// group, and each knowing the other's place.
     @Test func aHueRangesEndsShareAStripAndKnowEachOther() {
         let controls = LensSettings.Control.allCases
         for (low, high) in [(LensSettings.Control.purpleHueLow, LensSettings.Control.purpleHueHigh), (.greenHueLow, .greenHueHigh)] {
@@ -345,14 +316,12 @@ extension AdjustmentSliderTests {
             #expect(a.order == controls.firstIndex(of: low) && b.order == controls.firstIndex(of: high))
             #expect(a.trackPartner == b.order && b.trackPartner == a.order)
             #expect(a.group == .lens && a.title == low.title && a.step == 1)
-            // The knobs stand where their hues are on one strip, which the controls' own ranges, 0 to 90 and 10 to 100, would not give.
             #expect(abs(a.fraction(of: 30) - 0.3) < 1e-6 && abs(b.fraction(of: 30) - 0.3) < 1e-6)
             #expect(abs(AdjustmentSliderSpec.lensAmount(low).fraction(of: 30) - AdjustmentSliderSpec.lensAmount(high).fraction(of: 30)) > 0.05)
         }
         #expect(AdjustmentSliderSpec.lensAmount(.purpleAmount).trackPartner == nil)
     }
 
-    /// A slider with limits stops inside them, by a key as by a drag; without them it has its range.
     @Test func aSliderStopsInsideItsLimits() throws {
         let (slider, _) = fixture(.contrast)
         slider.spec = .lensHue(.purpleHueLow, partner: .purpleHueHigh)
@@ -362,7 +331,6 @@ extension AdjustmentSliderTests {
         slider.doubleValue = 58
         #expect(slider.accessibilityPerformIncrement() && slider.doubleValue == 59)
         #expect(slider.accessibilityPerformIncrement() && slider.doubleValue == 60)
-        // At its limit a step is nothing.
         _ = slider.accessibilityPerformIncrement()
         #expect(slider.doubleValue == 60)
     }
@@ -395,7 +363,6 @@ extension AdjustmentSliderTests {
         #expect(ManualAdjustmentNumberInput.resolve("150", spec: amount, startingAt: Int?.none, current: 2) == .superseded)
     }
 
-    /// Both groups in one window, the views added out of order: . and , stay in the focused slider's.
     @Test func periodAndCommaStayInsideTheirGroup() throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 700), styleMask: [.titled], backing: .buffered, defer: true)
@@ -416,7 +383,6 @@ extension AdjustmentSliderTests {
             slider.spec = .light(control)
             light.append(slider)
         }
-        // Whichever way SwiftUI adds them, the group's order is the spec's.
         for slider in (mask + light).reversed() { content.addSubview(slider) }
 
         #expect(AdjustmentSliderControl.sliders(in: .mask, under: content) == mask)
@@ -425,7 +391,6 @@ extension AdjustmentSliderTests {
         #expect(window.makeFirstResponder(mask[1]))
         mask[1].keyDown(with: try typed(".", keyCode: 47))
         #expect(window.firstResponder === mask[2])
-        // Round the end of the mask's, past Amount, and never to the Light tab's sliders of the same name.
         #expect(window.makeFirstResponder(mask[6]))
         mask[6].keyDown(with: try typed(".", keyCode: 47))
         #expect(window.firstResponder === mask[0])
@@ -470,7 +435,6 @@ extension AdjustmentSliderTests {
 }
 
 @Suite struct LightClippingTests {
-    /// An 8-bit picture in `space` as the film previews make one (`.RGBA8`), or BGRA, with these pixels.
     func image(_ pixels: [(UInt8, UInt8, UInt8)], width: Int, bgra: Bool = false, space: OutputSpace = .displayP3) throws -> CGImage {
         var bytes: [UInt8] = []
         for (r, g, b) in pixels { bytes += bgra ? [b, g, r, 255] : [r, g, b, 255] }
@@ -483,7 +447,6 @@ extension AdjustmentSliderTests {
             decode: nil, shouldInterpolate: false, intent: .defaultIntent))
     }
 
-    /// `image`'s codes in its own colour space, so nothing converts them.
     func pixels(_ image: CGImage) throws -> [(UInt8, UInt8, UInt8)] {
         let space = try #require(image.colorSpace)
         let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
@@ -498,7 +461,6 @@ extension AdjustmentSliderTests {
     }
 
     @Test func everyCodeKeepsItsValueThroughTheCopyAndOnlyTheEndCodesClip() throws {
-        // Each code in each channel, across an odd width so rows are padded.
         var ramp: [(UInt8, UInt8, UInt8)] = (0...255).map { code in (UInt8(code), UInt8(255 - code), UInt8(code * 7 % 256)) }
         ramp += [(0, 0, 0), (255, 255, 255), (17, 18, 19)]
         let source = try image(ramp, width: 37)
@@ -528,7 +490,6 @@ extension AdjustmentSliderTests {
 }
 
 extension LightClippingTests {
-    /// Previews are in the colour space a develop is to write, and the view compares that space's own codes.
     @Test(arguments: OutputSpace.allCases)
     func clipsOnThePicturesOwnCodesInEverySpace(space: OutputSpace) throws {
         let limits = PrintLimits(white: SIMD3(repeating: 251), black: SIMD3(repeating: 17))
@@ -541,8 +502,6 @@ extension LightClippingTests {
         #expect(try pixels(shadows).map { [$0.0, $0.1, $0.2] } == [[255, 255, 0], [0, 255, 255]])
     }
 
-    /// A Studio print, whose paper white is 251 and deepest black 17 (blue 18), clips there, not at
-    /// the display's ends; a print whose ends a curve turned round falls back to the display's.
     @Test func aPrintClipsAtItsOwnWhiteAndBlack() throws {
         let studio = PrintLimits(white: SIMD3(252, 251, 251), black: SIMD3(17, 17, 18))
         let patches: [(UInt8, UInt8, UInt8)] = [(252, 251, 251), (251, 251, 250), (255, 250, 251), (17, 17, 18),

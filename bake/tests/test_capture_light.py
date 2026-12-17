@@ -1,9 +1,3 @@
-"""Capture lights (captureResponse) against the tool that writes them and against spectral truth.
-
-Every number here comes from the profiles and the tables in argent_bake/data (CIE LED-B1, FL2 and FL11, Kodak's
-No. 85B, Morimoto et al.'s natural objects, NIST's forearms; see its README), so the gate runs in a fresh checkout
-with no bake and nothing downloaded.
-"""
 import hashlib
 
 import numpy as np
@@ -16,7 +10,6 @@ from tools import verify_capture_light as V
 
 ALL_STOCKS = STOCK_NAMES + NEW_STOCK_NAMES
 
-# Two of the simplex matrices the native matrix replaced (bake/stocks at 08870c3e): the gate must reject them.
 SIMPLEX = {
     ("portra400", "led-warm"): [[1.0, 0.0, 0.0], [1.283250216699511e-17, 0.9599289496303246, 0.040071050369675426],
                                 [0.0, 0.0, 1.0]],

@@ -4,15 +4,9 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// The quick develop dialog: on the roll, Develop This Frame and Develop N Frames ask where the files go and as what
-/// before they develop, and on the Develop page, whose panel has that in sight, they develop at once. The dialog's
-/// choices are its own until its Develop is pressed, which makes them the roll's folder and the output choices kept for
-/// every roll; Cancel changes nothing. Each develop is stopped as its jobs are made (`FlagStateTests.capture`).
 @MainActor @Suite(.serialized) struct QuickDevelopStateTests {
     typealias Fixture = AutoDecisionStateTests.Fixture
 
-    /// A roll open with a folder of its own to develop to, and the output choices put back as they were stored after
-    /// `body`, absent if they were: they are kept for every roll, in the process's defaults.
     static func withModel(_ body: (RollModel, [Frame], Fixture) async throws -> Void) async throws {
         let stored = UserDefaults.standard.data(forKey: "outputSettings")
         defer { UserDefaults.standard.set(stored, forKey: "outputSettings") }
@@ -66,8 +60,6 @@ import Testing
         try await Self.withModel { model, frames, fixture in
             let jobs = FlagStateTests.capture(model), destination = try #require(model.developDestination)
 
-            // On the sheet: the row ends in an ellipsis, and choosing it puts the dialog up for that frame, with the
-            // roll's folder and the output choices as they stand. Nothing develops yet.
             let row = try #require(FrameMenu.entries(for: frames[4], on: .sheet, model: model).entry("frame.develop"))
             #expect(row.title == "Develop This Frame…" && model.developAsksSettings)
             row.choose()
@@ -79,8 +71,6 @@ import Testing
             #expect(jobs.last == [frames[4].url] && jobs.totals == [1] && model.quickDevelop == nil)
             #expect(model.workspacePage == .roll && model.lastDevelop?.destination == destination)
 
-            // Several selected: their row, in capture order whatever order they were picked in; and the Frame menu's
-            // item, which asks the same way.
             model.select(frames[5])
             model.select(frames[1], .toggle)
             model.select(frames[3], .toggle)
@@ -95,10 +85,8 @@ import Testing
             #expect(model.quickDevelop?.frames == [frames[1].url, frames[3].url, frames[5].url])
             await FlagStateTests.develop(model) { model.confirmQuickDevelop() }
             #expect(jobs.last == [frames[1].url, frames[3].url, frames[5].url] && jobs.totals.last == 3)
-            // The other frames shown are not developed: the Develop page's button stays Develop.
             #expect(model.developPhase == .idle)
 
-            // In the frame view: the photograph's and the strip's row ask too.
             model.selection = frames[2].id
             model.openFrame()
             #expect(model.isFrameOpen && model.workspacePage == .roll)
@@ -109,7 +97,6 @@ import Testing
             model.cancelQuickDevelop()
             model.closeFrame()
 
-            // On the Develop page the panel beside the grid says where and as what: no ellipsis, no dialog.
             model.showDevelopPage()
             let onPage = try #require(FrameMenu.entries(for: frames[6], on: .sheet, model: model).entry("frame.develop"))
             #expect(onPage.title == "Develop This Frame" && !model.developAsksSettings)
@@ -132,7 +119,6 @@ import Testing
             chosen.quality = before.quality == 60 ? 61 : 60
             chosen.grain = before.grain == .off ? .natural : .off
 
-            // Cancel: the choices made in the dialog go with it.
             model.askToDevelop([frames[1], frames[2]])
             model.quickDevelop?.output = chosen
             model.quickDevelop?.folder.base = elsewhere
@@ -141,8 +127,6 @@ import Testing
             #expect(model.quickDevelop == nil && model.output == before && model.developDestination == destination)
             #expect(model.developTask == nil && jobs.runs.isEmpty)
 
-            // The next dialog starts from the roll's own again; its Develop makes its choices the roll's folder and the
-            // choices kept for every roll, and develops its frames with them.
             model.askToDevelop([frames[1], frames[2]])
             #expect(model.quickDevelop == QuickDevelop(frames: [frames[1].url, frames[2].url], output: before, folder: model.developFolder))
             model.quickDevelop?.output = chosen
@@ -153,22 +137,17 @@ import Testing
             #expect(jobs.last == [frames[1].url, frames[2].url] && model.lastDevelop?.destination == elsewhere)
             #expect(jobs.runs.last?.allSatisfy { $0.recipe.render.settings.grain == chosen.grain.amount } == true)
 
-            // And the dialog after it starts from them.
             model.askToDevelop([frames[0]])
             #expect(model.quickDevelop == QuickDevelop(frames: [frames[0].url], output: chosen, folder: model.developFolder))
         }
     }
 
-    /// Without a folder chosen for the roll the dialog shows ~/Argent/Developed/<roll>, and asking leaves the roll without
-    /// one of its own. A develop makes the folder it went to the roll's, as every develop does (`startDevelop`); this one
-    /// goes to a folder chosen in the dialog, since a test never develops into ~/Argent.
     @Test func theDialogShowsTheDefaultFolderUntilOneIsChosen() async throws {
         try await Self.withModel { model, frames, fixture in
             model.chosenDevelopFolder = nil
             let unchosen = RollModel.argentDeveloped.appendingPathComponent(fixture.roll.lastPathComponent, isDirectory: true)
             model.askToDevelop([frames[0]])
             #expect(model.quickDevelop?.folder.destination == unchosen && model.chosenDevelopFolder == nil)
-            // A folder chosen in the dialog is the roll's once it develops.
             let jobs = FlagStateTests.capture(model), chosen = fixture.folder.appendingPathComponent("Chosen")
             model.quickDevelop?.folder.base = chosen
             model.quickDevelop?.folder.usesSubfolder = false
@@ -203,9 +182,6 @@ import Testing
         }
     }
 
-    /// The dialog asks only where it is shown, on the roll; on the Develop page the frames develop at once; on any other
-    /// page nothing happens, and nothing waits to show on the way back to the roll. While a dialog is up, asking again
-    /// leaves it as it is.
     @Test func aDevelopAsksOnlyWhereTheDialogShows() async throws {
         try await Self.withModel { model, frames, fixture in
             let jobs = FlagStateTests.capture(model)
@@ -227,7 +203,6 @@ import Testing
             model.importSession = .idle
             #expect(model.workspacePage == .roll && model.quickDevelop == nil && jobs.runs.isEmpty)
 
-            // Asked again with a dialog up: the dialog, its frames and the choices made in it stay.
             model.askToDevelop([frames[0], frames[1]])
             model.quickDevelop?.output.quality = model.output.quality == 60 ? 61 : 60
             let asked = model.quickDevelop
@@ -238,8 +213,6 @@ import Testing
         }
     }
 
-    /// An import's copy goes on behind the roll when the roll is asked for, and sets its session at each frame copied:
-    /// the dialog stays over the roll. An import's review takes the workspace, and the dialog with it.
     @Test func theDialogStaysThroughACopyBehindTheRollAndGoesWithAReview() async throws {
         try await Self.withModel { model, frames, fixture in
             let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: 2)
@@ -261,8 +234,6 @@ import Testing
         }
     }
 
-    /// The dialog was asked from the sheet or the frame view: the rail's Roll and Frame, which swap one for the other under
-    /// it, take it with them, as Open Frame and Back to Contact Sheet would.
     @Test func theDialogGoesWhenTheViewUnderItChanges() async throws {
         try await Self.withModel { model, frames, fixture in
             model.select(frames[3])
@@ -281,9 +252,6 @@ import Testing
         }
     }
 
-    /// Under the dialog the menu bar's commands for the roll, its frames and the selection are disabled, by one fact that
-    /// changes as the dialog comes and goes and not at a choice made in it, so a drag of Quality does not rebuild the menu
-    /// bar (docs/M2-shell.md, section 18).
     @Test func theMenuBarLeavesTheRollAloneUnderTheDialog() async throws {
         try await Self.withModel { model, frames, fixture in
             model.select(frames[2])
@@ -297,7 +265,6 @@ import Testing
             let up = model.menuState
             #expect(up.isAskingToDevelop && !up.actsOnRoll && !up.actsOnFrames && up.page == .roll)
 
-            // A choice made in the dialog: the menu bar's state is not asked again.
             changes.observe { _ = model.menuState }
             model.quickDevelop?.output.quality = model.output.quality == 60 ? 61 : 60
             model.quickDevelop?.output.grain = model.output.grain == .off ? .natural : .off
@@ -309,7 +276,6 @@ import Testing
         }
     }
 
-    /// Another roll opening takes the dialog with it: its frames were the roll's that went.
     @Test func theDialogGoesWhenAnotherRollOpens() async throws {
         try await Self.withModel { model, frames, fixture in
             let other = fixture.folder.appendingPathComponent("Roll B")
@@ -327,8 +293,6 @@ import Testing
     }
 
     #if DEBUG
-    /// The dialog is the roll's: it goes when the workspace shows another page and when frames leave the roll; and it
-    /// develops only while Develop could.
     @Test func theDialogGoesWithTheRollAndFollowsDevelopsOwnRule() async throws {
         try await Self.withModel { model, frames, fixture in
             let jobs = FlagStateTests.capture(model)
@@ -342,7 +306,6 @@ import Testing
             #expect(model.quickDevelop == nil)
             model.showWorkspacePage(.roll)
 
-            // A develop under way, or a frame that is not the roll's: no dialog to ask with.
             model.developPhase = .developing(DevelopProgress(total: 1))
             model.askToDevelop([frames[0]])
             #expect(model.quickDevelop == nil)
@@ -352,7 +315,6 @@ import Testing
             model.askToDevelop([])
             #expect(model.quickDevelop == nil)
 
-            // Develop's rule changed under the dialog: its button waits, and pressed does nothing.
             model.askToDevelop([frames[0], frames[1]])
             model.developPhase = .developing(DevelopProgress(total: 1))
             #expect(!model.canConfirmQuickDevelop)
@@ -361,7 +323,6 @@ import Testing
             model.developPhase = .idle
             #expect(model.canConfirmQuickDevelop)
 
-            // Frames leaving the roll take the dialog with them: it may have been for them.
             model.dropFrames([frames[7].url])
             #expect(model.quickDevelop == nil && model.roll?.frames.count == frames.count - 1)
         }

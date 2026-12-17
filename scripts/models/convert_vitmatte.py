@@ -1,5 +1,3 @@
-"""Y2: ViTMatte-S to Core AI: one fixed 1 x 4 x 1024 x 1024 input "image" (RGB normalised mean .5 std .5, trimap in [0, 1]), output "alpha" fp16.
-usage: convert_vitmatte.py --weights model.safetensors --out PATH.aimodel [--dtype float16|float32] [--tile 1024]. Needs the coreai-torch venv (V4's hash-locked packages)."""
 import argparse, os, shutil, sys, time, warnings
 warnings.filterwarnings('ignore')
 ap = argparse.ArgumentParser(); ap.add_argument('--weights', required=True); ap.add_argument('--out', required=True); ap.add_argument('--dtype', default='float16'); ap.add_argument('--tile', type=int, default=1024)

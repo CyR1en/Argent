@@ -2,7 +2,6 @@ import Foundation
 import ImageIO
 import simd
 
-/// Three-channel DNG 1.7.1 camera calibration, evaluated at Argent's fixed CIE D55 white.
 public struct DNGColorCalibration: Sendable {
     public struct Profile: Sendable {
         public let kelvin: Double
@@ -30,7 +29,6 @@ public struct DNGColorCalibration: Sendable {
     public let cameraNeutral: SIMD3<Double>
     public let secondWeight: Double
 
-    /// Single-precision `rawToRec2020` matrix for GPU/CPU pixel transforms.
     public var rawToRec2020Float: simd_float3x3 {
         simd_float3x3(columns: (
             SIMD3<Float>(Float(rawToRec2020.columns.0.x), Float(rawToRec2020.columns.0.y), Float(rawToRec2020.columns.0.z)),
@@ -39,7 +37,6 @@ public struct DNGColorCalibration: Sendable {
         ))
     }
 
-    /// Converts linearized camera-native RGB into D55-pinned scene-linear Rec. 2020.
     public func apply(rawRGB: SIMD3<Float>) -> SIMD3<Float> {
         let v = rawToRec2020 * SIMD3<Double>(Double(rawRGB.x), Double(rawRGB.y), Double(rawRGB.z))
         return SIMD3<Float>(Float(v.x), Float(v.y), Float(v.z))

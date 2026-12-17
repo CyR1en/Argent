@@ -2,10 +2,6 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-// MARK: - Output choices
-
-/// The output choices in the Develop page's panel (`DevelopPanel`), bound to the settings kept for every
-/// roll (`RollModel.output`).
 @MainActor enum OutputPicker {
     static func format(_ output: Binding<OutputSettings>) -> some View {
         OutputMenu(title: "Format", selection: output.format, options: OutputSettings.Format.allCases, name: \.title,
@@ -21,7 +17,6 @@ import SwiftUI
         OutputSizeControl(size: output.size, frame: frame)
     }
 
-    /// Grain: its two choices side by side, the stock panel's and the Roll menu's own.
     static func grain(_ output: Binding<OutputSettings>) -> some View {
         GraphiteSegmented(selection: output.grain,
                           segments: OutputSettings.Grain.allCases.map { .init(value: $0, title: $0.title, help: grainHelp) },
@@ -33,7 +28,6 @@ import SwiftUI
 }
 
 extension OutputSettings.Size {
-    /// Use exactly the encoder's rounding, including its no-upscale rule.
     func applied(to crop: ARWLayout.Size) -> ARWLayout.Size {
         let longest = max(crop.width, crop.height)
         guard let longEdge, longEdge < longest else { return crop }
@@ -42,8 +36,6 @@ extension OutputSettings.Size {
     }
 }
 
-/// A custom size takes effect only on Apply. The edit is separate from the crop and only
-/// limits the longest side of the finished picture, so small photos are never enlarged.
 private struct OutputSizeControl: View {
     typealias Size = OutputSettings.Size
     @Binding var size: Size
@@ -145,15 +137,12 @@ private struct OutputSizeControl: View {
     }
 }
 
-/// A pop-up of one output choice: the value on a matte face as wide as offered, its choices with
-/// the current one checked.
 struct OutputMenu<Value: Hashable>: View {
     let title: String
     @Binding var selection: Value
     let options: [Value]
     let name: (Value) -> String
     let help: String
-    /// A choice set apart from the ones before it by a rule: one that asks for something more, as Custom… does.
     var dividerBefore: Value?
 
     var body: some View {
@@ -187,11 +176,8 @@ struct OutputMenu<Value: Hashable>: View {
     }
 }
 
-/// JPEG and HEIC quality, 0 to 100 as Lightroom's: its number, which can be typed, and a slider, in one
-/// field. Dimmed for the uncompressed TIFF, whose number reads "–".
 struct QualityControl: View {
     @Binding var output: OutputSettings
-    /// Dimmed with the panel's other choices while they wait for a develop to end.
     @Environment(\.isEnabled) private var isEnabled
     /// The number being typed in. The page opens with nothing typed in: AppKit would give the
     /// field its first focus and select "92" in the system's highlight, the only colour on the

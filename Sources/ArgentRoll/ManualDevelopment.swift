@@ -8,7 +8,6 @@ extension PrintAim: Codable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let level = try values.decode(Float.self, forKey: .level)
         let cast = try values.decode([Float].self, forKey: .cast)
-        // Absent from every aim before the tone step: those prints stay as they were.
         let burn = try values.decodeIfPresent(Float.self, forKey: .burn) ?? 0
         let dodge = try values.decodeIfPresent(Float.self, forKey: .dodge) ?? 0
         let indoorBalance = try values.decodeIfPresent(Float.self, forKey: .indoorBalance) ?? 0
@@ -34,17 +33,9 @@ extension PrintAim: Codable {
     }
 }
 
-/// Where a frame's refinements start: the automatic decisions that were visible when its first
-/// refinement began, or, chosen in the inspector, its Original (docs/manual-development.md,
-/// "Starting from Original").
 public struct AutomaticBaseline: Sendable, Equatable, Codable {
-    /// What the pin is of. Recorded, never inferred from its aim: an Auto pin can sit at the neutral
-    /// aim too, after a failed measurement.
     public enum Origin: String, Sendable, Codable, CaseIterable {
-        /// The automatic result: Auto's print aim and, with Lab balance on Auto, its filtration.
         case auto
-        /// The frame as shot at its Rated at, through the film: the neutral aim `PrintAim()`, so no
-        /// automatic exposure placement or filtration. Recorded from recipe version 4.
         case original
     }
 
@@ -68,20 +59,14 @@ public struct AutomaticBaseline: Sendable, Equatable, Codable {
         self.aim = aim
         self.analysisVersion = analysisVersion
         self.resolverVersion = resolverVersion
-        // Halation stays live under a pin, as grain does (`DevelopmentResolver.resolve`), so the pin keeps none of the
-        // control: a frame pinned at another amount needs no newer recipe once the control is back at the stock's own.
-        // An Original starting point has no Auto corrections, including Neutral's auto polish.
         var render = baseRender
         render.halationAmount = nil
         if origin == .original { render.autoPresence = nil }
-        // The output gamut mapping is the frame's, after the render (`Recipe.Render.outputGamut`): the pin keeps none of it.
         render.outputGamut = nil
         self.baseRender = render
         self.origin = origin
     }
 
-    /// The Original starting point of the raw `sourceSHA256` through `stock` with `controls`, at the
-    /// current resolver: `baseRender` is what they give at `PrintAim()`.
     public static func original(sourceSHA256: String, stockID: String, stockDigest: String, controls: RollControls,
                                 baseRender: Recipe.Render) -> AutomaticBaseline {
         AutomaticBaseline(sourceSHA256: sourceSHA256, stockID: stockID, stockDigest: stockDigest, controls: controls,
@@ -89,7 +74,6 @@ public struct AutomaticBaseline: Sendable, Equatable, Codable {
                           origin: .original)
     }
 
-    /// Whether the pin is what its origin says: an Original's aim is the neutral one with no Auto polish.
     public var isConsistent: Bool { origin == .auto || (aim == PrintAim() && baseRender.autoPresence == nil) }
 
     private enum CodingKeys: String, CodingKey {
@@ -106,8 +90,6 @@ public struct AutomaticBaseline: Sendable, Equatable, Codable {
         analysisVersion = try values.decode(String.self, forKey: .analysisVersion)
         resolverVersion = try values.decode(String.self, forKey: .resolverVersion)
         baseRender = try values.decode(Recipe.Render.self, forKey: .baseRender)
-        // Absent from every pin before 2026-10-30, all of them Auto's; an origin this build does not
-        // know fails the read, so the recipe is preserved rather than taken for an Auto pin.
         origin = try values.decodeIfPresent(Origin.self, forKey: .origin) ?? .auto
     }
 
@@ -121,23 +103,16 @@ public struct AutomaticBaseline: Sendable, Equatable, Codable {
         try values.encode(analysisVersion, forKey: .analysisVersion)
         try values.encode(resolverVersion, forKey: .resolverVersion)
         try values.encode(baseRender, forKey: .baseRender)
-        // An Auto pin is written as before Original existed.
         if origin != .auto { try values.encode(origin, forKey: .origin) }
     }
 }
 
-/// Editable intent and its source-bound starting point. The app releases an edit from Auto once its
-/// values are identity (`isEmpty`); one from Original is kept with identity values, since starting
-/// there is itself the frame's choice. The resolver can retain a pin with identity values for
-/// Compare to Auto.
 public struct ManualEdit: Sendable, Equatable, Codable {
     public var adjustments: ManualAdjustments {
         didSet { maskNotes = maskNotes.keeping(adjustments.masks) }
     }
     public var baseline: AutomaticBaseline
     public var curveVersion: String
-    /// Mask names and each seed's provenance: not pixels, so never in a fingerprint or a develop's
-    /// comparison. They go with their masks, here and when `adjustments` changes.
     public var maskNotes: MaskNotes
 
     public init(adjustments: ManualAdjustments, baseline: AutomaticBaseline,
@@ -163,11 +138,9 @@ public struct ManualEdit: Sendable, Equatable, Codable {
         try values.encode(adjustments, forKey: .adjustments)
         try values.encode(baseline, forKey: .baseline)
         try values.encode(curveVersion, forKey: .curveVersion)
-        // A frame with no masks is written as before they existed.
         if !maskNotes.isEmpty { try values.encode(maskNotes, forKey: .maskNotes) }
     }
 
-    /// An edit from Auto with every value at identity: the automatic result itself, so its pin goes.
     public var isEmpty: Bool { adjustments.isIdentity && baseline.origin == .auto }
 }
 
@@ -194,10 +167,6 @@ public enum DevelopmentResolver {
         }
     }
 
-    /// Preview, comparison, and export use this same conversion. Grain, halation and stock choices stay live;
-    /// unchanged automatic choices retain their recorded resolved render across analysis updates. `halation` is
-    /// the multiple of the stock's own (`OutputSettings.halationAmount`). An explicit preview trial may select
-    /// another revision of the same stock. Resolve it like a stock switch, keeping the saved pin intact.
     public static func resolve(stock: Stock, stockDigest: String, controls: RollControls, aim: PrintAim,
                                manual: ManualEdit?, grain: Float, halation: Float = 1, grainSeed: UInt32,
                                sharpen: Bool = true, origin: AutomaticBaseline.Origin = .auto,
@@ -219,8 +188,6 @@ public enum DevelopmentResolver {
             if baseline.stockID == stock.id && baseline.stockDigest == stockDigest && baseline.controls == controls {
                 settings = baseline.baseRender.settings
             } else {
-                // Keep this registry explicit: future mappings must retain a case for the recorded
-                // version instead of silently remapping an existing edit.
                 switch baseline.resolverVersion {
                 case currentVersion: settings = controls.settings(for: stock, aim: baseline.aim)
                 case "2026-12-05-1":
@@ -233,11 +200,7 @@ public enum DevelopmentResolver {
                                                        neutralCorrection: NeutralAuto.legacyWhiteBalanceCorrection)
                 default: throw Failure.unsupportedResolver(baseline.resolverVersion)
                 }
-                // The pin's tone step keeps the version it recorded, as the edit keeps its Light compiler: a new stock or
-                // rating solves its table again, and by the rules the frame was saved on (`PrintTone.versions`).
                 if let recorded = baseline.baseRender.tone, settings.tone.isActive { settings.tone.version = recorded.version }
-                // Neutral's auto polish follows the Auto starting point when switching stocks or controls,
-                // while preserving pre-polish Neutral pins and leaving Original untouched.
                 if baseline.origin == .auto,
                    baseline.stockID != stock.id || baseline.baseRender.autoPresence != nil {
                     settings.autoPresence = NeutralAuto.autoPresence(for: stock, referenceStops: baseline.aim.level)
@@ -263,7 +226,6 @@ public enum DevelopmentResolver {
         settings.grain = grain
         settings.grainSeed = grainSeed
         settings.halation = stock.halation != nil
-        // A stock without halation takes none of the control, so its settings do not move with it.
         settings.halationAmount = settings.halation ? halation : 1
         settings.sharpen = sharpen
         return settings

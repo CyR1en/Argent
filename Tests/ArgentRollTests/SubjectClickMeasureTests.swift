@@ -7,16 +7,10 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// The real Subject click (`MaskInference.ask` through `BundledSmartMasks`) on a list of raws, for the proof against the research (masking plan decisions 19 to 24): for each entry of
-/// `ARGENT_SUBJECT_LIST` (`[{id, raw}]`), the outcome, the stored raster and every decision of its provenance are written to `ARGENT_SUBJECT_OUT` as `<id>.row.json` and `<id>.raster.png`.
-/// Needs `build/models` (or `ARGENT_MASK_MODELS`) with all four models. Off unless `ARGENT_MEASURE=1`.
-///
-///     ARGENT_MEASURE=1 ARGENT_SUBJECT_LIST=<json> ARGENT_SUBJECT_OUT=<folder> swift test -c release -Xswiftc -enable-testing --filter SubjectClickMeasureTests
 @Suite(.serialized, .rawDecodes, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1" && ProcessInfo.processInfo.environment["ARGENT_SUBJECT_LIST"] != nil))
 struct SubjectClickMeasureTests {
     struct Entry: Codable { var id: String; var raw: String }
 
-    /// A frame's header where `ARWFrameInfo` can read it, else the orientation alone (what X1's harness gave non-TIFF raws).
     static func info(_ url: URL) -> ARWFrameInfo {
         if let real = try? ARWFrameInfo.read(from: url) { return real }
         var value = ARWFrameInfo()

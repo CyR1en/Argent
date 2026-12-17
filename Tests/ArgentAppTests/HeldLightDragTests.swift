@@ -5,24 +5,18 @@ import SwiftUI
 import Testing
 @testable import ArgentApp
 
-/// A Light-tab drag held while the model replaces its gesture (a reset, a paste, an undo or a redo), driven as a hand drives it: the
-/// inspector in a window, the slider's or the value's own tracking loop taking the pointer's moves from that window, and an undo
-/// manager that groups by event as the window's does, so a group opened while the slider tracks closes only after the release.
 @MainActor @Suite(.serialized) struct HeldLightDragTests {
-    /// The inspector on a frame of a settled roll, in a window of its own.
     @MainActor struct Inspector {
         let model: RollModel
         let frame: Frame
         let window: EventWindow
 
-        /// The open page's slider for `slider`.
         func slider(_ slider: ManualAdjustments.Slider) throws -> AdjustmentSliderControl {
             window.contentView?.layoutSubtreeIfNeeded()
             let root = try #require(window.contentView)
             return try #require(AdjustmentSliderControl.sliders(in: .light, under: root).first { $0.spec == .light(slider) })
         }
 
-        /// The value at the end of `slider`'s row, which a drag over it scrubs.
         func value(_ slider: ManualAdjustments.Slider) throws -> ValueScrubView {
             func found(_ view: NSView) -> [ValueScrubView] {
                 if let scrub = view as? ValueScrubView { return scrub.spec == .light(slider) ? [scrub] : [] }
@@ -34,13 +28,9 @@ import Testing
         }
 
         func values() -> ManualAdjustments { model.manualAdjustments(for: frame) }
-        /// What the frame view prints, a drag's steps included.
         func printed() -> ManualAdjustments? { model.printedEdit(for: frame)?.adjustments }
     }
 
-    /// A roll whose Auto has settled, `values` on its frame `index` as their own undo step, and the inspector on that frame, or on the
-    /// selected frame as the window shows it, made again for each (`ContentView`). It is open on `focus`: Detail, whose Clarity
-    /// the drags here hold, unless a test drags another page's slider.
     private func withInspector(_ values: ManualAdjustments, on index: Int = 0, followingSelection: Bool = false,
                                focus: AdjustInspectorTab = .detail,
                                _ body: (Inspector, [Frame]) async throws -> Void) async throws {
@@ -78,7 +68,6 @@ import Testing
         }
     }
 
-    /// Waits for the sliders of `focus`'s page to be drawn, enabled, and to stay where they are.
     private func settled(_ window: NSWindow, on focus: AdjustInspectorTab) async throws {
         var last: [NSRect] = [], still = 0
         for _ in 0..<500 where still < 3 {
@@ -86,7 +75,6 @@ import Testing
             window.contentView?.layoutSubtreeIfNeeded()
             let sliders = window.contentView.map { AdjustmentSliderControl.sliders(in: focus == .crop ? .crop : .light, under: $0) } ?? []
             let frames = sliders.map { $0.convert($0.bounds, to: nil) }
-            // Crop's page opens on its crop face, whose one slider is Straighten's dial.
             let ready = (focus == .crop ? sliders.map(\.spec) == [.geometry(.straighten)]
                          : sliders.map(\.spec) == focus.sliders.map { AdjustmentSliderSpec.light($0) }) && sliders.allSatisfy(\.isEnabled)
             still = ready && frames == last ? still + 1 : 0
@@ -95,31 +83,23 @@ import Testing
         try #require(still >= 3, "\(focus.title)'s sliders, drawn and enabled")
     }
 
-    /// The end of the turn, where the undo manager closes the group the turn opened.
     private func endTurn() async {
         try? await Task.sleep(for: .milliseconds(5))
     }
 
-    // MARK: The hand
-
-    /// The pointer, during a press: each move is made an event where the control is drawn when its loop takes it.
     @MainActor struct Hand {
         let window: EventWindow
 
-        /// Moves the pointer to `point` and waits for the control's loop to take the move.
         func move(_ point: @escaping @MainActor (EventWindow) -> NSPoint) async throws {
             window.queue(.leftMouseDragged, at: point)
-            // Twenty seconds at most: two were not enough when another suite held the main actor.
             for _ in 0..<20000 where !window.isWaiting { try await Task.sleep(for: .milliseconds(1)) }
             try #require(window.isWaiting, "the move was taken")
         }
 
-        /// Moves to where `value` stands on `slider`'s track.
         func move(to value: Float, on slider: AdjustmentSliderControl) async throws {
             try await move { _ in HeldLightDragTests.point(value, on: slider) }
         }
 
-        /// Moves right by `units` of `slider`'s value, from wherever the pointer is.
         func move(by units: Float, on slider: AdjustmentSliderControl) async throws {
             try await move { window in
                 let track = HeldLightDragTests.track(of: slider), span = slider.spec.range.upperBound - slider.spec.range.lowerBound
@@ -127,7 +107,6 @@ import Testing
             }
         }
 
-        /// Moves right by `points`, as a scrub of a value counts them, one step a point.
         func move(byPoints points: CGFloat) async throws {
             try await move { window in NSPoint(x: window.location.x + points, y: window.location.y) }
         }
@@ -137,16 +116,11 @@ import Testing
         (slider.cell as? NSSliderCell)?.barRect(flipped: slider.isFlipped) ?? .zero
     }
 
-    /// Where `value` stands on `slider`'s track, in its window.
     static func point(_ value: Float, on slider: AdjustmentSliderControl) -> NSPoint {
         let track = track(of: slider)
         return slider.convert(NSPoint(x: track.minX + slider.spec.fraction(of: value) * track.width, y: slider.bounds.midY), to: nil)
     }
 
-    /// Presses `control` at `press`, runs `held` while the button stays down, then lets go where the pointer is, with no move of its
-    /// own. The press is sent from the run loop, as an event is, so the main actor's work runs inside the control's loop as it does
-    /// in the app: `held`, the slider's own timed write, and the inspector's updates.
-    ///
     /// From the run loop's own turn, and not from one that a suite running beside this one has begun inside its main-actor work, as
     /// `ContextMenuTests.settle` does: the main actor is that work's until its turn ends, so nothing of the main actor's ran inside
     /// the control's loop, `held` did not move the pointer, and the press was let go when the loop gave up thirty seconds later.
@@ -176,17 +150,14 @@ import Testing
         await endTurn()
     }
 
-    /// Presses `slider`'s knob.
     private func hold(_ slider: AdjustmentSliderControl, _ held: @escaping @MainActor (Hand) async throws -> Void) async throws {
         try await hold(slider, at: { _ in Self.point(Float(slider.doubleValue), on: slider) }, held)
     }
 
-    /// Presses the middle of a row's value.
     private func hold(_ value: ValueScrubView, _ held: @escaping @MainActor (Hand) async throws -> Void) async throws {
         try await hold(value, at: { _ in value.convert(NSPoint(x: value.bounds.midX, y: value.bounds.midY), to: nil) }, held)
     }
 
-    /// Waits for `slider`'s knob and what VoiceOver reads of its row to show `value`, then expects them to.
     private func expectShown(_ value: Float, on slider: AdjustmentSliderControl, _ comment: String,
                              sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let spoken = slider.spec.spoken(value)
@@ -197,20 +168,14 @@ import Testing
         #expect(slider.accessibilityValueDescription() == spoken, "value: \(comment)", sourceLocation: sourceLocation)
     }
 
-    /// Waits for the frame view's print to hold `values`.
     private func expectPrinted(_ values: ManualAdjustments, _ inspector: Inspector, _ comment: String,
                                sourceLocation: SourceLocation = #_sourceLocation) async throws {
         for _ in 0..<300 where inspector.printed() != values { try await Task.sleep(for: .milliseconds(5)) }
         #expect(inspector.printed() == values, "\(comment)", sourceLocation: sourceLocation)
     }
 
-    /// A drag's first write goes at once; with this, every later one waits for the release, so it is still queued when a test looks.
     private static let queued: CFTimeInterval = 60
 
-    // MARK: An ordinary drag
-
-    /// With nothing to replace its gesture, a drag is as it was: its first step is printed at once and the rest wait their turn, the
-    /// edit is untouched until the release, which writes the newest value as one undo step.
     @Test func anOrdinaryDragPrintsItsStepsAndWritesTheLastAtReleaseAsOneStep() async throws {
         let start = try ManualAdjustments(exposureEV: 0.5, presence: Presence([.clarity: 10]))
         try await withInspector(start) { inspector, _ in
@@ -234,7 +199,6 @@ import Testing
         }
     }
 
-    /// The baseline upgrade takes the newest slider value before replacing the gesture, even when the preceding step was zero.
     @Test(arguments: [Float(0), 20])
     func aBaselineUpdateKeepsTheQueuedSliderValue(_ delivered: Float) async throws {
         let start = try ManualAdjustments(presence: Presence([.clarity: 10], version: "2026-11-11-1"))
@@ -262,19 +226,15 @@ import Testing
         }
     }
 
-    /// Straighten's dial is a tape under a fixed needle: a press turns nothing, the tape follows the pointer a tenth of a degree a
-    /// point, it rests on level within the detent and goes on from where the pointer really is, and the whole drag is one undo step.
     @Test func aDragOfTheStraightenDialTurnsTheTapeUnderItsNeedleAsOneStep() async throws {
         try await withInspector(try ManualAdjustments(exposureEV: 0.5), focus: .crop) { inspector, _ in
             let model = inspector.model, frame = inspector.frame
             let root = try #require(inspector.window.contentView)
             let dial = try #require(AdjustmentSliderControl.sliders(in: .crop, under: root).first { $0.spec.isStraighten })
             #expect(dial.bounds.height == AdjustmentSliderControl.dialHeight)
-            // The needle stays at the dial's middle wherever the tape stands.
             let needle = try #require(dial.cell as? NSSliderCell).knobRect(flipped: dial.isFlipped).midX
             #expect(abs(needle - dial.bounds.midX) < 0.01)
             @MainActor func angle() -> Float { model.geometrySettings(for: frame).straighten }
-            // Off the needle: on a track, a press here would have jumped the value to it.
             try await hold(dial, at: { _ in dial.convert(NSPoint(x: dial.bounds.midX + 40, y: dial.bounds.midY), to: nil) }) { hand in
                 #expect(dial.doubleValue == 0)
                 try await hand.move(byPoints: -25)
@@ -292,7 +252,6 @@ import Testing
             #expect(angle() == 0)
             #expect(model.manualAdjustments(for: frame).exposureEV == 0.5)
 
-            // A press let go where it was turns nothing, and so does not bring a fine angle beside level to its rest.
             model.setGeometry(try model.geometrySettings(for: frame).settingStraighten(0.1), for: frame)
             // Where the dial is going, not where its glide has got to: a window another suite's covers does not animate.
             for _ in 0..<400 where Float(dial.settledValue) != 0.1 { try await Task.sleep(for: .milliseconds(5)) }
@@ -304,8 +263,6 @@ import Testing
         }
     }
 
-    /// The menu bar's state reads the edit and not the print, the Frame menu's Distortion item included, so a drag's steps do not
-    /// make it read again.
     @Test func aDragsStepsDoNotMakeTheMenuStateReadAgain() async throws {
         let start = try ManualAdjustments(exposureEV: 0.5, presence: Presence([.clarity: 10]))
         try await withInspector(start) { inspector, _ in
@@ -324,18 +281,13 @@ import Testing
         }
     }
 
-    // MARK: A reset with a write queued
-
     enum Reset: String, CaseIterable, Sendable { case presence, light, currentAuto, original }
 
-    /// Each reset, invoked while a drag holds a write it has not made yet, holds through the release: the queued value is the old
-    /// gesture's and is not written. The row and the knob show what the reset left while the button is still down.
     @Test(arguments: Reset.allCases)
     func aResetWithAWriteQueuedHoldsThroughTheRelease(_ reset: Reset) async throws {
         let start = try ManualAdjustments(exposureEV: 0.5, contrast: 20, presence: Presence([.clarity: 10, .vibrance: 20]))
         try await withInspector(start, focus: reset == .light ? .light : .detail) { inspector, _ in
             let model = inspector.model, frame = inspector.frame
-            // A slider of the group the reset clears.
             let dragged: ManualAdjustments.Slider = reset == .light ? .light(.contrast) : .presence(.clarity)
             let slider = try inspector.slider(dragged)
             slider.dragWriteInterval = Self.queued
@@ -364,9 +316,6 @@ import Testing
         }
     }
 
-    // MARK: A paste with a write queued
-
-    /// A paste that lands while a drag holds a write it has not made yet holds through the release.
     @Test func aPasteWithAWriteQueuedHoldsThroughTheRelease() async throws {
         let start = try ManualAdjustments(shadows: 10, presence: Presence([.clarity: 5]))
         try await withInspector(start, on: 1) { inspector, frames in
@@ -403,7 +352,6 @@ import Testing
                 try await hand.move(to: 40, on: clarity)
                 try await hand.move(to: 60, on: clarity)
                 model.resetPresence(for: inspector.frame)
-                // As the write's timer does when it fires in this turn.
                 slider.writePending()
                 try await expectShown(0, on: clarity, "the reset's value")
                 #expect(inspector.printed() == start.clearing(.presence), "nothing printed over the reset")
@@ -412,10 +360,6 @@ import Testing
         }
     }
 
-    // MARK: An undo or a redo while a drag is held
-
-    /// An undo while a drag is held takes the drag's steps back with it, and the release does not write them, nor the undone values
-    /// the print held under them. Undone to a state that still has an edit, so the release could have written one.
     @Test func anUndoWhileADragIsHeldIsNotReversedAtTheRelease() async throws {
         let first = try ManualAdjustments(exposureEV: 1)
         try await withInspector(first) { inspector, _ in
@@ -439,7 +383,6 @@ import Testing
         }
     }
 
-    /// A redo while a drag is held is not reversed at the release either.
     @Test func aRedoWhileADragIsHeldIsNotReversedAtTheRelease() async throws {
         let first = try ManualAdjustments(exposureEV: 1), second = try first.setting(.light(.contrast), to: 20)
         try await withInspector(first) { inspector, _ in
@@ -465,10 +408,6 @@ import Testing
         }
     }
 
-    // MARK: A drag that goes on after the replacement
-
-    /// After a reset the drag goes on from the value the reset left, the knob taken up where the pointer is: a move is shown and
-    /// printed from there, and the release writes it. The hold is one undo step, the reset in it.
     @Test func aDragGoesOnFromWhatAResetLeft() async throws {
         let start = try ManualAdjustments(exposureEV: 0.5, presence: Presence([.clarity: 10, .vibrance: 20]))
         try await withInspector(start) { inspector, _ in
@@ -493,7 +432,6 @@ import Testing
         }
     }
 
-    /// After an undo the drag goes on from the undone edit, and its release is a new step.
     @Test func aDragGoesOnFromWhatAnUndoLeft() async throws {
         let first = try ManualAdjustments(exposureEV: 1)
         try await withInspector(first) { inspector, _ in
@@ -522,7 +460,6 @@ import Testing
         }
     }
 
-    /// A scrub of a row's value goes on from what a reset left too: one step a point from there, not from where the scrub began.
     @Test func aScrubGoesOnFromWhatAResetLeft() async throws {
         let start = try ManualAdjustments(exposureEV: 0.5, presence: Presence([.clarity: 10, .vibrance: 20]))
         try await withInspector(start) { inspector, _ in
@@ -541,10 +478,6 @@ import Testing
         }
     }
 
-    // MARK: A change of frame while a drag is held
-
-    /// The inspector moving to another frame while a drag is held takes the row, its slider and any write it has queued away with it:
-    /// the old frame keeps the drag as far as the print had it, as one step, nothing reaches the new frame, and no gesture stays open.
     @Test func aFrameChangeWhileADragIsHeldKeepsTheDragSoFarAndNothingElse() async throws {
         let start = try ManualAdjustments(exposureEV: 0.5, presence: Presence([.clarity: 10]))
         try await withInspector(start, followingSelection: true) { inspector, frames in
@@ -556,7 +489,6 @@ import Testing
                 try await hand.move(to: 60, on: clarity)
                 printed = inspector.printed()
                 model.selection = other.id
-                // Longer than the slider's write interval, so a write it had queued would have landed by now.
                 try await Task.sleep(for: .milliseconds(200))
             }
             #expect(printed != nil && inspector.values() == printed, "the drag as far as the print had it")
@@ -566,13 +498,8 @@ import Testing
         }
     }
 
-    // MARK: Undo steps for a hold
-
     enum Replacement: String, CaseIterable, Sendable { case reset, paste }
 
-    /// A reset or a paste that lands while a drag is held is undone with the drag, in one step: the window's undo manager closes its
-    /// group only once the slider's tracking loop has let go, so the drag so far, the write and the rest of the drag share it. The
-    /// paste's place in this is the resets' rule (docs/presence-plan.md, section 3).
     @Test(arguments: Replacement.allCases)
     func aResetOrAPasteDuringAHeldDragIsUndoneWithTheDrag(_ replacement: Replacement) async throws {
         let start = try ManualAdjustments(shadows: 10, presence: Presence([.clarity: 5]))
@@ -605,10 +532,8 @@ import Testing
 /// does while the window server waits.
 final class EventWindow: NSWindow {
     private var queued: [(type: NSEvent.EventType, point: @MainActor (EventWindow) -> NSPoint)] = []
-    /// Where the pointer is: the last event taken.
     private(set) var location = NSPoint.zero
     private(set) var timedOut = false
-    /// Nothing is queued: the last move was taken.
     var isWaiting: Bool { queued.isEmpty }
 
     func queue(_ type: NSEvent.EventType, at point: @escaping @MainActor (EventWindow) -> NSPoint) { queued.append((type, point)) }
@@ -655,13 +580,11 @@ private final class RunLoopNesting: @unchecked Sendable {
     }
 }
 
-/// What the run loop's timer hands to the main thread, where it runs.
 private final class Unchecked<Value>: @unchecked Sendable {
     let value: Value
     init(_ value: Value) { self.value = value }
 }
 
-/// The Adjust inspector on the selected frame, made again for each, as the window shows it.
 private struct SelectedInspector: View {
     @Environment(RollModel.self) private var model
 

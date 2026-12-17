@@ -1,6 +1,5 @@
 import Foundation
 
-/// A settings-free read of one version of a raw.
 public struct LensFile: Sendable, Equatable {
     public let correction: SonyLensCorrection?
     public let picture: MaskSpace?

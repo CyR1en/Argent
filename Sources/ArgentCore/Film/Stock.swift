@@ -10,9 +10,7 @@ public enum StockError: Error, CustomStringConvertible {
     case unreadableCube(String, reason: String)
     case unreadableBinary(String, reason: String)
     case sizeMismatch(file: String, manifest: Int, found: Int)
-    /// A file the manifest's `assets` names is missing, or its bytes are not the SHA-256 it declares.
     case assetMismatch(file: String, reason: String)
-    /// A process, print medium or capture illuminant the stock does not offer.
     case unknownVariant(kind: String, id: String)
 
     public var description: String {
@@ -31,30 +29,21 @@ public enum StockError: Error, CustomStringConvertible {
     }
 }
 
-/// Where the Negative LUT's input coordinate lives.
-///
-/// `sceneLog` is every schema 1 and 2 stock: scene-linear RGB through the legacy `[0, 1]` `LogEncoding`.
-/// `layerLog` is schema 3's post-rating layer exposure: raw `log2(max(E, f0) / g)` addressed once through the
-/// `ARGLUT3D` v2 trailer domain (docs/film-emulation-plan.md, section 2.1), never pre-normalized.
 public enum NegativeCoordinateSpace: String, Sendable, Equatable, Hashable, Codable {
     case sceneLog
     case layerLog
 }
 
-/// The medium the Print LUT models, which decides the print's mid-gray anchor: a reflection paper prints
-/// scene mid-gray at 0.18, a projection print film at its Laboratory Aim Density, silver at its paper grade.
 public enum PrintMedium: String, Sendable, Equatable, Hashable, Codable, CaseIterable {
     case reflection
     case projection
     case silver
 }
 
-/// The film gate a frame is printed from: it sets the film-plane scale of grain, halation and optics.
 public enum FilmFormat: String, Sendable, Equatable, Hashable, Codable, CaseIterable {
     case mm35 = "35mm"
     case mm120 = "120"
 
-    /// The frame's long edge on the film plane.
     public var longEdgeMicrometres: Float {
         switch self {
         case .mm35: return 36_000
@@ -70,15 +59,10 @@ public enum FilmFormat: String, Sendable, Equatable, Hashable, Codable, CaseIter
     }
 }
 
-/// Schema 3's scene-to-layer exposure transform: `E_lin = g * M * (v' / (g * nativeReferenceGray))`, applied in
-/// Float32 after gamut compression, then the exact-reference `hypot` soft floor (docs/film-emulation-plan.md,
-/// section 2.1). The manifest writes `M` row-major, `[[r00, r01, r02], [r10, r11, r12], [r20, r21, r22]]`.
 public struct ExposureTransform: Sendable, Equatable {
     /// The matrix in simd's column-major storage, so `matrix * v` applies the manifest's rows to `v`.
     public var matrix: simd_float3x3
-    /// The soft floor's `epsilon`, finite and non-negative.
     public var softFloorEpsilon: Float
-    /// The camera gray of the stock's native reference illuminant over mid-gray, positive per channel.
     public var nativeReferenceGray: SIMD3<Float>
 
     public init(matrix: simd_float3x3, softFloorEpsilon: Float = 0.02,
@@ -88,7 +72,6 @@ public struct ExposureTransform: Sendable, Equatable {
         self.nativeReferenceGray = nativeReferenceGray
     }
 
-    /// From the manifest's row-major rows.
     public init(rows: [SIMD3<Float>], softFloorEpsilon: Float = 0.02,
                 nativeReferenceGray: SIMD3<Float> = SIMD3<Float>(repeating: 1)) {
         precondition(rows.count == 3, "an exposure transform has three rows")
@@ -96,25 +79,16 @@ public struct ExposureTransform: Sendable, Equatable {
                   nativeReferenceGray: nativeReferenceGray)
     }
 
-    /// Row `index` as the manifest writes it.
     public func row(_ index: Int) -> SIMD3<Float> { matrix.transpose[index] }
-    /// Column `index`: what a unit input on that channel contributes.
     public func column(_ index: Int) -> SIMD3<Float> { matrix[index] }
-    /// The manifest's row-major form.
     public var rows: [[Float]] { (0..<3).map { let r = row($0); return [r.x, r.y, r.z] } }
-    /// `M * v`.
     public func apply(_ v: SIMD3<Float>) -> SIMD3<Float> { matrix * v }
 }
 
-/// Phase 3 datasheet emulsion MTF: nonnegative pre-negative optical turbidity and bounded post-negative chemical
-/// adjacency, per layer (docs/film-emulation-plan.md, section 2.6).
 public struct EmulsionOptics: Sendable, Equatable, Codable {
     public struct Turbidity: Sendable, Equatable, Codable {
-        /// Each layer's narrow Gaussian sigma on the film plane.
         public var sigmaUm: SIMD3<Float>
-        /// Each layer's weight `q` of the wide Gaussian, in `0...1`.
         public var wideWeight: SIMD3<Float>
-        /// The wide Gaussian's sigma over the narrow one.
         public var wideRatio: Float
 
         public init(sigmaUm: SIMD3<Float>, wideWeight: SIMD3<Float>, wideRatio: Float) {
@@ -125,11 +99,8 @@ public struct EmulsionOptics: Sendable, Equatable, Codable {
     }
 
     public struct Adjacency: Sendable, Equatable, Codable {
-        /// Each layer's adjacency gain `alpha`, non-negative.
         public var gain: SIMD3<Float>
-        /// Each layer's wide Gaussian radius `b` on the film plane.
         public var radiusUm: SIMD3<Float>
-        /// The narrow radius over the wide one, in `(0, 1)`.
         public var narrowRatio: Float
 
         public init(gain: SIMD3<Float>, radiusUm: SIMD3<Float>, narrowRatio: Float) {
@@ -168,18 +139,12 @@ public struct EmulsionOptics: Sendable, Equatable, Codable {
     }
 }
 
-/// Phase 2 continuous positive dye-cloud grain (docs/film-emulation-plan.md, section 2.5).
 public struct StructuralGrain: Sendable, Equatable, Codable {
     public var modelVersion: Int
-    /// The positive marginal's toe law, for example `gammaQuantile`.
     public var positiveToeLaw: String
-    /// The dye-cloud diameters of the grain's spatial bands on the film plane.
     public var bandCloudDiametersUm: [Float]
-    /// The fine band's share of variance at a 48 micrometre aperture, one per density knot, in `0...1`.
     public var fineVarianceShare48: [Float]
-    /// Net density knots, strictly increasing.
     public var densityKnotsNet: [Float]
-    /// The fog's dye sigma at 48 micrometres per layer, non-negative.
     public var fogSigma48: SIMD3<Float>
 
     public init(modelVersion: Int, positiveToeLaw: String, bandCloudDiametersUm: [Float], fineVarianceShare48: [Float],
@@ -213,18 +178,12 @@ public struct StructuralGrain: Sendable, Equatable, Codable {
     }
 }
 
-/// Phase 3 capture-light transforms: per scene illuminant, the matrix `K_L`, the layer gains `h_L` and the
-/// post-compression camera gray `g'_L` (docs/film-emulation-plan.md, section 2.7). The native light remains the
-/// native transform. Other lights use signed matrices fitted offline to their spectral prints. Archived
-/// revisions retain the transforms they were released with.
 public struct CaptureResponse: Sendable, Equatable {
     public struct IlluminantTransform: Sendable, Equatable {
         public var displayName: String
         /// `K_L` in simd's column-major storage; the manifest writes it row-major, and `K_L * 1 = 1`.
         public var matrix: simd_float3x3
-        /// `h_L`, positive.
         public var targetGain: SIMD3<Float>
-        /// `g'_L`, positive.
         public var cameraGray: SIMD3<Float>
 
         public init(displayName: String, matrix: simd_float3x3, targetGain: SIMD3<Float>, cameraGray: SIMD3<Float>) {
@@ -235,7 +194,6 @@ public struct CaptureResponse: Sendable, Equatable {
         }
     }
 
-    /// The illuminant the stock is natively timed for, one of `illuminants`' keys.
     public var nativeIlluminant: String
     public var illuminants: [String: IlluminantTransform]
 
@@ -246,10 +204,6 @@ public struct CaptureResponse: Sendable, Equatable {
 }
 
 extension Stock {
-    /// The capture light a look naming `id` renders under: `nil`, the stock's native transform, for no light, for a light
-    /// the stock does not offer, and for its native light when that light's entry is the native transform itself. Every
-    /// stock baked since 2026-12-08 has that, so choosing its native light is choosing no light. An archived revision
-    /// whose native entry is a transform of its own keeps the id, and renders as it was released.
     public func captureIlluminant(_ id: String?) -> String? {
         guard let id, let response = captureResponse, let light = response.illuminants[id] else { return nil }
         if id == response.nativeIlluminant, let native = exposureTransform, light.matrix == native.matrix,
@@ -259,25 +213,19 @@ extension Stock {
         return id
     }
 
-    /// The capture transform a look naming `id` exposes through, `nil` for the stock's native transform
-    /// (`captureIlluminant(_:)`).
     public func captureTransform(_ id: String?) -> CaptureResponse.IlluminantTransform? {
         captureIlluminant(id).flatMap { captureResponse?.illuminants[$0] }
     }
 }
 
-/// A datasheet-backed development of the same negative, for example a push: its own Negative LUT and density
-/// range, and optionally its own print, paper exposure and grain.
 public struct ProcessVariant: Sendable {
     public let id: String
     public let displayName: String
-    /// Where the curves come from, for example `Kodak E-4040`.
     public let provenance: String
     public let densityRange: Float
     public let negative: LUT3D
     public let print: LUT3D?
     public let exposurePerUnit: SIMD3<Float>?
-    /// The process's own `Stock.exposureJacobian`, beside its `exposurePerUnit`, in the Print LUT units of its `densityRange`.
     public let exposureJacobian: simd_float3x3?
     public let grain: GrainTable?
     public let negativeFile: String
@@ -298,7 +246,6 @@ public struct ProcessVariant: Sendable {
         self.exposurePerUnit = exposurePerUnit
         self.exposureJacobian = exposureJacobian
         self.grain = grain
-        // Names a manifest gave are kept as they are; `Stock.write` names the binaries of a variant made in code.
         self.negativeFile = negativeFile ?? "process-\(id)-negative.cube"
         self.negativeBinary = negativeBinary
         self.printFile = print == nil ? nil : printFile ?? "process-\(id)-print.cube"
@@ -306,20 +253,15 @@ public struct ProcessVariant: Sendable {
     }
 }
 
-/// A curated alternate print medium for the same negative, for example a softer optical paper.
 public struct PrintMediumVariant: Sendable {
     public let id: String
     public let displayName: String
     public let medium: PrintMedium
-    /// The print's own name where it is a projection print film, for `Stock.afterLine`.
     public let modelledPrint: String?
     public let print: LUT3D
     public let exposurePerUnit: SIMD3<Float>
-    /// The medium's own `Stock.exposureJacobian`, in the Print LUT units of the stock's `densityRange`.
     public let exposureJacobian: simd_float3x3?
-    /// The split optical route's enlarger glare `epsilon`, when the medium is printed optically.
     public let enlargerGlare: Float?
-    /// Optional split optical print tables (negative dye → log10 paper exposure, log10 paper exposure → linear Rec. 2020).
     public let splitPrint: SplitOpticalPrint?
     public let file: String
     public let binary: String?
@@ -341,36 +283,18 @@ public struct PrintMediumVariant: Sendable {
     }
 }
 
-/// A film stock as `argent-bake` writes it: the Negative LUT, the Print LUT, and the
-/// numbers that join them.
-///
-/// On disk it is a folder holding `stock.json` and the LUT files the manifest names. Bake
-/// contract 2 writes each LUT twice, as a `.cube` and as a `.lut3d` binary that holds the
-/// same table; the loader takes the binary when the manifest names it and the file is
-/// there, and the `.cube` otherwise. A schema 1 folder has only the `.cube` files.
-///
-/// Schema 3 adds, all optional apart from `emulationRevision`: `negative.coordinateSpace` (`sceneLog` or
-/// `layerLog`), `negative.exposureEncoding` and `negative.exposureTransform` for a layer-log negative,
-/// `print.medium`, `print.exposureJacobian` (and each variant's), the extended `halation` fields, `optics`,
-/// `structuralGrain`, `captureResponse`, `processVariants`, `printVariants`, and `assets`, a map from each asset's plain
-/// file name to the lowercase hex SHA-256 of its bytes. Schema 1 and 2 folders load exactly as before.
 public struct Stock: Sendable {
     public static let manifestName = "stock.json"
-    /// Optional parametric builder specification stored beside `stock.json` for re-editable user stocks.
     public static let specFileName = "spec.json"
-    /// Prefix required for all user-created or user-imported stock identifiers so they never shadow bundled stocks.
     public static let userIDPrefix = "user-"
-    /// The manifest schemas this build reads.
     public static let supportedSchemas = 1...3
 
-    /// Where the stock came from: shipped with Argent, built in the app's stock builder, or imported from a LUT/bundle.
     public enum Origin: String, Sendable, Equatable, Hashable, Codable {
         case bundled
         case userBuilt
         case userImported
     }
 
-    /// Custom RGB tint (0...1 per channel) shown on the stock's canister icon in the dock.
     public struct CanisterColor: Sendable, Equatable, Hashable, Codable {
         public var red: Float
         public var green: Float
@@ -386,50 +310,21 @@ public struct Stock: Sendable {
     }
 
     public let id: String
-    /// The name the app shows: the film's own without its maker, for example "Portra 400".
     public let displayName: String
-    /// The film the stock models, for example "Kodak Portra 400": named only in `afterLine`,
-    /// never as the stock's label. `nil` for a stock modelled on no film, and for a manifest
-    /// written before the field existed.
     public let modelledFilm: String?
     public private(set) var modelledPrint: String?
-    /// How the profile behind the bake was made, for example `synthetic` or `datasheet`.
-    /// Only a stock fitted to ground-truth scans is a look.
     public let status: String
-    /// Where this stock originated.
     public let origin: Origin
-    /// Optional custom canister tint for the dock picker; `nil` falls back to the built-in palette.
     public let canisterColor: CanisterColor?
-    /// Optional short description of the stock's look, used for custom stocks in tooltips and accessibility.
     public let characterLine: String?
-    /// Whether a `spec.json` sits beside `stock.json`, allowing the stock to be reopened in the Stock Builder.
     public let hasSpec: Bool
-    /// The speed printed on the box, which the Negative LUT is baked at.
     public let boxSpeed: Float
-    /// The Negative LUT stores the amount of each of the negative's dyes divided by this,
-    /// and the Print LUT reads them the same way.
     public private(set) var densityRange: Float
-    /// How far one unit of negative dye moves the paper layer behind it, as the magnitude
-    /// of d(log10 paper exposure) / d(dye amount) at the daylight-reference mid-gray, per
-    /// channel: red layer behind cyan dye, green behind magenta, blue behind yellow. Lab
-    /// balance and print exposure divide by it to become a Print LUT offset. A schema 1
-    /// manifest carries none and gets ones, which was the behaviour before contract 2.
     public private(set) var exposurePerUnit: SIMD3<Float>
-    /// d(log10 paper exposure) / d(Print LUT input) at the same mid-gray, every layer against every dye: rows the red,
-    /// green and blue paper layers, columns the cyan, magenta and yellow dyes, in the Print LUT's normalized units, in
-    /// simd's column-major storage (the manifest writes it row-major). Its diagonal is `-exposurePerUnit * densityRange`;
-    /// the rest is what that leaves out, since cyan and yellow dye also absorb in the green layer's band and magenta in the
-    /// blue's. With it a stop of print exposure is a stop on every layer (`PrintExposureMap`); `nil` for every stock baked
-    /// before it, schema 1 and 2, Neutral and custom stocks, which keep the diagonal alone, as before.
     public private(set) var exposureJacobian: simd_float3x3?
-    /// Log-encoded scene-linear RGB (schema 3 `layerLog`: raw layer-exposure stops) to normalized dye amounts.
     public private(set) var negative: LUT3D
-    /// Normalized dye amounts to display-linear RGB in the working primaries.
     public private(set) var print: LUT3D
-    /// The stock's grain, when its profile has one: per layer, the dye amount sigma at a 48
-    /// micrometre aperture against the layer's own normalized dye amount.
     public private(set) var grain: GrainTable?
-    /// The stock's halation, when its profile has one.
     public let halation: Halation?
     public let monochrome: MonochromeFilm?
     public let monochromeGrain: Bool
@@ -437,60 +332,37 @@ public struct Stock: Sendable {
     public let scenePresenceReference: Float?
     public let captureIlluminantKelvin: Float?
 
-    // MARK: Schema 3
-
-    /// The manifest schema the stock was read from; 2 for a stock made in code, which writes schema 2.
     public let manifestSchema: Int
-    /// The bake's emulation revision; every schema 3 stock has one, no earlier one does.
     public let emulationRevision: String?
     public let negativeCoordinateSpace: NegativeCoordinateSpace
-    /// Schema 3 `layerLog`'s scene-to-layer exposure transform.
     public let exposureTransform: ExposureTransform?
-    /// The medium `print` models (`inferredPrintMedium(modelledPrint:monochrome:)` for a schema 1 or 2 stock).
     public private(set) var printMedium: PrintMedium
     public let optics: EmulsionOptics?
     public let structuralGrain: StructuralGrain?
     public let captureResponse: CaptureResponse?
     public let processVariants: [ProcessVariant]
     public let printVariants: [PrintMediumVariant]
-    /// The manifest's `assets`: plain file name to lowercase hex SHA-256.
     public let assetDigests: [String: String]
-    /// The folder the stock was loaded from; `nil` for a stock made in code.
     public let sourceDirectory: URL?
-    /// Every file the manifest names, LUTs it may not read included, and every declared asset, sorted. Not every one need
-    /// exist: a schema 2 manifest names its `.cube` files whether or not the bake kept them beside the binaries.
     public let declaredAssetFiles: [String]
-    /// The process and print medium `resolved(processID:printMediumID:)` applied; `nil` on the stock as loaded.
     public private(set) var resolvedProcessID: String?
     public private(set) var resolvedPrintMediumID: String?
-    /// How the stock turns stops of print exposure and lab balance into Print LUT offsets, and offsets back into stops.
     public private(set) var printExposureMap: PrintExposureMap
 
     public var isUserStock: Bool { origin != .bundled }
 
-    /// Halation as the profile gives it, a guess until a point source is shot on film
-    /// (docs/M3-research.md section 4).
     public struct Halation: Sendable, Equatable {
-        /// What `greenShare` means (docs/film-emulation-plan.md, section 2.3, decision D1).
         public enum GreenShareMode: String, Sendable, Equatable, Hashable, Codable {
-            /// Green's returned/direct ratio is `greenShare` times red's.
             case returnRatio
-            /// Green's transported fraction is `greenShare` times red's.
             case transportFraction
         }
 
-        /// The share of the source's energy the base returns.
         public var strength: Float
-        /// Green's share of red's; blue gets none.
         public var greenShare: Float
-        /// The kernel's scale on the film plane.
         public var radiusMicrometres: Float
         public var greenShareMode: GreenShareMode
-        /// The soft knee's threshold above rated mid-gray, in stops.
         public var thresholdStops: Float
-        /// Phase 3's discrete ring and tail weights, six when present.
         public var ringWeights: [Float]?
-        /// The base's thickness, distinct from the Gaussian scale `radiusMicrometres`.
         public var baseThicknessMicrometres: Float?
 
         public init(strength: Float, greenShare: Float, radiusMicrometres: Float,
@@ -558,22 +430,17 @@ public struct Stock: Sendable {
         self.printExposureMap = PrintExposureMap(densityRange: densityRange, exposurePerUnit: exposurePerUnit, jacobian: exposureJacobian)
     }
 
-    /// What a stock that names no medium prints on: silver for black and white, a projection print film where the
-    /// manifest names its print, and reflection paper otherwise.
     public static func inferredPrintMedium(modelledPrint: String?, monochrome: MonochromeFilm?) -> PrintMedium {
         if monochrome != nil { return .silver }
         return modelledPrint == nil ? .reflection : .projection
     }
 
-    /// The stock with `processID`'s development and `printMediumID`'s print applied in place of its own; `nil` keeps
-    /// the stock's own. A stock already resolved resolves again only to the same choice.
     public func resolved(processID: String?, printMediumID: String?) throws -> Stock {
         if processID == resolvedProcessID && printMediumID == resolvedPrintMediumID { return self }
         guard resolvedProcessID == nil, resolvedPrintMediumID == nil else {
             throw StockError.badValue("stock \(id) is already resolved to another process or print medium")
         }
         var view = self
-        // The density range the Jacobian in use was measured in: the stock's, or a process's that brings its own.
         var jacobianRange = densityRange
         if let processID {
             guard let process = processVariants.first(where: { $0.id == processID }) else {
@@ -583,7 +450,6 @@ public struct Stock: Sendable {
             view.densityRange = process.densityRange
             if let grain = process.grain { view.grain = grain }
             if let print = process.print { view.print = print }
-            // The Jacobian goes with the exposurePerUnit it extends, so the two always describe one print.
             if let exposure = process.exposurePerUnit {
                 view.exposurePerUnit = exposure
                 view.exposureJacobian = process.exposureJacobian
@@ -603,8 +469,6 @@ public struct Stock: Sendable {
             view.modelledPrint = medium.medium == .projection ? medium.modelledPrint ?? medium.displayName : nil
             view.resolvedPrintMediumID = printMediumID
         }
-        // The bake gives a stock's processes and prints one density range. Where a manifest gives a process another, the
-        // Jacobian in use is rescaled to the view's units, as the diagonal is by `densityRange` itself.
         if let jacobian = view.exposureJacobian, jacobianRange != view.densityRange {
             view.exposureJacobian = jacobian * (view.densityRange / jacobianRange)
         }
@@ -613,18 +477,9 @@ public struct Stock: Sendable {
         return view
     }
 
-    /// The process variant `processID` names, or `nil`.
     public func processVariant(_ processID: String) -> ProcessVariant? { processVariants.first { $0.id == processID } }
-    /// The print medium variant `printMediumID` names, or `nil`.
     public func printVariant(_ printMediumID: String) -> PrintMediumVariant? { printVariants.first { $0.id == printMediumID } }
 
-    /// The stock in `directory`.
-    ///
-    /// `sharedAssets` are stock folders an archived revision shares files with (`StockArchive`), the bundled stocks. A schema 3
-    /// LUT neither of whose files is in `directory` is read from the first of them whose manifest declares a file with the
-    /// SHA-256 this manifest's `assets` declares for the binary, the folder named by the stock's id first, and verified
-    /// against that digest as a file in `directory` is. A shared file whose bytes differ is passed over, never read in the
-    /// declared one's place, and with none left the load fails. A folder that holds its own files loads as it would without them.
     public static func load(from directory: URL, origin: Origin = .bundled, sharedAssets: [URL] = []) throws -> Stock {
         let manifestURL = directory.appendingPathComponent(manifestName)
         let data: Data
@@ -658,8 +513,6 @@ public struct Stock: Sendable {
                                    midGray: manifest.negative.logEncoding.midGray)
         guard encoding.range > 0, encoding.midGray > 0 else { throw StockError.badValue("logEncoding is degenerate") }
 
-        // Schema 2 always carries it; a schema 2 manifest without it would turn a stop of lab
-        // balance into about 0.8 of a stop without saying so.
         if manifest.schema >= 2, manifest.print.exposurePerUnit == nil {
             throw StockError.badValue("schema \(manifest.schema) needs print.exposurePerUnit")
         }
@@ -719,11 +572,8 @@ public struct Stock: Sendable {
             sourceDirectory: directory, declaredAssetFiles: Array(Set(declared.compactMap { $0 })).sorted())
     }
 
-    /// Writes this stock as a folder: schema 2 (`stock.json`, `negative.lut3d`, `print.lut3d`) for a schema 1 or 2
-    /// stock, and schema 3 with every variant's `.lut3d` and an `assets` map of their SHA-256 for a schema 3 one.
     public func write(to directory: URL) throws {
         if manifestSchema >= 3 { return try writeSchema3(to: directory) }
-        // Schema 2 has no place for it, and a stock that lost it would render its lab balance another way.
         guard exposureJacobian == nil else { throw StockError.badValue("a schema 2 stock cannot carry print.exposureJacobian") }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let negativeBinary = "negative.lut3d"
@@ -763,9 +613,6 @@ public struct Stock: Sendable {
         try Self.manifestEncoder.encode(manifest).write(to: directory.appendingPathComponent(Self.manifestName), options: .atomic)
     }
 
-    /// The one line that names the film the stock models, where the app names it at all
-    /// (spec, Naming policy): "After Kodak Portra 400: Argent's model of the film, built from
-    /// its published datasheet." `nil` when the stock models no film.
     public var afterLine: String? {
         guard let modelledFilm else { return nil }
         if let modelledPrint {
@@ -788,9 +635,7 @@ public struct Stock: Sendable {
 
     private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
 
-    /// Fast scan for top-level `"schema": <int>` in UTF-8 JSON to skip double `JSONDecoder` passes.
     private static func quickDetectSchema(_ data: Data) -> Int? {
-        // Match ASCII `"schema"` followed by optional whitespace, `:`, optional whitespace, and a single integer.
         return data.withUnsafeBytes { raw -> Int? in
             let n = raw.count
             guard n >= 12, let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
@@ -800,13 +645,13 @@ public struct Stock: Sendable {
             while i < n {
                 let b = ptr[i]
                 if inString {
-                    if b == 0x5C { i &+= 2; continue } // backslash escape
+                    if b == 0x5C { i &+= 2; continue }
                     if b == 0x22 { inString = false }
                     i &+= 1
                     continue
                 }
-                if b == 0x7B { depth &+= 1; i &+= 1; continue } // '{'
-                if b == 0x7D { depth &-= 1; i &+= 1; continue } // '}'
+                if b == 0x7B { depth &+= 1; i &+= 1; continue }
+                if b == 0x7D { depth &-= 1; i &+= 1; continue }
                 if b == 0x22 {
                     if depth == 1 && i &+ 9 < n &&
                        ptr[i &+ 1] == 0x73 && ptr[i &+ 2] == 0x63 && ptr[i &+ 3] == 0x68 &&
@@ -814,13 +659,12 @@ public struct Stock: Sendable {
                        ptr[i &+ 7] == 0x22 {
                         var j = i &+ 8
                         while j < n && (ptr[j] == 0x20 || ptr[j] == 0x09 || ptr[j] == 0x0A || ptr[j] == 0x0D) { j &+= 1 }
-                        if j < n && ptr[j] == 0x3A { // ':'
+                        if j < n && ptr[j] == 0x3A {
                             j &+= 1
                             while j < n && (ptr[j] == 0x20 || ptr[j] == 0x09 || ptr[j] == 0x0A || ptr[j] == 0x0D) { j &+= 1 }
                             if j < n && ptr[j] >= 0x30 && ptr[j] <= 0x39 {
                                 var val = 0
                                 while j < n && ptr[j] >= 0x30 && ptr[j] <= 0x39 {
-                                    // Past what an Int holds, JSONDecoder decides, as for anything else this does not match.
                                     guard val < 100_000_000_000_000_000 else { return nil }
                                     val = val * 10 + Int(ptr[j] - 0x30)
                                     j &+= 1
@@ -840,7 +684,6 @@ public struct Stock: Sendable {
         }
     }
 
-    /// Lowercase hex SHA-256 of `data`, the form `assets` declares.
     public static func sha256Hex(_ data: Data) -> String {
         let digest = SHA256.hash(data: data)
         var out = [UInt8](repeating: 0, count: 64)
@@ -853,14 +696,11 @@ public struct Stock: Sendable {
         return String(decoding: out, as: UTF8.self)
     }
 
-    /// Whether `name` is a plain file name inside a stock folder, the only kind a manifest may name.
     public static func isPlainFileName(_ name: String) -> Bool {
         // Through `URL`, which refuses more than a slash, a backslash and a NUL: a name opening on U+FEFF, for one.
         !name.isEmpty && name == URL(fileURLWithPath: name).lastPathComponent && name != ".." && name != "."
             && !name.contains("/") && !name.contains("\\")
     }
-
-    // MARK: Loading helpers
 
     private static let manifestEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -879,7 +719,6 @@ public struct Stock: Sendable {
               table.amounts.allSatisfy({ $0.count == 3 }), table.sigma48.allSatisfy({ $0.count == 3 && $0.allSatisfy { $0 >= 0 } })
         else { throw StockError.badValue("grain needs matching rows of three amounts and three non-negative sigmas") }
         if ordered {
-            // Schema 3 holds its knots to the order the interpolation assumes.
             guard table.amounts.allSatisfy({ $0.allSatisfy(\.isFinite) }), table.sigma48.allSatisfy({ $0.allSatisfy(\.isFinite) }),
                   (0..<3).allSatisfy({ layer in zip(table.amounts, table.amounts.dropFirst()).allSatisfy { $0[layer] <= $1[layer] } })
             else { throw StockError.badValue("grain amounts must be finite and ordered along each layer") }
@@ -922,11 +761,6 @@ public struct Stock: Sendable {
         return kelvin
     }
 
-    /// The binary file when the manifest names one and it exists, else the `.cube`. A binary
-    /// file that is there but will not parse is an error, not a reason to read the `.cube`:
-    /// the two are meant to hold the same table, and a broken one says the bake went wrong.
-    /// With `assets`, the file read must be declared there and hold the bytes it declares.
-    /// Opens `name` directly inside `directory` without following symlinks and requires a regular file.
     private static func readRegularFileData(named name: String, in directory: URL, dirFD: Int32 = -1) throws -> Data {
         try validatePlainFileName(name)
         let ownFD = dirFD < 0
@@ -950,8 +784,6 @@ public struct Stock: Sendable {
         return try readAll(fd: fd, size: Int(st.st_size))
     }
 
-    /// Opens `name`, a regular file directly inside `directory`, as `readRegularFileData` reads it: a symbolic link or
-    /// anything but a regular file is `badValue`, and a file that cannot be opened the `POSIXError` of the open.
     private static func openRegularFile(named name: String, in directory: URL, dirFD: Int32 = -1) throws -> (fd: Int32, size: Int) {
         try validatePlainFileName(name)
         let ownFD = dirFD < 0
@@ -996,7 +828,6 @@ public struct Stock: Sendable {
         return Data(bytesNoCopy: raw, count: total, deallocator: .free)
     }
 
-    /// Checks whether `name` exists directly inside `directory` without following symlinks; rejects symlinks.
     private static func hasRegularFile(named name: String, in directory: URL, dirFD: Int32 = -1) throws -> Bool {
         try validatePlainFileName(name)
         let ownFD = dirFD < 0
@@ -1013,15 +844,11 @@ public struct Stock: Sendable {
 
     private static func loadLUT(cube: String, binary: String?, size: Int, encoding: LogEncoding,
                                 in directory: URL, dirFD: Int32 = -1, assets: [String: String] = [:], shared: SharedAssets? = nil) throws -> LUT3D {
-        // Both names are checked whichever one is read: a manifest that points outside its
-        // folder is not a stock even when the other file would do.
         try validatePlainFileName(cube)
         if let binary { try validatePlainFileName(binary) }
         let lut: LUT3D
         let file: String
         if let binary, try hasRegularFile(named: binary, in: directory, dirFD: dirFD) {
-            // There as a regular file, the binary is read or the load fails: one that cannot be opened is no cue to
-            // read the cube, and a FIFO is never opened.
             file = binary
             let opened: (fd: Int32, size: Int)
             do {
@@ -1045,8 +872,6 @@ public struct Stock: Sendable {
             } catch let error as StockError {
                 throw error
             } catch {
-                // If an asset digest was declared, verify the file's digest before reporting a parse error so
-                // tampered/corrupt bytes still raise `assetMismatch` when expected.
                 if !assets.isEmpty, lseek(opened.fd, 0, SEEK_SET) == 0,
                    let raw = try? readAll(fd: opened.fd, size: opened.size) {
                     try verify(raw, file: binary, assets: assets)
@@ -1054,7 +879,6 @@ public struct Stock: Sendable {
                 throw StockError.unreadableBinary(binary, reason: "\(error)")
             }
         } else if let shared, let binary, try !hasRegularFile(named: cube, in: directory, dirFD: dirFD) {
-            // Neither file is in the folder: the binary from a shared folder, by the digest `assets` declares for it.
             guard let data = shared.data(named: binary, assets: assets) else {
                 throw StockError.assetMismatch(
                     file: binary, reason: "is in neither the stock folder nor, by the SHA-256 assets declares for it, a shared stock folder")
@@ -1113,31 +937,23 @@ public struct Stock: Sendable {
         }
     }
 
-    /// The stock folders a load shares files with, each one's manifest read once, when first asked, for the files it declares
-    /// and their SHA-256.
     private final class SharedAssets: @unchecked Sendable {
         private let folders: [URL]
         private let lock = NSLock()
         private var declared: [Int: [String: String]] = [:]
-        /// One to a folder, held while its manifest is read, so LUTs loading together read it once between them and
-        /// other folders' manifests are read meanwhile.
         private let reading: [NSLock]
 
         init(_ folders: [URL], preferring id: String) {
-            // The stock's own id first: a revision that changed only its manifest shares every file with it.
             self.folders = folders.filter { $0.lastPathComponent == id } + folders.filter { $0.lastPathComponent != id }
             reading = folders.map { _ in NSLock() }
         }
 
-        /// The bytes `assets` declares for `name`, read from the first shared file declared with its SHA-256 that holds it,
-        /// that name before any other, and verified as `Stock.load` verifies a file of the stock's own; `nil` when none does.
         func data(named name: String, assets: [String: String]) -> Data? {
             guard let digest = assets[name] else { return nil }
             for (index, folder) in folders.enumerated() {
                 let candidates = declaredFiles(index, in: folder).filter { $0.value == digest }.map(\.key)
                     .sorted { ($0 == name) != ($1 == name) ? $0 == name : $0 < $1 }
                 for candidate in candidates {
-                    // A file that is not there, is a link or holds other bytes is passed over.
                     guard let data = try? Stock.readRegularFileData(named: candidate, in: folder),
                           (try? Stock.verify(data, file: name, assets: assets)) != nil else { continue }
                     return data
@@ -1160,7 +976,6 @@ public struct Stock: Sendable {
         }
     }
 
-    /// The manifest names files beside it; a path that leaves the folder is not a stock.
     private static func validatePlainFileName(_ file: String) throws {
         guard !file.isEmpty, file == URL(fileURLWithPath: file).lastPathComponent, file != "..", file != "." else {
             throw StockError.badValue("\(file) is not a plain file name")
@@ -1220,10 +1035,7 @@ public struct Stock: Sendable {
     }
 }
 
-// MARK: - Schema 3
-
 extension Stock {
-    /// Schema 3's manifest: schema 2's fields, every one schema 3 adds, and `emulationRevision`, which it requires.
     private struct ManifestV3: Codable {
         typealias Encoding = Manifest.Negative.Encoding
         struct Transform: Codable {
@@ -1324,7 +1136,6 @@ extension Stock {
         var assets: [String: String]?
     }
 
-    /// Tolerance on a unit-row matrix's row sums: six-decimal manifest rounding of three entries is 1.5e-6.
     private static let unitRowTolerance: Float = 1e-4
 
     private static func matrix(_ rows: [[Float]], _ name: String, unitRows: Bool) throws -> simd_float3x3 {
@@ -1342,17 +1153,9 @@ extension Stock {
         return matrix
     }
 
-    /// How far a Jacobian's diagonal may be from `-exposurePerUnit * densityRange`, relatively: the bake rounds both to six
-    /// decimals, a few parts in ten million.
     private static let jacobianDiagonalTolerance: Float = 1e-4
-    /// The largest condition number, in the infinity norm, a manifest's `exposureJacobian` may have, so a stop never asks
-    /// for a wild offset. The 2026-12 bake's are 1.6 to 2.0 on every stock, print medium and process; a print timed where a
-    /// layer has no slope left would be singular.
     static let maximumJacobianCondition: Float = 10
 
-    /// The manifest's `exposureJacobian` (`Stock.exposureJacobian`), or `nil` where it has none: three rows of three finite
-    /// values, rows the paper layers, whose diagonal repeats the `exposurePerUnit` beside it in the Print LUT units of
-    /// `densityRange`, and that is invertible within `maximumJacobianCondition`.
     private static func validatedJacobian(_ rows: [[Float]]?, exposurePerUnit: SIMD3<Float>, densityRange: Float,
                                           _ name: String) throws -> simd_float3x3? {
         guard let rows else { return nil }
@@ -1401,10 +1204,8 @@ extension Stock {
                 throw StockError.badValue("asset \(file) needs a lowercase hex SHA-256")
             }
         }
-        // Only a declared digest finds a file elsewhere.
         let shared = sharedAssets.isEmpty || assets.isEmpty ? nil : SharedAssets(sharedAssets, preferring: manifest.id)
 
-        // The negative's coordinate space and the encoding that addresses it.
         let space = manifest.negative.coordinateSpace ?? .sceneLog
         let declaredEncoding = space == .layerLog
             ? manifest.negative.exposureEncoding ?? manifest.negative.logEncoding : manifest.negative.logEncoding
@@ -1523,10 +1324,6 @@ extension Stock {
             let jacobian: simd_float3x3?
             let printIdx: Int
         }
-        // The checks and the LUT loads in the order they always ran, one by one: each variant's checks with its LUTs
-        // in their place, then the presence, the file names, the base LUTs, the canister and the illuminant. The LUTs
-        // load together afterwards, and the error is the one the first failure in that order gives: a check that fails
-        // stops the walk, and only the LUTs before it are loaded to see whether one of them fails first.
         var processIDs = Set<String>()
         var printIDs = Set<String>()
         var validatedProcesses: [ValidatedProcess] = []
@@ -1630,7 +1427,6 @@ extension Stock {
                                           encoding: req.isNegative ? encoding : defaultEncoding,
                                           in: directory, dirFD: dirFD, assets: assets, shared: shared)
                     if req.isNegative && space == .layerLog {
-                        // Addressed once through the v2 trailer, in raw stops: the trailer must hold the declared domain.
                         let low = SIMD3<Float>(repeating: -encoding.stopsBelowMidGray)
                         let high = SIMD3<Float>(repeating: encoding.stopsAboveMidGray)
                         guard simd_reduce_max(simd_abs(lut.domainMin - low)) <= 1e-4,
@@ -1686,8 +1482,6 @@ extension Stock {
             sourceDirectory: directory, declaredAssetFiles: declared.sorted())
     }
 
-    /// Writes the stock as a schema 3 folder: its base and variant LUTs as `.lut3d` binaries, and `assets` with
-    /// the SHA-256 of each.
     private func writeSchema3(to directory: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1782,7 +1576,6 @@ private extension SIMD3 where Scalar == Float {
 }
 
 extension simd_float3x3 {
-    /// The matrix's rows, as a manifest writes them.
     var rowMajor: [[Float]] {
         let t = transpose
         return [[t[0].x, t[0].y, t[0].z], [t[1].x, t[1].y, t[1].z], [t[2].x, t[2].y, t[2].z]]

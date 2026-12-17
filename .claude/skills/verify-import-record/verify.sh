@@ -1,13 +1,4 @@
 #!/bin/sh
-# Checks ImportRecord.tla with TLC: the rules on the design as it is, then each deliberately wrong
-# variant, which must break the rule it is listed with. SKILL.md beside this file says how to read
-# the lines it prints.
-#   verify.sh            the rules, with at most 5 things begun in a history (about 40 seconds)
-#   verify.sh breaks     the wrong variants only (about 30 seconds)
-#   verify.sh all        both
-#   verify.sh deep       the rules, with at most 6 things begun (a few minutes)
-# Each run's NAME.cfg and NAME.out stay in the work folder: $IMPORT_RECORD_CHECK_DIR, or
-# $TMPDIR/argent-import-record-check.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 work=${IMPORT_RECORD_CHECK_DIR:-${TMPDIR:-/tmp}/argent-import-record-check}
@@ -26,7 +17,6 @@ cp "$here/ImportRecord.tla" "$work/"
 RULES="TypeOK RecordSound InRollIsTrue NotConnectedIsTrue RemovedIsTrue NothingMissed Remembered"
 failed=0
 
-# run NAME SameName Crashes OutsideEdits MaxOps Break RULE...
 run() {
   name=$1 same=$2 crashes=$3 finder=$4 max=$5 brk=$6; shift 6
   {
@@ -62,7 +52,6 @@ holds() {
   fi
 }
 
-# breaks RULE SameName OutsideEdits Break: the variant must break the rule
 breaks() {
   rule=$1 same=$2 finder=$3 brk=$4
   run "break-$brk" "$same" TRUE "$finder" 5 "$brk" "$rule"

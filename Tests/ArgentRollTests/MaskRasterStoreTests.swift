@@ -6,8 +6,6 @@ import Testing
 import UniformTypeIdentifiers
 @testable import ArgentRoll
 
-/// A roll folder with one raw, a library of its own and recipes whose smart masks name seeds, for the store, the writer and the
-/// develop. Every test has a temporary root of its own and never reaches Application Support or Caches.
 private struct SeedScene {
     let root: URL
     let library: URL
@@ -46,7 +44,6 @@ private struct SeedScene {
                           baseRender: Recipe.Render(settings: controls.settings(for: stock, aim: PrintAim()), grain: .off))
     }
 
-    /// A recipe whose edit holds `masks` (none for `nil`), and `held` as its held edit, at `revision`.
     func recipe(_ masks: MaskSet?, held: MaskSet? = nil, revision: UInt64, for frame: Frame? = nil, sha override: String? = nil) throws -> Recipe {
         let frame = frame ?? self.frame
         let manual = try masks.map { ManualEdit(adjustments: try ManualAdjustments(exposureEV: 0.2, masks: $0), baseline: baseline(sha: override)) }
@@ -70,12 +67,10 @@ private struct SeedScene {
     }
 }
 
-/// A seed of `width` by `height`, its pixels set by `n`, so two seeds of different `n` have different names.
 private func seed(_ n: Int, width: Int = 64, height: Int = 48) throws -> MaskRaster {
     try MaskRaster(width: width, height: height, plane: (0..<(width * height)).map { UInt8(truncatingIfNeeded: ($0 % width) * 3 + ($0 / width) + n * 37) })
 }
 
-/// One Sky mask on `ref`, with an Exposure that changes pixels, so a render reads it.
 private func sky(_ ref: RasterRef?, enabled: Bool = true, exposure: Float = -0.7) throws -> MaskSet {
     let frame = try MaskFrame(orientation: 1, width: 7008, height: 4672, decoder: .raw9, lensCorrection: true)
     let selection = SmartSelection(kind: .sky, raster: ref, frame: ref == nil ? nil : frame)
@@ -83,7 +78,6 @@ private func sky(_ ref: RasterRef?, enabled: Bool = true, exposure: Float = -0.7
                                     adjustments: try ManualAdjustments(exposureEV: exposure))])
 }
 
-/// One mask of a Follow edges stroke whose measured shape is `shape`, as a Paint Mask leaves it.
 private func stroked(_ shape: RasterRef) throws -> MaskSet {
     let frame = try MaskFrame(orientation: 1, width: 7008, height: 4672, decoder: .raw9, lensCorrection: true)
     let stroke = BrushStroke(followEdges: true, radius: 0.02, points: try PackedPoints.pack([MaskPoint(x: 0.2, y: 0.2), MaskPoint(x: 0.25, y: 0.21)]),
@@ -99,8 +93,6 @@ private func age(_ url: URL, days: Double) throws {
 private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
 
 @Suite struct MaskRasterStoreTests {
-    /// A seed is an 8-bit gray PNG at its own size, in the library's `Masks/v1`, named by its pixels: a file encoded another way that
-    /// holds the same pixels is the same seed, and storing it again writes nothing new.
     @Test func aSeedIsAnEightBitGrayPNGInTheLibraryNamedByItsPixels() throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -115,7 +107,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(try scene.store.load(ref) == raster)
         #expect(try scene.store.store(raster) == ref)
         #expect(try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path) == [file.lastPathComponent])
-        // Interlaced: other bytes, the same pixels, the same seed.
         let provider = try #require(CGDataProvider(data: Data(raster.plane) as CFData))
         let image = try #require(CGImage(width: 300, height: 200, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: 300,
                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
@@ -127,13 +118,10 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(other as Data != png)
         try (other as Data).write(to: file)
         #expect(try scene.store.load(ref) == raster)
-        // At the cap.
         let large = try MaskRaster(width: 4096, height: 16, plane: [UInt8](repeating: 200, count: 4096 * 16))
         #expect(try scene.store.load(try scene.store.store(large)) == large)
     }
 
-    /// A seed whose file is gone, empty, cut short or holding other pixels is refused, never rendered as something else; storing
-    /// the seed again mends the file.
     @Test func aDamagedOrMissingSeedIsRefusedAndStoringItAgainMendsIt() throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -156,8 +144,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(MaskRasterStore.Failure.missing(ref.id).description == "A mask’s selection (\(ref.id.hex.prefix(12))) is missing from the library")
     }
 
-    /// The sweep keeps every seed a record names, current or held, every seed an undo step names, and every file younger than its
-    /// age; a receipt keeps only a digest, so the seed of a develop's old revision goes once nothing else names it.
     @Test func theSweepKeepsLiveHeldUndoneAndYoungSeedsAndRemovesOldOrphans() async throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -165,7 +151,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         let young = try scene.store.store(try seed(13)), old = try scene.store.store(try seed(14)), developed = try scene.store.store(try seed(15))
         var first = try scene.recipe(try sky(developed), revision: 1)
         first = try await scene.writer.commit(recipe: first, for: scene.frame, library: scene.library)
-        // Developed at revision 1, then edited to name another seed: the receipt keeps the old render as a digest.
         first.develops.append(.init(date: Date(timeIntervalSince1970: 2000), software: "Argent test", output: OutputSettings(),
             file: scene.root.appendingPathComponent("out.jpg").path, width: 40, height: 20, render: first.render, decode: nil, readback: nil,
             stockDigest: scene.stock.digest, renderVersion: RenderGraph.version(for: first.render.settings)))
@@ -182,12 +167,9 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(Set(sweep.removed) == [old.id.hex + ".png", developed.id.hex + ".png", stray.lastPathComponent])
         for ref in [live, held, undone, young] { #expect(scene.store.contains(ref.id)) }
         #expect(!scene.store.contains(old.id) && !scene.store.contains(developed.id) && exists(fresh))
-        // Without the undo step, the seed it named goes too.
         #expect(MaskRasterStore.sweep(library: scene.library).removed == [undone.id.hex + ".png"])
     }
 
-    /// A Follow edges stroke's measured shape is a seed to the sweep: kept while a record names it (a current edit or a held one), an undo step
-    /// or its youth keep it, and it goes once nothing does.
     @Test func theSweepKeepsAStrokesShapeWhileARecordNamesItAndDropsItAfter() async throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -200,13 +182,11 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(Set(MaskRasterStore.sweep(library: scene.library, keeping: [undone.id]).removed) == [old.id.hex + ".png"])
         for ref in [live, held, undone] { #expect(scene.store.contains(ref.id)) }
         #expect(!scene.store.contains(old.id))
-        // The stroke deleted and the session's history gone: nothing names its shape, and it goes.
         _ = try await scene.writer.commit(recipe: try scene.recipe(.empty, revision: 2), for: scene.frame, library: scene.library)
         for ref in [live, held, undone] { try age(scene.store.url(for: ref.id), days: 8) }
         #expect(Set(MaskRasterStore.sweep(library: scene.library).removed) == Set([live, held, undone].map { $0.id.hex + ".png" }))
     }
 
-    /// A record this build cannot read may name any seed, so the sweep removes nothing.
     @Test func aRecordThisBuildCannotReadStopsTheSweep() async throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -251,8 +231,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(try #require(try URL(fileURLWithPath: pack.path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) == written)
     }
 
-    /// A pack is the library's files, in one file: read back by its header, refused when it is not one, and an entry that does not hold
-    /// the pixels its id names is left out of an import, never kept.
     @Test func aPackHoldsItsSeedsAndADamagedEntryIsLeftOut() throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -266,12 +244,10 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(try other.importPack(from: pack, wanted: [refs[1].id]).added == [refs[1].id])
         #expect(try other.importPack(from: pack).added == [refs[0].id])
         #expect(try other.load(refs[0]) == a && other.load(refs[1]) == b)
-        // Written again with the same seeds, it is left as it is.
         let written = try #require(try pack.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
         try age(pack, days: 1)
         try scene.store.writePack(refs, to: pack)
         #expect(try #require(try URL(fileURLWithPath: pack.path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) < written)
-        // A byte of the second PNG changed: that entry is damaged, and the first still comes in.
         var bytes = try Data(contentsOf: pack)
         bytes[bytes.count - 30] ^= 0xFF
         try bytes.write(to: pack)
@@ -296,7 +272,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         let seeds = try scene.store.seeds(needs.rasters)
         #expect(seeds[a] != nil && seeds[b] == nil && seeds.byteCount == 200 * 100)
         #expect(DevelopBudget.maskCost(settings: settings, width: 7008, height: 4672) >= 200 * 100)
-        // A selection not made yet on a mask that is on; a mask set whose sliders change nothing needs nothing.
         #expect(MaskSeeds.needs(try scene.recipe(try sky(nil), revision: 1).render.settings.manual).pending == [.sky])
         #expect(MaskSeeds.needs(try scene.recipe(try sky(a, exposure: 0), revision: 1).render.settings.manual).isEmpty)
     }
@@ -374,7 +349,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         }
     }
 
-    /// The writer refuses a record naming a seed that is nowhere, before it writes anything: no journal, binding, sidecar or pack.
     @Test func aRecordNamingAMissingSeedIsRefusedAndNothingIsWritten() async throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -386,7 +360,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
             #expect(id == absent.id)
         }
         #expect(!exists(scene.library.appendingPathComponent("ManualDevelopment")) && !exists(scene.sidecar) && !exists(scene.pack))
-        // A held edit's seed counts as much.
         do {
             _ = try await scene.writer.commit(recipe: try scene.recipe(nil, held: try sky(absent), revision: 1), for: scene.frame, library: scene.library)
             Issue.record("A record whose held edit names a missing seed was written")
@@ -395,7 +368,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(RecipeWriter.Failure.missingRaster(absent.id).localizedDescription.contains("not in the library"))
     }
 
-    /// A commit writes the journal, then the pack beside the raw, then the sidecar; a pack no sidecar names any more goes.
     @Test func aCommitWritesThePackBeforeTheSidecarAndRemovesAPackNoLongerNamed() async throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -409,13 +381,10 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(!exists(scene.pack) && exists(scene.sidecar))
     }
 
-    /// Each point of R6 section 4.3 at which a crash can stop a save, stood in for by a failure there: what is left is either the old
-    /// state or the new, never a record naming a seed that is nowhere, and the next load or sweep tidies the rest.
     @Test func everyCrashPointLeavesNoRecordNamingNothing() async throws {
         let scene = try SeedScene()
         defer { scene.remove() }
         let faults = MaskWriteFaults.shared
-        // 1. During the seed's write: a `.tmp-*` and no seed, so the record that would name it is refused. The sweep removes it a day on.
         let first = try seed(60)
         faults.inject(.rasterBeforeRename, library: scene.library)
         #expect(throws: MaskWriteFaults.Crash.self) { try scene.store.store(first) }
@@ -430,13 +399,11 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(MaskRasterStore.sweep(library: scene.library, now: Date().addingTimeInterval(2 * 86_400)).removed.count == 1)
         #expect(scene.temporaries().isEmpty)
 
-        // 2. After the seed, before the save that would name it: an orphan, kept while young, gone when old.
         let orphan = try scene.store.store(try seed(61))
         #expect(MaskRasterStore.sweep(library: scene.library).removed.isEmpty)
         try age(scene.store.url(for: orphan.id), days: 8)
         #expect(MaskRasterStore.sweep(library: scene.library).removed == [orphan.id.hex + ".png"])
 
-        // 3. After the journal, before the pack: the old sidecar stays, and the next load publishes both from the journal.
         _ = try await scene.writer.commit(recipe: try scene.recipe(nil, revision: 1), for: scene.frame, library: scene.library)
         let ref = try scene.store.store(try seed(62))
         faults.inject(.packBesideRaw, library: scene.library)
@@ -449,7 +416,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(try Recipe.decodeStrict(Data(contentsOf: scene.sidecar)).editRevision == 2)
         #expect(try MaskRasterStore.packEntries(at: scene.pack)?.map(\.id) == [ref.id])
 
-        // 4. After the pack, before the sidecar: the pack holds the new seed beside the old sidecar, and the next load publishes it.
         let next = try scene.store.store(try seed(63))
         faults.inject(.sidecarBesideRaw, library: scene.library)
         _ = try await scene.writer.commit(recipe: try scene.recipe(try sky(next), revision: 3), for: scene.frame, library: scene.library)
@@ -459,7 +425,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         _ = try await scene.writer.load(for: scene.frame, library: scene.library)
         #expect(try Recipe.decodeStrict(Data(contentsOf: scene.sidecar)).manual?.adjustments.masks.rasters == [next])
 
-        // 5. Merging a develop receipt updates the library and RAW sidecar without writing files beside the output image.
         let out = scene.root.appendingPathComponent("out")
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let output = out.appendingPathComponent("frame.jpg")
@@ -473,43 +438,35 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path) == ["frame.jpg"])
         #expect(try MaskRasterStore.packEntries(at: scene.pack)?.map(\.id) == [next.id])
 
-        // 6. A seed damaged or deleted later: the record still reads, and the seed is refused.
         let file = scene.store.url(for: next.id), png = try Data(contentsOf: file)
         try png.prefix(100).write(to: file)
         #expect(throws: MaskRasterStore.Failure.damaged(next.id)) { try scene.store.load(next) }
         try FileManager.default.removeItem(at: file)
         #expect(try await scene.writer.load(for: scene.frame, library: scene.library)?.manual?.adjustments.masks.rasters == [next])
-        // The load took it back from the pack beside the raw.
         #expect(try scene.store.load(next).identity == next.id)
     }
 
-    /// A library lost, or a roll moved to another Mac: the raw's pack gives the seeds back, each checked.
     @Test func aPackTakesTheSeedsToAnotherLibraryAndAMovedRoll() async throws {
         let scene = try SeedScene()
         defer { scene.remove() }
         let ref = try scene.store.store(try seed(70, width: 256, height: 171))
         let masks = try sky(ref)
         _ = try await scene.writer.commit(recipe: try scene.recipe(masks, revision: 1), for: scene.frame, library: scene.library)
-        // Another library, the same roll.
         let lost = scene.root.appendingPathComponent("library-2")
         let restored = try await RecipeWriter(digests: scene.digests).load(for: scene.frame, library: lost)
         #expect(restored?.manual?.adjustments.masks == masks && MaskRasterStore(library: lost).contains(ref.id))
         #expect(try MaskRasterStore(library: lost).load(ref).identity == ref.id)
-        // The roll moved with its sidecar and pack, opened with a third library.
         let moved = scene.root.appendingPathComponent("moved")
         try FileManager.default.copyItem(at: scene.roll, to: moved)
         let movedFrame = SeedScene.frame(moved.appendingPathComponent("frame.ARW"))
         let third = scene.root.appendingPathComponent("library-3")
         let reopened = try await RecipeWriter(digests: scene.digests).load(for: movedFrame, library: third)
         #expect(reopened?.manual?.adjustments.masks == masks && MaskRasterStore(library: third).contains(ref.id))
-        // A commit on a library that lacks the seed takes it from the pack too, rather than refuse.
         let fourth = scene.root.appendingPathComponent("library-4")
         _ = try await RecipeWriter(digests: scene.digests).commit(recipe: try scene.recipe(masks, revision: 2, for: movedFrame), for: movedFrame, library: fourth)
         #expect(MaskRasterStore(library: fourth).contains(ref.id))
     }
 
-    /// A roll moved with its sidecar and its `.argentmasks` pack: the pack carries a Follow edges stroke's measured shape as it carries a smart
-    /// seed, and the record reads back into a library that never held it, the stroke's shape loading checked.
     @Test func aPackCarriesAStrokesShapeToAMovedRollAndAnotherLibrary() async throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -527,8 +484,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(try MaskRasterStore(library: other).load(shape) == raster)
     }
 
-    /// Revision 12 develops while the edit moves to 13 with another seed: the library and the raw's pack hold 13's with 12's receipt,
-    /// and the output folder holds only the developed image.
     @Test func anExportOfRevision12KeepsRevision13AndWritesNoOutputFiles() async throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -549,8 +504,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path) == ["frame.jpg"])
     }
 
-    /// A read-only card: the record and its seeds stay in the library, and neither sidecar nor pack is written; the card's own pack
-    /// still reads; once the card can be written, the next load publishes both.
     @Test func aReadOnlyCardKeepsSeedsInTheLibraryAndPublishesThemOnceWritable() async throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -574,15 +527,12 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scene.roll.path)
         _ = try await scene.writer.load(for: scene.frame, library: scene.library)
         #expect(try exists(scene.sidecar) && MaskRasterStore.packEntries(at: scene.pack)?.map(\.id) == [ref.id])
-        // Locked again, the card's pack gives its seeds to another library.
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: scene.roll.path)
         let other = scene.root.appendingPathComponent("library-2")
         _ = try await RecipeWriter(digests: scene.digests).load(for: scene.frame, library: other)
         #expect(MaskRasterStore(library: other).contains(ref.id))
     }
 
-    /// Twin raws, the same bytes under two names: one record each and one seed file between them, which the sweep keeps while either
-    /// names it.
     @Test func twinRawsShareOneSeedFileAndTheSweepKeepsItWhileEitherNamesIt() async throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -607,8 +557,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
 }
 
 @Suite struct MaskSeedDevelopTests {
-    /// A lost seed, and a selection never made, fail the frame before it is let in to decode: a develop never prints a mask as
-    /// covering nothing, and never runs a model. With its seed there, the frame goes on to its decode, which this stand-in fails.
     @Test func aLostSeedOrASelectionNeverMadeFailsTheFrameBeforeItsDecode() async throws {
         let scene = try SeedScene()
         defer { scene.remove() }
@@ -626,23 +574,19 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         guard case .failed(let pending) = try await develop(try sky(nil)) else { Issue.record("A selection never made must fail its frame"); return }
         #expect(pending.contains("Sky mask’s selection has not been made"))
         #expect(stages.all.isEmpty, "\(stages.all)")
-        // A mask that is off needs no seed, and its seed is not looked for.
         let off = try await develop(try sky(lost, enabled: false))
         guard case .failed(let reason) = off, !reason.contains("selection") else { Issue.record("\(off)"); return }
-        // With its seed in the library, the frame is let in and decoded.
         let ref = try scene.store.store(try seed(110))
         guard case .failed(let decode) = try await develop(try sky(ref)), !decode.contains("selection") else { Issue.record("decode"); return }
         #expect(stages.all.contains(.decode))
     }
 }
 
-/// Runs only where the CC0 samples are present: a real decode, about a second.
 @Suite(.serialized, .rawDecodes) struct MaskSeedDevelopSampleTests {
     private static let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("samples/ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW")
     static var hasSample: Bool { FileManager.default.fileExists(atPath: sample.path) }
 
-    /// A seed found whole before the decode and damaged during it: the lane's load checks it again, fails the frame, and writes nothing.
     @Test(.enabled(if: MaskSeedDevelopSampleTests.hasSample))
     func aSeedDamagedDuringTheDecodeFailsTheFrameAndWritesNothing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ArgentSeedSample-\(UUID().uuidString)")
@@ -674,8 +618,6 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         developer.trim()
     }
 
-    /// A roll where one frame lost its seed still develops every other frame, and the lost one fails alone, before its decode,
-    /// saying why: a develop never prints a mask as covering nothing, and never holds up the roll for one frame.
     @Test(.enabled(if: MaskSeedDevelopSampleTests.hasSample))
     func aLostSeedFailsItsFrameAloneAndTheRollDevelops() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ArgentSeedRoll-\(UUID().uuidString)")
@@ -714,14 +656,12 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(reason.contains("missing from the library") && reason.contains("remove the mask"), "\(reason)")
         guard case .developed(let file) = outcomes[1] else { Issue.record("\(outcomes)"); return }
         #expect(FileManager.default.fileExists(atPath: file.path) && file.lastPathComponent.hasPrefix(frames[1].name))
-        // Only the other frame was decoded; the lost one wrote nothing.
         #expect(decoded.all == [1], "\(decoded.all)")
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).allSatisfy { $0.hasPrefix(frames[1].name) })
         developer.trim()
     }
 }
 
-/// What a develop's lanes saw, in order, from any lane: its stages, or the frames it decoded.
 private final class Recorded<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [Value] = []

@@ -2,120 +2,35 @@ import ArgentCore
 import Foundation
 import simd
 
-/// Which nearby frames of a roll show the same subject in the same light, and the regions that
-/// show it (docs/research/auto/sequence-consistency.md, section 3, "Shared evidence").
-///
-/// Each frame is compared with the next `neighbours` frames in capture order taken within
-/// `maximumGap` seconds of it, when both are measured and described; a frame without a capture
-/// time has no links. A flash that fired in one frame and not the other is a boundary before
-/// anything is matched.
-///
-/// **Alignment.** The two frames' `SequenceDescriptor`s are lined up by structure, not brightness:
-/// each cell's log2 luminance (Rec. 2020), compared by correlation, which takes each side's mean
-/// out and so any exposure shift. A cell counts when its light is finite, not masked (all zero, as
-/// Cube++'s cube is, nor beside such a cell, which holds part of the mask), at least 90 % unclipped
-/// and above the analysis floor (`ExposureAnalyzer.floorStops`). The search covers a similarity:
-/// scales 2^(k/8) for k from -8 to 8, every translation that keeps `minimumOverlap` of the smaller
-/// frame shared, and quarter turns when one frame is portrait and the other landscape. It runs on
-/// cells four wide, each alignment scored by the correlation's Fisher z times the square root of
-/// the cells compared, so a large shared region beats a lucky small one; the best
-/// `Tuning.candidates` are refined on finer cells to a quarter of a cell and a 64th of an octave.
-/// The frame that shows more of the scene is walked cell by cell, and the other is read bilinearly
-/// on the pyramid level whose cells match its cells in size.
-///
-/// **Verification.** The texture inside the cells, which the search never reads, must line up as well:
-/// the two frames' log `detail` over the shared cells must correlate by `Tuning.detailCorrelation`,
-/// which two unrelated textures lined up by chance do not (none of 60 synthetic pairs,
-/// `SequenceScenes.unrelated`, against 44 of them linked without it). Then the shared region is cut
-/// into blocks about `Tuning.blockSide` cells wide. A block carries structure when at least
-/// `Tuning.structuredShare` of its cells have `detail` of `minimumDetail` or more and its light varies
-/// by `Tuning.blockSpread` in both frames; it agrees when its own correlation reaches
-/// `minimumCorrelation` and its own shift (the median of its cells' differences) lies within
-/// `Tuning.blockShift` of the region's, the median of the structured blocks'. A link needs
-/// `Tuning.agreeingBlocks` agreeing blocks and `Tuning.agreeingShare` of the structured ones: a scene
-/// photographed again by hand moves in depth, people walk through it and its edges are cropped, so
-/// on the development split a quarter to a half of a true pair's blocks agree. Flat blocks (sky, walls
-/// without detail) whose shift agrees give matched points but no vote, so they never make a link by
-/// themselves.
-///
-/// **Shift and light.** `shift` is the weighted median, over the matched cells, of the later
-/// frame's log2 luminance less the earlier's: cells of agreeing blocks weigh 1 and those of
-/// agreeing flat blocks ½, and a cell more than `Tuning.cellShift` from its region's shift (a
-/// moved subject) is left out. Less the camera's exposure change, EV100 earlier less EV100 later
-/// (`ARWFrameInfo.sceneEV100`; more exposure gives brighter decode values), it is how much brighter
-/// the scene became, `lightChange`; beyond `lightTolerance` either way the frames are not in the
-/// same light. The light's colour, the median change of the matched cells' red against blue and
-/// green against magenta in the decode (which keeps one fixed neutral), may move by at most
-/// `Tuning.redBlue` and `Tuning.greenMagenta` stops.
-///
-/// **Matched points.** Up to `maximumSamples` matched cells, spread evenly over the shared region in
-/// the walked frame's order, each with its light in both frames (the other frame's read
-/// bilinearly) and weight 1. A face of the earlier frame whose box lands on a face of the later
-/// frame (intersection over union at least `Tuning.faceOverlap`) and whose level changed by the
-/// region's shift within `Tuning.faceShift` adds its inset's cells (`FaceMeter`'s inset) with
-/// weight 2 times its reliability, the smaller of the two faces' detection confidences or 1 when
-/// unknown, up to half the points. A face that maps onto no face of the other frame is a different
-/// person, or one who came or went: its cells give no point.
-///
-/// **Confidence**, from 0 to 1: a · (3 + m) / 4 · (3 + o) / 4 · g · λ · f, where a is the share of
-/// structured blocks that agree; m is the correlation margin, (ρ − `minimumCorrelation`) / (1 −
-/// `minimumCorrelation`) for the matched cells' correlation ρ, clamped to 0…1; o the overlap
-/// margin, (overlap − `minimumOverlap`) / (1 − `minimumOverlap`), clamped; g = 1 − gap / (2 ·
-/// `maximumGap`) for the time between the captures; λ ramps the light change down, 1 while
-/// |`lightChange`| is at most half `lightTolerance` and falling linearly to 0 at it; and f halves when
-/// either frame's flash is unknown and again when either frame's exposure is (then `lightChange` is
-/// `nil` and λ is 1). A link of no confidence is not kept.
 public enum SequenceEvidence {
-    /// Every link between `input`'s frames, earlier frame first, in capture order of the earlier
-    /// frame and then of the later.
     public static func links(_ input: SequenceAims.Input, parameters: SequenceAims.Parameters) -> [SequenceAims.Link] {
         links(input, parameters: parameters, tuning: .standard)
     }
 
-    /// The matcher's own constants, chosen with the evidence's parameters by the matcher rule of
-    /// docs/research/auto/sequence-consistency.md section 3 on the benchmark's development split
-    /// (`SequenceEvidenceMeasureTests`, 2026-10-22): the most dev P pairs linked, 56 of 63, with 6 of 767
-    /// changed-light pairs and 22 of 762 pairs of different subjects within 120 s linked, against a
-    /// ceiling of 5 % each. Recall holds at 56 over minimum correlations of 0.3 to 0.5, two or three
-    /// agreeing blocks and detail correlations of 0.1 to 0.2; these values link the fewest of the
-    /// negatives there.
     struct Tuning: Sendable, Equatable {
-        /// The alignments kept from the coarse search and refined.
         var candidates = 4
-        /// A verification block's side, in cells of the frame walked.
         var blockSide = 10
-        /// The fewest matched cells for a block to count, the share of them that must carry detail
-        /// and the spread of log2 luminance, in stops, its light must have in each frame.
         var blockCells = 16
         var structuredShare: Float = 0.5
         var blockSpread: Float = 0.1
-        /// How far, in stops, a block's shift may lie from the region's, and a cell's from its region's.
         var blockShift: Float = 0.25
         var cellShift: Float = 0.5
-        /// The fewest agreeing blocks for a link, and their least share of the structured blocks.
         var agreeingBlocks = 3
         var agreeingShare: Float = 0.25
-        /// The least correlation of the two frames' log detail over the shared cells.
         var detailCorrelation: Float = 0.2
-        /// The most the light's colour may change, red against blue and green against magenta, stops:
-        /// SeriesMeasureTests' changed light begins past 20 mired (0.19 stop) and 0.2 green.
         var redBlue: Float = 0.2
         var greenMagenta: Float = 0.15
-        /// Two faces are one when their boxes overlap this much once aligned, and their levels moved
-        /// with the region within this many stops.
         var faceOverlap: Float = 0.3
         var faceShift: Float = 0.5
 
         static let standard = Tuning()
     }
 
-    /// `links` with the matcher's own constants given, for tuning them.
     static func links(_ input: SequenceAims.Input, parameters: SequenceAims.Parameters, tuning: Tuning,
                       sceneSegments: [Int?]? = nil) -> [SequenceAims.Link] {
         let frames = input.frames
         let reach = min(max(parameters.neighbours, 0), frames.count)
         guard reach > 0 else { return [] }
-        // Each frame's pyramid reads only its own descriptor, so they are built side by side.
         var pyramids = [Pyramid?](repeating: nil, count: frames.count)
         let readInput = ParallelRead(value: input), readSegments = ParallelRead(value: sceneSegments)
         pyramids.withUnsafeMutableBufferPointer { buffer in
@@ -127,8 +42,6 @@ public enum SequenceEvidence {
                 out.write(Pyramid(descriptor, minimumDetail: parameters.minimumDetail), at: index)
             }
         }
-        // The pairs in the order they are linked, each with the earlier frame it starts from; every pair's link
-        // reads only its two frames, so they are found side by side and kept in this order.
         struct Pair { let i, j: Int; let gap: Double }
         var pairs: [Pair] = []
         for i in frames.indices {
@@ -146,7 +59,6 @@ public enum SequenceEvidence {
         }
         guard !pairs.isEmpty else { return [] }
         let stops = sceneSegments != nil
-        // `nil` for a pair the search stopped before; a pair searched gives its link, if any.
         var found = [SequenceAims.Link??](repeating: nil, count: pairs.count)
         let readPyramids = ParallelRead(value: pyramids), readPairs = ParallelRead(value: pairs)
         found.withUnsafeMutableBufferPointer { buffer in
@@ -160,8 +72,6 @@ public enum SequenceEvidence {
                                      gap: pair.gap, parameters: parameters, tuning: tuning, sceneColor: stops)), at: k)
             }
         }
-        // Stopped, the links are those of the earlier frames searched before the first pair that was not, as a
-        // search frame by frame would have kept on stopping there.
         var links: [SequenceAims.Link] = []
         for (k, pair) in pairs.enumerated() {
             guard let outcome = found[k] else {
@@ -174,10 +84,8 @@ public enum SequenceEvidence {
         return links
     }
 
-    /// One frame as a pair sees it: its index, header, analysis and pyramid.
     typealias Side = (index: Int, info: ARWFrameInfo, analysis: ExposureAnalysis, pyramid: Pyramid)
 
-    /// The link between two frames `gap` seconds apart, if they show one subject in one light.
     static func link(earlier: Side, later: Side, gap: Double, parameters: SequenceAims.Parameters,
                      tuning: Tuning, sceneColor: Bool = false) -> SequenceAims.Link? {
         if let a = earlier.info.flashFired, let b = later.info.flashFired, a != b { return nil }
@@ -211,46 +119,29 @@ public enum SequenceEvidence {
 
     static func clamp(_ x: Float) -> Float { x.isNaN ? 0 : min(max(x, 0), 1) }
 
-    // MARK: Frames
-
-    /// A frame's light as the matcher reads it: its descriptor's cells and the descriptor halved up
-    /// to three times, rows from the bottom.
     struct Pyramid: Sendable {
         struct Level: Sendable {
             var width: Int
             var height: Int
-            /// Log2 luminance, NaN where the cell is not valid.
             var log: [Float]
-            /// Mean light, linear working-space RGB.
             var rgb: [SIMD3<Float>]
-            /// The valid cells: their middles in level-0 cells from the frame's bottom-left corner,
-            /// their log2 luminance and their index on this level.
             var cells: [(point: SIMD2<Float>, log: Float, index: Int)]
-            /// The level's cells are `scale` level-0 cells wide.
             var scale: Float
-            /// Whether any cell is not valid.
             var hasInvalid: Bool
-            /// For each valid cell, in `cells`' order: its column, its log2 luminance as a Double and that squared.
             var cellColumn: [Int32]
             var cellLog: [Double]
             var cellLogSquared: [Double]
-            /// `(width + 1)` entries a row: the first of the row's valid cells in `cells` at or right of each column, the
-            /// last entry the row's end, so the cells from column `a` to `b` of row `y` are `firstCell[y * (width + 1) + a]`
-            /// up to `firstCell[y * (width + 1) + b + 1]`.
             var firstCell: [Int32]
         }
 
         var levels: [Level]
-        /// Level 0's cells whose detail is at least the minimum, where valid, and every cell's detail.
         var structured: [Bool]
         var detail: [Float]
-        /// Each level-0 cell's log2 detail as `verify` reads it: under 0.005 stop, or not a number, is 0.005.
         var logDetail: [Double]
 
         var width: Int { levels[0].width }
         var height: Int { levels[0].height }
 
-        /// `nil` for a descriptor whose arrays do not match its size, or with no cells.
         init?(_ descriptor: SequenceDescriptor, minimumDetail: Float) {
             let width = descriptor.width, height = descriptor.height, count = width * height
             guard width > 0, height > 0, descriptor.rgb.count == 3 * count, descriptor.unclipped.count == count,
@@ -272,7 +163,6 @@ public enum SequenceEvidence {
                                 for v in 0..<height {
                                     for u in 0..<width {
                                         let cell = v * width + u, light = rgb[cell]
-                                        // A cell beside a masked one holds part of the mask.
                                         guard light.x.isFinite, light.y.isFinite, light.z.isFinite, !masked(cell),
                                               !((u > 0 && masked(cell - 1)) || (u + 1 < width && masked(cell + 1))
                                                 || (v > 0 && masked(cell - width)) || (v + 1 < height && masked(cell + width))),
@@ -292,7 +182,6 @@ public enum SequenceEvidence {
             detail = descriptor.detail
             logDetail = descriptor.detail.map { log2(Double($0.isFinite ? max($0, 0.005) : 0.005)) }
             levels = [Self.level(width: width, height: height, log: log, rgb: rgb, scale: 1)]
-            // Each coarser level's cell holds the four below it, valid when three are.
             while levels.count < 4, levels[levels.count - 1].width >= 4, levels[levels.count - 1].height >= 4 {
                 let fine = levels[levels.count - 1]
                 let w = fine.width / 2, h = fine.height / 2
@@ -324,7 +213,6 @@ public enum SequenceEvidence {
             }
         }
 
-        /// A level of `width` by `height` cells, each `scale` level-0 cells wide.
         static func level(width: Int, height: Int, log: [Float], rgb: [SIMD3<Float>], scale: Float) -> Level {
             var cells: [(point: SIMD2<Float>, log: Float, index: Int)] = []
             var column: [Int32] = [], logs: [Double] = [], squares: [Double] = []
@@ -354,17 +242,11 @@ public enum SequenceEvidence {
         var isPortrait: Bool { height > width }
     }
 
-    // MARK: Alignment
-
-    /// Where a point of one frame, the source, lands in another, the target: the point, in level-0
-    /// cells from the source's bottom-left corner, is turned `turns` quarter turns anticlockwise,
-    /// and the turned frame's middle lands on `centre` of the target, scaled by `scale` about it.
     struct Alignment: Sendable, Equatable {
         var turns: Int
         var scale: Float
         var centre: SIMD2<Float>
 
-        /// The source's size once turned.
         func turnedSize(_ width: Int, _ height: Int) -> SIMD2<Float> {
             turns % 2 == 0 ? SIMD2(Float(width), Float(height)) : SIMD2(Float(height), Float(width))
         }
@@ -383,13 +265,11 @@ public enum SequenceEvidence {
             return centre + scale * (Self.turned(p, turns: turns, size: SIMD2(Float(width), Float(height))) - size / 2)
         }
 
-        /// The point of the source that lands on `q`.
         func inverse(_ q: SIMD2<Float>, width: Int, height: Int) -> SIMD2<Float> {
             let size = turnedSize(width, height)
             return Self.turned((q - centre) / scale + size / 2, turns: (4 - turns & 3) & 3, size: size)
         }
 
-        /// The share of the smaller frame, in the scene, that the other covers.
         func overlap(source: (Int, Int), target: (Int, Int)) -> Float {
             let size = turnedSize(source.0, source.1) * scale
             let low = centre - size / 2, high = centre + size / 2
@@ -399,22 +279,17 @@ public enum SequenceEvidence {
         }
     }
 
-    /// An alignment found by the search, with its score and which way it runs.
     struct Candidate {
         var alignment: Alignment
         var score: Double
-        /// Whether the earlier frame is the source.
         var earlierIsSource: Bool
         var k: Int
     }
 
-    /// The pyramid level of the target whose cells match a source cell scaled by `scale`.
     static func level(for scale: Float, in pyramid: Pyramid, above base: Int) -> Int {
         min(base + max(0, Int(log2(scale).rounded())), pyramid.levels.count - 1)
     }
 
-    /// The correlation's Fisher z times the square root of the cells compared, the score alignments
-    /// are ranked by; `nil` under `minimum` cells or on a flat side.
     static func score(n: Double, sa: Double, sb: Double, saa: Double, sbb: Double, sab: Double, minimum: Int) -> (z: Double, r: Double)? {
         guard n >= Double(max(minimum, 4)) else { return nil }
         let va = saa - sa * sa / n, vb = sbb - sb * sb / n
@@ -423,8 +298,6 @@ public enum SequenceEvidence {
         return (atanh(min(r, 1 - 1e-6)) * (n - 3).squareRoot(), r)
     }
 
-    /// The level-`level` light of `l`, read bilinearly at `q` (level-0 cells), when every cell read
-    /// is valid: the four cell indices and weights.
     @inline(__always)
     static func taps(_ l: Pyramid.Level, level: Int, at q: SIMD2<Float>) -> (SIMD4<Int32>, SIMD4<Float>)? {
         let unit = Float(1 << level)
@@ -438,8 +311,6 @@ public enum SequenceEvidence {
         return (indices, weights)
     }
 
-    /// One axis of `taps`: whether the coordinate `f`, in cells of a level `count` cells along it, lies on the level,
-    /// and the two cells read along it with the far one's weight, as `taps` finds them.
     struct Tap {
         var valid: Bool
         var low: Int
@@ -461,8 +332,6 @@ public enum SequenceEvidence {
         }
     }
 
-    /// `sampledLog` from its two axes' taps on a level `width` cells wide: `nil` when a cell read is not valid,
-    /// which only a level with invalid cells (`checksValid`) can hold.
     @inline(__always)
     static func read(_ log: UnsafePointer<Float>, width: Int, x: Tap, y: Tap, checksValid: Bool) -> Float? {
         let wx = x.weight, wy = y.weight
@@ -476,7 +345,6 @@ public enum SequenceEvidence {
         return value
     }
 
-    /// `taps`' log2 luminance, `nil` when a cell it reads is not valid.
     @inline(__always)
     static func sampledLog(_ l: Pyramid.Level, level: Int, at q: SIMD2<Float>) -> Float? {
         let unit = Float(1 << level)
@@ -500,9 +368,6 @@ public enum SequenceEvidence {
         }
     }
 
-    /// Where `alignment` lands a source level's cells, `levelScale` level-0 cells wide, column by column and row by
-    /// row: a column fixes one coordinate of `Alignment.map` and a row the other, `true` when a quarter turn has the
-    /// columns fix the target's rows. Each is the coordinate `map` gives a cell there.
     @inline(__always)
     static func mapped(_ alignment: Alignment, width: Int, height: Int, levelScale: Float, columns: Int, rows: Int,
                        intoColumns: UnsafeMutablePointer<Float>, intoRows: UnsafeMutablePointer<Float>) -> Bool {
@@ -530,12 +395,6 @@ public enum SequenceEvidence {
         return turns & 1 == 1
     }
 
-    /// Every alignment of `source` onto `target` on the coarse `level`, with scales 2^(k/8) for `ks`,
-    /// translations a target cell apart and the source's cells read at the nearest target cell.
-    ///
-    /// A source cell's target cell is its column's offset along one axis and its row's along the other, each moving
-    /// one way with it, so the cells a translation keeps on the target are a run of rows and, in each, a run of
-    /// columns: they are summed in the cells' own order, as reading every cell and passing over the rest would.
     static func coarse(_ source: Pyramid, onto target: Pyramid, level: Int, turns: [Int], ks: ClosedRange<Int>,
                        minimumOverlap: Float, earlierIsSource: Bool, into candidates: inout [Candidate]) {
         let from = source.levels[level]
@@ -544,8 +403,6 @@ public enum SequenceEvidence {
         let columns = from.width, rows = from.height
         var columnOffset = [Int](repeating: 0, count: columns), rowOffset = [Int](repeating: 0, count: rows)
         var columnRuns: [(Int, Int)] = [], rowRuns: [(Int, Int)] = []
-        /// For each translation from `low` through `high`, the first and last of `offsets` whose cell it keeps within
-        /// `count` cells: `offsets` runs one way, so those between do too.
         func runs(_ offsets: [Int], from low: Int, through high: Int, count: Int, into result: inout [(Int, Int)]) {
             result.removeAll(keepingCapacity: true)
             for t in low...high {
@@ -567,8 +424,6 @@ public enum SequenceEvidence {
                                 let l = Self.level(for: scale, in: target, above: level)
                                 let map = target.levels[l], unit = Float(1 << l)
                                 let turned = turn % 2 == 0 ? sourceSize : SIMD2(sourceSize.y, sourceSize.x)
-                                // The source cell's target cell with its turned frame's corner on the target's: the
-                                // offsets `scale * Alignment.turned(cell.point) / unit` rounds down to, by column and row.
                                 let swapped = turn & 1 == 1
                                 for x in 0..<columns {
                                     let p = (Float(x) + 0.5) * from.scale
@@ -582,7 +437,6 @@ public enum SequenceEvidence {
                                 }
                                 let lowX = Int((-scale * turned.x / unit).rounded(.down)), highX = Int((Float(target.width) / unit).rounded(.up))
                                 let lowY = Int((-scale * turned.y / unit).rounded(.down)), highY = Int((Float(target.height) / unit).rounded(.up))
-                                // Columns move with the target's x unless turned a quarter, rows with the other axis.
                                 if swapped {
                                     runs(columnOffset, from: lowY, through: highY, count: map.height, into: &columnRuns)
                                     runs(rowOffset, from: lowX, through: highX, count: map.width, into: &rowRuns)
@@ -627,11 +481,6 @@ public enum SequenceEvidence {
         }
     }
 
-    /// The score of `alignment` on `level`: the source's cells there against the target read
-    /// bilinearly at the matching level; `nil` when too little is shared.
-    ///
-    /// A cell's two taps are its column's along one axis and its row's along the other (`mapped`), each found once;
-    /// the cells are read and summed in their own order, those landing off the target passed over.
     static func evaluate(_ alignment: Alignment, source: Pyramid, target: Pyramid, level: Int, minimumOverlap: Float, maximumScale: Float = 2.1) -> Double? {
         guard alignment.scale >= 0.99, alignment.scale <= maximumScale,
               alignment.overlap(source: (source.width, source.height), target: (target.width, target.height)) >= minimumOverlap
@@ -684,12 +533,8 @@ public enum SequenceEvidence {
         return score(n: n, sa: sa, sb: sb, saa: saa, sbb: sbb, sab: sab, minimum: 24)?.z
     }
 
-    /// `alignment` refined from the coarse `level` down to level 0 by moving its centre half a cell
-    /// and its scale a 16th of an octave while the score rises; on level 0 half a cell and a 32nd,
-    /// then a quarter of a cell and a 64th.
     static func refine(_ alignment: Alignment, source: Pyramid, target: Pyramid, from level: Int,
                        minimumOverlap: Float, maximumScale: Float = 2.1) -> (Alignment, Double)? {
-        // Each alignment's score on a level once: a step back lands where the search has already been.
         struct Key: Hashable {
             let turns: Int, level: Int
             let scale: UInt32, x: UInt32, y: UInt32
@@ -729,38 +574,27 @@ public enum SequenceEvidence {
         return bestScore.isFinite ? (best, bestScore) : nil
     }
 
-    // MARK: Matching
-
-    /// Two frames aligned and verified.
     struct Match {
         var alignment: Alignment
         var earlierIsSource: Bool
         var overlap: Float
-        /// The later frame's log2 luminance less the earlier's over the matched cells.
         var shift: Float
         var correlation: Float
         var structuredBlocks: Int
         var agreeingBlocks: Int
-        /// The correlation of the two frames' log detail over the shared cells.
         var detailCorrelation: Float
-        /// The change of the light's colour, later less earlier: red against blue, green against magenta.
         var colour: SIMD2<Float>
-        /// The source's matched cells (level 0), where each lands in the target, and its weight.
         var cells: [(cell: Int, at: SIMD2<Float>, weight: Float)]
-        /// The target's pyramid level read for each cell.
         var targetLevel: Int
     }
 
-    /// The earlier and later frames aligned and verified, or `nil` when they do not show one subject.
     static func match(_ earlier: Pyramid, _ later: Pyramid, parameters: SequenceAims.Parameters, tuning: Tuning, focalRatio: Float? = nil) -> Match? {
-        // The coarse level: cells four wide while the frames stay twelve cells long.
         var level = 0
         while level < 2, level + 1 < min(earlier.levels.count, later.levels.count),
               max(earlier.levels[level + 1].width, earlier.levels[level + 1].height) >= 12,
               max(later.levels[level + 1].width, later.levels[level + 1].height) >= 12 { level += 1 }
         let turns = earlier.isPortrait == later.isPortrait ? [0] : [0, 1, 3]
         var candidates: [Candidate] = []
-        // The frame that shows more of the scene is the source, so each scale is searched once.
         coarse(earlier, onto: later, level: level, turns: turns, ks: 0...8, minimumOverlap: parameters.minimumOverlap,
                earlierIsSource: true, into: &candidates)
         coarse(later, onto: earlier, level: level, turns: turns, ks: 1...8, minimumOverlap: parameters.minimumOverlap,
@@ -777,7 +611,6 @@ public enum SequenceEvidence {
         }
         candidates.sort { $0.score > $1.score || ($0.score == $1.score && ($0.k, $0.alignment.centre.x, $0.alignment.centre.y)
             < ($1.k, $1.alignment.centre.x, $1.alignment.centre.y)) }
-        // The best alignments some distance apart.
         var kept: [Candidate] = []
         for candidate in candidates where kept.count < tuning.candidates {
             let near = kept.contains { other in
@@ -805,14 +638,11 @@ public enum SequenceEvidence {
         return s.isEmpty ? .nan : s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
     }
 
-    /// `median` of `values`, which it reorders. Without NaN or -0, equal values are the same bits, so the middle
-    /// ones are the same whatever sorts them: here a selection. With either, `median` itself.
     static func median(of values: UnsafeMutableBufferPointer<Float>) -> Float {
         let count = values.count
         guard count > 0, !values.contains(where: { $0.isNaN || ($0 == 0 && $0.sign == .minus) }) else {
             return median(Array(values))
         }
-        /// The `k`th smallest of `values[low...high]`, those below it moved before it and those above after.
         func select(_ k: Int, _ low: Int, _ high: Int) -> Float {
             var low = low, high = high
             while low < high {
@@ -829,16 +659,11 @@ public enum SequenceEvidence {
         }
         let upper = select(count / 2, 0, count - 1)
         guard count % 2 == 0 else { return upper }
-        // The next lower one is the largest of those moved before the middle.
         var lower = values[0]
         for i in 1..<(count / 2) where values[i] > lower { lower = values[i] }
         return (lower + upper) / 2
     }
 
-    /// The value at which `weights` reach half their sum, in the order of `values`; NaN when empty.
-    ///
-    /// The order is the values' and, among equal ones, their indices'. Without NaN that is a total order, so any sort
-    /// gives it: here a stable radix sort of each value's bits made to sort as the value does, both zeros as one.
     static func weightedMedian(_ values: [Float], _ weights: [Float]) -> Float {
         let count = values.count
         guard count > 0, count < Int(UInt32.max), !values.contains(where: \.isNaN) else {
@@ -865,7 +690,6 @@ public enum SequenceEvidence {
             starts.withUnsafeMutableBufferPointer { starts in
                 starts.update(repeating: 0)
                 for key in keys { starts[Int((key >> shift) & 0xFF) + 1] += 1 }
-                // A byte every key shares leaves the order as it is.
                 guard !starts.contains(count) else { return }
                 for bucket in 1...256 { starts[bucket] += starts[bucket - 1] }
                 keys.withUnsafeBufferPointer { keys in
@@ -895,7 +719,6 @@ public enum SequenceEvidence {
         return .nan
     }
 
-    /// The correlation of paired values from their sums: n, Σx, Σy, Σx², Σy², Σxy; 0 when either is flat.
     static func correlation(_ s: (n: Double, x: Double, y: Double, xx: Double, yy: Double, xy: Double)) -> Float {
         let vx = s.xx - s.x * s.x / s.n, vy = s.yy - s.y * s.y / s.n
         return vx > 0 && vy > 0 ? Float((s.xy - s.x * s.y / s.n) / (vx * vy).squareRoot()) : 0
@@ -905,7 +728,6 @@ public enum SequenceEvidence {
         s.n += 1; s.x += x; s.y += y; s.xx += x * x; s.yy += y * y; s.xy += x * y
     }
 
-    /// `alignment` verified block by block (see the type's documentation).
     static func verify(_ alignment: Alignment, source: Pyramid, target: Pyramid, earlierIsSource: Bool,
                        parameters: SequenceAims.Parameters, tuning: Tuning) -> Match? {
         let overlap = alignment.overlap(source: (source.width, source.height), target: (target.width, target.height))
@@ -914,8 +736,6 @@ public enum SequenceEvidence {
         let map = target.levels[l], base = source.levels[0]
         var cells: [Int] = [], points: [SIMD2<Float>] = [], a: [Float] = [], b: [Float] = []
         var uRange = (Int.max, Int.min), vRange = (Int.max, Int.min)
-        // Each cell where `alignment.map` lands it, from its column's and row's coordinates (`mapped`), read as
-        // `sampledLog` reads it.
         let unit = Float(1 << l), baseColumns = base.width, baseRows = base.height
         withUnsafeTemporaryAllocation(of: Float.self, capacity: baseColumns + baseRows) { q in
             withUnsafeTemporaryAllocation(of: Tap.self, capacity: baseColumns + baseRows) { taps in
@@ -946,10 +766,6 @@ public enum SequenceEvidence {
         }
         guard cells.count >= tuning.blockCells * tuning.agreeingBlocks else { return nil }
 
-        // The texture inside the cells, which the search never read, must line up too: the two frames'
-        // log detail correlated over the shared cells, the target's at the nearest cell. Two unrelated
-        // textures the search lined up by chance agree in their means, not in this.
-        // Detail under 0.005 stop, or not a number, is flat (`Pyramid.logDetail`).
         var detail = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
         for (k, cell) in cells.enumerated() {
             let u = min(max(Int(points[k].x), 0), target.width - 1), v = min(max(Int(points[k].y), 0), target.height - 1)
@@ -958,11 +774,9 @@ public enum SequenceEvidence {
         let detailCorrelation = correlation(detail)
         guard detailCorrelation >= tuning.detailCorrelation else { return nil }
 
-        // Blocks over the shared cells' bounds.
         let uSpan = uRange.1 - uRange.0 + 1, vSpan = vRange.1 - vRange.0 + 1
         let columns = max(1, Int((Float(uSpan) / Float(tuning.blockSide)).rounded()))
         let rows = max(1, Int((Float(vSpan) / Float(tuning.blockSide)).rounded()))
-        // Each block's cells, in their order, `memberList[memberStart[index]..<memberStart[index + 1]]`.
         let blockOf = cells.map { cell in
             (cell / base.width - vRange.0) * rows / vSpan * columns + (cell % base.width - uRange.0) * columns / uSpan
         }
@@ -996,7 +810,6 @@ public enum SequenceEvidence {
         let structured = blocks.compactMap { $0 }.filter(\.structured)
         guard structured.count >= tuning.agreeingBlocks else { return nil }
 
-        // Agreement with the structured blocks' median shift, then with the matched cells' own.
         var region = median(structured.map(\.shift))
         var agreeing = 0
         var matched: [(k: Int, weight: Float)] = []
@@ -1015,7 +828,6 @@ public enum SequenceEvidence {
             if pass == 0 { region = weightedMedian(matched.map { b[$0.k] - a[$0.k] }, matched.map(\.weight)) }
         }
 
-        // The matched cells' correlation, and the light's colour.
         var sums = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
         var redBlue: [Float] = [], greenMagenta: [Float] = [], weights: [Float] = []
         var chromaTiles: UInt16 = 0
@@ -1041,10 +853,6 @@ public enum SequenceEvidence {
                      cells: matched.map { (cells[$0.k], points[$0.k], $0.weight) }, targetLevel: l)
     }
 
-    // MARK: Matched points
-
-    /// A face's box in level-0 cells of a frame `width` by `height`, rows from the bottom; `nil`
-    /// for a box that is not four finite numbers.
     static func cells(of box: [Float], width: Int, height: Int, inset: Bool = false) -> (low: SIMD2<Float>, high: SIMD2<Float>)? {
         guard box.count == 4, box.allSatisfy(\.isFinite), box[2] > 0, box[3] > 0 else { return nil }
         let w = Float(width), h = Float(height)
@@ -1064,14 +872,12 @@ public enum SequenceEvidence {
         return w * h / (area(a) + area(b) - w * h)
     }
 
-    /// The matched points: faces that land on each other first, then the region's cells spread over it.
     static func samples(_ match: Match, earlier: Side, later: Side, limit: Int, tuning: Tuning,
                         sceneColor: Bool = false) -> (earlier: [SIMD3<Float>], later: [SIMD3<Float>],
                                                       weights: [Float], regions: [Int]) {
         let (source, target) = match.earlierIsSource ? (earlier, later) : (later, earlier)
         let sp = source.pyramid, tp = target.pyramid
         let alignment = match.alignment
-        // Faces in the source's cells and the target's, and the target's mapped back onto the source.
         let sourceFaces = source.analysis.faces.map { cells(of: $0.box, width: sp.width, height: sp.height) }
         let targetFaces = target.analysis.faces.map { face -> (low: SIMD2<Float>, high: SIMD2<Float>)? in
             guard let box = cells(of: face.box, width: tp.width, height: tp.height) else { return nil }
@@ -1079,7 +885,6 @@ public enum SequenceEvidence {
                 .map { alignment.inverse($0, width: sp.width, height: sp.height) }
             return (SIMD2(corners.map(\.x).min()!, corners.map(\.y).min()!), SIMD2(corners.map(\.x).max()!, corners.map(\.y).max()!))
         }
-        // Each source face paired with the target face it lands on best, one to one.
         var pairs: [(Int, Int, Float)] = []
         for (i, s) in sourceFaces.enumerated() {
             guard let s else { continue }
@@ -1111,7 +916,6 @@ public enum SequenceEvidence {
             }
             faceCells += inside.map { ($0, 2 * min(max(reliability, 0), 1)) }
         }
-        // A face paired with none is someone the other frame does not show: its cells give no point.
         let unpairedSource = sourceFaces.indices.filter { !pairedSource.contains($0) }.compactMap { sourceFaces[$0] }
         let unpairedTarget = targetFaces.indices.filter { !pairedTarget.contains($0) }.compactMap { targetFaces[$0] }
         func onStranger(_ p: SIMD2<Float>) -> Bool {
@@ -1144,7 +948,6 @@ public enum SequenceEvidence {
         return (earlierSamples, laterSamples, weights, regions)
     }
 
-    /// `limit` of `count` indices spread evenly, each the middle of its share; all when they fit.
     static func spread(_ count: Int, _ limit: Int) -> [Int] {
         guard limit > 0, count > 0 else { return [] }
         guard count > limit else { return Array(0..<count) }
@@ -1173,8 +976,6 @@ extension SequenceEvidence {
         return false
     }
 
-    /// No metadata-derived shift enters a cycle. Without a fourth independent
-    /// observation the inconsistent member of a triangle cannot be identified.
     static func cycleChecked(_ links: [SequenceAims.Link]) -> [SequenceAims.Link] {
         var outgoing: [Int: [Int: Int]] = [:]
         for (k, e) in links.enumerated() { outgoing[e.earlier, default: [:]][e.later] = k }
@@ -1222,7 +1023,6 @@ extension SequenceEvidence {
         return Array(chain(sorted).dropLast()) + chain(Array(sorted.reversed())).dropLast()
     }
 
-    /// Intersection area in B, divided by the area of the tighter projected view.
     static func coverage(_ warp: Warp, a: XY, b: XY) -> (overlap: Double, tightB: Bool, tightArea: Double)? {
         let corners: [XY] = [.zero, XY(a.x, 0), a, XY(0, a.y)].map { $0 - 0.5 }
         let depths = corners.map { (warp.m * SIMD3($0.x, $0.y, 1)).z }
@@ -1249,8 +1049,6 @@ extension SequenceEvidence {
         return (area(polygon) / min(projected, full), full <= projected, min(projected, full))
     }
 
-    /// Center and scale both point sets before least squares to keep the
-    /// projective terms comparable to translation at 240 px.
     static func fit(_ pairs: [Correspondence], projective: Bool) -> Warp? {
         guard pairs.count >= (projective ? 4 : 3) else { return nil }
         func normalization(_ p: [XY]) -> simd_double3x3? {
@@ -1301,15 +1099,12 @@ extension SequenceEvidence {
             }
         }
         var best: [Correspondence] = [], bestCost = Double.infinity
-        // Each held-out tile is wholly absent from model fitting and RANSAC.
         let preliminary = seed ?? similarity(pairs)
         let tightB = preliminary.flatMap { coverage($0, a: sizeA, b: sizeB)?.tightB } ?? true
         func region(_ pair: Correspondence) -> Int { tile(tightB ? pair.b : pair.a, size: tightB ? sizeB : sizeA) }
         let tiles = Set(pairs.map(region)).sorted(), holdout = Set(tiles.enumerated().compactMap { $0.offset % 3 == 0 ? $0.element : nil })
         let train = pairs.filter { !holdout.contains(region($0)) }, valid = pairs.filter { holdout.contains(region($0)) }
         guard train.count >= 4, valid.count >= 3 else { return nil }
-        // Each model's errors, counted and summed in `train`'s order as `errors` gives them; its inliers are gathered
-        // only for a model that does better.
         var e = [Double](repeating: 0, count: train.count)
         func consider(_ model: Warp) {
             let inv = Warp(model.m.inverse)
@@ -1372,7 +1167,6 @@ extension SequenceEvidence {
         XY(Double(p.width), Double(p.height)) * (240 / Double(max(p.width, p.height)))
     }
 
-    /// Sparse and dense correspondences use the same upright 240 px coordinates.
     static func warp(_ match: Match, a: Pyramid, b: Pyramid) -> Warp {
         let (s, t) = match.earlierIsSource ? (a, b) : (b, a)
         let ks = Double(max(s.width, s.height)) / 240, kt = 240 / Double(max(t.width, t.height))
@@ -1384,8 +1178,6 @@ extension SequenceEvidence {
         return Warp(match.earlierIsSource ? m : m.inverse)
     }
 
-    /// Independently localize curvature extrema on each pyramid. The proposed warp
-    /// limits the descriptor search radius; neither endpoint is generated by that warp.
     private static func corners(_ level: Pyramid.Level, unit: Float) -> [SIMD2<Float>] {
         let w = level.width, h = level.height
         guard w >= 5, h >= 5 else { return [] }
@@ -1479,8 +1271,6 @@ extension SequenceEvidence {
         var basesB: [Float] = []
     }
 
-    /// Walk the wider view once at its native photometric pitch. The tighter
-    /// view is area-averaged to the same pitch before bilinear sampling.
     static func patches(_ r: Registration, _ a: Pyramid, _ b: Pyramid, sizeA: XY, sizeB: XY) -> Patches {
         let (s, t) = r.tightB ? (a, b) : (b, a)
         let (ss, ts) = r.tightB ? (sizeA, sizeB) : (sizeB, sizeA)
@@ -1490,8 +1280,6 @@ extension SequenceEvidence {
         let zoom = simd_distance(o, w.apply(middle + XY(ss.x / sg.x, 0))) * tg.x / ts.x
         guard zoom.isFinite, zoom >= 0.5, zoom <= 4.2 else { return Patches() }
         let l = level(for: Float(zoom), in: t, above: 0)
-        // Approximate the renderer’s guided base at descriptor pitch. Average local
-        // log luminance, attenuating neighbors across an exposure edge.
         func localBase(_ level: Pyramid.Level, _ i: Int) -> Float {
             let center = level.log[i]
             var sum = center, weight: Float = 1
@@ -1525,8 +1313,6 @@ extension SequenceEvidence {
         return result
     }
 
-    /// Check every supported tile before selecting response samples. Rejecting
-    /// individual residuals first would hide both localized light changes and dispersion.
     static func measuredShift(_ samples: Patches, expected: Float) -> (light: Float, cast: SIMD2<Float>)? {
         var residuals = [[Float]](repeating: [], count: 16), red = residuals, green = residuals
         for i in samples.tiles.indices {
@@ -1558,9 +1344,6 @@ extension SequenceEvidence {
         guard abs(rb) <= 0.20, abs(gm) <= 0.15,
               rs.allSatisfy({ abs($0 - rb) <= 0.12 && abs($0) <= 0.12 }),
               gs.allSatisfy({ abs($0 - gm) <= 0.10 && abs($0) <= 0.10 }) else { return nil }
-        // A shift can pass the same-light test without being spatially coherent.
-        // For repeats keep only small differences (about 0.35–3.5% in the channel
-        // ratio) with the same sign in at least 14 of the frame's 16 regions.
         func supported(_ values: [Float], _ center: Float) -> Float {
             guard abs(center) >= 0.005, abs(center) <= 0.05, values.count >= 14 else { return 0 }
             var count = 0
@@ -1668,8 +1451,6 @@ extension SequenceEvidence {
         return consistentLinks(input, parameters: parameters, load: SequenceRaster.preview, window: &window, parallelLoad: true)
     }
 
-    /// Rank rescue candidates by low-frequency structure in their predicted common
-    /// field. This cheap proposal never contributes photometric or geometric votes.
     private static func rescuePriority(_ a: Side, _ b: Side) -> Float {
         let ratio = focalRatio(a.info, b.info) ?? 1
         guard ratio.isFinite, ratio > 0 else { return -1 }
@@ -1714,12 +1495,6 @@ extension SequenceEvidence {
             segments[j] = segment
         }
 
-        // Process frames in bounded `SparseWindow.reach`-frame chunks so pyramids and sparse entries stay within a
-        // sliding window while pyramids, dense pairs, and sparse rescue run in parallel. The chunks overlap: one
-        // parallel step extracts chunk k's rescue features, registers chunk k - 1's sparse jobs, matches chunk
-        // k + 1's dense pairs (and decodes its previews) and builds chunk k + 2's pyramids, none reading what another
-        // writes. Then chunk k's selection, the one step that reads and moves the window, runs in order; and links
-        // are appended in the order the chunks give them, as one chunk after another would.
         struct DensePair { let i, j: Int }
         enum DenseOutcome { case edge(SequenceAims.Link), rescue(Warp?) }
         struct SparseJob {
@@ -1727,7 +1502,6 @@ extension SequenceEvidence {
             let x, y: SparseWindow.Entry
             let seed: Warp?
         }
-        /// A chunk's dense pairs, each frame's range of them, and their outcomes once matched.
         struct Matched {
             var pairs: [DensePair] = []
             var ranges: [Range<Int>] = []
@@ -1740,14 +1514,10 @@ extension SequenceEvidence {
         var sides: [Int: Side] = [:]
         var links: [SequenceAims.Link] = []
         var localUsed = Set<Int>(), skipUsed = Set<Int>()
-        // With parallel loading, each frame's preview is decoded while the dense pairs are matched, ahead of knowing
-        // whether a rescue reads it: the same raster `SequenceRaster.preview` gives later (`nil` inside where it gives none).
         var previews: [Int: SequenceRaster?] = [:]
         let chunkStarts = Array(stride(from: 0, to: count, by: SparseWindow.reach))
         func bounds(_ k: Int) -> Range<Int> { chunkStarts[k]..<min(count, chunkStarts[k] + SparseWindow.reach) }
 
-        /// Chunk `k`'s dense pairs (j - i <= 6) and, with parallel loading, the previews a rescue may read that are not
-        /// decoded yet.
         func pairs(_ k: Int) -> (Matched, decode: [Int]) {
             let chunk = bounds(k)
             var matched = Matched()
@@ -1765,7 +1535,6 @@ extension SequenceEvidence {
                 matched.ranges[j - chunk.lowerBound] = lower..<matched.pairs.count
             }
             matched.outcomes = [DenseOutcome?](repeating: nil, count: matched.pairs.count)
-            // A rescue reads only the two frames of a dense pair or of a skip pair.
             var mayRead = Set<Int>()
             if parallelLoad {
                 for j in chunk {
@@ -1784,7 +1553,6 @@ extension SequenceEvidence {
             return (matched, mayRead.filter { !window.contains($0) && previews[$0] == nil }.sorted())
         }
 
-        /// The frames chunk `k`'s selection will read whose entries the window does not hold, as it will select them.
         func needed(_ k: Int, _ matched: Matched) -> [Int] {
             guard parallelLoad else { return [] }
             let chunk = bounds(k)
@@ -1824,11 +1592,8 @@ extension SequenceEvidence {
             return toExtract.filter { !window.contains($0) }.sorted()
         }
 
-        // The chunk whose dense pairs are matched, and its pairs; the sparse jobs the last selection left.
         var matched: [Int: Matched] = [:]
         var sparseJobs: [SparseJob] = []
-        // Step k selects chunk k, after the parallel work above; steps -2 and -1 only start the pipeline, and step
-        // `chunkStarts.count` only finishes the last chunk's sparse jobs.
         for k in -2...chunkStarts.count {
             if Task.isCancelled { return [] }
             if chunkStarts.indices.contains(k) {
@@ -1836,7 +1601,6 @@ extension SequenceEvidence {
                 sides = sides.filter { $0.key >= chunkStart - SparseWindow.reach }
                 previews = previews.filter { $0.key >= chunkStart - SparseWindow.reach }
             }
-            // This step's parallel work, in four parts.
             let extract = chunkStarts.indices.contains(k) ? needed(k, matched[k]!) : []
             var next = Matched(), decode: [Int] = []
             if chunkStarts.indices.contains(k + 1) { (next, decode) = pairs(k + 1) }
@@ -1863,7 +1627,6 @@ extension SequenceEvidence {
                                     let outOutcomes = ParallelOutput(storage: outcomesBuffer)
                                     let outSparse = ParallelOutput(storage: sparseBuffer)
                                     let outSides = ParallelOutput(storage: sidesBuffer)
-                                    // The decodes and extractions, each one long, go first.
                                     DispatchQueue.concurrentPerform(iterations: items) { item in
                                         guard !Task.isCancelled else { return }
                                         var item = item
@@ -1910,7 +1673,6 @@ extension SequenceEvidence {
                                             return
                                         }
                                         item -= readJobs.value.count
-                                        // Chunk k + 2's pyramids.
                                         let j = built.lowerBound + item
                                         let inp = readInput.value
                                         let frame = inp.frames[j]
@@ -1926,7 +1688,6 @@ extension SequenceEvidence {
                 }
             }
             if Task.isCancelled { return [] }
-            // Chunk k - 1's sparse links, after its dense ones.
             for edge in sparseResults.compactMap({ $0 }) { links.append(edge) }
             for (n, index) in decode.enumerated() { previews.updateValue(decoded[n], forKey: index) }
             for (n, j) in built.enumerated() {
@@ -1963,8 +1724,6 @@ extension SequenceEvidence {
                         break
                     }
                 }
-                // A structural proposal wins first, then correlated coarse structure.
-                // Each endpoint has one independent slot for each range.
                 for isSkip in [false, true] {
                     if Task.isCancelled { return [] }
                     let candidates = isSkip ? skip : local

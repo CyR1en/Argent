@@ -1,17 +1,6 @@
-"""S3OD-sod (DINOv3-B/16 encoder, DPT head, three masks and a predicted IoU each), written for inference and for Core AI conversion. Needs only torch.
-
-Weights: Hugging Face `okupyn/s3od-sod` at 3752fc7f..., `s3od.pt` (`weights_only=True`, a plain state_dict). The graph is the pinned
-`KupynOrest/s3od` `model.py` over transformers' `DINOv3ViTModel`, changed only in these ways (each one checked against V3's reference by check_port.py):
+"""
   1. The encoder stops after block 10: S3OD reads the hidden states at [2, 5, 8, 11] of transformers' tuple, whose element 0 is the embeddings, so block 11 and
      the final LayerNorm feed nothing. Their weights are not loaded. `mask_token` is dead too.
-  2. The rotary tables depend only on the input size: computed once in float32 as transformers computes them, then cast, and kept as constants.
-  3. BatchNorm at inference is the fixed affine x * scale + shift (scale = weight / sqrt(var + eps), shift = bias - mean * scale); folded at load, in float32.
-  4. The head's last `F.interpolate(..., size=(1024, 1024), antialias=True)` is an identity at this shape (the transposed convolution before it has already reached 1024) and is dropped.
-  5. fp16: `stream_scale` s folds a constant into every weight that writes DINOv3's residual stream (patch embedding, cls and register tokens, each block's o_proj and
-     down_proj), every LayerNorm that reads it gets eps * s^2 and runs in float32, and the DPT head's four `projects` convolutions take 1/s, so the tensors leaving the
-     encoder are the original ones. `fold_q_scale` folds the attention scale 1/sqrt(64) into q_proj. All exact re-parametrisations in float32 when s is a power of two.
-Output: `masks` (1, 3, H, W) float16 = sigmoid of the three logits; `iou` (1, 3) float32 = sigmoid of the three predicted IoUs, whose head runs in float32 because its argmax is a selection.
-Input: (1, 3, H, W), ImageNet-normalised ((x/255 - mean)/std), H and W multiples of 16.
 """
 import math
 import torch
@@ -19,7 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 DIM, HEADS, HD, MLP, NREG, PATCH, THETA, EPS = 768, 12, 64, 3072, 4, 16, 100.0, 1e-5
-LAST_BLOCK, TAPS = 10, (1, 4, 7, 10)   # the blocks whose output the head reads: hidden_states[2, 5, 8, 11]
+LAST_BLOCK, TAPS = 10, (1, 4, 7, 10)
 OUT = (256, 512, 1024, 1024)
 FEATURES = 256
 
@@ -30,7 +19,6 @@ def rotate_half(x):
 
 
 def rope_tables(gh, gw):
-    """cos, sin of shape (gh*gw, HD), float32: transformers' DINOv3ViTRopePositionEmbedding in eval mode (no shift, jitter or rescale)."""
     ch = torch.arange(0.5, gh, dtype=torch.float32) / gh
     cw = torch.arange(0.5, gw, dtype=torch.float32) / gw
     coords = torch.stack(torch.meshgrid(ch, cw, indexing="ij"), dim=-1).flatten(0, 1)
@@ -41,7 +29,6 @@ def rope_tables(gh, gw):
 
 
 class StreamNorm(nn.LayerNorm):
-    """LayerNorm computed in float32 whatever the input dtype (the stream's squares overflow fp16)."""
     def forward(self, x):
         return F.layer_norm(x.float(), self.normalized_shape, self.weight.float(), self.bias.float(), self.eps).to(x.dtype)
 
@@ -61,10 +48,10 @@ class Attention(nn.Module):
         k = self.k_proj(x).view(b, n, HEADS, HD).transpose(1, 2)
         v = self.v_proj(x).view(b, n, HEADS, HD).transpose(1, 2)
         npatch = cos.shape[-2]
-        npre = n - npatch                       # cls + registers
+        npre = n - npatch
         qp, qx = q.split((npre, npatch), dim=-2)
         kp, kx = k.split((npre, npatch), dim=-2)
-        qx = qx * cos + rotate_half(qx) * sin   # rotary on patch tokens only
+        qx = qx * cos + rotate_half(qx) * sin
         kx = kx * cos + rotate_half(kx) * sin
         q = torch.cat((qp, qx), dim=-2)
         k = torch.cat((kp, kx), dim=-2)
@@ -111,7 +98,6 @@ class Layer(nn.Module):
 
 
 class FixedBN(nn.Module):
-    """BatchNorm2d at inference: x * scale + shift, the constants made in float32 from the checkpoint at load."""
     def __init__(self, c):
         super().__init__()
         self.register_buffer("scale", torch.ones(1, c, 1, 1))
@@ -170,14 +156,13 @@ class S3odSod(nn.Module):
         self.resize3 = nn.Conv2d(OUT[3], OUT[3], 3, stride=2, padding=1)
         self.layer1_rn, self.layer2_rn = nn.Conv2d(OUT[0], FEATURES, 3, padding=1, bias=False), nn.Conv2d(OUT[1], FEATURES, 3, padding=1, bias=False)
         self.layer3_rn, self.layer4_rn = nn.Conv2d(OUT[2], FEATURES, 3, padding=1, bias=False), nn.Conv2d(OUT[3], FEATURES, 3, padding=1, bias=False)
-        self.refine = nn.ModuleList([Fusion(FEATURES) for _ in range(4)])   # refinenet1..4
+        self.refine = nn.ModuleList([Fusion(FEATURES) for _ in range(4)])
         self.iou1, self.iou2 = nn.Linear(FEATURES, 64), nn.Linear(64, 3)
         self.output_conv1 = nn.Conv2d(FEATURES, FEATURES // 2, 3, padding=1)
         self.up_t, self.up_c = nn.ConvTranspose2d(FEATURES // 2, 64, 4, stride=2, padding=1), nn.Conv2d(64, 64, 3, padding=1)
         self.mask_a = nn.ModuleList([nn.Conv2d(64, 32, 3, padding=1) for _ in range(3)])
         self.mask_b = nn.ModuleList([nn.Conv2d(32, 1, 1) for _ in range(3)])
 
-    # ---- weights ------------------------------------------------------------------------------------------------------------
     def load_weights(self, state_dict):
         sd, s = dict(state_dict), self.stream_scale
         own = {}
@@ -240,12 +225,10 @@ class S3odSod(nn.Module):
         return self
 
     def to_inference_dtype(self, dt):
-        """fp16 graph with its IoU head in float32 (an argmax is taken over it)."""
         self.to(dt)
         self.iou1.float(); self.iou2.float()
         return self
 
-    # ---- graph --------------------------------------------------------------------------------------------------------------
     def encoder_taps(self, image, probe=None):
         dt = self.patch_embeddings.weight.dtype
         x = self.patch_embeddings(image.to(dt)).flatten(2).transpose(1, 2)

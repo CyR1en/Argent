@@ -16,7 +16,6 @@ import Testing
         #expect(stock.origin == .userImported)
         #expect(stock.grain == nil && stock.halation == nil)
 
-        // Reference values from argent_bake.neutral.develop.
         expectSample(stock, at: SIMD3(repeating: 0.25), near: SIMD3(repeating: 0.00389710))
         expectSample(stock, at: SIMD3(repeating: 0.75), near: SIMD3(repeating: 0.62319238))
         expectSample(stock, at: SIMD3(0.625, 0.625, 0.5), near: SIMD3(0.19817199, 0.19817199, 0.06424932))
@@ -31,7 +30,6 @@ import Testing
     }
 
     @Test func rawModeSamplesAuthorDomainWithTrilinearInterpolation() throws {
-        // Only the r=1, g=1 edge has red. At the center it contributes 1/4, not 1/2 as in tetrahedral interpolation.
         let text = """
         DOMAIN_MIN -0.5 0 0
         DOMAIN_MAX 0.5 2 1
@@ -86,10 +84,6 @@ import Testing
         }
     }
 
-    /// Between its nodes the grid departs most where a channel meets the cube's domain, which in scene light is saturated
-    /// highlights, and does so even for the identity. Over scene light from three stops under mid-gray to four over, each
-    /// channel apart, the import's grid against the look it holds, in display values with a 2.2 gamma: 97 points a side hold
-    /// the p99 to about 0.54 and the worst to about 0.62 of 65's (0.022 and 0.145 at 65; measured in NumPy, 2026-12-08).
     @Test func theImportGridHoldsTheSaturatedHighlightTail() throws {
         let encoding = LogEncoding()
         var state: UInt64 = 0x2026_1208

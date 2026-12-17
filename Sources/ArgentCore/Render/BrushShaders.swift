@@ -1,12 +1,4 @@
 extension ShaderSource {
-    /// The brush's canvas kernels and the bake of a mask that reads a raster. Compiled after `maskCoverage`'s text, in a library of its
-    /// own the first time a mask has a brush (`MaskFieldCache`), so a frame without one compiles nothing of it and its gradient kernels
-    /// keep their library (plan section 4, rule 4).
-    ///
-    /// A canvas is `r16Float` at the slice's size, row 0 the picture's bottom, so a slice texel reads the canvas texel at its own `gid`.
-    /// The tick (a stroke in progress) and the replay (strokes from the recipe) share `brush_dab`, `brush_half` and `brush_compose`, and
-    /// round at the same places, so the two give the same bits: a stroke's shape is the largest dab value at a texel, rounded to half,
-    /// which no split into ticks can change, and each stroke is composed onto the canvas once, from the same half floats.
     static let brushCanvas = """
     // One dab, as BrushDabGPU in Swift: centre in MaskSpace, its radius and where its edge starts, and its stroke for a replay.
     struct BrushDabGPU {

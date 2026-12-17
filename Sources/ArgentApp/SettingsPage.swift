@@ -2,19 +2,12 @@ import ArgentRoll
 import SwiftUI
 
 extension EnvironmentValues {
-    /// The Settings pane has less room than its column wants, as in a window near its least width: its cards give up
-    /// some of their fixed widths, so a row's words keep theirs.
     @Entry var settingsIsCompact = false
 }
 
-/// The workspace's Settings page: an index of panes down its leading edge (`SettingsIndex`), and beside it the pane
-/// chosen, in a column of its own that scrolls only when the window is too short for it. Changes are saved as they happen.
 struct SettingsPage: View {
-    /// The widest a pane's column grows.
     private static let columnWidth: CGFloat = 640
-    /// A pane narrower than this is compact (`settingsIsCompact`), and keeps less room at its sides.
     private static let compactBelow: CGFloat = 660
-    /// The shown pane's whole column, to scroll back to the top of.
     private static let paneTop = "settingsPaneTop"
 
     @Environment(RollModel.self) private var model
@@ -23,14 +16,12 @@ struct SettingsPage: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var isConfirmingModelRemoval = false
     @State private var isConfirmingRemoveModelRemoval = false
-    /// The pane's room beside the index; unbounded until it is measured, so the page does not open compact.
     @State private var paneWidth = CGFloat.infinity
 
     var body: some View {
         let pane = model.settingsPane
         HStack(spacing: 0) {
             SettingsIndex(selection: pane, summary: summary(of:)) { model.settingsPane = $0 }
-            // One pane over the other while they change, each with a scroll of its own that starts at its top.
             ZStack {
                 paneScroll(pane)
                     .id(pane)
@@ -78,8 +69,6 @@ struct SettingsPage: View {
         .onChange(of: model.removeModel.noticeKind) { _, _ in model.removeModel.markStatusSeen() }
     }
 
-    // MARK: The pane
-
     private func paneScroll(_ pane: SettingsPane) -> some View {
         let isCompact = paneWidth < Self.compactBelow
         return ScrollViewReader { proxy in
@@ -96,7 +85,6 @@ struct SettingsPage: View {
             .scrollBounceBehavior(.basedOnSize)
             .onAppear { scrollToPendingSection(proxy: proxy) }
             .onChange(of: model.pendingSettingsSection) { scrollToPendingSection(proxy: proxy) }
-            // A pane asked for again while it shows (About Argent, with About scrolled) goes back to its top.
             .onChange(of: model.settingsTopRequests) { scroll(proxy, to: Self.paneTop) }
         }
     }
@@ -149,8 +137,6 @@ struct SettingsPage: View {
         }
     }
 
-    /// A pane opens at its top. A section further down one is scrolled to, once its pane is the one shown; a section
-    /// that is its whole pane (Appearance, Agents) is the pane's top, which a pane shown already and scrolled goes back to.
     private func scrollToPendingSection(proxy: ScrollViewProxy) {
         guard let target = model.pendingSettingsSection, target.pane == model.settingsPane else { return }
         model.pendingSettingsSection = nil
@@ -172,9 +158,6 @@ struct SettingsPage: View {
             .padding(.bottom, Graphite.Metric.m)
     }
 
-    // MARK: The index's lines
-
-    /// How `pane` is set now (`SettingsSummary`).
     private func summary(of pane: SettingsPane) -> String {
         switch pane {
         case .appearance:
@@ -197,7 +180,6 @@ struct SettingsPage: View {
     }
 }
 
-/// A pane's title, and under it a line that says what the pane is for.
 struct SettingsPaneHeading: View {
     let pane: SettingsPane
 
@@ -212,12 +194,10 @@ struct SettingsPaneHeading: View {
                 .foregroundStyle(Graphite.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        // Clear of the page's close button in a window too narrow to keep the column away from it.
         .padding(.trailing, 40)
     }
 }
 
-/// A line under a card that says where something else is, or what a command does to it.
 struct SettingsFootnote: View {
     let text: String
 
@@ -293,7 +273,6 @@ private struct WindowShellCard: View {
 
     var body: some View {
         let shell = settings.shellStyle(reduceTransparency: reduceTransparency)
-        // Where both sliders start, whatever their notes run to.
         let labelWidth: CGFloat = isCompact ? 236 : 262
         VStack(spacing: 0) {
             SettingsRow(title: "Transparency",
@@ -337,8 +316,6 @@ private struct FrameSurroundCard: View {
     @Environment(\.settingsIsCompact) private var isCompact
 
     var body: some View {
-        // The specimen's share of the card, and its controls' width: less of each where the pane has less room, so the
-        // rows' notes keep to a line or two.
         let specimenFraction = isCompact ? 0.25 : 0.30
         let controlWidth: CGFloat = isCompact ? 164 : 196
         let allowsAmbient = contrast != .increased
@@ -398,7 +375,6 @@ private struct FrameSurroundCard: View {
     }
 }
 
-/// Splits a card into a leading specimen and trailing rows whose height sizes the card.
 struct SplitCardLayout: Layout {
     let leadingFraction: CGFloat
 
@@ -610,7 +586,6 @@ struct MaskModelsSettingsCard: View {
     }
 }
 
-/// A pack's download under way, as its Settings card shows it: what it is doing, how far it is, and Stop.
 struct ModelPackRunningRow: View {
     let title: String
     let step: MaskModelPack.Step
@@ -656,7 +631,6 @@ struct ModelPackRunningRow: View {
     }
 }
 
-/// Settings › Remove's model: whether the model Remove runs is here, its download and its progress, its licences, and Delete.
 struct RemoveModelSettingsCard: View {
     @Binding var isConfirmingRemoval: Bool
     @Environment(RollModel.self) private var model
@@ -771,13 +745,10 @@ struct DevelopMemoryCard: View {
 
     static let disabledNote = "Higher limits require at least 12 GB of memory"
 
-    /// The row's note on a Mac that offers more than the default, which it names by its amount.
     static func enabledNote(default amount: String) -> String {
         "More than the default \(amount) lets two frames decode at once; changes apply from the next develop"
     }
 
-    /// A budget as the row names it, in the choices' own gigabytes of 1000 MiB: the default rule's 2000 MiB is "2 GB", and
-    /// an eighth of a 12 GB Mac's memory "1.5 GB".
     static func amount(_ bytes: Int) -> String {
         let gigabytes = (Double(bytes >> 20) / 100).rounded() / 10
         return gigabytes.formatted(.number.precision(.fractionLength(0...1))) + " GB"
@@ -785,7 +756,6 @@ struct DevelopMemoryCard: View {
 
     var body: some View {
         let selection = Binding(get: { settings.choice }, set: { settings.setChoice($0) })
-        // The default's segment says how much it is, so the row reads 2 GB, 3 GB, 4 GB, 6 GB and the note says which is the default.
         let defaultAmount = Self.amount(settings.defaultTarget)
         SettingsRow(title: "Memory while developing",
                     note: settings.hasExtraChoices ? Self.enabledNote(default: defaultAmount) : Self.disabledNote) {

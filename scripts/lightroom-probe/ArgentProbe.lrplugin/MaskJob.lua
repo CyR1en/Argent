@@ -1,14 +1,4 @@
--- The pure part of the plug-in's mask jobs (no Lightroom imports, so a plain Lua 5.1 can test it):
--- a JSON reader and writer for the tables a job names, the checks that keep out what R1 found
--- crashes or silently breaks Lightroom (MCP-304, GW), and the comparison of a table written with the
--- one Lightroom reads back.
---
--- The tables are Lightroom's own `MaskGroupBasedCorrections`: an array of corrections, each holding
--- `CorrectionMasks`, an array of components. Field names come from ExifTool's table of Adobe's crs
--- schema; what they mean was measured by others on Lightroom Classic 15.6 (see SESSION.md).
 local M = {}
-
--- JSON ---------------------------------------------------------------------------------------------
 
 local ESCAPES = { ['"'] = '"', ['\\'] = '\\', ['/'] = '/', b = '\b', f = '\f', n = '\n', r = '\r', t = '\t' }
 
@@ -114,8 +104,6 @@ function decodeValue(s, i)
   error('unexpected ' .. (c == '' and 'end of text' or "'" .. c .. "'") .. ' at ' .. i)
 end
 
--- `text` as a Lua value: objects and arrays become tables (an empty one is both); null is an error,
--- since a nil would silently drop the key.
 function M.decode(text)
   local value, i = decodeValue(text, 1)
   if skip(text, i) <= #text then error('trailing text at ' .. skip(text, i)) end
@@ -179,8 +167,6 @@ function M.encode(value)
   encodeValue(value, out)
   return table.concat(out)
 end
-
--- Checks ---------------------------------------------------------------------------------------------
 
 -- What a component may be, and the numbers each must carry or Lightroom silently drops it (MCP-304).
 local GEOMETRY = {
@@ -247,16 +233,11 @@ function M.validate(corrections)
   return problems
 end
 
--- Comparison -----------------------------------------------------------------------------------------
-
 -- Fields Lightroom fills or derives itself: never a mismatch.
 local DERIVED = { MaskValue = true, Flipped = true, MaskSyncID = true, MaskID = true, CorrectionSyncID = true,
                   CorrectionID = true, CorrectionReferenceX = true, CorrectionReferenceY = true,
                   LocalCurveRefineSaturation = true, LuminanceDepthSampleInfo = true, ReferencePoint = true }
 
--- What Lightroom kept of `written`, from the `back` it reads: returns `structure`, the problems that
--- make the item meaningless (a missing correction or component, another kind of component), and
--- `notes`, the scalar fields Lightroom changed or dropped (clamping is a finding, not a failure).
 function M.compare(written, back)
   local structure, notes = {}, {}
   back = back or {}
@@ -313,8 +294,6 @@ function M.compare(written, back)
   return structure, notes
 end
 
--- AI masks (MODE masks-ai) ---------------------------------------------------------------------------------
-
 local function copy(t)
   if type(t) ~= 'table' then return t end
   local c = {}
@@ -332,8 +311,6 @@ function M.fullCoverage(ev)
 end
 
 -- The table Lightroom holds after an AI mask, with its one correction's local Exposure set to `ev` (stored as EV / 4):
--- a copy, whatever else Lightroom keeps in it left as it is. Returns nil and a reason unless it is exactly one correction
--- whose first component is an AI component (`Mask/Image`).
 function M.withExposure(corrections, ev)
   if type(corrections) ~= 'table' or #corrections ~= 1 then
     return nil, 'expected one correction, found ' .. (type(corrections) == 'table' and #corrections or 'none')
@@ -350,7 +327,6 @@ function M.withExposure(corrections, ev)
   return out
 end
 
--- A copy of `corrections` with every correction's local Exposure set to `ev` (a table the job wrote, not one Lightroom holds).
 function M.exposed(corrections, ev)
   local out = copy(corrections)
   for _, c in ipairs(out) do c.LocalExposure2012 = ev / 4 end

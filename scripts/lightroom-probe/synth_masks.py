@@ -29,7 +29,6 @@ import probe  # noqa: E402
 
 GAMMA = 461 / 256
 
-# The made-up transfer: output L* of a scene level (stops under white): mid-gray at -2.5 stops, a toe and a shoulder.
 MID, SPREAD = -2.5, 1.6
 
 
@@ -40,9 +39,6 @@ def transfer(level):
 def bell(x, centre, width):
     return np.exp(-(((x - centre) / width) ** 2))
 
-
-# The made-up controls, gains in stops at a level (Highlights and Shadows read the local base's level). Nonlinear in the
-# value where Lightroom's are (Whites above all).
 def gain_E(level, v):
     return v + 0 * level
 
@@ -76,22 +72,22 @@ GAINS = {"E": gain_E, "C": gain_C, "H": gain_H, "S": gain_S, "W": gain_W, "B": g
 @dataclass(frozen=True)
 class World:
     name: str = "r5"
-    coverage: str = "gain"          # how a coverage scales an adjustment: gain (R5) | slider | blendL | blendY
-    profile: str = "smoothstep"     # linear gradient: smoothstep | linear | smootherstep | cosine
-    radial: str = "inward"          # feather inside the outline (R8) | straddle: centred on the outline
-    algebra: str = "prob"           # prob (R8) | minmax | luk
-    overlap: str = "r5"             # r5 | sum | seq (every gain at the level so far) | perlayer
-    amount: str = "slider"          # Amount scales: slider (R5) | gain
-    base: str = "shared"            # the base Highlights/Shadows read: shared (R5) | masked
-    order: str = "panel-first"      # panel-first (R5) | masks-first: which of the panel and the masks acts first
-    exposure_scale: float = 4.0     # panel EV = stored * exposure_scale
+    coverage: str = "gain"
+    profile: str = "smoothstep"
+    radial: str = "inward"
+    algebra: str = "prob"
+    overlap: str = "r5"
+    amount: str = "slider"
+    base: str = "shared"
+    order: str = "panel-first"
+    exposure_scale: float = 4.0
     exposure_clip: float = 4.0
     amount_max: float = 1.0
     slider_clip: float = 100.0
-    lum_full: bool = True           # whether LumRange "0 0 1 1" covers the frame
-    edge_px: float = 1.5            # the width of a feather-0 edge, in pixels
-    adapt: str = "none"            # Highlights/Shadows strength follows the mean level of: none | frame | region (the mask's own)
-    gradient_space: str = "pixel"    # linear gradients measured in pixels (perpendicular on the picture) or in normalized axes
+    lum_full: bool = True
+    edge_px: float = 1.5
+    adapt: str = "none"
+    gradient_space: str = "pixel"
 
 
 WORLDS = {
@@ -113,7 +109,6 @@ def sizes(chart, scale):
 
 
 def levels(chart, scale):
-    """Scene level in stops under white of every pixel of a chart, as make_charts writes it (a made-up picture for P)."""
     w, h = sizes(chart, scale)
     s = scale[chart] if isinstance(scale, dict) else scale
     if chart == "R":
@@ -135,18 +130,13 @@ def levels(chart, scale):
 
 
 def box_blur(a, r):
-    """Mean over a (2r+1)^2 window with clamped edges."""
     return probe.box(a, max(1, int(r)))
 
 
 def masked_base(x, c, r):
-    """Normalized convolution: the level averaged over the covered pixels only."""
     num = box_blur(x * c, r)
     den = box_blur(c, r)
     return np.where(den > 1e-3, num / np.maximum(den, 1e-3), x)
-
-
-# MARK: Coverage of a mask
 
 def component_field(comp, h, w, world):
     what = comp["What"]
@@ -197,11 +187,7 @@ def correction_coverage(corr, h, w, world):
         c = ALGEBRA[world.algebra][op](c, v)
     return c
 
-
-# MARK: One item
-
 def panel_of(glob):
-    """Global develop settings as {control: value}."""
     out = {}
     for ctrl, (key, _, _) in masks_plan.CONTROLS.items():
         if key in glob:
@@ -242,16 +228,16 @@ def render_item(item, world, scale):
         layer["c"] = correction_coverage(layer["corr"], h, w, world)
         layer["k"], layer["mult"] = layer["c"], 1.0
         if world.amount == "gain" and world.overlap != "sum" and world.coverage not in ("blendL", "blendY"):
-            layer["mult"] = layer["amount"]            # Amount multiplies the layer's gains in stops, whatever the coverage does
+            layer["mult"] = layer["amount"]
         elif world.coverage in ("blendL", "blendY"):
             layer["k"] = layer["c"] * layer["amount"]
         else:
-            layer["values"] = {k: v * layer["amount"] for k, v in layer["values"].items()}   # Amount scales the sliders
+            layer["values"] = {k: v * layer["amount"] for k, v in layer["values"].items()}
     f_frame = adapt_factor(x, None, world.adapt)
     for layer in layers:
         layer["f"] = adapt_factor(x, layer["c"], world.adapt)
     r = max(1, round(0.015 * w))
-    xb = box_blur(x, r)                       # the shared base; the ramp and flat charts are their own base
+    xb = box_blur(x, r)
     if item.chart in ("R", "F", "F2"):
         xb = x
 
@@ -263,7 +249,6 @@ def render_item(item, world, scale):
 
     e_panel = panel.get("E", 0.0)
     if world.overlap == "sum":
-        # one evaluation of the sliders summed per pixel (each weighted by its coverage), Exposure added in stops
         sliders = {c: panel.get(c, 0.0) for c in "CHSWB"}
         e = e_panel
         for layer in layers:
@@ -285,7 +270,6 @@ def render_item(item, world, scale):
         return transfer(u + t)
 
     if world.overlap == "seq":
-        # strictly one after another: each layer's exposure, then its locals and globals, every gain at the level so far
         level = x.copy()
         for entry in (([None] + layers) if world.order == "panel-first" else (layers + [None])):
             vals, k, m, f = (panel, 1.0, 1.0, f_frame) if entry is None else (entry["values"], entry["k"], entry["mult"], entry["f"])
@@ -294,13 +278,11 @@ def render_item(item, world, scale):
             level = level + global_part(vals, k, level, world, m)
         return transfer(level)
 
-    # all exposure first
     e = e_panel + sum(layer["k"] * layer["mult"] * layer["values"].get("E", 0.0) for layer in layers)
     u, ub = x + e, xb + e
     t = np.zeros_like(u)
     sequence = ([None] + layers) if world.order == "panel-first" else (layers + [None])
     if world.overlap == "perlayer":
-        # each layer in turn, its locals at the base and then its globals, the panel first or last
         for entry in sequence:
             vals, k, base = (panel, 1.0, ub) if entry is None else (entry["values"], entry["k"], own_base(entry) + e)
             m = 1.0 if entry is None else entry["mult"]
@@ -308,7 +290,6 @@ def render_item(item, world, scale):
             t = t + tl + global_part(vals, k, u + t + tl, world, m)
         return transfer(u + t)
 
-    # r5: every local gain at the base, summed; then global gains in list order, the panel first or last
     t = t + local_part(panel, 1.0, ub, world, f_frame)
     for layer in layers:
         t = t + local_part(layer["values"], layer["k"], own_base(layer) + e, world, layer["f"], layer["mult"])
@@ -337,7 +318,6 @@ def global_part(values, scale, level, world, mult=1.0):
 
 
 def blend_world(x, xb, panel, layers, world):
-    """Blending laws: the layer is applied at full strength and mixed with the result without it by the coverage, in L* or in luminance."""
     e = panel.get("E", 0.0)
     u = x + e
     t = local_part(panel, 1.0, xb + e, world, adapt_factor(x, None, world.adapt)) + global_part(panel, 1.0, u, world)
@@ -349,7 +329,6 @@ def blend_world(x, xb, panel, layers, world):
         ue = u + lv.get("E", 0.0)
         tt = local_part(lv, full_scale, xb + e + lv.get("E", 0.0), replace(world, coverage="gain"))
         tt = tt + global_part(lv, full_scale, ue + tt, replace(world, coverage="gain"))
-        # the layer on top of the panel's own change
         full = transfer(ue + t + tt)
         c = layer["k"]
         if world.coverage == "blendL":
@@ -358,11 +337,7 @@ def blend_world(x, xb, panel, layers, world):
             out = probe.lstar((1 - c) * probe.luminance(out) + c * probe.luminance(full))
     return out
 
-
-# MARK: Writing exports
-
 def icc_gamma_profile(gamma=GAMMA):
-    """A bare ICC profile: a header and one rTRC tag holding a pure gamma, which is all probe.icc_gamma reads."""
     body = b"curv" + b"\0\0\0\0" + struct.pack(">I", 1) + struct.pack(">H", round(gamma * 256)) + b"\0\0"
     tag_table = struct.pack(">I", 1) + b"rTRC" + struct.pack(">II", 144, len(body))
     header = bytearray(128)
@@ -372,7 +347,6 @@ def icc_gamma_profile(gamma=GAMMA):
 
 
 def write_export(path, lstar):
-    """A 16-bit ProPhoto-gamma TIFF of a gray image whose CIE L* is `lstar`."""
     y = np.clip(probe.luminance(np.clip(lstar, 0, 100)), 0, 1)
     enc = np.round(np.power(y, 1 / GAMMA) * 65535).astype("<u2")
     pixels = np.repeat(enc[:, :, None], 3, axis=2)
@@ -385,7 +359,6 @@ def write_export(path, lstar):
 
 
 def render_plan(plan, world, root, scale, only=None, items=None):
-    """Writes exports-<job>/<job>_<id>.tif for the plan's items (or the `items` ids) under `world`; a .done per job."""
     root = Path(root)
     n = 0
     for job in plan.jobs:

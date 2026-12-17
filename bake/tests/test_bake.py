@@ -28,7 +28,6 @@ def lut_array(path, size):
 
 
 def trilinear(lut, coordinates):
-    """Sample a [b][g][r] LUT at (n, 3) coordinates in 0...1, given as (r, g, b)."""
     size = lut.shape[0]
     p = np.clip(coordinates, 0, 1) * (size - 1)
     i0 = np.minimum(p.astype(int), size - 2)
@@ -104,7 +103,6 @@ def test_the_binary_files_describe_the_same_tables_as_the_cubes(baked):
 
 
 def test_mid_gray_prints_as_a_neutral_gray_through_the_written_files(baked):
-    # The contract the Swift tests check from the other side.
     out, result = baked
     encoding = LogEncoding()
     mid = np.full((1, 3), encoding.encode(MID_GRAY))
@@ -127,8 +125,6 @@ def test_the_luts_agree_with_direct_evaluation(baked):
     def srgb(c):
         return np.where(c <= 0.0031308, 12.92 * c, 1.055 * np.maximum(c, 0) ** (1 / 2.4) - 0.055)
 
-    # Trilinear here, tetrahedral in the app. With 13 stops across 33 nodes the trilinear error
-    # reaches 3.5/255 (measured); at the 65 nodes the app bakes it is under 1/255.
     assert np.abs(srgb(through) - srgb(direct)).max() < 4 / 255
 
 
@@ -271,12 +267,9 @@ class TestPortra400:
         assert result.exposure_per_unit == pytest.approx([0.843, 0.850, 0.812], abs=0.002)
         manifest = json.loads((out / "stock.json").read_text())
         assert manifest["schema"] == 3 and manifest["id"] == "kodak-portra-400" and manifest["status"] == "datasheet"
-        # The name the app shows, and the film it models for the descriptive line.
         assert manifest["displayName"] == "Portra 400" and manifest["modelledFilm"] == "Kodak Portra 400"
         assert manifest["densityRange"] == result.density_range
         assert manifest["print"]["exposurePerUnit"] == pytest.approx(result.exposure_per_unit, abs=1e-6)
-        # Cyan and yellow dye darken the green layer too, magenta the blue: a stop of the diagonal alone takes 1.32
-        # stops off green and 1.12 off blue (colour audit 2026-12-08, finding A2), which the Jacobian's inverse undoes.
         jacobian = np.array(manifest["print"]["exposureJacobian"])
         assert jacobian == pytest.approx(np.array([[-2.107, -0.035, -0.001], [-0.366, -2.125, -0.312],
                                                    [-0.062, -0.222, -2.031]]), abs=0.003)
@@ -306,7 +299,6 @@ class TestPortra400:
         mid = np.full((1, 3), LogEncoding(12.,11.).encode(MID_GRAY))
         printed = trilinear(print_lut, trilinear(negative, mid))[0]
         assert printed == pytest.approx(np.full(3, 0.18), abs=0.01)
-        # The plotted cyan top leaves room for positive print offsets beyond all baked inputs.
         assert negative.max() * result.density_range < 2.437 < result.density_range
 
     def test_the_baked_print_keeps_highlight_separation_past_the_old_ceiling(self, baked_portra):
@@ -577,7 +569,6 @@ class TestCommandLine:
             assert f"pass  {name}" in out
         assert "all negative gates pass" in out and "-1.5417" in out
         assert "kodak-portra-400 (Portra 400, after Kodak Portra 400, status datasheet" in out
-        # The print's tone is reported after the gates, never as one.
         assert "print tone (docs/research/film-sim/print.md" in out and "US5300381 FIG. 2" in out and "US7372597" in out
         assert "print stage acceptance checks" in out
         assert out.index("all negative gates pass") < out.index("print tone")
@@ -595,7 +586,7 @@ class TestCommandLine:
 
     def test_check_fails_when_a_gate_fails(self, tmp_path, capsys):
         data = json.loads((STOCKS / "portra400.json").read_text())
-        data["grayCard"]["redDensity"] = [1.20, 1.30]  # a window the curve cannot reach at mid-gray
+        data["grayCard"]["redDensity"] = [1.20, 1.30]
         path = tmp_path / "p.json"
         path.write_text(json.dumps(data))
         assert main(["check", "--profile", str(path)]) == 1

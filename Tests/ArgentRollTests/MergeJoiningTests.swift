@@ -7,13 +7,9 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// Package D of docs/bracket-merge-plan.md (section 5.5), joining the merge to the roll: merged frames planned, written, scanned, previewed, measured,
-/// cached and developed, on `BracketSynth`'s brackets of the CC0 uncompressed sample where `scripts/fetch-samples.sh` has
-/// fetched it; and what needs no raw, on made-up frames.
 enum Brackets {
     static var hasSample: Bool { FileManager.default.fileExists(atPath: SyntheticRaw.base.path) }
 
-    /// A folder of its own under the suite's synthetic raws, holding the bracket `members` from `first`.
     static func roll(_ name: String, members: [BracketSynth.Member], first: Int = 4101,
                      noise: BracketSynth.Noise = .modelled(seed: 3)) throws -> (folder: URL, urls: [URL]) {
         let folder = SyntheticRaw.folder.appendingPathComponent(name, isDirectory: true)
@@ -23,7 +19,6 @@ enum Brackets {
         return (folder, urls)
     }
 
-    /// Three frames 1.5 stops apart, 0.3 s apart, the brightest moved by two Bayer periods: a hand-held bracket.
     static let handHeld = [
         BracketSynth.Member(stops: -1.5),
         BracketSynth.Member(stops: 0, secondsAfterFirst: 0.3),
@@ -43,16 +38,12 @@ enum Brackets {
 }
 
 @Suite(.serialized, .syntheticRaws) struct MergePlannerTests {
-    /// Section 3.1's refusals, each its own: one frame, a merged frame, two folders, two bodies, two lenses, two raw sizes,
-    /// frames under a stop apart, and frames that do not show one scene; and a member that does not line up is left out
-    /// with its line while the rest merge.
     @Test(.enabled(if: Brackets.hasSample))
     func whatCannotBeMergedIsRefused() throws {
         let (folder, urls) = try Brackets.roll("refusals", members: [
             BracketSynth.Member(stops: -1),
             BracketSynth.Member(stops: 0, secondsAfterFirst: 0.3),
             BracketSynth.Member(stops: 0.5, secondsAfterFirst: 0.6),
-            // A header that says the member is a stop over the base when its pixels are the base's exposure.
             BracketSynth.Member(stops: 0, secondsAfterFirst: 0.9, headerStops: 1),
         ])
         let frames = try Brackets.frames(urls)
@@ -78,7 +69,6 @@ enum Brackets {
         try FileManager.default.copyItem(at: urls[1], to: moved)
         #expect(refusal([frames[0], Frame(id: 1, url: moved, info: frames[1].info)]) == .differentFolders)
 
-        // A lossless M raw of the same body and lens, beside them: another raw size.
         let medium = FrameViewMeasureTests.root.appendingPathComponent("samples/ILCE-7M4_DSC06675_FullFrame-LossLess-Compressed-Medium.ARW")
         if FileManager.default.fileExists(atPath: medium.path) {
             let copy = folder.appendingPathComponent("DSC04199.ARW")
@@ -89,8 +79,6 @@ enum Brackets {
             #expect(refusal([frames[0], Frame(id: 1, url: copy, info: info)]) == .differentSizes)
         }
 
-        // Two frames whose only other member's header lies: one scene, and nothing to weigh with the base. The refusal says
-        // which it is, not that the scene differs.
         #expect(refusal([frames[1], frames[3]], base: urls[1]) == .exposuresDisagree("DSC04104"))
         #expect(MergePlanner.Refusal.exposuresDisagree("DSC04104").description == "DSC04104's exposure is not the one its header gives")
         #expect(MergePlanner.noFit([:]) == .notOneScene)
@@ -98,7 +86,6 @@ enum Brackets {
         #expect(MergePlanner.noFit([urls[2]: .exposureDisagrees(header: 1, measured: 0), urls[3]: .exposureDisagrees(header: 1, measured: 0)])
             == .exposuresDisagree(nil))
 
-        // With a frame that does: the liar is left out, named, and the rest merge.
         let plan = try planner.plan([frames[0], frames[1], frames[3]], base: urls[1])
         #expect(plan.leftOut.map(\.url) == [urls[3]])
         #expect(plan.leftOut.first?.line == "DSC04104's exposure is not the one its header gives, and was left out")
@@ -108,13 +95,10 @@ enum Brackets {
         #expect(plan.documentURL.lastPathComponent == "DSC04101-merged.argentmerge")
         #expect(!FileManager.default.fileExists(atPath: plan.documentURL.path), "a plan writes nothing")
 
-        // A raw a merge document beside it names is in that merge.
         try plan.document.write(to: plan.documentURL)
         #expect(refusal([frames[0], frames[2]]) == .inAnotherMerge(frame: "DSC04101", merge: "DSC04101-merged"))
     }
 
-    /// The base by section 3.2's rule; a new base and a tick reuse the plan's decodes and fits, and give the same document
-    /// as planning afresh on that base to within the fit's own precision.
     @Test(.enabled(if: Brackets.hasSample))
     func aReplanReusesTheFits() throws {
         let (_, urls) = try Brackets.roll("replan", members: Brackets.handHeld)
@@ -141,7 +125,6 @@ enum Brackets {
         #expect(darker.document.base == 0 && darker.document.id == plan.document.id)
         for (a, b) in zip(darker.document.members, fresh.document.members) {
             #expect(abs(a.exposureStops - b.exposureStops) < 0.02, "\(a.fileName): \(a.exposureStops) against \(b.exposureStops)")
-            // Where a member's fit sends the centre of the base, in pixels at the fitted size.
             func centre(_ h: [Double]) -> SIMD2<Double> {
                 let z = h[6] * 0.5 + h[7] * 0.5 + h[8]
                 return SIMD2((h[0] * 0.5 + h[1] * 0.5 + h[2]) / z, (h[3] * 0.5 + h[4] * 0.5 + h[5]) / z) * Double(MergePlanner.fitLongSide)
@@ -154,10 +137,6 @@ enum Brackets {
         #expect(throws: MergePlanner.Refusal.count(1)) { try planner.replan(plan, included: [urls[1]]) }
     }
 
-    /// The whole of it: a bracket planned and written beside its raws, the base's settings carried, the roll scanned to one
-    /// merged frame, its film and measurement made through `FrameDecoder`, the disk cache hit on a second open, a develop
-    /// through `RollDeveloper` to `DSC04101-merged.jpg` with the base's metadata and a receipt naming its members, a resume
-    /// that skips it, and not one raw, nor a member's recipe, changed.
     @Test(.enabled(if: Brackets.hasSample))
     func aMergeIsWrittenScannedPreviewedAndDeveloped() async throws {
         let (folder, urls) = try Brackets.roll("whole", members: Brackets.handHeld)
@@ -166,7 +145,6 @@ enum Brackets {
         let digests = SourceDigests(settle: 0), writer = RecipeWriter(digests: digests), stock = Brackets.toyStock()
         let before = try Brackets.sha256(urls)
 
-        // The base has its own Rated at and a recipe beside it; the darkest a recipe of its own.
         var own = FrameControls()
         own.ratedAt = .oneStopUnder
         let baseRecipe = Recipe(frame: frames[1], byteCount: RecipeStore.byteCount(of: urls[1]), stock: stock, stockDigest: stock.digest,
@@ -182,14 +160,12 @@ enum Brackets {
         let documentURL = folder.appendingPathComponent("DSC04101-merged.argentmerge")
         #expect(FileManager.default.fileExists(atPath: documentURL.path))
         let recipe = try #require(written.recipe)
-        // A merged frame is new to the app: it takes the current output gamut mapping, which version 27 records.
         #expect(recipe.raw.fileName == "DSC04101-merged.argentmerge" && recipe.version == 27)
         #expect(recipe.render.outputGamut == OutputGamut.currentVersion)
         #expect(recipe.raw.sha256 == (try SourceDigests.read(documentURL).sha256))
         #expect(recipe.frame.ratedAt == .oneStopUnder && recipe.analysis == nil && recipe.develops.isEmpty)
         #expect(FileManager.default.fileExists(atPath: RecipeStore.besideRaw(documentURL).path))
         #expect(try [0, 1].map { try Data(contentsOf: RecipeStore.besideRaw(urls[$0])) } == memberSidecars)
-        // A second merge of the same frames finds its name taken, and writes nothing.
         await #expect(throws: MergeWriter.Failure.exists("DSC04101-merged.argentmerge")) {
             _ = try await MergeWriter.write(plan, library: library, recipeWriter: writer, digests: digests)
         }
@@ -199,7 +175,6 @@ enum Brackets {
         let merged = try #require(roll.frames.first)
         #expect(merged.isMerged && merged.url.standardizedFileURL == documentURL.standardizedFileURL && merged.baseURL.lastPathComponent == "DSC04102.ARW")
 
-        // The sheet: its film and its measurement from the merged 960-pixel decode, kept on disk under the document.
         let cache = LinearDiskCache(folder: folder.appendingPathComponent("cache", isDirectory: true))
         let films = try FilmPreviews(stocks: [stock], diskCache: cache, decoderChoices: DecoderChoices(route: .raw9), digests: digests)
         let film = await films.film(merged, stock: 0, settings: DevelopSettings(), space: .sRGB, maxPixelSize: 600)
@@ -212,7 +187,6 @@ enum Brackets {
         #expect(reopened.diskHitCount == 1 && reopened.decodeCount == 0)
         #expect(again?.analysis == measured?.analysis, "measured from the same pixels against the same clip")
 
-        // The develop.
         let developer = try RollDeveloper(stocks: [stock], software: "Argent test", library: library, digests: digests,
                                           decoderChoices: DecoderChoices(route: .raw9), recipeWriter: writer)
         let start = ContinuousClock.now
@@ -237,8 +211,6 @@ enum Brackets {
         #expect(try [0, 1].map { try Data(contentsOf: RecipeStore.besideRaw(urls[$0])) } == memberSidecars)
     }
 
-    /// Edit Merge writes its document in place and rebinds the merged frame's recipe, keeping its settings; a member
-    /// changed since fails the merged frame's decode and its develop, naming the member.
     @Test(.enabled(if: Brackets.hasSample))
     func editMergeRebindsAndAChangedMemberIsNamed() async throws {
         let (folder, urls) = try Brackets.roll("edit", members: Brackets.handHeld)
@@ -266,7 +238,6 @@ enum Brackets {
         #expect(rescanned.baseURL.lastPathComponent == urls[0].lastPathComponent)
         #expect(RecipeStore.read(for: rescanned, library: library, digests: digests)?.frame.ratedAt == .oneStopOver)
 
-        // The brightest member written over with other bytes of its size.
         var bytes = try Data(contentsOf: urls[2])
         bytes[bytes.count - 1] ^= 0xFF
         try bytes.write(to: urls[2])
@@ -285,7 +256,6 @@ enum Brackets {
         #expect(outcomes == [.failed("DSC04101-merged needs DSC04103.ARW as it was merged, and it has changed")])
     }
 
-    /// A raw's decode through `FrameDecoder` is the decoder's own, bit for bit (G7's promise at the front).
     @Test(.enabled(if: Brackets.hasSample))
     func aRawDecodesAsItDidBefore() throws {
         let gpu = try GPU()
@@ -301,11 +271,6 @@ enum Brackets {
         #expect(FrameDecoder.clipFloorStops(of: frame) == ExposureAnalyzer.clipFloorStops)
     }
 
-    /// G6: the sheet's merge, its members decoded at 960 pixels, against the develop's, its members decoded whole in the
-    /// develop's tiles, area-resized onto the same pixels, in linear light after a σ = 2 px blur: CIEDE2000 mean at most
-    /// 1.0 and 95th percentile at most 2.0, the rule the frame view's picture is held to against the resized develop
-    /// (`PreviewOutputMeasureTests.normalSize`). The base alone, decoded both ways, is measured beside it, and so are the
-    /// moved regions each size finds.
     @Test(.enabled(if: Brackets.hasSample))
     func theSheetsMergeAgreesWithTheDevelopsResized() async throws {
         let (folder, urls) = try Brackets.roll("g6", members: Brackets.handHeld)
@@ -353,8 +318,6 @@ enum Brackets {
         #expect(small.ceilingStops == whole.ceilingStops)
     }
 
-    /// A merged frame's clip for Auto's measurement is its own ceiling, its base's raised by the stops its darkest member is
-    /// under the base, and what `BracketMerge` reports.
     @Test(.enabled(if: Brackets.hasSample))
     func aMergedFramesClipIsItsCeiling() async throws {
         let (folder, urls) = try Brackets.roll("ceiling", members: [
@@ -375,17 +338,12 @@ enum Brackets {
     }
 }
 
-/// What needs no raw: the fits composed for another base, section 3.2's base, the disk cache's keys, the develop's
-/// receipt and gate, and Auto's arrivals.
 @Suite struct MergedFrameUnitTests {
-    /// The moved mask reaches the dialog top row first: a frame texture holds the picture's bottom in row 0, and read as it
-    /// lies the red of Show lay upside down over the picture (seen on a bracket with a block moved, 2026-12-04).
     @Test func theMovedMaskIsReadTopRowFirst() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: 4, height: 3, mipmapped: false)
         descriptor.storageMode = .shared
         let texture = try #require(device.makeTexture(descriptor: descriptor))
-        // Row 0, the picture's bottom, is 10s; the picture's top row, stored last, is 30s with one pixel marked.
         var stored: [UInt8] = [10, 10, 10, 10, 20, 20, 20, 20, 30, 255, 30, 30]
         texture.replace(region: MTLRegionMake2D(0, 0, 4, 3), mipmapLevel: 0, withBytes: &stored, bytesPerRow: 4)
         let coverage = try #require(MergePlanner.Plan.coverage(of: texture))
@@ -401,7 +359,6 @@ enum Brackets {
         let b: [Double] = [0.998, -0.003, 0.001, 0.002, 1.002, 0.004, -0.0002, 0.0001, 1]
         let identity = MergePlanner.normalised(MergePlanner.product(a, MergePlanner.inverse(a)))
         #expect(zip(identity, MergeDocument.identity).allSatisfy { abs($0 - $1) < 1e-12 })
-        // a then b's inverse, then b: a again.
         let back = MergePlanner.normalised(MergePlanner.product(MergePlanner.product(a, MergePlanner.inverse(b)), b))
         #expect(zip(back, a).allSatisfy { abs($0 - $1) < 1e-12 })
     }
@@ -415,7 +372,6 @@ enum Brackets {
         let frames = [frame(0, bias: -1, time: 1 / 500), frame(1, bias: 0, time: 1 / 250), frame(2, bias: 1, time: 1 / 125)]
         let exposures = try! MergePlanner.exposures(of: frames)
         #expect(MergePlanner.defaultBase(frames, exposures: exposures) == frames[1].url)
-        // No compensation written: the middle exposure; of two, the darker.
         let unwritten = [frame(0, bias: nil, time: 1 / 500), frame(1, bias: nil, time: 1 / 125),
                          frame(2, bias: nil, time: 1 / 250), frame(3, bias: nil, time: 1 / 60)]
         #expect(MergePlanner.defaultBase(unwritten, exposures: try! MergePlanner.exposures(of: unwritten)) == unwritten[2].url)
@@ -454,7 +410,6 @@ enum Brackets {
         #expect(!recipe.lastDevelopMatches(file: file, output: OutputSettings(), merge: merge))
     }
 
-    /// A merged frame is let in only with no other frame in flight, and none is let in beside it.
     @Test func aMergedFrameIsDevelopedAlone() {
         let gate = MemoryGate(ceiling: 1 << 40, maxInFlight: 3, floorQuiet: 0, floorWaitLimit: 0, footprint: { 0 })
         func soon() -> () -> Bool {
@@ -471,8 +426,6 @@ enum Brackets {
         #expect(gate.admit(decode: 1, frame: 3, stopped: soon()), "and frames pair again after it")
     }
 
-    /// A bracket merged in a settled roll: its members leave, the merged frame arrives at its own aim, and every other
-    /// frame keeps its aim and the roll its revision; the record reopens to the same decision.
     @Test func aMergedFrameArrivesWithoutUnsettlingTheRoll() throws {
         let start = Date(timeIntervalSince1970: 1_792_000_000)
         let stock = Stock(id: "arrivals", displayName: "Arrivals", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
@@ -497,7 +450,6 @@ enum Brackets {
         let settled = AutoDecisions.decide(AutoDecisions.Snapshot(input: input, stockDigest: stock.digest, identities: identities),
                                            method: .control)
 
-        // Frames 1 to 3 merged into one, at frame 2's place.
         let merged = Frame(id: 1, url: URL(fileURLWithPath: "/arrivals/DSC01-merged.argentmerge"), info: frames[2].info)
         let survivors = [frames[0], frames[4], frames[5]]
         let after = [frames[0], merged, frames[4], frames[5]]
@@ -515,7 +467,6 @@ enum Brackets {
         let reopened = try #require(AutoDecisions.restored(admitted.record, frames: after, identities: now, stockDigest: stock.digest,
                                                            controls: RollControls(), frameControls: [:], method: .control))
         #expect(reopened.aims == admitted.aims && reopened.revision == settled.revision)
-        // A frame neither kept nor arriving is not admitted.
         #expect(AutoDecisions.admitting([:], into: kept, frames: after) == nil)
     }
 
@@ -545,7 +496,6 @@ enum Brackets {
                                  ceilingStops: 4, editing: editing, session: session)
     }
 
-    /// Edit Merge imports missing raster mask seeds from the edited merge document's `.argentmasks` pack.
     @Test func editMergeImportsMissingMaskSeedsFromEditedDocumentPack() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -592,11 +542,9 @@ enum Brackets {
         #expect(try MaskRasterStore.packEntries(at: RecipeStore.masksBesideRaw(docURL))?.map(\.id) == [seedRef.id])
     }
 
-    /// Edit Merge shifts a pinned Auto baseline's exposure when Base changes (e.g., 0 EV -> -2 EV), and leaves Original neutral.
     @Test func editMergeShiftsAutoBaselineExposureWhenBaseChangesAndKeepsOriginalNeutral() async throws {
         let stock = Brackets.toyStock()
 
-        // Origin .auto: switching Base from 0 EV to -2 EV shifts old base to +2 EV relative to new base.
         do {
             let roll = try MergeRollFixture()
             defer { roll.remove() }
@@ -642,13 +590,11 @@ enum Brackets {
             #expect(abs((saved.render.tone?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
             #expect(abs((updated.baseline.baseRender.autoPresence?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
             #expect(abs((saved.render.autoPresence?.referenceStops ?? .nan) - expectedLevel) < 1e-6)
-            // Resolving via the saved baseRender matches resolving directly from the shifted aim through the stock's LUT.
             let resolved = try DevelopmentResolver.resolve(stock: stock, stockDigest: stock.digest, controls: RollControls(),
                                                            aim: expectedAim, manual: updated, grain: 0, grainSeed: 0)
             #expect(resolved.labBalance == expectedSettings.labBalance && resolved.printExposure == 0)
         }
 
-        // Origin .original: stays at neutral PrintAim() with zero printExposure shift and validates cleanly.
         do {
             let roll = try MergeRollFixture()
             defer { roll.remove() }
@@ -685,7 +631,6 @@ enum Brackets {
         }
     }
 
-    /// `MergeWriter.write` refuses creating a merge whose name collides with an existing RAW or its sidecars.
     @Test func mergeWriterRefusesSameStemRawAndLeavesItsSidecarsUntouched() async throws {
         let roll = try MergeRollFixture()
         defer { roll.remove() }
@@ -735,9 +680,6 @@ enum Brackets {
         #expect(try String(contentsOf: RecipeStore.patchesBesideRaw(existingRaw), encoding: .utf8) == "raw-patches")
     }
 
-    /// Edit Merge keeps saved removals (both mixed and removal-only on Auto) when the Base stays the same, importing
-    /// missing patches from the edited document's pack; and when Base changes on a removal-only Auto merge, strips
-    /// stale removals cleanly without failing `RecipeWriter.commit`.
     @Test func editMergePreservesRemovalsOnSameBaseAndReplacesCleanlyOnBaseChange() async throws {
         let stock = Brackets.toyStock()
         func makePatch() throws -> RemovalPatch {
@@ -747,7 +689,6 @@ enum Brackets {
                              effectsAlpha: [UInt8](repeating: 255, count: 64 * 64))
         }
 
-        // 1. Same base, removal-only Auto recipe committed via RecipeWriter (editRevision = 1): removals & pack survive into a fresh library.
         do {
             let roll = try MergeRollFixture()
             defer { roll.remove() }
@@ -777,7 +718,6 @@ enum Brackets {
             let writer = RecipeWriter(digests: digests)
             _ = try await writer.commit(recipe: recipe, for: editing, library: seedLibrary)
 
-            // Same base (1), unticking member 2.
             var plan = try editMergePlan(editing: editing, members: memberFrames, oldDocument: oldDoc, newBase: 1,
                                          exposureStops: [-2, 0, 2], digests: digests)
             plan.document.members[2].isIncluded = false
@@ -789,7 +729,6 @@ enum Brackets {
             #expect(try PatchStore.packEntries(at: RecipeStore.patchesBesideRaw(docURL))?.map(\.id) == [patchRef.id])
         }
 
-        // 2. Same base, mixed exposure + removal adjustments: both survive Edit Merge.
         do {
             let roll = try MergeRollFixture()
             defer { roll.remove() }
@@ -825,7 +764,6 @@ enum Brackets {
             #expect(saved.manual?.adjustments.removals == [removal])
         }
 
-        // 3. Different base, removal-only Auto recipe committed via RecipeWriter (editRevision = 1): stale removals are stripped and commit succeeds.
         do {
             let roll = try MergeRollFixture()
             defer { roll.remove() }
@@ -859,12 +797,9 @@ enum Brackets {
         }
     }
 
-    /// Edit Merge keeps RecipeWriter's sourceChanged guard when the sidecar belongs to an earlier replaced merge document,
-    /// and advances `editRevision` monotonically above the prior verified revision across new and revisited configurations.
     @Test func editMergeProtectsMismatchedHeldEditsAndKeepsRevisionMonotonic() async throws {
         let stock = Brackets.toyStock()
 
-        // 1. Mismatched sidecar from an earlier merge document A is never overwritten when editing replaced merge B.
         do {
             let roll = try MergeRollFixture()
             defer { roll.remove() }
@@ -888,7 +823,6 @@ enum Brackets {
             _ = try await writer.commit(recipe: recipeA, for: frameA, library: library)
             let sidecarBefore = try Data(contentsOf: RecipeStore.besideRaw(docURL))
 
-            // Replace merge document on disk with a different valid document B while leaving A's sidecar in place.
             var docB = docA
             docB.members[2].isIncluded = false
             try docB.write(to: docURL)
@@ -904,13 +838,11 @@ enum Brackets {
                 _ = try await MergeWriter.write(plan, stock: stock, library: library, recipeWriter: writer, digests: digests)
                 Issue.record("expected Edit Merge to refuse overwriting a mismatched sidecar with earlier adjustments")
             } catch MergeWriter.Failure.recipe {
-                // Expected: sourceChanged guard preserved A's sidecar and rolled B's document back.
             }
             #expect(try Data(contentsOf: docURL) == docBBytes)
             #expect(try Data(contentsOf: RecipeStore.besideRaw(docURL)) == sidecarBefore)
         }
 
-        // 2. Edit Merge advances editRevision above the prior verified revision, both on a new digest and when revisiting an earlier digest.
         do {
             let roll = try MergeRollFixture()
             defer { roll.remove() }
@@ -935,14 +867,12 @@ enum Brackets {
             recipe.editRevision = 5
             _ = try await writer.commit(recipe: recipe, for: frameA, library: library)
 
-            // Edit to configuration B (untick member 2): revision must advance to 6, not restart at 1.
             var planB = try editMergePlan(editing: frameA, members: memberFrames, oldDocument: docA, newBase: 1,
                                           exposureStops: [-2, 0, 2], digests: digests)
             planB.document.members[2].isIncluded = false
             let writtenB = try await MergeWriter.write(planB, stock: stock, library: library, recipeWriter: writer, digests: digests)
             #expect(writtenB.recipe?.editRevision == 6)
 
-            // Revisit configuration A (re-tick member 2): revision must advance to 7 above both B (6) and A's earlier record (5).
             let frameB = try #require(await RollScanner.scan(roll.folder, digests: digests).frames.first)
             let planBackToA = try editMergePlan(editing: frameB, members: memberFrames, oldDocument: planB.document, newBase: 1,
                                                 exposureStops: [-2, 0, 2], digests: digests)
@@ -951,8 +881,6 @@ enum Brackets {
         }
     }
 
-    /// Moving a higher-revision merge into a destination roll with a different saved look and editing its membership
-    /// carries the arrival identity to the new document digest so reopening the destination keeps its own saved look.
     @Test func editMergeOfMovedFramePreservesArrivalIdentityAndDestinationRollLook() async throws {
         let sourceRoll = try MergeRollFixture()
         defer { sourceRoll.remove() }
@@ -969,7 +897,6 @@ enum Brackets {
         let gold = Stock(id: "gold", displayName: "Gold", status: "synthetic", boxSpeed: 200, densityRange: 2.5,
                          exposurePerUnit: SIMD3(0.8, 0.85, 0.8), negative: LUT3D.identity(size: 5), print: LUT3D.identity(size: 5))
 
-        // Destination roll already has a local frame with Portra saved at revision 1.
         let destRaw = destRoll.appendingPathComponent("DSC09001.ARW")
         try Data(contentsOf: try sourceRoll.raw(9)).write(to: destRaw)
         let destFrame = try #require(await RollScanner.scan(destRoll, digests: digests).frames.first)
@@ -980,7 +907,6 @@ enum Brackets {
         destRecipe.editRevision = 1
         _ = try await writer.commit(recipe: destRecipe, for: destFrame, library: library)
 
-        // Source roll has a merged frame using Gold with a higher editRevision (5).
         let rawURLs = [try sourceRoll.raw(1), try sourceRoll.raw(2), try sourceRoll.raw(3)]
         let (sourceDocURL, _) = try sourceRoll.document(rawURLs, base: 1)
         let sourceMerged = try #require(await RollScanner.scan(sourceRoll.folder, digests: digests).frames.first)
@@ -998,11 +924,9 @@ enum Brackets {
         sourceRecipe.editRevision = 5
         _ = try await writer.commit(recipe: sourceRecipe, for: sourceMerged, library: library)
 
-        // Move the merged frame into the destination roll.
         let moveOutcomes = FrameFiles.move([sourceDocURL], into: destRoll)
         #expect(moveOutcomes.first?.isMoved == true)
 
-        // Open destination, edit the moved merge's membership (unticking member 2).
         let beforeEdit = await RollScanner.scan(destRoll, digests: digests)
         let movedMerged = try #require(beforeEdit.frames.first { $0.isMerged })
         let movedDoc = try #require(movedMerged.merge?.document)
@@ -1014,7 +938,6 @@ enum Brackets {
         let savedRecipe = try #require(written.recipe)
         #expect(savedRecipe.editRevision == 6)
 
-        // Reopen destination: the edited moved merge is still recognized as incoming, so destination keeps Portra (not Gold).
         let reopened = await RollScanner.scan(destRoll, digests: digests)
         let reopenedMerged = try #require(reopened.frames.first { $0.isMerged })
         #expect(FrameFiles.isIncoming(savedRecipe, for: reopenedMerged))

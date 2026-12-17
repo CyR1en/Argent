@@ -6,17 +6,6 @@ import ImageIO
 import Testing
 @testable import ArgentRoll
 
-/// Phase 2's reflection gate (masking-plan section 8), measured on the shipped route: each fixed 2560-pixel neutral print in
-/// `ARGENT_SKY_REFLECTION_PRINTS` (a folder, P0-S4's `testset/neutral` or P0-S5's held-out prints, private, outside Git) goes
-/// through what a Sky click does after its input picture, as the canary takes it: DA3 on its square as `SkyModelRunner` pads it
-/// (task H's mirrored patch), the seed, Vision's water score and the gate, and EoMT and the water veto when the gate lets it run.
-/// For each frame it writes the seed before and after the veto as 8-bit PNGs (`<name>.before.png`, `<name>.after.png`, the
-/// stored seed's quantisation) and a line of `frames.jsonl` (the gate's score, whether EoMT ran, whether the veto fired, what it
-/// removed); P0-S4's polygons score them outside (task I's `score_reflections.py`). `ARGENT_SKY_REFLECTION_NAMES` names a file of
-/// names to read, one a line; without it every `.jpg` in the folder. Needs `build/models`; leaves no compiled copy behind.
-///
-///     ARGENT_MEASURE=1 ARGENT_SKY_REFLECTION_PRINTS=<folder> ARGENT_SKY_REFLECTION_OUT=<folder> \
-///       swift test -c release -Xswiftc -enable-testing --filter SkyReflectionMeasureTests
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1"
                                 && ProcessInfo.processInfo.environment["ARGENT_SKY_REFLECTION_PRINTS"] != nil
                                 && BundledMaskModel.allCases.allSatisfy {
@@ -56,8 +45,6 @@ struct SkyReflectionMeasureTests {
                 continue
             }
             let start = Date()
-            // The canary's fixed-print route: the picture's RGB, each square's content area-resized on the CPU, padded as each
-            // runner pads it.
             let vision = try AppleSegmentation.Picture(image)
             let bytes = vision.bytes, w = vision.width, h = vision.height
             var rgb = [UInt8](repeating: 0, count: w * h * 3)
@@ -107,11 +94,6 @@ struct SkyReflectionMeasureTests {
         #expect(!lines.isEmpty)
     }
 
-    /// The refined coverage a stored seed gives on its raw's full-size decode, as the develop refines it (task I's review sheets show
-    /// it beside the prints): `ARGENT_SKY_COVERAGE` names a JSON list of `{"stem", "raw", "seed"}` (the seed an 8-bit PNG as the
-    /// library keeps it; `"kind"` Sky unless it says "subject"), each written as `<stem>.coverage.png` (8-bit, top row first) into
-    /// `ARGENT_SKY_REFLECTION_OUT`, with the coverage at 0, 20, … 180 px from each edge over the lines that are sky 400 px in. With
-    /// `ARGENT_SKY_COVERAGE_PRINT` set, also `<stem>.print.png`: the same decode through the film, no mask, as a full-size sRGB print.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_SKY_COVERAGE"] != nil))
     func theRefinedCoverageOfStoredSeeds() throws {
         struct Item: Codable { var stem: String; var raw: String; var seed: String; var kind: String? }
@@ -141,7 +123,6 @@ struct SkyReflectionMeasureTests {
                 try MaskRefinerSurfaceTests.crop(c.gpu, unmasked.texture, x: 0, y: 0, width: w, height: h,
                                                  to: out.appendingPathComponent("\(item.stem).print.png"))
             }
-            // The buffer is the bottom row first.
             var plane = [UInt8](repeating: 0, count: w * h)
             for y in 0..<h { for x in 0..<w { plane[y * w + x] = UInt8((min(max(values[(h - 1 - y) * w + x], 0), 1) * 255).rounded()) } }
             try Self.writeGray(plane, width: w, height: h, to: out.appendingPathComponent("\(item.stem).coverage.png"))
@@ -163,7 +144,6 @@ struct SkyReflectionMeasureTests {
         try report.joined(separator: "\n").write(to: out.appendingPathComponent("coverage.txt"), atomically: true, encoding: .utf8)
     }
 
-    /// An 8-bit gray PNG of any size (a raster's sides are bounded; a full-size coverage is not a raster).
     static func writeGray(_ plane: [UInt8], width: Int, height: Int, to url: URL) throws {
         guard let provider = CGDataProvider(data: Data(plane) as CFData),
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,

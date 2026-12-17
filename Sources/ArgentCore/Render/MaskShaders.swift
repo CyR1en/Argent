@@ -1,7 +1,4 @@
 extension ShaderSource {
-    /// The masks' coverage bake (`MaskFieldCache`). A library of its own, compiled the first time a frame with masks bakes, so a
-    /// frame with none pays nothing and `GPU.shaderLibrary()` keeps its text (plan section 4, rule 4). It holds no profile constant:
-    /// `MaskProgram` turns a mask into `MaskBakeComponent`s with their (a, b) and step already chosen, so the tables have one copy.
     static let maskCoverage = """
     #include <metal_stdlib>
     using namespace metal;

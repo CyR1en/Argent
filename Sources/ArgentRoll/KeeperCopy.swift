@@ -2,46 +2,26 @@ import CryptoKit
 import Darwin
 import Foundation
 
-/// Copies raws off a card into a folder on another volume, each checked by SHA-256, and never writes the card.
-///
-/// A raw is streamed to a hidden partial file beside its final name while it is hashed, synced, hashed again from the
-/// partial file, and moved into place only when the two digests match and the name is still free. A file already
-/// there is never written over, except as the first limit below says. A run converges: run again, a raw already
-/// copied is `alreadyThere`.
-///
-/// The caller holds security-scoped access to the card and the folder for the whole run.
-///
 /// Limits:
 /// - exFAT and FAT have no exclusive rename and no file lock. There the name is checked and then taken, so a file
 ///   another program puts under it in that instant is replaced, and a second run in the same folder can delete this
 ///   run's partial file as stale.
-/// - Another program that changes the folder mid-copy, such as swapping it for a symbolic link or deleting a copied
-///   file between its check and its hash, is not defended against.
 /// - A copy is synced with `fsync`, not `F_FULLFSYNC`, so a power loss just after it can leave a short file. The next
 ///   run reports it as a `conflict` that names it, and the raw is still on the card.
 public enum KeeperCopy {
-    /// What became of one raw.
     public enum Outcome: Sendable, Equatable {
         case copied(sha256: String)
-        /// The folder held a file of the raw's name and bytes, and it was left as it was.
         case alreadyThere(sha256: String)
-        /// The folder holds something else under the raw's name, which is left as it is.
         case conflict(existing: URL)
         case failed(Failure)
     }
 
     public enum Failure: Error, Sendable, Equatable, CustomStringConvertible, LocalizedError {
-        /// The raw could not be opened or read, as when the card is gone.
         case unreadable(String)
-        /// The raw shrank, grew or was written while it was read.
         case changedWhileRead
-        /// The partial file read back with other bytes than the raw's.
         case readBackMismatch
-        /// The folder could not be made, or could not take the raw: a write, sync, read back or move in it failed.
         case unwritable(String)
-        /// Thrown before any write: the folder is on the volume of one of the raws.
         case folderOnCard(String)
-        /// Thrown before any write: two raws have this name, ignoring case.
         case sameName(String)
 
         public var description: String {
@@ -58,7 +38,6 @@ public enum KeeperCopy {
         public var errorDescription: String? { description }
     }
 
-    /// Thrown by `run` when a raw ends in `conflict` or `failed`: the first such raw in the order given.
     public struct Stopped: Error, Sendable, Equatable, CustomStringConvertible, LocalizedError {
         public let raw: URL
         public let outcome: Outcome
@@ -85,18 +64,6 @@ public enum KeeperCopy {
         return queue
     }()
 
-    /// Copies each raw to `folder/<its name>`, making the folder if it is missing, and returns the outcomes in the
-    /// order of `raws`, every one `copied` or `alreadyThere`.
-    ///
-    /// `progress` hears every raw that finishes once, `alreadyThere` and the raw that stops the run included, one call
-    /// at a time, in the order they finish and off the main actor. It carries no index or total: the caller counts.
-    ///
-    /// Throws `Failure` before any write when a raw cannot be read, when the folder is on a raw's volume (unless
-    /// `allowsRawsVolume`, for raws in a folder rather than on a card), when two raws share a name, or when the folder
-    /// cannot be made. Throws `Stopped` at a raw that conflicts or fails once copying
-    /// has begun: no raw starts after it, the raws under way finish, and the raws copied stay. Throws
-    /// `CancellationError` when cancelled, even after the last raw has finished: the raws under way stop and delete
-    /// their partial files, and the raws copied stay.
     public static func run(_ raws: [URL], to folder: URL, allowsRawsVolume: Bool = false,
                            progress: @Sendable (URL, Outcome) async -> Void = { _, _ in }) async throws -> [Outcome] {
         var cardVolumes = Set<dev_t>()

@@ -5,7 +5,6 @@ import SwiftUI
 import Testing
 @testable import ArgentApp
 
-/// Scope and menu wording, plus the shelf's layout, paging and selection visibility.
 @MainActor @Suite struct StockPanelTests {
     @Test func openingOrScrollingUnderAStationaryPointerDoesNotPreview() {
         let hover = StockShelfHover()
@@ -17,7 +16,6 @@ import Testing
         let moved = CGPoint(x: 42, y: 20)
         hover.point(at: "first", location: moved)
         #expect(hover.stockID == "first")
-        // A keyboard selection moves the shelf beneath the same pointer.
         hover.reset(at: moved)
         hover.point(at: "next", location: moved)
         #expect(hover.stockID == nil)
@@ -84,7 +82,6 @@ import Testing
         #expect(ControlsScope.roll.title == "Whole roll")
         #expect(ControlsScope.frame.title == "This frame")
         #expect(ControlsScope(frame: nil) == .roll)
-        // VoiceOver hears whether a frame's value is its own; the roll's values need no such word.
         #expect(RollControlsView.ownership(.frame, isOwn: true) == ", this frame only")
         #expect(RollControlsView.ownership(.frame, isOwn: false) == ", same as roll")
         #expect(RollControlsView.ownership(.roll, isOwn: true) == "")
@@ -94,7 +91,6 @@ import Testing
         #expect(RollControlsView.ratedAtFace(.boxSpeed, boxSpeed: 400) == "400")
         #expect(RollControlsView.ratedAtFace(.oneStopUnder, boxSpeed: 400) == "800")
         #expect(RollControlsView.ratedAtFace(.oneStopOver, boxSpeed: 400) == "200")
-        // No grouping separator: 1600, not 1,600.
         #expect(RollControlsView.ratedAtFace(.twoStopsUnder, boxSpeed: 400) == "1600")
         #expect(RollControlsView.ratedAtFace(.oneStopUnder, boxSpeed: 0) == "One stop under")
         #expect(RollControlsView.ratedAtItem(.oneStopUnder, boxSpeed: 400) == "800, one stop under")
@@ -124,7 +120,6 @@ import Testing
                 == "The film stock for the whole roll: every frame without its own develops through it. Keys 1 to 6.")
         #expect(StockChooserButton.help(stockCount: 12).hasSuffix("Keys 1 to 9."))
         #expect(StockChooserButton.help(stockCount: 0) == "The film stock for the whole roll: every frame without its own develops through it.")
-        // In the frame view it is the open frame's.
         #expect(StockChooserButton.help(stockCount: 6, isFrame: true, isOwn: true, roll: "Portra 400")
                 == "This frame's own film stock. The roll's is Portra 400. Keys 1 to 6.")
         #expect(StockChooserButton.help(stockCount: 0, isFrame: true)
@@ -185,7 +180,6 @@ import Testing
     @Test func everyKeyboardSelectionStaysVisibleAcrossResizing() {
         for selected in 0..<6 {
             var offset: CGFloat = 0
-            // Wider, narrower, then wider again; cover the point where paging buttons appear.
             for width: CGFloat in [1076, 346, 680, 677, 240, 900, 346] {
                 let layout = StockShelfLayout(width: width, count: 6)
                 offset = layout.offset(revealing: selected, from: offset)
@@ -193,7 +187,6 @@ import Testing
                 #expect(offset >= 0 && offset <= layout.maximumOffset)
                 #expect(leading >= offset)
                 #expect(leading + layout.sampleWidth <= offset + layout.viewportWidth)
-                // An already visible selection preserves the user's browsing position.
                 #expect(layout.offset(revealing: selected, from: offset) == offset)
             }
         }
@@ -209,12 +202,10 @@ import Testing
         #expect(HalationControl.value(at: 228, width: 228) == 200)
         #expect(HalationControl.value(at: 300, width: 228) == 200)
         #expect(HalationControl.value(at: 50, width: 0) == OutputSettings.defaultHalation)
-        // Readout scrub moves relative to its starting value and clamps to 0...200.
         #expect(HalationControl.scrubbed(from: 100, steps: -4) == 96)
         #expect(HalationControl.scrubbed(from: 100, steps: 25) == 125)
         #expect(HalationControl.scrubbed(from: 10, steps: -40) == 0)
         #expect(HalationControl.scrubbed(from: 190, steps: 40) == 200)
-        // Overshooting a limit with Shift does not stick when reversing without Shift, and preserves fractional motion.
         let overshootHigh = HalationControl.advanceScrub(steps: 0, delta: 12, from: 190, largeStep: true)
         #expect(overshootHigh.value == 200 && overshootHigh.steps == 10)
         let reverseHigh = HalationControl.advanceScrub(steps: overshootHigh.steps, delta: -20, from: 190, largeStep: false)

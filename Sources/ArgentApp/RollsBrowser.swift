@@ -230,8 +230,6 @@ struct RollMonth: Identifiable, Equatable {
     let title: String
     let rolls: [BookmarkStore.LibraryRoll]
 
-    /// Capture and added dates can cross month boundaries at different instants. Collect all rolls in each displayed
-    /// month, then sort the sections by year and month. The rolls in each section keep their input order.
     static func grouping(_ rolls: [BookmarkStore.LibraryRoll], oldestFirst: Bool = false,
                          localTimeZone: TimeZone = .current) -> [RollMonth] {
         let months = Dictionary(grouping: rolls) { roll in

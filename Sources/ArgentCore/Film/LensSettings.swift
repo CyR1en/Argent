@@ -1,6 +1,5 @@
 import Foundation
 
-/// The frame's intent for the lens stage. Defaults keep recipes written before Lens unchanged.
 public struct LensSettings: Sendable, Hashable, Codable {
     public struct Distortion: Sendable, Hashable, Codable {
         public private(set) var isOn: Bool
@@ -141,17 +140,9 @@ public struct LensSettings: Sendable, Hashable, Codable {
     public private(set) var distortion: Distortion
     public private(set) var defringe: Defringe
     public private(set) var vignetting: Vignetting
-    /// The objects taken out of the frame, in the order they were made (`Removal`). They are the lens stage's, composited before
-    /// its warp, so they are kept here and reach every preview, key and cache with the lens values (docs/remove-plan.md,
-    /// section 4.1). They are not lens values: every setter below keeps them, `ManualAdjustments.settingLens` keeps its own, and
-    /// only `settingRemovals` changes them.
     public private(set) var removals: [Removal]
-    /// Whether the lens stage has nothing of this frame's to do: no value moved and no removal.
     public var isDefault: Bool { self == Self.default }
-    /// Whether the lens values are the defaults, whatever was removed: what the Lens tab's mark, Reset Lens and Copy's Lens part
-    /// ask, which are about the values alone.
     public var hasDefaultValues: Bool { carryingRemovals([]) == Self.default }
-    /// Inactive hue handles remain saved intent, but cannot distinguish rendered pictures.
     var ignoringInactiveHue: Self {
         guard (defringe.purpleAmount == 0 && defringe.purpleHue != Defringe.default.purpleHue)
             || (defringe.greenAmount == 0 && defringe.greenHue != Defringe.default.greenHue) else { return self }
@@ -165,17 +156,14 @@ public struct LensSettings: Sendable, Hashable, Codable {
     public init(distortion: Distortion, defringe: Defringe = .default, vignetting: Vignetting = .default) {
         self.distortion = distortion; self.defringe = defringe; self.vignetting = vignetting; removals = []
     }
-    /// Lens values with removals already checked: a setter's, which keeps its own.
     private init(distortion: Distortion, defringe: Defringe, vignetting: Vignetting, removals: [Removal]) {
         self.distortion = distortion; self.defringe = defringe; self.vignetting = vignetting; self.removals = removals
     }
 
-    /// These lens values with `removals`, checked (`[Removal].validated`).
     public func settingRemovals(_ removals: [Removal]) throws -> LensSettings {
         carryingRemovals(try removals.validated())
     }
 
-    /// These lens values with removals a `LensSettings` already holds, which need no second check.
     func carryingRemovals(_ removals: [Removal]) -> LensSettings {
         LensSettings(distortion: distortion, defringe: defringe, vignetting: vignetting, removals: removals)
     }
@@ -237,12 +225,9 @@ public struct LensSettings: Sendable, Hashable, Codable {
         if distortion != Self.default.distortion { try c.encode(distortion, forKey: .distortion) }
         if !defringe.isDefault { try c.encode(defringe, forKey: .defringe) }
         if vignetting != .default { try c.encode(vignetting, forKey: .vignetting) }
-        // A frame with nothing removed is written as before Remove existed (recipe version 11 and below).
         if !removals.isEmpty { try c.encode(removals, forKey: .removals) }
     }
 
-    /// Shared by the spike and the drive hook. Omitted keys retain their defaults. The words are the lens values': they name no
-    /// removal, and what they make has none.
     public init(arguments: String) throws {
         if arguments == "default" { self = .default; return }
         var isOn = true, amount: Float = 100, purple: Float = 0, green: Float = 0
@@ -304,7 +289,6 @@ public struct LensSettings: Sendable, Hashable, Codable {
 
 public enum LensAmount {
     public static func factor(_ factor: Double, amount: Double) -> Double { 1 + (amount / 100) * (factor - 1) }
-    /// Scale each point's displacement while keeping the file table's amount-100 framing.
     public static func scaled(_ base: RadialTable, scale: Double, amount: Float,
                               picture: MaskSpace) throws -> (table: RadialTable, scale: Double) {
         let alpha = Double(amount) / 100

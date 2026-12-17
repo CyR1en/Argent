@@ -62,7 +62,6 @@ import Testing
         let read = SuspendedRead()
         let task = Task { await FrameNativeSize.load(originalRequest, read: { _ in await read.value() }) }
         await read.waitUntilStarted()
-        // The watcher has not yet restarted the view task, so this must also be safe without cancellation.
         try Data([2, 3]).write(to: url, options: .atomic)
         await read.finish(with: 7008)
         #expect(await task.value == nil)
@@ -71,7 +70,6 @@ import Testing
         #expect(replacement?.pixels(for: replacementRequest) == 3480)
     }
 
-    /// Like the detached header reader, this finishes even if the task awaiting it was cancelled.
     private actor SuspendedRead {
         private var result: CheckedContinuation<ARWLayout.Size, Never>?
         private var started: CheckedContinuation<Void, Never>?

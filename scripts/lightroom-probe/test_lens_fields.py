@@ -1,4 +1,3 @@
-"""Synthetic lens-chart coverage and defringe measurements; no Lightroom or owner data."""
 import json
 import sys
 from pathlib import Path
@@ -35,7 +34,6 @@ def test_fringe_layout_covers_hue_wheel_and_original_width_controls(fringe_width
             rx0, ry0, rx1, ry1 = region["reference"]
             assert np.all(image[ry0:ry1, rx0:rx1] == np.float32(0.65))
             boxes.append(region["reference"])
-            # The side facing the bar is dark; the fringe itself is bright.
             assert (np.all(image[y0:y1, x0 - 1] == np.float32(0.06)) or
                     np.all(image[y0:y1, x1] == np.float32(0.06)))
         for x0, y0, x1, y1 in boxes:
@@ -61,7 +59,6 @@ def test_fringe_rejects_cells_or_chroma_that_cannot_hold_the_stimuli():
 def test_defringe_reports_hue_width_and_changes_for_every_region():
     before, layout = charts.fringe(800, 600)
     after = before.copy()
-    # A fixed chroma reduction leaves the neutral component unchanged.
     for region in layout["regions"]:
         x0, y0, x1, y1 = region["box"]
         patch = before[y0:y1, x0:x1]
@@ -79,7 +76,7 @@ def test_defringe_reports_hue_width_and_changes_for_every_region():
 
 
 def test_synthetic_tiff_measurements_recover_hue_interval_and_width_limit(capsys):
-    pytest.importorskip("scipy")  # the self-test's registration and fits need SciPy
+    pytest.importorskip("scipy")
     fields.self_test()
     assert "PASS defringe selectivity" in capsys.readouterr().out
 

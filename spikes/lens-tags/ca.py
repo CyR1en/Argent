@@ -1,11 +1,3 @@
-"""The raw's own lateral colour against the file's CA curve.
-
-Usage: ca.py ARW ca_knots(32, comma) [corrected.jpg]
-Registers our bilinear R and B planes against our G plane (high-passed, normalized) on a grid and
-prints the radial shift by ring beside what the file's curve predicts if the correction for channel c
-reads it at r (1 + k_c(r) 2^-21): the lens put c's image at r / (1 + k 2^-21), a shift of about
--r k 2^-21. With a JPEG, also the camera's applied correction (JPEG c minus ours c, less the green).
-"""
 import os
 import sys
 import numpy as np

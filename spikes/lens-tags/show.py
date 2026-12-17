@@ -1,4 +1,3 @@
-"""Prints a displacement field from register.py: the grid, then radial and colour shifts by ring."""
 import sys
 import numpy as np
 d = np.load(sys.argv[1]); xs, ys, res, W, H = d['xs'], d['ys'], d['res'], int(d['W']), int(d['H'])
@@ -15,7 +14,6 @@ for name, c in (('G', 1), ('R-G', 0), ('B-G', 2)):
                 dx -= res[j, i, 1, 0]; dy -= res[j, i, 1, 1]
             row.append('(%+5.2f,%+5.2f|%.2f)' % (dx, dy, r))
         print('  y=%4d ' % ys[j] + ' '.join(row))
-# radial component vs radius
 g = res[..., 1, :]
 X, Y = np.meshgrid(xs, ys)
 rx, ry = X - cx, Y - cy

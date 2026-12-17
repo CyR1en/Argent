@@ -7,24 +7,9 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// The ten-frame mask canary (masking-plan section 8): every smart selection a click makes, on ten fixed pictures, hashed, to be
-/// run again after each macOS update, as T8's canary is for RAW 9. Apple's segmentation has one revision a request and Core AI's
+/// Apple's segmentation has one revision a request and Core AI's
 /// compiled models are tied to the OS build (plan section 3), so an update may move what a click finds; a saved seed never
-/// changes, but new clicks would. The canary says whether they did.
-///
-/// For each frame: the picture's own hash (`AppleSegmentation.Picture.sha256`), Vision's water score and the gate's decision, DA3's
-/// output hash, EoMT's when the gate lets it run, whether the veto fired and what it removed, and the stored seed of Sky, Subject
-/// and Person (`MaskRaster.identity`); and the new Subject's click: S3OD's output hash and IoU argmax, what the "no subject" gate and the
-/// low-light rule decided, and the seed and ViTMatte's alpha on it (identity of the raster, the matte taken "as if in the rule" for a frame
-/// outside it so an update's effect on the model is seen). On the macOS build the pins were taken on, everything must be equal. On another, the
-/// decisions must hold (the gate, the veto firing, the removed share within half a point, the Subject's selection and gate) and the plan's expectations too: the
-/// veto fires on `4908`, `a1017` and `DSC04073` (about 29, 4.7 and 1.2 % of the frame) and not on `DSC04064` or `DSC04080`; the
-/// hashes that moved are printed as `CANARY` lines to pin again.
-///
-/// Opt-in, since it loads all four models (about 30 s with the compiles) and most of its frames are private: `ARGENT_MASK_CANARY=1`
-/// runs the CC0 frame alone, from `samples/`, through the app's own route (its RAW 9 decode and input picture, task A);
-/// `ARGENT_MASK_CANARY=<folder>` adds each of the other nine whose 2560-pixel neutral print is in that folder as `<name>.jpg`
-/// (P0-S4's `testset/neutral`, outside Git), and skips the rest. Needs `build/models`. Leaves no compiled copy behind.
+/// changes, but new clicks would.
 @Suite(.serialized, .rawDecodes, .enabled(if: MaskCanary.enabled))
 struct MaskCanaryTests {
     @Test func theCanaryFindsWhatItFoundBefore() async throws {
@@ -54,7 +39,6 @@ struct MaskCanaryTests {
             } else if entry != pin {
                 print("CANARY \(name) re-hashed on \(build): was \(pin.line)")
             }
-            // What must hold on any build.
             #expect(entry.gatePasses == pin.gatePasses && entry.fired == pin.fired, "\(name): the gate or the veto changed its mind")
             #expect(abs(entry.removed - pin.removed) <= 0.5, "\(name): the veto removes \(entry.removed) %, pinned \(pin.removed) %")
             #expect(entry.selection == pin.selection && entry.subjectGate == pin.subjectGate && entry.rule == pin.rule, "\(name): the Subject click changed its mind")
@@ -72,13 +56,8 @@ struct MaskCanaryTests {
 enum MaskCanary {
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     static let cc0 = "ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed"
-    /// The ten: the CC0 sample; the plan's five; and four more from S5's golden set (the veto fires on `DSC04074` and `a3755`, the
-    /// lagoon S5 read as water; it removes nothing on `DSC04091`, all reflection, or `DSC04100`, S1b's branch frame).
     static let frames = [cc0, "Y-JG-A7-IV-FE-24-105-4908", "a1017-kme_427", "DSC04073", "DSC04064", "DSC04080",
                          "DSC04074", "a3755-07-11-19-at-15h49m11s-_MG_5217", "DSC04091", "DSC04100"]
-    /// The plan's share of the frame the veto removes (section 8), 0 where it must not fire. a1017's is 7.25, not the plan's 4.7:
-    /// with DA3's square mirrored one patch past the picture's edge (task H) DA3 calls 7.25 % of the frame sky where it called 4.84 %,
-    /// all of it over the lake, and the veto takes all of it either way (measured; a correction for the plan).
     static let plan: [String: Double] = ["Y-JG-A7-IV-FE-24-105-4908": 29, "a1017-kme_427": 7.25, "DSC04073": 1.2, "DSC04064": 0, "DSC04080": 0]
 
     static var setting: String? { ProcessInfo.processInfo.environment["ARGENT_MASK_CANARY"] }
@@ -93,7 +72,6 @@ enum MaskCanary {
         }
     }
 
-    /// What one frame's clicks come to.
     struct Entry: Equatable {
         var name: String
         var picture: String
@@ -102,23 +80,17 @@ enum MaskCanary {
         var da3: String
         var eomt: String
         var fired: Bool
-        /// The share of the seed's pixels the veto took from the selection, in percent; and its values summed, soft ones included.
         var removed: Double
         var soft: Double
         var sky: String
         var subject: String
         var person: String
-        /// S3OD's output hash, the argmax of its IoUs, and its selected share in percent.
         var s3od: String
         var argmax: String
         var selected: Double
-        /// What the new Subject click decided: `kept`, `empty` or `gate`.
         var selection: String
-        /// The "no subject" gate's stuff share, `-` when Vision found something.
         var subjectGate: String
-        /// `in` or `out` of the low-light rule, `na` for a frame with no raw (a print).
         var rule: String
-        /// The new Subject's stored raster (`none` when it found nothing) and ViTMatte's alpha on its seed (`-` with no seed).
         var clicked: String
         var alpha: String
 
@@ -139,7 +111,6 @@ enum MaskCanary {
             self.rule = rule; self.clicked = clicked; self.alpha = alpha
         }
 
-        /// A pinned line read back.
         init(line: String) {
             let words = line.split(separator: " ").map(String.init)
             func after(_ key: String) -> String { words.firstIndex(of: key).map { words[$0 + 1] } ?? "" }
@@ -152,15 +123,7 @@ enum MaskCanary {
         }
     }
 
-    /// The macOS build the pins were taken on.
     static let pinnedBuild = "26B123"
-    /// What each frame came to on `pinnedBuild` (2026-11-07, task F; again in task H, after DA3's square mirrored one patch past the
-    /// picture's edge; the new Subject's fields 2026-11-09, task B1), as `Entry.line` prints it. The CC0 frame's entry was recorded
-    /// again on `main` at `e5bca7c7` on 2026-11-23 (macOS 27.2 build 26B123, the same in three processes), since its picture is
-    /// made live by the app's route: the lens stage (2026-11-13) and scene gamut compression (2026-11-19) changed that picture,
-    /// and with both taken out of the sources again it gave its old entry back, every field; with either alone, it did not.
-    /// The nine others read fixed prints, which neither change reaches, and keep their entries; those prints were not on this
-    /// Mac on 2026-11-23, so the nine were not run then.
     static let pins: [String: Entry] = Dictionary(uniqueKeysWithValues: [
         "ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed picture 71623c2ec8b1f1da gate 0.0003 below da3 ca870cf41a40a582 eomt - veto no removed 0.00 soft 0.00 sky 465e29f4cd304dc8 subject none person none s3od 1a741b56df8370df argmax 1 selected 0.79 selection kept subjectgate 0.0067 rule out clicked 0e36fe42a169eeba alpha 5c18619c0a11e472",
         "Y-JG-A7-IV-FE-24-105-4908 picture c5656a3bc97ff758 gate 0.5205 pass da3 483cef3d84159fd6 eomt 5a7bce65164b2926 veto fired removed 29.29 soft 27.06 sky none subject none person none s3od bcc71875db31d55f argmax 1 selected 2.39 selection kept subjectgate 0.0371 rule na clicked 374f42831bd8394e alpha b1fc8434fe7f8463",
@@ -178,7 +141,6 @@ enum MaskCanary {
         result.seed.map { String($0.raster.identity.hex.prefix(16)) } ?? "none"
     }
 
-    /// The frame's picture and every click on it; `nil` when the frame is not here.
     static func measure(_ name: String, models: MaskModels, support: URL) async throws -> Entry? {
         let source = SeedSource(sourceSHA256: String(repeating: "0", count: 64), app: "canary", created: Date(timeIntervalSince1970: 0),
                                 operatingSystem: "canary")
@@ -188,7 +150,6 @@ enum MaskCanary {
         let input: MaskInputPicture
         var rule: LowLightRule.Decision?
         if name == cc0 {
-            // The app's route: RAW 9's decode at 2560 and task A's input picture.
             guard FileManager.default.fileExists(atPath: sample.path) else { return nil }
             try writeToyStock(id: "kodak-portra-400", in: support)
             let films = try FilmPreviews(stocks: StockLibrary.load(from: support).stocks, decoderChoices: DecoderChoices(route: .raw9))
@@ -200,7 +161,6 @@ enum MaskCanary {
             water = { try await models.water(for: picture) }
             rule = LowLightRule.decide(BundledSmartMasks.metadata(of: frame), medianLuminance: picture.medianLuminance)
         } else {
-            // A fixed print: the bundled models' squares made from it on the CPU (OpenCV's area resize, as Phase 0 made them).
             guard let folder = prints, let url = ["jpg", "png"].map({ folder.appendingPathComponent("\(name).\($0)") })
                     .first(where: { FileManager.default.fileExists(atPath: $0.path) }),
                   let file = CGImageSourceCreateWithURL(url as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(file, 0, nil) else { return nil }
@@ -239,7 +199,6 @@ enum MaskCanary {
         let skyResult = SmartSeed.sky(vetoed, decision: decision, picture: vision, source: source)
         let subject = try AppleSegmentation.subject(vision, source: source), person = try AppleSegmentation.person(vision, source: source)
 
-        // The new Subject's click on the frame: S3OD, the gate where Vision found nothing, the rule's decision, the raster it stores; then ViTMatte's alpha on its seed.
         let box = S3odRun()
         let steps = SmartSeed.SubjectModels(
             region: ModelProvenance(try models.identity(of: .subject)), gate: ModelProvenance(try models.identity(of: .water)), matte: ModelProvenance(try models.identity(of: .matte)),
@@ -270,7 +229,6 @@ enum MaskCanary {
                      rule: rule == nil ? "na" : (rule!.inRule ? "in" : "out"), clicked: clicked, alpha: alpha)
     }
 
-    /// The S3OD outputs of the canary's click, kept for their hash.
     private final class S3odRun: @unchecked Sendable {
         private let lock = NSLock()
         private var kept: S3odOutputs?

@@ -53,7 +53,6 @@ extension AgentToolHandler {
         do {
             let job = try model.askForDevelop(frames, in: state, connectionID: connection, openingID: opening,
                                               requester: requester) { [weak state] () throws(AgentCode) in
-                // Showing the question makes the app busy. Recheck the grant without the edit admission check.
                 try checkAccess(.details)
                 guard let state else { throw .notAllowed }
                 try state.checkGrant(connection, opening: opening, access: .edits)

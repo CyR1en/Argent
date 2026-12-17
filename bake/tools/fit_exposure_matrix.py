@@ -58,24 +58,21 @@ BAKE = Path(__file__).resolve().parents[1]
 STOCKS = BAKE / "stocks"
 NIST = BAKE.parent / "references/auto-printing/nist-skin-reflectance/skinrefl_v3.txt"
 NAMES = ("portra400", "portra160", "portra800", "ektar100", "gold200", "ultramax400")
-FLOOR = 2.0 ** -10  # the bake's RELATIVE_FLOOR
+FLOOR = 2.0 ** -10
 FOLDS = 4
 SEED = 0
 GRAY = np.full(D55.size, MID_GRAY)
 
 
 def load_japan(path) -> np.ndarray:
-    """The reflectances Morimoto et al. used in their analysis, (307, 81) on 380 to 780 nm by 5 nm."""
     rows = list(csv.reader(open(path, encoding="utf-8-sig")))
     return np.array([[float(v) for v in r[4:85]] for r in rows[1:] if r[2].strip().upper() == "TRUE"])
 
 
 def samples(profile, reflectance: np.ndarray, *, original_d55=False):
-    """(decoded colour over mid-gray, true layer exposure over mid-gray's) for reflectances (n, 81)."""
     reflectance = np.clip(reflectance, 0.0, None)
     sens = profile.sensitivity
     if original_d55:
-        # The original daylight negatives were fitted before scene gamut compression.
         exposure = ((reflectance * D55) @ sens) / ((GRAY * D55) @ sens)
         return decode_rgb(reflectance) / MID_GRAY, exposure
     light = native_light(profile)
@@ -95,8 +92,6 @@ def native_gray(light):
 
 
 def log_floored(pred: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """log10 of a predicted exposure and its derivative; below FLOOR the log's tangent carries on, so a
-    prediction at or below zero (impossible for a real reflectance) costs more the further it goes."""
     p = np.maximum(pred, FLOOR)
     value = np.where(pred > FLOOR, np.log10(p), np.log10(FLOOR) + (pred - FLOOR) / (FLOOR * np.log(10.0)))
     return value, 1.0 / (p * np.log(10.0))
@@ -104,19 +99,13 @@ def log_floored(pred: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def fit_rows(rgb: np.ndarray, exposure: np.ndarray, weights: np.ndarray, start: np.ndarray, ridge: float = 0.0,
              toward: np.ndarray | None = None, cap: float | None = None) -> np.ndarray:
-    """The rows-sum-to-one matrix minimizing weighted squared log10 exposure error, by Gauss-Newton.
-
-    `ridge` adds ridge * |row - toward's row|^2 to each row's cost (package G's candidates: toward the smooth basis
-    or the identity). `cap` bounds each row's length: a row longer than it is refitted with a ridge toward zero,
-    its strength found by bisection so the length comes out at the cap."""
     target = np.log10(np.maximum(exposure, FLOOR))
     toward = np.zeros((3, 3)) if toward is None else np.asarray(toward, dtype=float)
     matrix = np.array(start, dtype=float)
     base, d = rgb[:, 2], rgb[:, :2] - rgb[:, 2:3]
-    lift = np.array([[1.0, 0.0], [0.0, 1.0], [-1.0, -1.0]])  # d row / d (a, b)
+    lift = np.array([[1.0, 0.0], [0.0, 1.0], [-1.0, -1.0]])
 
     def solve_row(j, lam, ref, v):
-        # row = (a, b, 1 - a - b): prediction = blue + a (red - blue) + b (green - blue)
         def row(trial):
             return np.array([trial[0], trial[1], 1.0 - trial.sum()])
 
@@ -130,7 +119,7 @@ def fit_rows(rgb: np.ndarray, exposure: np.ndarray, weights: np.ndarray, start: 
             normal = jac.T @ (weights[:, None] * jac) + lam * lift.T @ lift + 1e-12 * np.eye(2)
             step = np.linalg.solve(normal, -(jac.T @ (weights * r) + lam * lift.T @ (row(v) - ref)))
             old = cost(v)
-            for _ in range(40):  # halve the step until the error falls
+            for _ in range(40):
                 if cost(v + step) <= old:
                     break
                 step = step / 2
@@ -159,10 +148,6 @@ def fit_rows(rgb: np.ndarray, exposure: np.ndarray, weights: np.ndarray, start: 
         matrix[j] = [v[0], v[1], 1.0 - v.sum()]
     return matrix
 
-
-# Package G (docs/research/film-sim/matrix.md section 3): each stock's regularization, chosen by the criterion committed
-# before any candidate ran (expected print ΔE2000 under a permitted input-error model; within one JND of the
-# unregularized fit's held-out error; ties within 0.05 broken toward the smooth basis).
 REGULARIZATION = {
     **{name: ("ridge to smooth", .003) for name in ("pro400h", "c200", "superia400", "vision3500t", "cinestill800t")},
     "portra400": ("row cap", 1.7),
@@ -175,7 +160,6 @@ REGULARIZATION = {
 
 
 def fit_regularized(profile, sets: dict, family: str, strength: float, *, original_d55=False) -> np.ndarray:
-    """The fit with one of package G's regularizations: "row cap", "ridge to smooth", "ridge to identity"."""
     data = [samples(profile, r, original_d55=original_d55) for r in sets.values()]
     rgb = np.vstack([d[0] for d in data])
     exposure = np.vstack([d[1] for d in data])
@@ -199,7 +183,6 @@ def fit(profile, sets: dict) -> np.ndarray:
 
 
 def folds(sets: dict, k: int = FOLDS, seed: int = SEED):
-    """For each fold, (training sets, held-out sets) with every set split into k random parts."""
     rng = np.random.default_rng(seed)
     parts = {name: np.array_split(rng.permutation(len(r)), k) for name, r in sets.items()}
     for i in range(k):

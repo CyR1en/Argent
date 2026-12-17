@@ -4,7 +4,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// The first manual edit pins the settled Auto decision even when settling needs no new render.
 @MainActor @Suite(.serialized) struct AutoDecisionManualStateTests {
     @Test(arguments: [RollControls.LabBalance.neutral])
     func settlingAnIgnoredCastAllowsEditingAndPinsTheSettledAim(labBalance: RollControls.LabBalance) async throws {
@@ -38,22 +37,17 @@ import Testing
             let after = FilmRequest(frame: frame.url, stock: stock, stockKey: model.filmStockKey(at: stock),
                                     settings: model.settings(for: frame, stock: stock),
                                     space: model.output.space, pixelSize: 960, analyzed: model.isMeasured(frame), source: model.sourceStamp(for: frame))
-            // FramePicture's .task(id:) does not run again: the pixels already show the settled render.
             #expect(before == after)
             #expect(model.canAdjust(frame))
-            // Keep the gesture open: this test exercises pinning, without saving an adjustment.
             model.beginManualGesture(for: frame)
             model.setManualAdjustments(try ManualAdjustments(exposureEV: 0.5), for: frame)
             let edit = try #require(model.manualEdits[frame.url])
             #expect(edit.baseline.aim == settledAim)
-            // The pin keeps no output gamut mapping, which is the frame's and not the edit's (`AutomaticBaseline`).
             var shownRender = Recipe.Render(settings: shownSettings, grain: model.output.grain)
             shownRender.outputGamut = nil
             #expect(edit.baseline.baseRender == shownRender)
             #expect(!model.hasUpdatedAuto(frame))
 
-            // Switching this pin to Auto lab balance must use the settled cast, not the provisional one
-            // that happened to produce the same picture under the original balance.
             let selectedStock = try #require(model.currentStock)
             let automatic = RollControls(labBalance: .auto)
             let resolved = try DevelopmentResolver.resolve(stock: selectedStock, stockDigest: model.stockDigests[stock],
@@ -63,8 +57,6 @@ import Testing
         }
     }
 
-    /// A mask is a first edit: while the roll balances the tiles wait and no key gets past them, and once it has
-    /// settled the first mask pins the settled Auto. Start from Original skips the wait, since it reads no decision.
     @Test(arguments: [false, true])
     func aFirstMaskWaitsForTheRollOrStartsFromOriginal(fromOriginal: Bool) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
@@ -91,7 +83,6 @@ import Testing
             #expect(!model.placeArmedGradient())
 
             if fromOriginal {
-                // No waiting for the decision.
                 model.startFrom(.original, for: frame)
                 #expect(model.canAddMask(frame) && model.adjustPreparation(for: frame) == nil)
                 model.perform(.newMask(.linear))
@@ -112,8 +103,6 @@ import Testing
         }
     }
 
-    /// Update Automatic Baseline keeps the masks and their notes on the same picture. Reapply brings placed shapes and names onto
-    /// new bytes, and a smart seed stays behind, since it measured the old picture.
     @Test func baselineUpdatesKeepMasksAndReapplyLeavesSmartSeedsBehind() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
@@ -139,13 +128,11 @@ import Testing
                 }
             }
             let picture = try MaskFrame(orientation: 1, width: 7008, height: 4672, decoder: .raw9, lensCorrection: true)
-            // A seed the library holds, as the selection's queue leaves it before a mask names it: the writer refuses one it lacks.
             let raster = try await model.storeMaskSeed(MaskRaster(width: 756, height: 504, plane: (0..<(756 * 504)).map { UInt8($0 % 756 / 3) }))
             let gradient = Mask(components: [MaskComponent(shape: .linear(.init(full: MaskPoint(x: 0.5, y: 0), zero: MaskPoint(x: 0.5, y: 0.5))))],
                                 adjustments: try ManualAdjustments(exposureEV: -0.5))
             let sky = Mask(components: [MaskComponent(shape: .smart(SmartSelection(kind: .sky, raster: raster, frame: picture)))],
                            adjustments: try ManualAdjustments(exposureEV: -0.7))
-            // A Follow edges stroke with the shape it measured: a stored seed too, but it comes across with its stroke (L; plan section 7).
             let shapeRaster = try MaskRaster(width: 40, height: 24, plane: (0..<960).map { UInt8($0 % 251) })
             let shape = try await model.storeMaskSeed(shapeRaster)
             let followed = BrushStroke(followEdges: true, radius: 0.02, flow: 0.8, points: try PackedPoints.pack([MaskPoint(x: 0.2, y: 0.2), MaskPoint(x: 0.25, y: 0.21)]),
@@ -182,9 +169,6 @@ import Testing
         }
     }
 
-    /// A new edit takes the current Light compiler. An edit recorded with an older one keeps it while
-    /// it is edited, crossing zero within a gesture included, and renders with it; Update Automatic
-    /// Baseline, Reapply Adjustments and Reset to Current Auto adopt the current one.
     @Test(arguments: [ManualRenderSettings.regionsVersion, ManualRenderSettings.exposedBaseVersion])
     func editsKeepTheirLightCompilerUntilTheyAdoptTheCurrentOne(recorded: String) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
@@ -251,10 +235,6 @@ import Testing
         }
     }
 
-    /// Regression: Neutral's Auto polish must not keep `recordVisibleAutomatic` from recording the Auto render,
-    /// which previously left untouched Neutral frames stuck at "Preparing Auto…" with Masks and Adjust disabled.
-    /// Adding a mask pins Neutral's Auto polish in the baseline without jumping, Compare to Auto retains the polish,
-    /// user Presence stacks on top, and Start from Original clears the Auto polish.
     @Test func neutralAutoBecomesAdjustableAndKeepsPolishUnderMasksAndOriginalClearsIt() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try AutoDecisionStateTests.writeToyStock(NeutralAuto.stockID, in: fixture.stocks)
@@ -287,7 +267,6 @@ import Testing
             #expect(model.canAdjust(frame) && model.canAddMask(frame))
             #expect(model.adjustPreparation(for: frame) == nil)
 
-            // Adding a mask pins Auto and keeps Neutral's polish intact without touching user Presence.
             model.perform(.newMask(.linear))
             #expect(model.placeArmedGradient())
             let edit = try #require(model.manualEdits[frame.url])
@@ -297,7 +276,6 @@ import Testing
             #expect(maskedSettings.effectivePresence == NeutralAuto.polishPresence)
             #expect(model.automaticSettings(for: frame, stock: neutralIndex) == autoRendered)
 
-            // User Presence stacks additively on Neutral Auto's polish and cancels cleanly at -12 / -8.
             let cancelled = try edit.adjustments.settingPresence(Presence([
                 .vibrance: -NeutralAuto.polishVibrance,
                 .clarity: -NeutralAuto.polishClarity,
@@ -305,7 +283,6 @@ import Testing
             model.setManualAdjustments(cancelled, for: frame)
             #expect(model.settings(for: frame, stock: neutralIndex).effectivePresence.isIdentity)
 
-            // Start from Original removes Neutral's Auto polish.
             model.startFrom(.original, for: frame)
             let originalEdit = try #require(model.manualEdits[frame.url])
             #expect(originalEdit.baseline.origin == .original && originalEdit.baseline.baseRender.autoPresence == nil)

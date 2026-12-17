@@ -200,7 +200,6 @@ struct AgentFlagsUndoTests {
         }
         #expect(fixture.manager.groupsByEvent && fixture.manager.groupingLevel == 0)
 
-        // Undo the hand edit, undo the agent edit, then redo just the agent edit.
         fixture.manager.undo()
         await model.flagSave?.value
         await model.manualSaveTasks[frame.url]?.value
@@ -212,7 +211,6 @@ struct AgentFlagsUndoTests {
         await model.manualSaveTasks[frame.url]?.value
         #expect(model.manualAdjustments(for: frame).exposureEV == 0.5)
 
-        // The redone agent step must still have a refreshed receipt so the agent undo tool succeeds.
         let undone = try await undo(first, in: fixture)
         #expect(undone.code == nil)
         #expect(try outcomes(undone).first?["save"] == .string("saved"))
@@ -908,7 +906,6 @@ struct AgentFlagsUndoTests {
 
         let source = SourceStamp.of(frame.url)
         var bytes = try Data(contentsOf: frame.url)
-        // Change the toy RAW's shutter denominator while preserving its size and capture date.
         let shutter = 8 + 2 + 12 + 4 + 2 + 5 * 12 + 4
         bytes[shutter + 4] ^= 1
         try bytes.write(to: frame.url)
@@ -1259,7 +1256,6 @@ struct AgentFlagsUndoTests {
         fixture.manager.undo()
         try #require(model.isFlagged(a) && model.isFlagged(b) && model.isFlagged(c))
         if throughTool {
-            // Replaying the person's group must preserve verification for the next agent Redo.
             fixture.manager.undo()
             fixture.manager.redo()
             let result = try await batchCall(.undo, ["step_id": .string(step.uuidString)], in: fixture)
@@ -1296,7 +1292,6 @@ struct AgentFlagsUndoTests {
         static let native: [Self] = [.adjust, .flag, .look, .hand, .undo, .redo, .popover]
     }
 
-    // Used only to enumerate the seven-operation corpus, which has no ungrouped drift.
     private struct ReplayShape {
         var undo: [Bool] = []
         var redo: [Bool] = []
@@ -1411,8 +1406,6 @@ struct AgentFlagsUndoTests {
             guard path.count < depth else { return }
             for operation in alphabet {
                 var next = shape
-                // Ungrouped writes can change whether the popover would push a group.
-                // In that corpus run every word, including disabled actions.
                 if widened || next.advance(operation) { collect(path + [operation], next) }
             }
         }
@@ -1467,7 +1460,6 @@ struct AgentFlagsUndoTests {
             for operation in order {
                 let before = current
                 path.append(operation)
-                // An empty Redo cannot replay a group, so the last write is still fresh.
                 if operation != .redo || !oracle.redo.isEmpty { freshReceipt = nil }
                 switch operation {
                 case .adjust, .flag, .look, .hand:
@@ -1520,8 +1512,6 @@ struct AgentFlagsUndoTests {
                 try checkOraclePosition(oracle, current: current, opening: opening, sources: sources, path: label(), in: fixture)
             }
 
-            // Each prefix is visited independently. The tool and popover probes can clear Redo
-            // here without changing any longer order that starts with the same prefix.
             try await checkOracleTool(oracle, receipts: receipts, freshReceipt: freshReceipt, other: other,
                                       current: current, opening: opening, sources: sources, path: label(), in: fixture)
             let target = oracle.takeback(from: current, opening: opening, sources: sources)
@@ -1609,7 +1599,6 @@ struct AgentFlagsUndoTests {
             oracle.push(.agent(.init(receipt: receipt, author: fixture.connection, opening: opening,
                                      sources: [b.url: source], before: .flag(false), after: .flag(true))))
             if changeOpening {
-                // Keep the native group attached while replacing the agent opening.
                 fixture.state.references.clear()
                 fixture.state.openingID = fixture.state.references.synchronize(with: model)
                 try #require(fixture.state.openingID != opening)

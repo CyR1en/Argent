@@ -32,16 +32,11 @@ struct WorkspaceShadow: View {
     let isDark: Bool
     let fill: Color
     var cutoutInterior = false
-    /// The gap to a surface on the leading side, as tall and as round as this one, that the shadow
-    /// must not fall on: the workspace beside a panel in the inspector's column, so the panel never
-    /// darkens a photograph that runs to the workspace's edge. Only the shadow is masked, never the panel.
     var sparedLeadingGap: CGFloat?
 
     static let inset: CGFloat = 1
-    /// Padding around the compositing group when punching out the interior so the blur tail is never clipped.
     private static let cutoutPad: CGFloat = 40
 
-    /// The wide ambient lift and tight edge shadow for a dark or light palette.
     static func layers(isDark: Bool) -> (wide: Layer, tight: Layer) {
         if isDark {
             (Layer(opacity: 0.36, radius: 14, y: 2), Layer(opacity: 0.28, radius: 3.5, y: 0.5))
@@ -87,8 +82,6 @@ struct WorkspaceShadow: View {
 }
 
 private extension View {
-    /// Masks the shadow off a leading neighbour `gap` points away (`WorkspaceShadow.sparedLeadingGap`), padded so the blur's
-    /// tail elsewhere is never clipped.
     @ViewBuilder func sparingLeadingNeighbor(gap: CGFloat?, cornerRadius: CGFloat, pad: CGFloat) -> some View {
         if let gap {
             padding(pad)
@@ -100,8 +93,6 @@ private extension View {
     }
 }
 
-/// Everything around a shadowed surface except its leading neighbour: a rounded rectangle as tall as
-/// the surface, `gap` points before it, reaching past the padded rect so only its trailing corners show.
 private struct SparedLeadingNeighbor: Shape {
     let gap: CGFloat
     let pad: CGFloat
@@ -120,7 +111,6 @@ private struct SparedLeadingNeighbor: Shape {
 /// so macOS centres the close, minimize and zoom buttons on the strip's line beside the chip. An
 /// empty unified toolbar makes the bar that tall; the bar stays transparent and titleless, and
 /// the window's content still runs under it, where `TitleStrip` draws the chip and actions.
-///
 /// It also gives the window the output space as its colour space (`WindowChrome.colorSpace(for:)`), so the pictures, which are all
 /// made in that space, go on screen as they are: the window server matches the whole window to the display, on the GPU. In the
 /// display's own space, Core Animation matched each new film to it on the CPU (`CA::Render::copy_image` through vImage, on SwiftUI's
@@ -144,7 +134,6 @@ struct WindowChrome: NSViewRepresentable {
         view.matchSpace()
     }
 
-    /// The window's colour space for pictures in `space`: that space, which holds every colour the inspector and the sheet draw.
     static func colorSpace(for space: OutputSpace) -> NSColorSpace? { NSColorSpace(cgColorSpace: space.colorSpace) }
 
     private final class ChromeView: NSVisualEffectView {

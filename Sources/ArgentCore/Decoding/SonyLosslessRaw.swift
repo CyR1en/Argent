@@ -1,40 +1,25 @@
 import Foundation
 import Synchronization
 
-/// The full-resolution raw IFD of a Sony lossless-compressed L file, in the detail the in-house
-/// decoder needs: the tile grid, the CFA, the black and white levels, the crop and the valid area.
-///
-/// Read with the same TIFF walk as `ARWLayout`. Everything the decode relies on is checked here,
-/// so a file this accepts can be decoded without further guards, and a file it refuses goes to
-/// Apple's decoder.
 public struct SonyLosslessRaw: Sendable, Equatable {
     /// The longest stored side accepted: a Metal texture's longest side on Apple GPUs. The a7 IV
     /// stores about 7,000 by 4,700.
     public static let largestSide = 16384
 
-    /// Stored size: whole tiles, padded beyond the valid area.
     public var width: Int
     public var height: Int
     public var tileWidth: Int
     public var tileHeight: Int
     public var tileOffsets: [Int]
     public var tileByteCounts: [Int]
-    /// The colour of each position of the 2 by 2 CFA repeat, `(y & 1) * 2 + (x & 1)` in stored
-    /// coordinates: 0 red, 1 green, 2 blue (TIFF/EP CFAPattern).
     public var cfa: [Int]
-    /// Sony tag 0x7310, one level per CFA position in the same order.
     public var blackLevels: [Int]
-    /// DNG WhiteLevel, 0xC61D, which Sony writes into the raw IFD: the value a saturated sample
-    /// holds (16383 on the a7 IV, measured: the sample's clipped highlights read exactly that).
     public var whiteLevel: Int
     public var cropOrigin: ARWLayout.Point
     public var cropSize: ARWLayout.Size
-    /// Sony tag 0x7038: how much of the stored area is image.
     public var validSize: ARWLayout.Size
-    /// The lens corrections the camera wrote, tags 0x7031 to 0x7037; `nil` without them.
     public var lens: SonyLensCorrection? = nil
 
-    /// The mosaic the tiles decode to, as the demosaic reads it.
     public var mosaicLayout: BayerMosaicLayout {
         BayerMosaicLayout(pitch: width, cropOrigin: cropOrigin, cropSize: cropSize, validSize: validSize,
                           cfa: cfa, blackLevels: blackLevels, whiteLevel: whiteLevel)
@@ -90,8 +75,6 @@ public struct SonyLosslessRaw: Sendable, Equatable {
         guard width > 0, height > 0, tileWidth > 0, tileHeight > 0,
               tileWidth % 2 == 0, tileHeight % 2 == 0, width % tileWidth == 0, height % tileHeight == 0
         else { throw ReadError.unsupported("a \(width) by \(height) frame in \(tileWidth) by \(tileHeight) tiles") }
-        // No larger than a Metal texture's side, which the frame is demosaicked into; the
-        // mosaic's length is then far from overflowing.
         guard width <= Self.largestSide, height <= Self.largestSide else {
             throw ReadError.unsupported("a stored frame of \(width) by \(height)")
         }
@@ -121,7 +104,6 @@ public struct SonyLosslessRaw: Sendable, Equatable {
             cropSize: ARWLayout.Size(width: size[0], height: size[1]),
             validSize: ARWLayout.Size(width: valid[0], height: valid[1]),
             lens: SonyLensCorrection.parse(ifd, reader: reader))
-        // The demosaic reads three samples beyond the crop on every side.
         guard raw.validSize.width <= width, raw.validSize.height <= height, raw.cropSize.width > 0, raw.cropSize.height > 0,
               raw.cropOrigin.x >= 0, raw.cropOrigin.y >= 0,
               raw.cropOrigin.x + raw.cropSize.width <= raw.validSize.width,
@@ -130,13 +112,9 @@ public struct SonyLosslessRaw: Sendable, Equatable {
         return raw
     }
 
-    /// Decodes every tile of `file`, the whole ARW in memory, into `destination`, a buffer of
-    /// `width` by `height` samples, the tiles in parallel. Each tile is an independent lossless
-    /// JPEG whose four components are the corners of the Bayer quads it covers.
     public func decodeTiles(_ file: UnsafeRawBufferPointer, into destination: UnsafeMutablePointer<UInt16>) throws {
         let totalTiles = tileOffsets.count
         guard totalTiles > 0 else { return }
-        // Parse tile 0's DHT once so every tile with identical DHT bytes shares the compact table.
         var cachedDHT: LosslessJPEG.DHTCache?
         let firstOffset = tileOffsets[0], firstCount = tileByteCounts[0]
         if firstOffset >= 0, firstCount > 0, firstOffset <= file.count - firstCount {
@@ -196,13 +174,6 @@ public struct SonyLosslessRaw: Sendable, Equatable {
         if let (index, error) = failure.first { throw TileError(tile: index, underlying: error) }
     }
 
-    /// The most bytes of one tile the four-tile path unstuffs into a worker's scratch: the largest
-    /// count of a tile that lies inside the file's `fileCount` bytes and is no longer than a tile of
-    /// its size can be (a sample's code and extra bits take at most 31 bits, 4 bytes, and stuffing at
-    /// most doubles them; 64 KB more for its header segments). The counts are the file's word: a tile
-    /// beyond either bound goes to `decodeTile`, which refuses it or decodes the same samples, and the
-    /// scratch, four slots a worker, is bounded by the tile's size and the workers whatever the file claims
-    /// (for a small tile the 64 KB of headers is most of a slot).
     func quadSlotTileBytes(fileCount: Int) -> Int {
         let limit = tileWidth * tileHeight * 8 + 65536
         var largest = 0
@@ -252,7 +223,6 @@ public struct SonyLosslessRaw: Sendable, Equatable {
             table: h0.table, pitch: width)
     }
 
-    /// A failure in one tile.
     public struct TileError: Error, CustomStringConvertible {
         public var tile: Int
         public var underlying: Error
@@ -270,8 +240,6 @@ public struct SonyLosslessRaw: Sendable, Equatable {
             try LosslessJPEG.decodeBayerQuadTile(bytes, cachedDHT: cachedDHT, into: destination + y * width + x,
                                                  pitch: width, tileWidth: tileWidth, tileHeight: tileHeight)
         } catch {
-            // A tile it refuses goes through the general decoder, header, tile size and scan, which meets a tile's
-            // faults in the order they were always met: the error is that one, whichever of several a tile has.
             let header = try LosslessJPEG.header(bytes)
             let extent = LosslessJPEG.Layout.bayerQuad.extent(lines: header.lines, samplesPerLine: header.samplesPerLine)
             guard header.components.count == 4, extent.width == tileWidth, extent.height == tileHeight else {
@@ -283,15 +251,12 @@ public struct SonyLosslessRaw: Sendable, Equatable {
     }
 }
 
-/// The file and the mosaic, for the tile workers: the file is only read, and each worker writes
-/// only its own tile's samples.
 private struct TileTarget: @unchecked Sendable {
     let file: UnsafeRawBufferPointer
     let destination: UnsafeMutablePointer<UInt16>
     let cachedDHT: LosslessJPEG.DHTCache?
 }
 
-/// The first tile to fail, from whichever thread found it.
 private final class TileFailure: @unchecked Sendable {
     private let lock = NSLock()
     private var failure: (Int, Error)?
@@ -305,17 +270,12 @@ private final class TileFailure: @unchecked Sendable {
     var first: (Int, Error)? { lock.withLock { failure } }
 }
 
-/// A Bayer mosaic of 16-bit samples in memory, as the demosaic reads it.
 public struct BayerMosaicLayout: Sendable, Equatable {
-    /// Samples a row.
     public var pitch: Int
     public var cropOrigin: ARWLayout.Point
     public var cropSize: ARWLayout.Size
-    /// The area of real samples from the origin; the demosaic reflects reads beyond it.
     public var validSize: ARWLayout.Size
-    /// Colour by CFA position `(y & 1) * 2 + (x & 1)`: 0 red, 1 green, 2 blue.
     public var cfa: [Int]
-    /// Per CFA position.
     public var blackLevels: [Int]
     public var whiteLevel: Int
 

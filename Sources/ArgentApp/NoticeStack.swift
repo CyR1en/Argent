@@ -1,28 +1,17 @@
 import ArgentRoll
 import SwiftUI
 
-/// Quiet floating notices at the top of the roll and of its Develop page: another roll being read, a card just inserted,
-/// a line about a roll that could not be opened while this one is, and raws this roll could not
-/// read. None is a dialog: they take no focus, block nothing and keep to one line each, centred at
-/// the workspace's top. On the contact sheet they sit under its filter row rather than over it. Each drops in from
-/// just above its place, a little small and out of focus, and leaves on a short fade.
 struct NoticeStack: View {
-    /// The notices' own height, without the room above them, for the contact sheet to move down by
-    /// so none covers its first row; zero with none.
     @Binding var height: CGFloat
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// The contact sheet's filter row at the workspace's top.
     static let sheetRowHeight = SheetFilterBar.height
-    /// The split comparison's "Neutral RAW" and stock tags near the picture's top.
     static let splitTagsHeight: CGFloat = 40
 
     var body: some View {
         VStack(spacing: Graphite.Metric.s - 2) {
             staying
-                // The room the sheet makes is for the notices that stay. The clipboard's line comes and goes in a moment, and
-                // would move the sheet down and back each time: it floats over the sheet's first row instead.
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             if let notice = model.clipboardNotice {
                 ClipboardNoticeView(notice: notice)
@@ -31,9 +20,7 @@ struct NoticeStack: View {
         }
         .frame(maxWidth: 560)
         .padding(.horizontal, Graphite.Metric.edge)
-        // On the sheet under its filter row; in the split comparison under the sides' tags.
         .padding(.top, model.isFrameOpen ? (model.isSplitComparing ? Self.splitTagsHeight : 0) : Self.sheetRowHeight)
-        // A notice drops in as glass arrives and leaves on a short fade (`AnyTransition.dropsIn`).
         .animation(reduceMotion ? nil : (model.isScanning ? Graphite.Motion.arrive : Graphite.Motion.quick), value: model.isScanning)
         .animation(reduceMotion ? nil : (model.unreadableNotice != nil ? Graphite.Motion.arrive : Graphite.Motion.quick),
                    value: model.unreadableNotice)
@@ -42,7 +29,6 @@ struct NoticeStack: View {
         .animation(reduceMotion ? nil : Graphite.Motion.arrive, value: model.brokenMergeNotices.map(\.key))
         .animation(reduceMotion ? nil : (model.bracketNotice != nil ? Graphite.Motion.arrive : Graphite.Motion.quick),
                    value: model.bracketNotice?.line)
-        // Its coming and going, and a paste's spinner giving way to what it came to; not each count while it waits.
         .animation(reduceMotion ? nil : (model.clipboardNotice != nil ? Graphite.Motion.arrive : Graphite.Motion.quick),
                    value: model.clipboardNotice?.phase)
         #if DEBUG
@@ -50,7 +36,6 @@ struct NoticeStack: View {
         #endif
     }
 
-    /// The notices that stay until what they speak of is over, which the contact sheet makes room for.
     private var staying: some View {
         VStack(spacing: Graphite.Metric.s - 2) {
             if model.isScanning {
@@ -73,8 +58,6 @@ struct NoticeStack: View {
                 MissingStockNotice(line: line)
                     .transition(.dropsIn)
             }
-            // Merged frames the roll could not show, each once until closed; and the roll's brackets, once for the roll
-            // (docs/bracket-merge-plan.md, 4.1 and 4.4).
             ForEach(model.brokenMergeNotices, id: \.key) { broken in
                 BrokenMergeNotice(broken: broken)
                     .transition(.dropsIn)
@@ -87,13 +70,9 @@ struct NoticeStack: View {
     }
 }
 
-/// One floating notice: a fine symbol, one line, and its actions at the end. The line shortens
-/// rather than wrap or push the actions out; its whole text is the help tag.
 struct Notice<Actions: View>: View {
-    /// The leading symbol, or a spinner when `nil`.
     let symbol: String?
     let text: String
-    /// What follows the line in secondary ink, as "· 11 frames" follows "3 brackets in this roll".
     var secondary: String?
     var truncation: Text.TruncationMode = .tail
     var lineLimit = 1
@@ -130,7 +109,6 @@ struct Notice<Actions: View>: View {
         .accessibilityLabel(text + (secondary.map { ", \($0)" } ?? ""))
     }
 
-    /// The line, and what follows it in secondary ink.
     private var line: Text {
         guard let secondary else { return Text(verbatim: text).foregroundStyle(Graphite.text) }
         let first = Text(verbatim: text).foregroundStyle(Graphite.text)
@@ -139,9 +117,6 @@ struct Notice<Actions: View>: View {
     }
 }
 
-/// What a copy or a paste of adjustments left (`RollModel.clipboardNotice`, docs/context-menus-plan.md, section 5): its line;
-/// the spinner while a paste waits for its frames; Undo while the paste is the next step to undo; Details for the frames a
-/// paste left out and why, in a popover as the unreadable raws' notice has; and a close. It goes by itself after a moment.
 private struct ClipboardNoticeView: View {
     let notice: ClipboardNotice
     @Environment(RollModel.self) private var model
@@ -149,10 +124,8 @@ private struct ClipboardNoticeView: View {
     @State private var isHovered = false
 
     var body: some View {
-        // A long frame name shortens in its middle, so the line's start and the name's end both stay.
         let offer = model.mergeNoticeOffer
         Notice(symbol: notice.symbol, text: notice.text, truncation: .middle) {
-            // A merge's: Separate for the frame it made (docs/bracket-merge-plan.md, 4.4).
             if offer?.separates != nil {
                 Button("Separate") { model.separateFromNotice() }
                     .buttonStyle(.graphite(.quiet, size: .small))
@@ -172,14 +145,11 @@ private struct ClipboardNoticeView: View {
                             ClipboardNoticeDetails(title: notice.detailsTitle, lines: notice.details, entries: notice.detailEntries)
                         }
                 case .close:
-                    // A paste still waiting for its frames is stopped by its close, not only hidden: nothing has been written yet.
                     if notice.isWaiting {
                         CloseButton(help: "Stop this paste") { model.stopPaste() }
                     } else if notice.kind == .working, offer?.stopsMerge == true {
-                        // A merge not yet written stops: closing it cancels (docs/bracket-merge-plan.md, 4.4).
                         CloseButton(help: "Stop merging") { model.stopMerging() }
                     } else if notice.kind == .working {
-                        // Files on their way are not stopped half moved: the line stays until they have arrived.
                         EmptyView()
                     } else {
                         CloseButton(help: "Hide this") { model.dismissClipboardNotice() }
@@ -187,13 +157,11 @@ private struct ClipboardNoticeView: View {
                 }
             }
         }
-        // It stays while it is being reached for: the pointer on it, or its Details open.
         .onHover { isHovered = $0 }
         .onChange(of: isHovered || isDetailsShown) { _, holds in model.holdClipboardNotice(holds) }
     }
 }
 
-/// The popover of a paste's notice: each frame it left out, with why.
 private struct ClipboardNoticeDetails: View {
     let title: String
     let lines: [String]
@@ -235,18 +203,14 @@ private struct ClipboardNoticeDetails: View {
 }
 
 extension ClipboardNotice {
-    /// The notice's buttons after its line, in order.
     enum Action: Hashable {
         case undo, details, close
     }
 
-    /// Undo while the paste is the next step to undo, Details when a frame was left out, and always the close.
     var actions: [Action] {
         (offersUndo ? [.undo] : []) + (plainDetails.isEmpty ? [] : [.details]) + [.close]
     }
 
-    /// The leading symbol: none while a paste waits, so the notice shows the spinner; the copy's or the paste's own; the
-    /// warning where a paste left frames out or nothing could be done.
     var symbol: String? {
         switch kind {
         case .copied: "doc.on.doc"
@@ -258,22 +222,17 @@ extension ClipboardNotice {
         }
     }
 
-    /// A paste still waiting for its frames to be ready.
     var isWaiting: Bool {
         if case .pasting = kind { return true }
         return false
     }
 
-    /// What the stack animates on: the kind without a waiting paste's counts, so the spinner gives way to the result
-    /// with the stack's fade, and each count as frames are made ready changes the line at once.
     var phase: Kind {
         if case .pasting = kind { return .pasting(done: 0, of: 0) }
         return kind
     }
 }
 
-/// Raws of the open roll its scan could not read: how many, the details in a popover, and a close
-/// that holds for those same files.
 private struct UnreadableNotice: View {
     let line: String
     @Environment(RollModel.self) private var model
@@ -290,8 +249,6 @@ private struct UnreadableNotice: View {
     }
 }
 
-/// Non-blocking notice when the open roll (or one or more of its frames) references a stock
-/// that is not currently installed.
 private struct MissingStockNotice: View {
     let line: String
     @Environment(RollModel.self) private var model
@@ -308,8 +265,6 @@ private struct MissingStockNotice: View {
     }
 }
 
-/// The roll's brackets, once for the roll (docs/bracket-merge-plan.md, 4.1): "3 brackets in this roll · 11 frames", with
-/// Not now, which is kept for the roll, and Merge…, which opens the merge dialog on them all.
 private struct BracketOfferNotice: View {
     let line: String
     let frames: String
@@ -329,8 +284,6 @@ private struct BracketOfferNotice: View {
     }
 }
 
-/// A merged frame the roll could not show (`Roll.brokenMerges`): its line, why in Details, and a close that holds for this
-/// session.
 private struct BrokenMergeNotice: View {
     let broken: BrokenMerge
     @Environment(RollModel.self) private var model
@@ -350,6 +303,5 @@ private struct BrokenMergeNotice: View {
 }
 
 extension BrokenMerge {
-    /// Which notice it is, for the stack's list (`RollModel.brokenMergeKey`).
     var key: String { RollModel.brokenMergeKey(self) }
 }

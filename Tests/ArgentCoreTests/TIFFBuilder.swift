@@ -2,8 +2,6 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-/// Builds little-endian TIFF files with chained IFDs, sub-IFD pointers and embedded blobs,
-/// for tests that need an ARW's structure without a real file.
 struct TIFFBuilder {
     enum Value {
         case short([UInt16])
@@ -12,14 +10,11 @@ struct TIFFBuilder {
         case long([UInt32])
         case rational([(UInt32, UInt32)])
         case ascii(String)
-        /// A LONG holding the offset of IFD number `ifd` in `ifds` (chained or not).
         case ifdOffset(Int)
-        /// A LONG holding the offset, or the length, of blob number `blob`.
         case blobOffset(Int)
         case blobLength(Int)
     }
 
-    /// Every IFD; those listed in `chain` are linked as the top-level chain, in that order.
     var ifds: [[(UInt16, Value)]] = []
     var chain: [Int] = []
     var blobs: [Data] = []
@@ -39,7 +34,6 @@ struct TIFFBuilder {
         }
         func padded(_ n: Int) -> Int { n + n % 2 }
 
-        // Lay out: header, each IFD followed by its out-of-line values, then the blobs.
         var ifdOffsets: [Int] = []
         var cursor = 8
         for ifd in ifds {
@@ -90,7 +84,6 @@ struct TIFFBuilder {
         return Data(out)
     }
 
-    /// A small JPEG of a horizontal gradient, `width` by `height`.
     static func jpeg(width: Int, height: Int) -> Data {
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpace(name: CGColorSpace.sRGB)!,

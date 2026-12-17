@@ -6,8 +6,6 @@ import Synchronization
 import Testing
 @testable import ArgentRoll
 
-/// The disk cache as the app makes it (`LinearDiskCache(folder:)`, its writes on lanes beside its trims), against files it did
-/// not write and a write landing during a trim.
 @Suite struct LinearDiskCacheFileSafetyTests {
     private static func frame(_ gpu: GPU, side: Int, value: UInt16) throws -> LinearFrame {
         let texture = try gpu.texturePool.acquire(width: side, height: side)
@@ -32,8 +30,6 @@ import Testing
         return lstat(path, &info) == 0 ? info.st_ino : nil
     }
 
-    /// One queue wrote and trimmed, so a trim never deleted an entry written after it read the folder. Here the least recently
-    /// used entry is stored again while a trim that read it is about to delete it: the new entry is kept.
     @Test func aTrimKeepsAnEntryWrittenOverAfterItsScan() throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -44,7 +40,6 @@ import Testing
         let entryBytes = try #require(try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("probe.linear").path)[.size] as? Int)
         try FileManager.default.removeItem(at: folder.appendingPathComponent("probe.linear"))
 
-        // Room for one entry and a half: a trim of two deletes the older.
         let cache = LinearDiskCache(folder: folder, limitBytes: entryBytes + entryBytes / 2)
         cache.flush()
         cache.store(try Self.frame(gpu, side: 64, value: 1), key: "older")
@@ -60,10 +55,8 @@ import Testing
         cache.temporaryWritten = { written.signal() }
         cache.trimScanned = {
             cache.store(again.value, key: "older")
-            // Until the write has written its file and is about to rename it, during the scan.
             guard written.wait(timeout: .now() + 10) == .success else { return }
             reached.set()
-            // A write that took no lock would rename within microseconds of here, and the trim would delete what it wrote.
             let deadline = ContinuousClock.now + .milliseconds(200)
             while ContinuousClock.now < deadline, Self.inode(olderPath) == scannedInode { usleep(1_000) }
         }
@@ -87,7 +80,6 @@ import Testing
         let victim = folder.appendingPathComponent("victim")
         let contents = Data("not the cache's".utf8)
         try contents.write(to: victim)
-        // The write is handed these numbers for its temporary names: three linked to the victim, then a free one.
         let linked: [UInt64] = [1, 2, 3]
         for seq in linked {
             let name = folder.appendingPathComponent(".linked.linear.tmp-\(getpid())-\(seq)").path
@@ -106,7 +98,6 @@ import Testing
         #expect(Self.firstTexel(kept) == 7)
     }
 
-    /// A header past `maxHeaderBytes` is read as a miss, never allocated for; the same entry with its header short loads.
     @Test func aHeaderPastTheLimitIsAMiss() throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -128,8 +119,6 @@ import Testing
         #expect(cache.load("long", pool: gpu.texturePool) == nil)
     }
 
-    /// A frame whose header would be past `maxHeaderBytes` is not written, since no load would read it, and holds no room
-    /// for a write; a frame with a short header beside it is written.
     @Test func aHeaderPastTheLimitIsNotStored() throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -147,9 +136,6 @@ import Testing
         #expect(Self.firstTexel(kept) == 5)
     }
 
-    /// A key stored twice keeps its later picture, so a later frame whose header cannot be written leaves no earlier entry
-    /// under its key: a load misses rather than reading the earlier frame. The removal is queued in the key's turn, after a
-    /// write stored before it and before one stored after it.
     @Test func aHeaderPastTheLimitRemovesTheKeysEarlierEntry() throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -166,7 +152,6 @@ import Testing
         cache.flush()
         #expect(cache.load("replaced", pool: gpu.texturePool) == nil, "the earlier frame was kept under the key")
 
-        // Stored back to back: the removal waits for the short write before it, and the short write after it is kept.
         cache.store(try Self.frame(gpu, side: 16, value: 7), key: "inTurn")
         cache.store(long, key: "inTurn")
         cache.flush()
@@ -179,8 +164,6 @@ import Testing
         #expect(cache.pendingBytes == 0)
     }
 
-    /// A key names one file in the cache's folder. One with a separator would lead out of it, so nothing is read, written or
-    /// removed for it: an entry beside the folder is neither loaded, written over, nor removed by a frame that cannot be written.
     @Test func aKeyThatLeadsOutOfTheFolderIsRefused() throws {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -190,7 +173,6 @@ import Testing
         cache.flush()
         cache.store(try Self.frame(gpu, side: 16, value: 5), key: "inside")
         cache.flush()
-        // A whole entry beside the folder, as another cache's would be.
         let outside = root.appendingPathComponent("outside.linear")
         try FileManager.default.copyItem(at: folder.appendingPathComponent("inside.linear"), to: outside)
         let entry = try Data(contentsOf: outside)
@@ -210,7 +192,6 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == ["cache", "outside.linear"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["inside.linear"])
 
-        // The keys the cache makes are entry names; a separator, a NUL or nothing at all is not.
         #expect(LinearDiskCache.isEntryName(LinearDiskCache.key(sha256: String(repeating: "a", count: 64), longSide: 960, decoderVersion: "9")))
         for key in ["", "a/b", "/a", "..", "../a", "a\0", "a\0/../b"] {
             #expect(!LinearDiskCache.isEntryName(key), "\(key.debugDescription)")
@@ -220,7 +201,6 @@ import Testing
     }
 }
 
-/// Set once by a trim's hook and read after the trim returns.
 private final class Flag: @unchecked Sendable {
     private let lock = NSLock()
     private var isSet = false
@@ -228,7 +208,6 @@ private final class Flag: @unchecked Sendable {
     var value: Bool { lock.withLock { isSet } }
 }
 
-/// Hands out its numbers in order, then numbers past them, and counts how many were taken.
 private final class Numbers: @unchecked Sendable {
     private let lock = NSLock()
     private let numbers: [UInt64]

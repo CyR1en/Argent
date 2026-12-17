@@ -4,8 +4,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// A smart-mask engine whose Sky this Mac cannot make and no download brings, as a macOS without the Vision request Sky needs: the other
-/// kinds answer as the session's fake engine does. (A build without DA3 or EoMT offers their download instead: `MaskModelsDownloadTests`.)
 final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
     static let reason = "Sky needs a Vision request this version of macOS does not have."
     let lock = NSLock()
@@ -23,9 +21,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
     func releasePictures() {}
 }
 
-/// Copy and Paste Adjustments (docs/context-menus-plan.md, section 2): each rule of the contract on a roll of eight frames on the
-/// toy stock, every frame measured and the roll settled, with a library of its own, an undo manager of its own and a fake smart-mask
-/// engine. Edits are made as a photographer makes them, from Auto once it is on screen, so each pin is a real one.
 @MainActor @Suite(.serialized) struct PasteAdjustmentsStateTests {
     struct Opened {
         let model: RollModel
@@ -34,7 +29,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         let engine: SessionSmartEngine
     }
 
-    /// Opens the fixture's roll, lets every measurement through and waits for the roll to settle.
     private func open(_ fixture: AutoDecisionStateTests.Fixture) async throws -> Opened {
         let model = fixture.model(), gate = MeasurementGate()
         try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
@@ -47,20 +41,17 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         return Opened(model: model, gate: gate, frames: frames, engine: engine)
     }
 
-    /// The undo manager the steps after setting up go to, grouped by hand as `ManualStateTests` groups them.
     private func undoable(_ model: RollModel) {
         model.manualUndoManager = UndoManager()
         model.manualUndoManager?.groupsByEvent = false
     }
 
-    /// A step of the test's own, grouped by hand.
     private func step(_ model: RollModel, _ change: () throws -> Void) rethrows {
         model.manualUndoManager?.beginUndoGrouping()
         defer { model.manualUndoManager?.endUndoGrouping() }
         try change()
     }
 
-    /// Gives `frame` `values` as a photographer would: from Auto once it is on screen, or from its Original.
     private func edit(_ model: RollModel, _ frame: Frame, _ values: ManualAdjustments, origin: AutomaticBaseline.Origin = .auto,
                       notes: MaskNotes = .none) async throws {
         await model.prepareManualAdjustments(for: frame)
@@ -72,7 +63,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         try #require(model.manualAdjustments(for: frame) == values && model.startingPoint(for: frame) == origin)
     }
 
-    /// Paste Adjustments on `frame`, waited for.
     @discardableResult
     private func paste(_ model: RollModel, to frame: Frame, _ parts: AdjustmentParts = .all) async throws -> PasteReport {
         let before = model.pasteTask
@@ -119,7 +109,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
 
     static let picture = try! MaskFrame(orientation: 1, width: 7008, height: 4672, decoder: .raw9, lensCorrection: true)
 
-    /// A Follow edges stroke whose measured shape is stored in the model's library, in a mask of its own.
     private func followedMask(_ model: RollModel) async throws -> (Mask, RasterRef) {
         let shape = try await model.storeMaskSeed(try MaskRaster(width: 40, height: 24, plane: (0..<960).map { UInt8($0 % 251) }))
         let stroke = BrushStroke(followEdges: true, radius: 0.02, flow: 0.8,
@@ -129,8 +118,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
                      adjustments: try ManualAdjustments(exposureEV: 0.4)), shape)
     }
 
-    /// A second roll beside the fixture's, of the same names, so the gate measures it as it does the first, opened in `model` and
-    /// settled.
     private func openSecondRoll(_ fixture: AutoDecisionStateTests.Fixture, in opened: Opened) async throws -> [Frame] {
         let folder = fixture.folder.appendingPathComponent("Roll B")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -147,10 +134,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         return frames
     }
 
-    // MARK: Rule 1: a new edit that replaces
-
-    /// The frame's Light, Curve and masks become the copied ones, a part the source left untouched resetting the frame's, and its own
-    /// Rated at and Lab balance become the source's, following the roll where the source did.
     @Test func pasteReplacesAndResetsWhatTheSourceLeftUntouched() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -173,7 +156,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             #expect(model.frameControls(frame) == FrameControls(ratedAt: .oneStopOver), "Rated at the source's, Lab balance the roll's")
             #expect(model.controls(for: frame) == model.controls(for: source))
 
-            // A source with nothing but its own Rated at: the frame's edit goes, and its pin with it, as Reset to Current Auto lets it go.
             step(model) { model.resetManualAdjustments(for: source) }
             model.copyAdjustments(from: source)
             try await paste(model, to: frame)
@@ -182,11 +164,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    // MARK: Rule 5: Paste Only
-
-    /// Each part alone: it replaces that part and keeps the frame's others, its pin and its compiler. Rated At and Lab Balance
-    /// carries those two alone and leaves the frame's own stock, grain and halation; Film Stock, Grain and Halation carries those
-    /// and leaves the others.
     @Test(arguments: AdjustmentParts.each)
     func eachPartAloneKeepsTheOthersAndThePin(part: AdjustmentParts) async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
@@ -195,7 +172,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             defer { AutoDecisionStateTests.close(roll.model, roll.gate) }
             let model = roll.model, source = roll.frames[0], frame = roll.frames[1]
             let theirs = try gradient(0.1), ours = try gradient(0.3, exposure: 1)
-            // The frame's curves on the first curve compiler, which a change by hand keeps.
             let soft = try ToneCurves(tone: ToneCurves.Preset.softContrast.curve)
             let strong = try ToneCurves(tone: ToneCurves.Preset.strongContrast.curve, version: "2026-10-09-curves-1")
             let givenBalance = PrintBalance(warmth: -24, magenta: 8), keptBalance = PrintBalance(warmth: 15, magenta: -6)
@@ -247,7 +223,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// A frame's own Halation alone is something to copy: the film part is offered for it, and carries it.
     @Test func aFramesOwnHalationAloneIsCarriedByTheFilmPart() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -263,7 +238,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// Paste Only keeps an older Light compiler, as a slider moved by hand keeps it; Paste Adjustments, a new edit, takes the current.
     @Test func pasteOnlyKeepsAnOlderLightCompiler() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -285,9 +259,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// Presence is a part of its own: a source with Presence alone offers Presence and not Light, Paste Only ▸ Presence replaces
-    /// the frame's five and keeps its Light, and Paste Adjustments gives the frame the source's Presence, none where the source has
-    /// none, so the two frames end with the same settings.
     @Test func presenceIsAPartOfItsOwn() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -314,9 +285,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// Paste Only ▸ Presence keeps the frame's constants, as a slider moved by hand keeps them, and a paste that pins anew takes the
-    /// current ones. This build has one constants version, so the source's is one another build recorded: its values arrive at the
-    /// frame's version, and the frame still renders.
     @Test func pasteOnlyPresenceKeepsTheFramesConstants() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -343,8 +311,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// On a frame with no edit, Paste Only pins as Paste Adjustments does, at the current compilers; Rated at and Lab balance alone
-    /// need no pin and make no edit.
     @Test func pasteOnlyOnAFrameWithNoEditPinsItsOwnAuto() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -368,8 +334,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// Light carries its starting point: an Original's Light makes the frame an Original, at the neutral aim, keeping its curves; the
-    /// Curve alone does not.
     @Test func lightCarriesTheOriginal() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -392,7 +356,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             try await paste(model, to: whole)
             #expect(model.startingPoint(for: whole) == .original && model.manualAdjustments(for: whole) == model.manualAdjustments(for: source))
 
-            // An Original with every value at zero is still a choice, and Light alone carries it.
             model.startFromOriginal(for: source, actionName: "Reset to Original")
             model.copyAdjustments(from: source)
             #expect(model.adjustmentsClipboard?.parts == [.light])
@@ -402,8 +365,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// Rule 5's compiler: an edit on `2026-10-29-1` whose masks would change a pixel is left out and told why; one where they would
-    /// not moves to the current compiler; `2026-10-09-1` is left out.
     @Test func masksOnAnOlderCompilerFollowTheGate() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -430,10 +391,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    // MARK: Rules 2 and 3: each frame's own pin, the current compilers
-
-    /// Each destination pins its own settled aim and raw, never the source's, and one that had a pin is pinned anew. The paste takes
-    /// the current compilers, and the source keeps its own.
     @Test func eachFramePinsItsOwnAimAtTheCurrentCompilers() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -444,7 +401,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             model.manualEdits[source.url]?.curveVersion = ManualRenderSettings.exposedBaseVersion
             let sourceEdit = try #require(model.manualEdits[source.url])
             try await edit(model, pinned, try ManualAdjustments(blacks: -10))
-            // A pin taken of an aim the roll has left since.
             model.manualEdits[pinned.url]?.baseline.aim = PrintAim(level: 2.5)
             model.copyAdjustments(from: source)
 
@@ -466,10 +422,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    // MARK: Rule 4: masks as another picture takes them
-
-    /// Fresh ids, names kept, placed shapes and a Follow edges stroke's shape kept, a smart selection cleared and asked for again on
-    /// the frame, where it lands as the frame's own.
     @Test func masksGoAsAnotherPictureTakesThem() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -499,7 +451,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             #expect(masks[1].pendingSmart == [.sky] && model.manualEdits[frame.url]?.maskNotes.rasters.isEmpty == true, "no seed travels")
             #expect(model.smartStatus(of: masks[1], for: frame) == .working(.queued, kind: .sky, update: false)
                     || model.smartStatus(of: masks[1], for: frame) == .working(.finding, kind: .sky, update: false))
-            // The previews leave it out while it is found.
             #expect(RollModel.printable(model.manualEdits[frame.url])?.adjustments.masks.masks[1].isEnabled == false)
             try await waitFor { roll.engine.heldCount == 1 }
             roll.engine.release()
@@ -513,9 +464,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// No edit may name a raster its store does not hold: a Follow edges stroke whose shape the library has lost goes as it was
-    /// painted, unless the pack beside the source's raw gives it back. Across rolls the library is the same, so the shape goes with
-    /// it; lost there, with the source's roll out of reach, the stroke goes as painted.
     @Test func aStrokeTheStoreCannotGiveGoesAsPainted() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -530,12 +478,10 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
                 return stroke
             }
 
-            // Within the roll: the library has lost it, and the pack beside the source's raw holds it.
             try store.writePack([shape], to: RecipeStore.masksBesideRaw(source.url))
             try FileManager.default.removeItem(at: store.url(for: shape.id))
             try await paste(model, to: roll.frames[1])
             #expect(try stroke(roll.frames[1]).measured?.raster == shape && store.contains(shape.id))
-            // Lost from both: as painted, and the frame names nothing its store lacks.
             try FileManager.default.removeItem(at: store.url(for: shape.id))
             try FileManager.default.removeItem(at: RecipeStore.masksBesideRaw(source.url))
             try await paste(model, to: roll.frames[2])
@@ -543,7 +489,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             #expect(lost.measured == nil && !lost.followEdges && lost.points == kept.points && lost.radius == kept.radius)
             #expect(model.manualAdjustments(for: roll.frames[2]).masks.rasters.isEmpty && model.maskSeedIssue(for: roll.frames[2]) == nil)
 
-            // Across rolls: the shape back in the library, the clipboard taken to another roll.
             _ = try store.store(try MaskRaster(width: 40, height: 24, plane: (0..<960).map { UInt8($0 % 251) }))
             model.copyAdjustments(from: source)
             model.manualEdits[roll.frames[1].url] = nil
@@ -556,15 +501,10 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             try await paste(model, to: other[2])
             #expect(try stroke(other[2]).measured == nil && model.manualAdjustments(for: other[2]).masks.rasters.isEmpty)
             try await model.flushManualSaves()
-            // The frame given the stroke as painted saves; the one whose shape this test took from the library cannot.
             #expect(model.maskSeedUnsaved == [other[1].url])
         }
     }
 
-    // MARK: Rule 6: one undo step
-
-    /// One frame's paste is one step, "Paste Adjustments": its Undo puts back the edit, the pin and the frame's own Rated at and Lab
-    /// balance, and selects and opens the frame; Redo pastes again.
     @Test func oneFramesPasteIsOneStepThatOpensTheFrame() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -594,8 +534,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// A batch is one step, "Paste Adjustments to 7 Frames", whose Undo restores every frame, their pins and their own Rated at and
-    /// Lab balance included, and moves neither the selection nor the page.
     @Test func aBatchIsOneStepThatMovesNothing() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -629,7 +567,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             #expect(targets.map(model.pasteUndoState(for:)) == after)
             #expect(model.selection == roll.frames[6].id && !model.isFrameOpen)
 
-            // The filter chooses the frames, and the title follows it.
             model.manualUndoManager?.undo()
             step(model) {
                 for flagged in [roll.frames[2], roll.frames[5], source] { model.setFlag(true, for: flagged) }
@@ -643,8 +580,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// The notice offers Undo while the paste is the next step: the next step, or an Undo, takes the offer away; the notice's own
-    /// Undo takes the paste back.
     @Test func theNoticeOffersUndoWhileThePasteIsNext() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -700,7 +635,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// A smart selection a paste asked for is cancelled by its Undo, and asked for again by its Redo.
     @Test func undoCancelsTheSelectionsAPasteAskedFor() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -731,8 +665,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// A batch keeps DA3 loaded while its Sky selections run, one after another, and lets it go once they have landed: the queue
-    /// keeps the model rather than loading it for each frame.
     @Test func aBatchKeepsTheSkyModelUntilItsSelectionsLand() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -762,7 +694,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// Where this Mac cannot make a kind, its pasted mask's row says so, as the kind's tile does, and nothing is asked.
     @Test func aKindThisBuildCannotMakeSaysSoInItsRow() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -785,10 +716,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    // MARK: Rule 7: the frames shown, those left out counted
-
-    /// A frame that cannot take it is left as it was and counted: a held edit, an issue, a recipe unread. The notice names each
-    /// with why, and says the same to VoiceOver.
     @Test func framesThatCannotTakeItAreLeftOutAndCounted() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -799,7 +726,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             try await edit(model, held, try ManualAdjustments(whites: 20))
             model.holdManualForChangedSource(held.url)
             model.manualErrors[troubled.url] = "Something is wrong with this edit."
-            // A sidecar beside the raw that cannot be read, as a share can fail to for a moment: its saved adjustments are unknown.
             model.manualLoaded.remove(unread.url)
             let sidecar = RecipeStore.besideRaw(unread.url)
             try Data("{}".utf8).write(to: sidecar)
@@ -819,7 +745,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// While frames are made ready the notice counts them; a paste asked for meanwhile goes after it.
     @Test func theNoticeCountsWhileFramesAreMadeReady() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -839,8 +764,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             #expect(roll.frames.dropFirst().allSatisfy { model.manualAdjustments(for: $0).exposureEV == 0.7 })
         }
     }
-
-    // MARK: Rule 8: never during a scan, a quit or a restore; a gesture ends first
 
     #if DEBUG
     @Test func nothingIsPastedDuringAScanAQuitOrARestore() async throws {
@@ -864,7 +787,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             refuses()
             model.isRestoringManual = false
 
-            // A paste waiting for its frames when the app begins to quit writes nothing.
             let (wait, go) = AsyncStream<Void>.makeStream()
             model.pasteTask = Task { for await _ in wait { break }; return nil }
             model.pasteAdjustments(to: frame)
@@ -875,7 +797,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             #expect(model.manualEdits[frame.url] == nil && model.clipboardNotice?.kind == .failed)
             model.isQuitting = false
 
-            // Nor when the roll's session ends under it.
             let (hold, release) = AsyncStream<Void>.makeStream()
             model.pasteTask = Task { for await _ in hold { break }; return nil }
             model.pasteAdjustments(to: frame)
@@ -890,7 +811,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
     }
     #endif
 
-    /// A gesture open on the frame ends first as its own step, so the paste neither lands inside it nor goes with its Undo.
     @Test func aGestureOpenOnTheFrameEndsFirst() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -901,7 +821,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             undoable(model)
             let start = model.pasteUndoState(for: frame)
             model.copyAdjustments(from: source)
-            // A slider's drag under way when ⌥⌘V comes.
             try step(model) {
                 model.beginManualGesture(for: frame)
                 model.setManualAdjustments(try ManualAdjustments(shadows: 30), for: frame)
@@ -918,7 +837,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// A Light drag begun while a paste waits continues from the pasted values and lets its printed values go when it ends.
     @Test func aLightDragBegunWhileAPasteWaitsGoesOnAfterIt() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -947,7 +865,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// A Light drag under way when a paste is asked for continues from the pasted values and closes its own gesture on release.
     @Test func aLightDragUnderWayWhenAPasteIsAskedGoesOnAfterIt() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -974,9 +891,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    // MARK: The clipboard across rolls, and on its own source
-
-    /// The clipboard is kept across a roll switch, and pastes there on every frame shown, the source being in no roll of these.
     @Test func theClipboardSurvivesARollSwitch() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -998,8 +912,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    /// Pasted on the frame it came from, the copy gives the frame its values as they were copied, pinned again at the current
-    /// compilers, in one step.
     @Test func pasteOnTheSourceItself() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -1025,9 +937,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
         }
     }
 
-    // MARK: Rule 9: saved, Edited, developed again
-
-    /// Each pasted frame saves as any edit does, its own Rated at and Lab balance with it, is marked Edited, and develops again.
     @Test func aPastedFrameIsSavedEditedAndDevelopsAgain() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let roll = try await open(fixture)
@@ -1042,7 +951,6 @@ final class SkylessSmartEngine: SmartMaskEngine, @unchecked Sendable {
             try await paste(model, to: frame)
             #expect(model.developPhase == .idle && model.hasManualAdjustments(frame) && model.hasFrameEdits(frame))
             #expect(model.settings(for: frame, stock: stock) != settings, "a new render, so a new develop")
-            // A develop under way keeps the frames it started with (its jobs are its own snapshot): the paste leaves it running.
             model.developPhase = .developing(DevelopProgress(total: 2))
             try await paste(model, to: owned, .frameControls)
             #expect(model.developPhase == .developing(DevelopProgress(total: 2)))

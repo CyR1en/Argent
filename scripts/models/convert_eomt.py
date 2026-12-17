@@ -1,6 +1,3 @@
-"""EoMT-DINOv3-L/16 ADE20K-150 to Core AI: one fixed input shape, 1 x 3 x H x W, output "maps" (1, 3, H/4, W/4) fp16: water, sky, class index (--outputs full: "probs" (1, 150, H/4, W/4)).
-usage: convert_eomt.py --weights-dir DIR --out PATH.aimodel --height H --width W [--dtype float16|float32] [--tail float32|float16]
-Reads DIR/model.safetensors (tue-mps/eomt-dinov3-ade-semantic-large-512 at the pinned revision) and builds eomt_port.py's graph (beside this file). Needs only the 29 locked packages. Run it through scripts/convert-eomt.zsh."""
 import argparse, os, shutil, sys, time, warnings
 warnings.filterwarnings("ignore")
 ap = argparse.ArgumentParser()

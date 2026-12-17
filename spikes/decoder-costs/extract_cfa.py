@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-# Argent spike, decoder-costs. Measurement prototype, not shipped code.
-#
-# extract_cfa.py writes the visible Bayer mosaic of an ARW and the metadata a demosaic
-# needs, so the Metal harness can start where the in-house tile decoder would hand over:
-# a uint16 mosaic in memory. It uses rawpy (LibRaw) only as the unpacker; the mosaic is
-# bit-exact with the tile decoder's output on lossless L (lossless-decode/README.md).
-#
-#   ../../.venv/bin/python extract_cfa.py ../../samples/ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW out/L
-#
-# writes out/L.cfa (little-endian uint16, row-major, width x height) and out/L.json.
 
 import json
 import sys

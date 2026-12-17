@@ -7,20 +7,10 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// The fine-detail gap against Lightroom's Raw Details (docs/fine-detail-plan.md, section 4): the
-/// arms at full size with lens correction off, and the blind test's crops through the film.
-/// `scripts/measure/fine-detail/run.zsh` drives both around `metrics.py`. Runs only with
-/// ARGENT_MEASURE=1, one test at a time:
-///
-///     FINE_DETAIL_RAWS=<dir of raws> FINE_DETAIL_OUT=<dir> ARGENT_MEASURE=1 swift test -c release \
-///         -Xswiftc -enable-testing --skip-build --filter FineDetailMeasureTests/<test>
-///
-/// FINE_DETAIL_FILES limits a run to the raws whose names it lists, comma separated.
 @Suite(.serialized) struct FineDetailMeasureTests {
     static var enabled: Bool { FrameViewMeasureTests.enabled }
     static let environment = ProcessInfo.processInfo.environment
 
-    /// The raws in FINE_DETAIL_RAWS, by name, limited to FINE_DETAIL_FILES when it is set.
     static func raws() throws -> [URL] {
         let folder = URL(fileURLWithPath: try #require(environment["FINE_DETAIL_RAWS"], "FINE_DETAIL_RAWS"))
         let only = environment["FINE_DETAIL_FILES"].map { Set($0.split(separator: ",").map(String.init)) }
@@ -32,7 +22,6 @@ import Testing
 
     static var output: URL { URL(fileURLWithPath: environment["FINE_DETAIL_OUT"] ?? NSTemporaryDirectory() + "fine-detail") }
 
-    /// Lightroom's Enhanced DNG beside `raw`, `<name>-Enhanced-RD.dng` in any case.
     static func enhanced(beside raw: URL) -> URL? {
         let stem = raw.deletingPathExtension().lastPathComponent.lowercased() + "-enhanced-rd.dng"
         let folder = raw.deletingLastPathComponent()
@@ -44,9 +33,6 @@ import Testing
         try ExposureAnalyzer.pixels(of: texture).withUnsafeBytes { try Data($0).write(to: url) }
     }
 
-    /// Lightroom's linear DNG through Core Image with every control off, so only Adobe's demosaic
-    /// acts: no noise or moire reduction, sharpening, boost or lens correction; D55 as Argent pins it.
-    /// Levels and colour are left to `metrics.py`, which fits the result to R9.
     static func decodeEnhanced(_ url: URL, gpu: GPU) throws -> (texture: PooledTexture, notes: [String: String]) {
         try autoreleasepool {
             guard let filter = CIRAWFilter(imageURL: url) else { throw DecodeError.unsupportedFile(url) }
@@ -93,10 +79,6 @@ import Testing
         }
     }
 
-    /// Each raw's arms as RGBA half floats in linear Rec. 2020, rows as the frame texture holds them:
-    /// R9 and R8 as a develop decodes them (RAW 9 in 1024-pixel tiles, RAW 8 in 768) with lens
-    /// correction off, and Lightroom's Enhanced DNG beside the raw when there is one. A raw RAW 9 does
-    /// not take (lossless M and S) gets R8 alone. Writes `<out>/<name>/` with `meta.json`.
     @Test(.enabled(if: Self.enabled))
     func arms() throws {
         let gpu = try GPU(maxIdlePoolBytes: 1 << 30)
@@ -148,12 +130,6 @@ import Testing
         }
     }
 
-    /// The blind test's crops: every arm `metrics.py` left in a frame's folder, put through the film
-    /// as the app develops it, and cut at the blocks `blocks.json` names. The film is
-    /// FINE_DETAIL_STOCK (default Portra 400, the app's first). Auto's placement and lab balance come
-    /// from R9's 960-pixel decode, as the app measures, for a frame alone. Every arm gets the frame's
-    /// own grain seed at natural grain, the stock's halation and capture sharpening. The print goes
-    /// through the develop's encoder into sRGB and is written as PNGs, `crops/<arm>-<block>.png`.
     @Test(.enabled(if: Self.enabled))
     func crops() throws {
         let gpu = try GPU(maxIdlePoolBytes: 1 << 30)
@@ -178,7 +154,6 @@ import Testing
                 do {
                     sheet = try decoder.decode(raw, options: options)
                 } catch DecodeError.versionUnsupported {
-                    // Lossless M and S: the app measures them from RAW 8.
                     options.appleDecoder = .classic
                     sheet = try decoder.decode(raw, options: options)
                 }
@@ -211,7 +186,6 @@ import Testing
                         for (k, block) in blocks.enumerated() {
                             let x = try #require(block["x"] as? Int), y = try #require(block["y"] as? Int)
                             let side = try #require(block["size"] as? Int)
-                            // Block rows are the texture's, bottom up; the picture's run top down.
                             let rect = CGRect(x: x, y: picture.height - y - side, width: side, height: side)
                             let cg = try #require(picture.cropping(to: rect))
                             let url = cropFolder.appendingPathComponent("\(arm)-\(k).png")

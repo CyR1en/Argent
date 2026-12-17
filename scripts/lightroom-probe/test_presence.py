@@ -1,13 +1,3 @@
-"""Tests of the Presence probe kit, with no Lightroom:
-
-    /path/to/.venv/bin/python -I -m pytest -q scripts/lightroom-probe/test_presence.py
-
-* every chart's layout tells the truth about its pixels, and the charts rebuild to the same bytes;
-* jobs.py: the Presence variants, the neutral sidecar and profile on raws only, and `run` refusing a job the
-  installed plug-in would misread;
-* presence_stats.py reads what an export says it applied, and its statistics move the way they should;
-* presence_plan.py: every pair of the combinations has its singles, and the plan fits the disk it was given.
-"""
 import hashlib
 import struct
 import sys
@@ -32,12 +22,8 @@ def charts():
 
 
 def region_pixels(chart, region):
-    """A region's values as the DNG stores them: quantized to 16 bits."""
     x0, y0, x1, y1 = region["box"]
     return np.round(np.clip(chart.img[y0:y1, x0:x1].astype(np.float64), 0, 1) * 65535) / 65535
-
-
-# MARK: Charts
 
 def test_every_region_is_inside_its_chart_and_nothing_clips(charts):
     for name, chart in charts.items():
@@ -153,9 +139,6 @@ def test_written_dng_carries_the_rec2020_matrix(tmp_path):
     want = b"".join(struct.pack("<ii", int(round(x * 10000)), 10000) for x in pc.MATRICES["Rec. 2020"])
     assert want in data
 
-
-# MARK: jobs.py
-
 @pytest.fixture
 def jobs_folder(tmp_path, monkeypatch):
     folder = tmp_path / "jobs"
@@ -196,11 +179,7 @@ def test_a_job_the_poll_has_taken_is_read_from_its_processed_file(jobs_folder):
     with pytest.raises(FileNotFoundError):
         jobs.job_text(jobs_folder / "b.job")
 
-
-# MARK: presence_stats.py
-
 def gamma_icc(gamma=461 / 256):
-    """The smallest ICC probe.icc_gamma reads: one rTRC tag, a pure gamma."""
     curve = b"curv" + b"\0" * 4 + struct.pack(">IH", 1, round(gamma * 256)) + b"\0\0"
     head = bytearray(128)
     table = struct.pack(">I", 1) + struct.pack(">4sII", b"rTRC", 128 + 4 + 12, len(curve))
@@ -208,7 +187,6 @@ def gamma_icc(gamma=461 / 256):
 
 
 def export(path, rgb_linear, xmp_text=""):
-    """A TIFF shaped like Lightroom's: 16-bit, ProPhoto with a pure-gamma profile, the XMP in tag 700."""
     encoded = np.round(np.clip(rgb_linear, 0, 1) ** (256 / 461) * 65535).astype("<u2")
     h, w, _ = encoded.shape
     entries = [make_charts.long_(256, w), make_charts.long_(257, h), make_charts.short(258, 16, 16, 16),
@@ -253,9 +231,6 @@ def test_clipped_pixels_are_counted_by_their_extreme_channel(tmp_path):
     stats, _ = ps.measure(export(tmp_path / "clip.tif", img))
     assert stats["white"] == 2 and stats["black"] == 1
 
-
-# MARK: presence_plan.py
-
 @pytest.fixture(scope="module")
 def plan():
     import presence_plan
@@ -289,9 +264,6 @@ def test_a_new_window_the_size_of_a_dialog_stops_the_wait():
     assert jobs.new_dialogs(before, before + ["3\t1.0\t20,450\t277x15\t"]) == []
     assert jobs.new_dialogs(before, before + ["4\t0.0\t300,300\t420x180\t"]) == []
     assert jobs.new_dialogs(before, before + ["5\t1.0\t300,300\t420x180\tLightroom Classic"]) == ["5\t1.0\t300,300\t420x180\tLightroom Classic"]
-
-
-# MARK: Round 2
 
 def test_the_tone_chart_holds_one_grating_at_each_level_and_the_alone_frames_hold_its_0_stop_cell(charts):
     four = charts["q-tone-four"]
@@ -407,9 +379,6 @@ def test_sanity_checks_direction_alone_where_there_is_no_50_and_pairs_each_contr
     assert pair["verdict"] == "check: local moves the wrong way for clarity"
     entries["pair"] = e(0.3, 1.1, Texture="100", Clarity2012="100")
     assert plan.pairs(job, entries)[0]["verdict"] == "ok"
-
-
-# MARK: Round 3
 
 def test_the_white_patch_is_brighter_than_the_haze_and_the_rest_is_p_haze_neutral(charts):
     white, neutral = charts["r-haze-white"], charts["p-haze-neutral"]

@@ -6,16 +6,8 @@ import os
 import QuartzCore
 import SwiftUI
 
-/// The Latent image behind the Open roll page: the backdrop's motion and renderer on a Metal layer,
-/// with the page's column kept clear and its centre's drop and read answered.
-///
-/// It takes no clicks: the page's empty room still moves the window, and its rows and buttons
-/// hover and click as they would without it.
 struct OpenRollBackdrop: NSViewRepresentable {
-    /// The column of words in the backdrop's points from its top left; nil until measured, and
-    /// nothing is drawn until it is.
     var column: CGRect?
-    /// The drop zone round the page's centre, in the same coordinates.
     var heroZone: CGRect?
     var hero: RollModel.OpenRollHero
     var reduceMotion: Bool
@@ -23,7 +15,6 @@ struct OpenRollBackdrop: NSViewRepresentable {
     func makeNSView(context: Context) -> OpenRollBackdropView { OpenRollBackdropView() }
 
     func updateNSView(_ view: OpenRollBackdropView, context: Context) {
-        // The field is drawn in the theme's colours: a change of theme asks for this update.
         let palette = Graphite.palette
         view.update(column: column, heroZone: heroZone, hero: hero, reduceMotion: reduceMotion, palette: palette)
     }
@@ -33,16 +24,7 @@ struct OpenRollBackdrop: NSViewRepresentable {
     }
 }
 
-/// The backdrop's AppKit side: the motion and the renderer, the Metal layer the cells are shown on,
-/// the pointer's tracking area, and the display link that steps and draws them.
-///
-/// The view is flipped, so its points run from the top left as the motion's and the renderer's do.
-/// The layer is a whole number of cells from the top left, one texel a cell magnified without
-/// filtering, so the cells are crisp squares at any backing scale; where it runs past the view's
-/// bounds the view clips it. Without a Metal device, or a renderer, the view stays empty.
 final class OpenRollBackdropView: NSView {
-    /// The renderer, made once for every backdrop: its source is compiled at run time, which costs
-    /// more than a page's appearance should. Nil where Metal cannot draw it.
     private static let sharedRenderer: OpenRollBackdropRenderer? = {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
         return try? OpenRollBackdropRenderer(device: device)
@@ -53,11 +35,8 @@ final class OpenRollBackdropView: NSView {
     private let metalLayer: CAMetalLayer?
     private var tracking: NSTrackingArea?
     private var link: CADisplayLink?
-    /// The last tick's timestamp; nil after a pause, so the first tick after it steps by nothing.
     private var lastTimestamp: CFTimeInterval?
-    /// The rate the link runs at now, frames a second; 0 while it is paused.
     private var rate = 0
-    /// The size the drawable was last made for, in points.
     private var drawnSize: CGSize = .zero
 
     private var column: CGRect?
@@ -65,10 +44,8 @@ final class OpenRollBackdropView: NSView {
     private var hero: RollModel.OpenRollHero = .ready
     private var reduceMotion = false
     private var palette: ThemePalette = Graphite.palette
-    /// The pointer in the view's points; nil while it is away.
     private var pointer: CGPoint?
     #if DEBUG
-    /// The frames drawn and their GPU time over the last second, for the drive hook.
     private let counters = OpenRollBackdropCounters()
     #endif
 
@@ -100,12 +77,8 @@ final class OpenRollBackdropView: NSView {
 
     override var isFlipped: Bool { true }
 
-    /// Clicks go to the page under the backdrop.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    /// What the page says, on every update. A change of the column, the zone or the palette is drawn
-    /// at once, in the transaction that moves the page, so the clear zone never trails the words as
-    /// they scroll; the field's clock is not stepped for it.
     func update(column: CGRect?, heroZone: CGRect?, hero: RollModel.OpenRollHero, reduceMotion: Bool, palette: ThemePalette) {
         let changed = column != self.column || heroZone != self.heroZone || palette != self.palette
         let wasStill = isStill
@@ -124,7 +97,6 @@ final class OpenRollBackdropView: NSView {
         }
     }
 
-    /// Whether the field holds still, as under Reduce Motion.
     private var isStill: Bool {
         #if DEBUG
         if let still = Self.debugStill { return still }
@@ -132,7 +104,6 @@ final class OpenRollBackdropView: NSView {
         return reduceMotion
     }
 
-    /// The pointer the motion follows: the tracking area's, or in a debug build the drive hook's.
     private var shownPointer: CGPoint? {
         #if DEBUG
         if let hold = Self.debugPointer { return hold.position(at: CACurrentMediaTime()) }
@@ -140,7 +111,6 @@ final class OpenRollBackdropView: NSView {
         return pointer
     }
 
-    /// The link invalidated and every observer removed: the backdrop stops.
     func stop() {
         link?.invalidate()
         link = nil
@@ -151,8 +121,6 @@ final class OpenRollBackdropView: NSView {
         tracking = nil
         pointer = nil
     }
-
-    // MARK: The window
 
     /// Every move stops the backdrop, a move to another parent in the same window too: the move's
     /// other half makes the link and the observers again, and the old link would run on beside the new.
@@ -195,7 +163,6 @@ final class OpenRollBackdropView: NSView {
 
     @objc private func stateChanged(_ notification: Notification) { updateRate() }
 
-    /// Posted on whichever thread changed the power state.
     @objc nonisolated private func powerStateChanged(_ notification: Notification) {
         Task { @MainActor [weak self] in self?.updateRate() }
     }
@@ -210,15 +177,12 @@ final class OpenRollBackdropView: NSView {
         pointer = bounds.contains(point) ? point : nil
     }
 
-    /// Whether the backdrop shows: in a window that is at least partly visible, not in the Dock,
-    /// in an app that is not hidden, with some of the field on a screen.
     private var isShown: Bool {
         guard let window, window.occlusionState.contains(.visible), !window.isMiniaturized, !NSApp.isHidden else { return false }
         let field = window.convertToScreen(convert(bounds, to: nil))
         return Self.isOnScreen(field, screens: NSScreen.screens.map(\.frame))
     }
 
-    /// The least of the field, in points each way, that counts as on a screen.
     nonisolated static let onScreenMinimum: CGFloat = 8
 
     /// Whether a field at `field` shows on one of `screens`, all in global points. A tiling window
@@ -232,7 +196,6 @@ final class OpenRollBackdropView: NSView {
         }
     }
 
-    /// Whether the backdrop is paced as in the active app, which it is drawn at its full rates for.
     private var isActive: Bool {
         #if DEBUG
         if let active = Self.debugActive { return Self.pacesAsActive(appIsActive: active, hero: hero) }
@@ -246,13 +209,10 @@ final class OpenRollBackdropView: NSView {
         appIsActive || hero == .dropTargeted
     }
 
-    /// Whether there is anything to draw: a renderer, a field with room in it, and the column's frame known.
     private var isReady: Bool {
         renderer != nil && column != nil && bounds.width > 0 && bounds.height > 0
     }
 
-    /// Sets the link's rate from what is shown and what moves; at 0 it is paused, and the first tick
-    /// after a pause starts the clock again rather than stepping across it.
     private func updateRate() {
         guard let link else { return }
         let next = OpenRollBackdropMotion.framesPerSecond(
@@ -269,15 +229,11 @@ final class OpenRollBackdropView: NSView {
         }
     }
 
-    /// The link's range for a rate: up to the rate and preferring it, down to half of it where the
-    /// display cannot keep it; nil for 0, which pauses the link.
     nonisolated static func frameRateRange(framesPerSecond: Int) -> CAFrameRateRange? {
         guard framesPerSecond > 0 else { return nil }
         let rate = Float(framesPerSecond)
         return CAFrameRateRange(minimum: rate / 2, maximum: rate, preferred: rate)
     }
-
-    // MARK: The pointer
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -294,10 +250,6 @@ final class OpenRollBackdropView: NSView {
     override func mouseMoved(with event: NSEvent) { pointer = convert(event.locationInWindow, from: nil) }
     override func mouseExited(with event: NSEvent) { pointer = nil }
 
-    // MARK: Drawing
-
-    /// The Metal layer's frame in the view's points and its drawable's size in texels for a view of
-    /// `size`: a whole number of cells from the top left, covering the view, one texel a cell.
     nonisolated static func layerGeometry(for size: CGSize) -> (frame: CGRect, drawableSize: CGSize) {
         let cells = OpenRollBackdropRenderer.cells(for: size)
         let cell = OpenRollBackdropRenderer.cell
@@ -315,9 +267,7 @@ final class OpenRollBackdropView: NSView {
         metalLayer.frame = convertToLayer(geometry.frame)
         metalLayer.drawableSize = geometry.drawableSize
         CATransaction.commit()
-        // The field may have come onto a screen or left it, or had no room to draw in before.
         updateRate()
-        // The drawable of the old size would be stretched until the next tick.
         if isStill { drawStill(inTransaction: true) } else { render(inTransaction: true) }
     }
 
@@ -334,17 +284,12 @@ final class OpenRollBackdropView: NSView {
         OpenRollBackdropMotion.Input(pointer: shownPointer, hero: hero, reduceMotion: isStill)
     }
 
-    /// The still field of Reduce Motion, drawn once for what has changed.
     private func drawStill(inTransaction: Bool = false) {
         guard isReady else { return }
         motion.step(dt: 0, input: input)
         render(inTransaction: inTransaction)
     }
 
-    /// Draws the motion as it stands into the next drawable, or skips the frame when there is none.
-    /// A frame drawn for a new size or a column that has moved is presented in the transaction that
-    /// brings the change, so the old drawable is never shown stretched or over the words. A tick's
-    /// frame is presented by the GPU when it is done, which keeps the main thread from waiting on it.
     private func render(inTransaction: Bool = false) {
         guard isReady, let renderer, let metalLayer, let column else { return }
         let frame = OpenRollBackdropFrame(size: bounds.size, column: column, heroZone: heroZone, palette: palette, motion: motion)
@@ -372,26 +317,15 @@ final class OpenRollBackdropView: NSView {
 
 #if DEBUG
 extension OpenRollBackdropView {
-    /// Debug builds only: the pointer the drive hook holds every backdrop's at, whatever the real
-    /// one does; nil gives it back to the tracking area.
     static var debugPointer: OpenRollBackdropPointerHold?
-    /// Debug builds only: the field held still as under Reduce Motion, or let move, whatever the
-    /// system's setting; nil gives it back to the setting.
     static var debugStill: Bool?
-    /// Debug builds only: the backdrop paced as in the active app, or in the background, whatever
-    /// the app is; nil gives it back to the app's state. A script cannot bring the app forward.
     static var debugActive: Bool?
 
-    /// Takes up a change of `debugPointer`, `debugStill` or `debugActive`: the rate they ask for, and the still
-    /// field drawn for them.
     func debugHoldsChanged() {
         updateRate()
         if isStill { drawStill() }
     }
 
-    /// One line for the drive hook: whether the backdrop shows, the app is active and the field can
-    /// be drawn; the field in points and cells; the link's rate and the display's most; whether the
-    /// motion is lively; and over the last second the frames drawn and a frame's GPU time.
     var debugState: String {
         let cells = OpenRollBackdropRenderer.cells(for: bounds.size)
         let counted = counters.lastSecond()
@@ -408,9 +342,6 @@ extension OpenRollBackdropView {
     }
 }
 
-/// Debug builds only: a pointer held by the drive hook, at one point or moving along a line from
-/// `from` to `to` over `duration` seconds from `start`, then resting at `to`; or held away from
-/// the field.
 struct OpenRollBackdropPointerHold: Equatable, Sendable {
     var from: CGPoint
     var to: CGPoint
@@ -418,10 +349,8 @@ struct OpenRollBackdropPointerHold: Equatable, Sendable {
     var duration: Double
     var isAway = false
 
-    /// A pointer held away from the field, wherever the real one is.
     static let away = OpenRollBackdropPointerHold(from: .zero, to: .zero, start: 0, duration: 0, isAway: true)
 
-    /// A pointer held still at `point`.
     init(at point: CGPoint) {
         self.init(from: point, to: point, start: 0, duration: 0)
     }
@@ -434,7 +363,6 @@ struct OpenRollBackdropPointerHold: Equatable, Sendable {
         self.isAway = isAway
     }
 
-    /// Where the pointer is at `time`, on the media clock; nil while it is held away.
     func position(at time: CFTimeInterval) -> CGPoint? {
         guard !isAway else { return nil }
         guard duration > 0 else { return to }
@@ -454,7 +382,6 @@ final class OpenRollBackdropCounters: Sendable {
 
     private let samples = OSAllocatedUnfairLock(initialState: Samples())
 
-    /// A frame handed to the GPU now.
     func noteFrame() {
         let now = CACurrentMediaTime()
         samples.withLock { samples in
@@ -464,7 +391,6 @@ final class OpenRollBackdropCounters: Sendable {
         }
     }
 
-    /// A frame's time on the GPU, from its command buffer's start to its end.
     func noteGPU(milliseconds: Double) {
         let now = CACurrentMediaTime()
         samples.withLock { samples in
@@ -473,8 +399,6 @@ final class OpenRollBackdropCounters: Sendable {
         }
     }
 
-    /// The frames drawn in the last second and since the view was made, and the mean and the worst
-    /// GPU time of those finished in the last second.
     func lastSecond() -> (frames: Int, total: Int, mean: Double?, worst: Double?) {
         let now = CACurrentMediaTime()
         return samples.withLock { samples in

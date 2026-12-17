@@ -19,7 +19,6 @@ struct HorizonSample: Sendable {
 
     static func correction(tilt: Double, renderedAngle: Float, mirrored: Bool = false) -> Float? {
         guard tilt.isFinite else { return nil }
-        // A quarter turn exchanges horizontal and vertical lines. A reflection reverses the tilt.
         let value = ((renderedAngle - Float(mirrored ? -tilt : tilt)) * 100).rounded() / 100
         guard GeometrySettings.straightenRange.contains(value) else { return nil }
         return abs(value) < 0.05 ? 0 : value
@@ -32,8 +31,6 @@ struct HorizonSample: Sendable {
 }
 
 extension RollModel {
-    /// `source` is the picture Auto was asked about, the frame's file as it was at the press: a raw put in its place before
-    /// this runs is another photograph, which nobody asked to have turned.
     func autoStraighten(for frame: Frame, source: FrameSourceRequest) async {
         guard pictureSource(for: frame) == source, source.isCurrent else { return }
         guard canAdjust(frame), let view = cropEditor.canvas, view.targetFrame?.url == frame.url,

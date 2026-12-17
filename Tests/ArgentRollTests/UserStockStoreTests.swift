@@ -73,7 +73,6 @@ import Testing
         #expect(store.specData(for: "user-cinematic") == specV1)
         let digestV1 = loaded.stocks[0].digest
 
-        // Overwriting the same id replaces atomically and updates the digest.
         let v2 = Self.makeStock(id: "user-cinematic", displayName: "Cinematic 800", boxSpeed: 800)
         try store.save(v2, specData: nil)
         loaded = store.loadAll()
@@ -102,27 +101,22 @@ import Testing
             try? FileManager.default.removeItem(at: userDir)
         }
 
-        // Bundled stocks: Portra 400 and Neutral.
         try Self.makeStock(id: "kodak-portra-400", displayName: "Portra 400")
             .write(to: bundledDir.appendingPathComponent("kodak-portra-400"))
         try Self.makeStock(id: "argent-neutral", displayName: "Neutral")
             .write(to: bundledDir.appendingPathComponent("argent-neutral"))
 
-        // Valid user stocks (one built with spec.json, one imported without).
         let store = UserStockStore(folder: userDir)
         try store.save(Self.makeStock(id: "user-zeta", displayName: "Zeta Look"))
         try store.save(Self.makeStock(id: "user-alpha", displayName: "Alpha Look"), specData: Data("{}".utf8))
 
-        // Invalid user stock without user- prefix (attempts to shadow bundled stock).
         try Self.makeStock(id: "kodak-portra-400", displayName: "Shadow Portra")
             .write(to: userDir.appendingPathComponent("shadow-portra"))
 
-        // Duplicate user stock id in another folder.
         try Self.makeStock(id: "user-alpha", displayName: "Duplicate Alpha")
             .write(to: userDir.appendingPathComponent("zz-duplicate-alpha"))
 
         let result = StockLibrary.load(from: bundledDir, userDirectory: userDir)
-        // Bundled in StockLibrary.order first, then user stocks sorted by displayName.
         #expect(result.stocks.map(\.id) == ["argent-neutral", "kodak-portra-400", "user-alpha", "user-zeta"])
         #expect(result.stocks[0].origin == .bundled)
         #expect(result.stocks[1].origin == .bundled)
@@ -148,11 +142,9 @@ import Testing
 
         #expect(cache.store(img1, for: v1Key))
         #expect(cache.store(img2, for: otherKey))
-        // Editing the custom stock changes its digest, so the old cached picture is a miss.
         #expect(cache.image(for: v1Key) != nil)
         #expect(cache.image(for: v2Key) == nil)
 
-        // Evicting only the edited stock leaves unrelated stocks warm.
         cache.removeImages(forStockIDs: ["user-warm"])
         #expect(cache.image(for: v1Key) == nil)
         #expect(cache.image(for: otherKey) != nil)

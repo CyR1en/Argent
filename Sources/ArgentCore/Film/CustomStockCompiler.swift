@@ -4,11 +4,6 @@ public enum CustomStockCompiler {
     public static let previewSize = 17
     public static let saveSize = 65
 
-    /// The points a side of the Print LUT that `compile` makes at `size` on `foundation`: `size`, except that a compile at
-    /// the save size or finer never resamples the foundation's print onto a coarser grid than its own, so a stock derived
-    /// from a look imported at `CubeImporter.gridSize` keeps that grid. A draft keeps its own size. Every stock `argent-bake`
-    /// makes, the monochrome films, a look imported before 2026-12-08 and every stock saved here from one of them has a
-    /// print of at most `saveSize` points a side, so for those nothing changes.
     public static func printSize(_ size: Int, foundation: Stock?) -> Int {
         guard size >= saveSize, let foundation else { return size }
         return max(size, foundation.print.size)
@@ -27,8 +22,6 @@ public enum CustomStockCompiler {
             foundation = base
         }
         let analytical = if case .derived = spec.base { false } else { true }
-        // A layer-log foundation's negative is addressed in raw layer-exposure stops on its v2 domain, through its
-        // exposure transform, never through a `[0, 1]` scene encoding (docs/film-emulation-plan.md, section 2.1).
         let layered = foundation?.negativeCoordinateSpace == .layerLog
         let encoding = foundation?.negative.encoding ?? LogEncoding()
         let densityRange = foundation?.densityRange ?? encoding.range * log10(Float(2))
@@ -44,8 +37,6 @@ public enum CustomStockCompiler {
                                       printExposure: look?.printExposure ?? 0, manual: manual,
                                       paperGrade: look?.paperGrade ?? .normal)
         let exposures = foundation?.exposurePerUnit ?? SIMD3(repeating: 1)
-        // The look's stops were made through the foundation's own map, so they go back through it; the compiled stock keeps
-        // only the diagonal (`exposurePerUnit: calibrated`), as every custom stock does.
         let offset = settings.printOffset(foundation?.printExposureMap
                                           ?? PrintExposureMap(densityRange: densityRange, exposurePerUnit: exposures))
         let rating = settings.exposureStops(boxSpeed: foundation?.boxSpeed ?? spec.boxSpeed)
@@ -58,14 +49,10 @@ public enum CustomStockCompiler {
         let printPresence = presence.acts(in: .print)
             ? try PresencePrint.parameters(presence, constants: PresenceConstants.required(presence.version), stockID: foundation?.id ?? id)
             : .bypass
-        // A foundation's negative is kept as it is, in its own coordinate space with its own transform and domain, unless
-        // the spec changes what reaches it; then the new negative is a scene-log one, its old one evaluated through it.
         let rebaked = weights != nil || sceneParameters.sceneActive != 0 || rating != 0
         let keepsLayers = layered && !rebaked
         let negative: LUT3D
         if rebaked {
-            // A layered negative uses the native transform at every node. Hoist its
-            // address bounds, floor and reference gray out of the grid.
             let transform = layered ? foundation.map { LayerExposureFast(stock: $0, illuminantID: nil) } : nil
             let gray = foundation?.exposureTransform?.nativeReferenceGray ?? SIMD3(repeating: 1)
             let grayMix = max((gray * (weights ?? .one)).sum(), 1e-12)
@@ -76,7 +63,6 @@ public enum CustomStockCompiler {
                                                        tables: tables, parameters: sceneParameters)
                     let exposed = adjusted * gain
                     if let transform {
-                        // A monochrome mix puts this level on the foundation's neutral ray.
                         let light = weights.map { gray * ((exposed * $0).sum() / grayMix) } ?? exposed
                         return sampler.storedSample(transform.address(exposed: light))
                     }
@@ -116,9 +102,6 @@ public enum CustomStockCompiler {
         let print: LUT3D
         if let foundation, foundation.monochrome == nil, offset == .zero,
            foundation.print.isUnitDomain, (foundation.print.size - 1).isMultiple(of: outputSize - 1) {
-            // The preview takes every fourth node of a 65 grid or every sixth of a 97 grid.
-            // Matching dye nodes are exact. Reconstructing an address with a reciprocal step and
-            // interpolating it shifts 10 of the 97 coordinates and can change the stored half.
             try Task.checkCancellation()
             let source = foundation.print
             if source.size == outputSize, printPresence.active == 0, printParameters.printActive == 0,
@@ -152,8 +135,6 @@ public enum CustomStockCompiler {
         let compiledGrain = grain(spec.grain, inherited: foundation?.grain, silver: weights != nil)
         var halation: Stock.Halation?
         if h.enabled && h.strength > 0 {
-            // A kept layer-log negative keeps its foundation's halation model, the strength, green share and radius the
-            // spec's; a scene-log negative has only the legacy field's.
             var model = keepsLayers ? foundation?.halation ?? Stock.Halation(strength: 0, greenShare: 0, radiusMicrometres: 0)
                 : Stock.Halation(strength: 0, greenShare: 0, radiusMicrometres: 0)
             model.strength = h.strength
@@ -161,9 +142,6 @@ public enum CustomStockCompiler {
             model.radiusMicrometres = h.radiusMicrometres
             halation = model
         }
-        // What a kept layer-log negative carries of its foundation: the transform that addresses it, the capture lights
-        // it can be shot under, its print's medium and its emulsion optics, and its structural grain where it inherits the
-        // grain. Neither process nor print variants: the stock's print is the spec's own, which a variant would replace.
         let layers = keepsLayers ? foundation : nil
         return Stock(id: id, displayName: name, status: "custom", boxSpeed: spec.boxSpeed,
                      densityRange: densityRange, exposurePerUnit: calibrated, negative: negative, print: print,
@@ -204,8 +182,6 @@ public enum CustomStockCompiler {
         }
         var upper = source.stopsAboveMidGray - shift - low
         if let mixer, let faintest = (0..<3).map({ mixer[$0] }).filter({ $0 > 0 }).min() {
-            // The original silver negative clips the mix, not its RGB channels.
-            // A single channel can reach the silver ceiling divided by its weight.
             let sceneLimit = log2(Float(Float16.greatestFiniteMagnitude)) - log2(source.midGray)
             upper = max(source.stopsAboveMidGray, upper, min(sceneLimit, upper - log2(faintest)))
         }
@@ -216,8 +192,6 @@ public enum CustomStockCompiler {
 
     private static func makeLUT(size: Int, decoding encoding: LogEncoding? = nil, matching source: LUT3D? = nil,
                                 sample: @Sendable (SIMD3<Float>) -> SIMD3<Float>) throws -> LUT3D {
-        // Custom stocks use the historical reciprocal step. Decode a negative axis
-        // only once instead of repeating the same exponential at every node.
         let step = 1 / Float(size - 1)
         let axis = (0..<size).map { index in
             let value = Float(index) * step
@@ -229,8 +203,6 @@ public enum CustomStockCompiler {
 
     private static func exposureCalibration(print: LUT3D, at gray: SIMD3<Float>, densityRange: Float,
                                             sample: (SIMD3<Float>) -> SIMD3<Float>) -> SIMD3<Float> {
-        // Measure the LUT's local slope against the continuous paper response to a
-        // log-exposure change. A fully clipped or reversed channel has no usable slope.
         let delta: Float = 0.005
         var result = SIMD3<Float>(repeating: 1)
         for channel in 0..<3 {

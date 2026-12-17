@@ -3,19 +3,9 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// What the scene stages add to a warm render, with every field and the weights already made (a slider step on a decode the cache holds,
-/// plan section 6): the main command buffer's GPU time (`RenderedFrame.gpuSeconds`, the Negative and Print passes) and the whole
-/// `render` call, which adds the halation source, where the stages run again. Fields made by hand at the sizes the analysis makes them.
-/// The cases are interleaved, round after round, so drift and warm-up favour none; run when asked:
-///
-///     ARGENT_MEASURE=1 swift test --filter PresenceSceneMeasureTests
-///
-/// A debug build serves: Metal compiles the kernels at runtime whatever the build, so the GPU time is the same, and only the render's
-/// own CPU share is slower than a release build's.
 @Suite(.serialized) struct PresenceSceneMeasureTests {
     static var enabled: Bool { ProcessInfo.processInfo.environment["ARGENT_MEASURE"] != nil }
 
-    /// With and without halation, whose source runs the stages again over every pixel of the frame in a command buffer of its own.
     @Test(.enabled(if: enabled), arguments: [(2190, 1460, true), (2190, 1460, false), (7008, 4672, true), (7008, 4672, false)])
     func whatTheStagesAddToAWarmRender(width: Int, height: Int, halation: Bool) throws {
         let gpu = try GPU()

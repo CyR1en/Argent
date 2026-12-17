@@ -1,17 +1,6 @@
 import Metal
 import Foundation
 
-/// Capture sharpening: one mild unsharp mask on the dye amounts after the Negative LUT and
-/// before grain, so grain is never sharpened and the paper's curve shapes the result
-/// (docs/M3-auto.md, section 7).
-///
-/// It takes back some of the softness of the sensor, the demosaic and the lens, which lives at
-/// the sensor's pixel scale, so the mask's blur is a fixed size in sensor pixels and follows
-/// the render's scale: a decode at a quarter of the sensor's pixels gets a blur a quarter as
-/// wide, the same filter at every frequency both renders can show. The blur is Lindeberg's
-/// discrete Gaussian, whose variance is exactly sigma squared at any sigma, so a 0.2-pixel blur
-/// at the contact sheet's scale is the same filter and not a rounding of it.
-///
 /// A smaller picture should look as sharp as the full-size develop area-resized to it, and
 /// Apple's decoder, asked for a scaled decode in draft mode, returns one softer than that, by
 /// about a fixed blur in its own pixels (measured). So a draft decode also gets a second mask
@@ -19,14 +8,7 @@ import Foundation
 /// as the area-resized develop already, and a full-size decode needs nothing. RAW 9's scaled decodes
 /// run without draft mode, as sharp as its develop area-resized, and get no such mask
 /// (`AppleRawDecoder.draftMode`).
-///
-/// The mask works on a luminance of the dye amounts and adds the same detail to all three
-/// layers, which is a change in neutral density: edges gain contrast without colour fringes, and
-/// the blue layer's noise, the worst of the three, barely enters. A soft threshold leaves detail
-/// smaller than the decode's noise mostly alone.
 public enum CaptureSharpening {
-    /// One unsharp mask: its blur, a Gaussian's sigma in the render's pixels, and the share of
-    /// the detail it adds back.
     public struct Mask: Sendable, Equatable {
         public var sigma: Float
         public var amount: Float
@@ -37,46 +19,25 @@ public enum CaptureSharpening {
         }
     }
 
-    /// The sensor's mask at full size: its sigma in sensor pixels, the blur a Gaussian step fits on
-    /// a sharp edge of the full-size decode of the CC0 samples (1.10 to 1.84 px over three frames,
-    /// median 1.15) rounded down to a tenth, and a round amount (docs/provenance.md).
     public static let sensor = Mask(sigma: 1.1, amount: 1.0)
-    /// The mask for Apple's scaling in draft mode (scales up to a half), in the decode's own
-    /// pixels: of the masks that bring a scaled decode's finest detail nearest the develop
-    /// area-resized to its size on the CC0 samples, the one with the smallest amount. Above draft
-    /// mode a scaled decode needs none (docs/provenance.md; docs/M3-auto.md, section 9).
     public static let draftScaling = Mask(sigma: 0.6, amount: 1.0)
-    /// Detail below about this much luminance, in normalized dye amounts, is mostly left alone: the
-    /// smallest of 0.002, 0.004, 0.006 and 0.009 at which the sensor's mask raises the L* noise of
-    /// flat patches by under 10 percent, without grain, on the CC0 sample simulated at ISO 3200
-    /// (8.6 percent, measured; docs/provenance.md).
     public static let threshold: Float = 0.009
-    /// The widest kernel the shader takes, in taps either side; `SHARPEN_MAX_RADIUS` in the
-    /// Metal source.
     public static let maxRadius = 6
-    /// The kernel is cut where less than this much of its weight lies beyond.
     static let tailMass = 1e-3
 
-    /// The two masks for `frame`: the sensor's at the frame's scale against the sensor's pixels,
-    /// and the one for Apple's scaling, `nil` for a frame not decoded in draft mode. A frame
-    /// resized after its decode, as the contact sheet's can be from the frame view's, carries
-    /// the decoder's blur shrunk by the resize, and its mask shrinks with it.
     public static func masks(for frame: LinearFrame) -> (sensor: Mask, scaling: Mask?) {
         masks(for: frame, sensor: sensor, draftScaling: draftScaling)
     }
 
-    /// The same for other constants, which the measurements that choose them sweep.
     static func masks(for frame: LinearFrame, sensor base: Mask, draftScaling draft: Mask) -> (sensor: Mask, scaling: Mask?) {
         let sensor = Mask(sigma: base.sigma * frame.scale, amount: base.amount)
         guard let pins = frame.pins, pins.draftMode, pins.scale < 1, pins.scale > 0 else { return (sensor, nil) }
         return (sensor, Mask(sigma: draft.sigma * min(1, frame.scale / pins.scale), amount: draft.amount))
     }
 
-    /// A mask's blur, normalized, `2r + 1` taps; one tap where the blur is too small to matter.
     public static func kernel(sigma: Float) -> [Float] {
         let t = Double(sigma) * Double(sigma)
         guard t > 1e-4 else { return [1] }
-        // T(n; t) = e^-t I_n(t), the modified Bessel function of the first kind.
         var taps: [Double] = []
         var outside = 1.0
         for n in 0...maxRadius {
@@ -90,7 +51,6 @@ public enum CaptureSharpening {
         return side.map { Float($0 / total) }
     }
 
-    /// I_n(t) by its series, the sum over k of (t/2)^(2k+n) / (k! (k+n)!).
     static func besselI(_ n: Int, _ t: Double) -> Double {
         let half = t / 2
         var term = pow(half, Double(n)) / tgamma(Double(n + 1))
@@ -104,19 +64,13 @@ public enum CaptureSharpening {
         return sum
     }
 
-    /// The soft threshold: detail well above `threshold` passes whole, detail well below it
-    /// goes as its cube, so noise is not raised.
     public static func cored(_ detail: Float, threshold: Float = threshold) -> Float {
         let squared = detail * detail
         return detail * squared / max(squared + threshold * threshold, 1e-20)
     }
 }
 
-/// Nonnegative unit-area FIRs for physical Gaussian transfer through 0.8 Nyquist.
 enum EmulsionFilter {
-    // Minimax half-kernels for sigma = i/32 pixel. For 513 frequencies on [0, 0.8π],
-    // minimize max |1 + 2 Σ w_j (cos(jω) − 1) − exp(−σ²ω²/2)| subject to
-    // w_j ≥ 0, 2 Σ w_j ≤ 1, j ≤ ceil(4σ). Convex interpolation preserves those bounds.
     private static let subpixel: [SIMD4<Float>] = [
         SIMD4(0, 0, 0, 0),
         SIMD4(0.000762462, 0, 0, 0),
@@ -168,8 +122,6 @@ enum EmulsionFilter {
         return taps.map { Float($0 / mass) }
     }
 
-    /// Each ring row contains the complete horizontal convolution. A source row is consumed
-    /// before its in-place vertical result can overwrite it, even when the support exceeds 128.
     static func apply(
         _ optics: EmulsionOptics, adjacency: Bool, pitch: Float, to surface: MTLTexture,
         gpu: GPU, into cb: MTLCommandBuffer
@@ -205,8 +157,6 @@ enum EmulsionFilter {
             throw GPUError.textureAllocation
         }
         let strip = 128, halo = count - 1, span = min(surface.height, strip + 2 * halo)
-        // A 16-bit render's dye amounts (`DyeStorage.float32`) are blurred through 32-bit strips by kernels that keep the sums as
-        // they are; every other surface through half-float strips, each sum rounded to the nearest half float, as always.
         let floats = surface.pixelFormat == DyeStorage.float32.pixelFormat
         let first = try GPU.makeTexture(device: gpu.device, width: surface.width, height: span, usage: [.shaderRead, .shaderWrite],
                                         pixelFormat: floats ? .rgba32Float : .rgba16Float)
@@ -233,7 +183,6 @@ enum EmulsionFilter {
             let horizontal = floatKernels?.opticalHorizontalTile ?? kernels.opticalHorizontalTile
             let vertical = floatKernels?.opticalVerticalTile ?? kernels.opticalVerticalTile
             if horizontal.maxTotalThreadsPerThreadgroup >= 256, vertical.maxTotalThreadsPerThreadgroup >= 256 {
-                // The same sums from rows staged in threadgroup memory (`optical_horizontal_tile`, `optical_vertical_tile`).
                 func encodeTile(_ pipe: MTLComputePipelineState, start: Int, length: Int, groups: MTLSize, threads: MTLSize,
                                 memory: [Int]) throws {
                     guard length > 0 else { return }
@@ -264,8 +213,6 @@ enum EmulsionFilter {
     }
 }
 
-/// The two independently baked optical stages. The exposure LUT outputs filtered log10 paper
-/// exposure; the development LUT addresses that physical domain and outputs linear Rec.2020.
 public struct SplitOpticalPrint: Sendable {
     public let dyeToLogExposure: LUT3D
     public let logExposureToPrint: LUT3D

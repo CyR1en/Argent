@@ -56,7 +56,6 @@ import Testing
         let width = 1504, height = 1003
         let value: Float16 = 1024
         let expected = (Double(value) - threshold) * Double(halation.strength)
-        // The old reduction put these pixels in blocks of one and four pixels, respectively.
         for (x, y) in [(1000, 665), (500, 334)] {
             let input = try frame(gpu, width: width, height: height, highlight: (x, y, value))
             let output = try field.field(for: input, exposureStops: 0, halation: halation)
@@ -75,7 +74,6 @@ import Testing
         let input = try frame(gpu, width: 1504, height: 1003, background: value)
         let output = try field.field(for: input, exposureStops: 0, halation: halation)
         let pixels = ExposureAnalyzer.pixels(of: output.texture)
-        // Measure in the interior, beyond the reach of the blur's zero padding.
         var red = 0.0
         for y in output.height / 2 - 64..<output.height / 2 + 64 {
             for x in output.width / 2 - 64..<output.width / 2 + 64 {

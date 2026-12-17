@@ -3,8 +3,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Presence's two GPU blocks are written twice, in Swift and in Metal (`ShaderSource.presenceParameters`). These hold the two to one
-/// layout: the same fields in the same order, and the GPU reading each field at the bytes Swift wrote it to.
 @Suite struct PresenceParametersTests {
     struct Field: Equatable, CustomStringConvertible {
         let name: String
@@ -13,7 +11,6 @@ import Testing
         var description: String { count == 1 ? "\(kind) \(name)" : "\(kind) \(name)[\(count)]" }
     }
 
-    /// A block's fields as Swift declares them, in order.
     static func swiftFields(_ block: Any) -> [Field] {
         Mirror(reflecting: block).children.map { child in
             let name = child.label ?? "?"
@@ -24,7 +21,6 @@ import Testing
         }
     }
 
-    /// The same block's fields as the Metal text declares them.
     static func metalFields(_ name: String) throws -> [Field] {
         let text = ShaderSource.presenceParameters
         let start = try #require(text.range(of: "struct \(name) {"))
@@ -38,7 +34,6 @@ import Testing
         }
     }
 
-    /// Every 4-byte slot of `block` filled with its own normal float's bits, then what Swift reads in each field, in order.
     static func filled<Block>(_ block: Block) -> (block: Block, bits: [UInt32]) {
         var block = block
         withUnsafeMutableBytes(of: &block) { raw in
@@ -52,7 +47,6 @@ import Testing
         return (block, bits)
     }
 
-    /// What the GPU reads of `block`: its size, then each field in Swift's order, every element of an array.
     static func gpuRead<Block>(_ block: Block, as name: String, fields: [Field]) throws -> [UInt32] {
         let gpu = try GPU()
         let reads = fields.flatMap { field in
@@ -103,7 +97,6 @@ import Testing
         #expect(MemoryLayout<PresencePrintParameters>.size == 4 * bits.count, "no padding")
     }
 
-    /// A field added to one mirror and not the other fails here, and so does one moved.
     @Test func aFieldInOneMirrorOnlyIsSeen() throws {
         var swift = Self.swiftFields(PresenceSceneParameters())
         swift.swapAt(2, 3)

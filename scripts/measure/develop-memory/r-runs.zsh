@@ -1,8 +1,4 @@
 #!/bin/zsh
-# R, the declared budget protocol from the idle sheet (docs/manual-development-validation.md, "Budget"):
-# one round of its six develops, JPEG, HEIC and 16-bit TIFF with mixed-a first. See r_run in lib.zsh.
-#
-#   scripts/measure/develop-memory/r-runs.zsh EVIDENCE
 set -uo pipefail
 EVIDENCE=${1:?usage: r-runs.zsh EVIDENCE}
 here=${0:A:h}

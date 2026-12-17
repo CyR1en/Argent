@@ -4,11 +4,7 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// Each frame's output gamut mapping in the app (`RollModel.outputGamut(for:)`, by `Recipe.outputGamut(of:)`). A frame
-/// whose recipe a build before the mapping saved keeps the clip, and a frame without a recipe takes the current mapping. Its
-/// pictures are made with that mapping, and its saves and develops record it, so a develop prints what the sheet shows.
 @MainActor @Suite(.serialized) struct OutputGamutStateTests {
-    /// Writes the recipe a build before the mapping saved for each of `indices`: no mapping, below version 27.
     private static func writeRecipesFromBefore(_ fixture: AutoDecisionStateTests.Fixture, _ indices: Range<Int>) throws {
         let stock = try Stock.load(from: fixture.stocks.appendingPathComponent("toy"))
         for index in indices {
@@ -22,8 +18,6 @@ import Testing
         }
     }
 
-    /// A develop over a recipe the session holds none of, as one a share failed to read for a moment, reads the frame's
-    /// sidecar and keeps the clip it records (`Recipe.outputGamut(of:)`), so the old frame's look does not change.
     @Test func aDevelopKeepsTheClipOfARecipeTheSessionHasNotRead() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             try Self.writeRecipesFromBefore(fixture, 0..<1)
@@ -31,7 +25,6 @@ import Testing
             var captured: [RollDeveloper.Job] = []
             model.observeDevelopJobs = { jobs in
                 captured = jobs
-                // Stopped before any frame: a develop run to its end needs the app's bundle.
                 model.stopDevelop()
             }
             try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
@@ -55,7 +48,6 @@ import Testing
             var captured: [RollDeveloper.Job] = []
             model.observeDevelopJobs = { jobs in
                 captured = jobs
-                // Stopped before any frame: a develop run to its end needs the app's bundle.
                 model.stopDevelop()
             }
             try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
@@ -76,7 +68,6 @@ import Testing
             try #require(captured.count == frames.count)
             for job in captured {
                 let index = try #require(frames.firstIndex { $0.url == job.frame.url })
-                // The develop prints what the sheet shows, its mapping included.
                 let preview = Recipe.Render(settings: model.settings(for: job.frame, stock: stock), grain: model.output.grain)
                 #expect(job.recipe.render == preview, "\(job.frame.name)")
                 if index < 2 {
@@ -110,15 +101,12 @@ import Testing
             let new = try #require(try await RecipeWriter.shared.load(for: frames[2], library: fixture.library))
             #expect(before.manual != nil && before.render.outputGamut == nil && before.requiredVersion < 27)
             #expect(new.manual != nil && new.render.outputGamut == OutputGamut.currentVersion && new.version == 27)
-            // Saved, each frame keeps the mapping its pictures had.
             #expect(model.outputGamut(for: frames[0]) == .clip && model.outputGamut(for: frames[2]) == .current)
         }
     }
 }
 
 extension Recipe {
-    /// The version a recipe of a frame new to the app would require without the output gamut mapping it records, which
-    /// alone requires v27: what the rest of the recipe requires, as a test from before the mapping counted it.
     var versionWithoutTheMapping: Int {
         var clipped = self
         clipped.render.outputGamut = nil

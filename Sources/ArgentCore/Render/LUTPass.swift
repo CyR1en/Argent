@@ -1,18 +1,11 @@
 import Metal
 
-/// One Metal compute pass: log-encode, then tetrahedral 3D LUT lookup.
-///
-/// The render graph runs this as the Negative LUT pass, with `exposureStops` carrying
-/// Rated at. The M0 spike runs it alone with a display LUT.
 public final class LUTPass {
     private let gpu: GPU
     let pipeline: MTLComputePipelineState
-    /// The same with a halation field added to the light first.
     let halationPipeline: MTLComputePipelineState
-    /// The same two writing each pixel's local base to the output's alpha, for the tone step (`PrintTone`).
     let tonedPipeline: MTLComputePipelineState
     let tonedHalationPipeline: MTLComputePipelineState
-    /// Bound for the scene mapping's base field and tables when it reads neither.
     private let placeholders: ManualSceneInputs.Placeholders
 
     public init(gpu: GPU) throws {
@@ -25,9 +18,6 @@ public final class LUTPass {
         placeholders = try ManualSceneInputs.Placeholders(gpu: gpu)
     }
 
-    /// `halation`, when given, is a low-resolution field of light added to every pixel before
-    /// the encoding, sampled bilinearly. `manual` must not need tone tables; `FilmRenderer` makes
-    /// those for a gain-table compiler's tone controls.
     public func encode(input: MTLTexture, output: MTLTexture, lut: MTLTexture, params: LUTParams,
                        halation: MTLTexture? = nil, manual: ManualRenderSettings = .identity,
                        into commandBuffer: MTLCommandBuffer) throws {
@@ -41,7 +31,6 @@ public final class LUTPass {
         var refinements = scene.parameters
         let pipeline: MTLComputePipelineState
         if output.pixelFormat == DyeStorage.float32.pixelFormat {
-            // A 16-bit render's dye amounts, in 32-bit floats (`DyeStorage`): the same kernels, made from today's text.
             pipeline = scene.masks != nil
                 ? try gpu.floatDyeMaskPipelines().negative(halation: halation != nil, toned: toneTable != nil)
                 : try gpu.floatDyePipelines().negative(halation: halation != nil, toned: toneTable != nil)
@@ -72,7 +61,6 @@ public final class LUTPass {
         encoder.endEncoding()
     }
 
-    /// Runs the pass synchronously. Returns the output texture and the GPU time in seconds.
     public func run(input: MTLTexture, lut: MTLTexture, params: LUTParams,
                     manual: ManualRenderSettings = .identity) throws -> (output: PooledTexture, gpuSeconds: Double) {
         let output = try gpu.texturePool.acquire(width: input.width, height: input.height)

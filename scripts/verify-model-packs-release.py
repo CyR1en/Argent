@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Verify that the model packs this build pins are publicly downloadable and are
-the pinned files: the mask models pack (MaskModelPack.current, against
-MaskModelPackPins's byte count and SHA-256) and every part of Remove's model
-(RemoveModelPack.current, against RemoveModelPackPins's).
-
-Streams each file directly from its pinned HTTPS URL without authentication
-headers (so draft or private assets fail) and without writing it to disk. Used
-by .github/workflows/release.yml to prevent publishing a nightly or release
-whose pinned packs are missing or mismatched: a build that offers a download
-which is not there is never published.
-"""
 
 from __future__ import annotations
 
@@ -28,8 +17,6 @@ from typing import NamedTuple
 
 
 class Asset(NamedTuple):
-    """One pinned release asset: what it is called in a message, where it is, and what it must be."""
-
     label: str
     url: str
     bytes: int
@@ -67,14 +54,12 @@ def parse_pins(repo_root: pathlib.Path) -> tuple[str, int, str]:
 
 
 def parse_remove_pins(repo_root: pathlib.Path) -> list[Asset]:
-    """Remove's model's parts, in order: the URL RemoveModelPack.current gives each, and RemoveModelPackPins's size and SHA-256."""
     pack_swift = (repo_root / "Sources/ArgentRoll/RemoveModelPack.swift").read_text(encoding="utf-8")
     pins_swift = (repo_root / "Sources/ArgentRoll/RemoveModelPackPins.swift").read_text(encoding="utf-8")
 
     current_match = re.search(r"public\s+static\s+let\s+current\s*=\s*RemoveModelPack\s*\(", pack_swift)
     if not current_match:
         raise ValueError("could not find RemoveModelPack.current in Sources/ArgentRoll/RemoveModelPack.swift")
-    # Each part's URL is the same but for its number, which the Swift writes as `\(index + 1)`.
     url_match = re.search(r'URL\s*\(\s*string:\s*"([^"\\]+)\\\(index \+ 1\)"\s*\)', pack_swift[current_match.end():])
     if not url_match:
         raise ValueError("could not find the parts' pinned URL in RemoveModelPack.current")
@@ -205,8 +190,6 @@ def _stream_once(url: str, max_time: int = 180) -> tuple[int, str]:
         if returncode != 0:
             raw_headers = pathlib.Path(header_path).read_text(encoding="latin-1", errors="replace")
             status, retry_after = _parse_final_response_headers(raw_headers)
-            # Retry transport/partial errors (including non-zero curl exit after 2xx), 408, 429, and 5xx;
-            # fail fast on permanent 4xx (e.g. 404).
             retryable = status is None or status < 400 or status in (408, 429) or status >= 500
             raise _StreamError(
                 f"failed downloading {url}: {stderr_text or f'curl exited with {returncode}'}",
@@ -222,12 +205,8 @@ def _stream_once(url: str, max_time: int = 180) -> tuple[int, str]:
 
 
 def attempt_seconds(expected_bytes: int) -> int:
-    """How long one download of a file may take: 180 s, the mask models pack's, or longer for a larger file at 8 MiB a second."""
     return max(180, expected_bytes // (8 << 20))
 
-
-# One file's worst case is three attempts of `attempt_seconds` and two waits of 30 s: 10 min for the mask models pack.
-# `deadline` bounds every file together, so the whole check fits inside its job's timeout however many files there are.
 def stream_verify(
     url: str,
     expected_bytes: int,

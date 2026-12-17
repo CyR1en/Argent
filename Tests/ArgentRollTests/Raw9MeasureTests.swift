@@ -6,15 +6,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// Measurements behind docs/decoder.md section 18: Apple's RAW 9, the learned demosaic and denoise,
-/// for every a7 IV frame in a Bayer mode, against RAW 8 (the pinned classic decoder) and the in-house
-/// decoder. Gated like the other measurement suites, one test a process for timings and memory:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --skip-build --filter Raw9MeasureTests/<test>
-///
-/// They read the CC0 samples, the APS-C pair in references/exposure, the corpus in references/corpus
-/// (Imaging Resource's still-life ladder and gallery, photographyblog's frames) and build/stocks.
-/// ARGENT_SETS picks the frames: `samples`, `stilllife`, `photographyblog`, `gallery`.
 @Suite(.serialized, .syntheticRaws) struct Raw9MeasureTests {
     static var enabled: Bool { FrameViewMeasureTests.enabled }
     typealias M = InHouseDecoderMeasureTests
@@ -23,7 +14,6 @@ import Testing
     static let samples = M.root.appendingPathComponent("samples")
     static let apsC = M.root.appendingPathComponent("references/exposure/pixls-ilce-7m4-samples")
 
-    /// The a7 IV raws here by set, ARGENT_SETS (default all), each set sorted by ISO then name.
     static func frames(_ fallback: String = "samples,stilllife,photographyblog,gallery") -> [(set: String, iso: Int, url: URL)] {
         let sets = (Self.environment["ARGENT_SETS"] ?? fallback).split(separator: ",").map(String.init)
         var out: [(set: String, iso: Int, url: URL)] = []
@@ -42,14 +32,11 @@ import Testing
         return out
     }
 
-    /// The decoder RAW 9's route gives a file of the a7 IV by its mode, whatever its Exif model (the
-    /// still life's and photographyblog's read MODEL-NAME).
     static func route(_ url: URL) -> DecoderChoice {
         guard let layout = try? ARWLayout.read(from: url) else { return .apple }
         return BodyProfile.a7IV.mode(for: layout)?.learned == true ? .raw9 : .apple
     }
 
-    /// The develop's tile for a decoder version: RAW 9's 1024, RAW 8's 768.
     static func developTile(_ version: AppleDecoderVersion) -> Int? {
         version == .learned ? RollDeveloper.learnedDecodeTile : RollDeveloper.decodeTile
     }
@@ -67,13 +54,6 @@ import Testing
         return pixels.withUnsafeBytes { SHA256.hash(data: Data($0)) }.prefix(6).map { String(format: "%02x", $0) }.joined()
     }
 
-    // MARK: Defaults and routing
-
-    /// Every a7 IV file: the versions Apple's decoder offers it and whether RAW 9's route gives it RAW 9,
-    /// RAW 9's and RAW 8's default luminance amounts against Argent's table, and which controls RAW 9
-    /// offers; then copies of the lossless L sample with the Exif ISO rewritten at every third stop from
-    /// 50 to 204800, which show the default follows the Exif ISO alone. And what opening a file in Core
-    /// Image costs against reading its header, which is why the route reads the header.
     @Test(.enabled(if: enabled))
     func defaults() throws {
         var mismatches = 0, largest: Float = 0
@@ -110,7 +90,6 @@ import Testing
             try line("iso-copy", copy)
             try? FileManager.default.removeItem(at: copy)
         }
-        // What the route's header read costs against opening the file in Core Image.
         let clock = ContinuousClock()
         var header: [Double] = [], opened: [Double] = []
         for (_, _, url) in Self.frames("samples,photographyblog") {
@@ -125,9 +104,6 @@ import Testing
         print("MEASURE defaults: header read \(FrameViewMeasureTests.summary(header)); Core Image open and versions \(FrameViewMeasureTests.summary(opened))")
     }
 
-    /// The M2 gate's inputs, which must stay on RAW 8 so the frozen protocols hold: the FiveK cohort's
-    /// DNGs and Cube++'s CR2s (ARGENT_GATE_ROOT, default the 2026-10-18 fetch), by the decoder RAW 9's
-    /// route gives each and the version the harness's decode (Apple's decoder with its defaults) pins.
     @Test(.enabled(if: enabled))
     func gateInputs() throws {
         let root = URL(fileURLWithPath: Self.environment["ARGENT_GATE_ROOT"]
@@ -149,26 +125,15 @@ import Testing
         }
     }
 
-    // MARK: Colour, exposure and saturated colours
-
-    /// Statistics of one decode against another of the same frame and size, on 16-pixel blocks.
     struct Comparison {
         var level = 0.0, levelP95 = 0.0, wholeLevel = 0.0
         var redGreen = 0.0, redGreenP5 = 0.0, redGreenP95 = 0.0, blueGreen = 0.0, blueGreenP5 = 0.0, blueGreenP95 = 0.0
         var blocks = 0
-        /// CIEDE2000 between the two on the mid-tone blocks, scene-linear light with mid-gray at 0.18
-        /// read with white at 1: the median and the 95th percentile.
         var deltaE = 0.0, deltaEP95 = 0.0
-        /// The brightest 16-pixel block's luminance in each, the highlights' ceiling.
         var ceiling = 0.0, otherCeiling = 0.0
-        /// Blocks of the reference outside sRGB, the other's outside sRGB, and the other's chroma over
-        /// the reference's on the reference's outside blocks (median), with their median hue difference.
         var outside = 0, otherOutside = 0, outsideChroma = 0.0, outsideHue = 0.0
     }
 
-    /// `b` against `a`: level in stops on mid-tone blocks (both channels over 0.005, luminance under
-    /// 0.9), red and blue against green, and the colours outside sRGB, Rec. 2020 linear blocks whose
-    /// sRGB has a channel under -2 % of its largest.
     static func compare(_ a: MTLTexture, _ b: MTLTexture) -> Comparison {
         let pa = Pixels(a), pb = Pixels(b)
         let ma = pa.blockMeans(16, clipAbove: .infinity), mb = pb.blockMeans(16, clipAbove: .infinity)
@@ -223,11 +188,6 @@ import Testing
                c.blocks, c.deltaE, c.deltaEP95, c.outside, c.otherOutside, c.outsideChroma, c.outsideHue, c.ceiling, c.otherCeiling)
     }
 
-    /// RAW 9 against RAW 8, both with Argent's production pins, at full size (the develop's decode, in
-    /// its 768-pixel tiles) and at the sheet's 960 pixels (Auto's measurement), on every a7 IV frame:
-    /// exposure, colour and saturated colours (docs/decoder.md section 18), each full-size decode in its
-    /// decoder's develop tiles. The level is the exposure anchor's check: RAW 9 at 0.18 where RAW 8 is.
-    /// ARGENT_SIZES (default full,960) picks the sizes.
     @Test(.enabled(if: enabled))
     func colour() throws {
         let gpu = try GPU(maxIdlePoolBytes: 300 << 20)
@@ -258,12 +218,6 @@ import Testing
         }
     }
 
-    // MARK: Tiles, speed and memory
-
-    /// A full-size RAW 9 decode whole and in square tiles of ARGENT_TILES (default 0, whole, then 512 to
-    /// 3072) as a develop runs it, a Core Image context a decode: the warm median time, the footprint's
-    /// peak above the start and the tiles' pixels against the whole decode's (the first in the list).
-    /// RAW 8's in the develop's tiles and whole beside.
     @Test(.enabled(if: enabled))
     func tiles() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -276,7 +230,6 @@ import Testing
             let configurations: [(AppleDecoderVersion, Int)] = tiles.map { (AppleDecoderVersion.learned, $0) } + [(.classic, 768), (.classic, 0)]
             for (version, tile) in configurations {
                 let options = Self.options(version, tile: tile > 0 ? tile : nil)
-                // Once to warm the decoder at this size, then three timed.
                 try autoreleasepool { _ = try decoder.decode(url, options: options) }
                 var times: [Double] = [], peaks: [Int] = []
                 var pixels: [Float16] = []
@@ -312,9 +265,6 @@ import Testing
         }
     }
 
-    /// Direct pixel comparison of full-size RAW 9 decodes at 1024-pixel tiles against 2048-pixel
-    /// tiles on the CC0 lossless L and uncompressed samples, and the removal patch seam check in
-    /// both directions (patch cut at 1024 laid into 2048 and the reverse, straddling tile seams).
     @Test(.enabled(if: enabled))
     func tiles1024Against2048AndRemovalSeam() async throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -362,7 +312,6 @@ import Testing
                 return (differing, w * h * 3, largest, largestStops, largestSteps, near1024Seam, elsewhere, worstPoint)
             }
 
-            // Production path (lensCorrection = false, matching RollDeveloper and FilmPreviews since LC5).
             var opt1024 = Self.options(.learned, tile: 1024); opt1024.lensCorrection = false
             var opt2048 = Self.options(.learned, tile: 2048); opt2048.lensCorrection = false
             var optWhole = Self.options(.learned, tile: nil); optWhole.lensCorrection = false
@@ -388,7 +337,6 @@ import Testing
                          c1024vsWhole.differing, c1024vsWhole.total, 100 * Double(c1024vsWhole.differing) / Double(c1024vsWhole.total), c1024vsWhole.stops,
                          c2048vsWhole.differing, c2048vsWhole.total, 100 * Double(c2048vsWhole.differing) / Double(c2048vsWhole.total), c2048vsWhole.stops))
 
-            // Also check with decoder lensCorrection = true (matching Raw9MeasureTests/tiles).
             try autoreleasepool {
                 let lc1024 = try decoder.decode(url, options: Self.options(.learned, tile: 1024))
                 let lc2048 = try decoder.decode(url, options: Self.options(.learned, tile: 2048))
@@ -400,8 +348,6 @@ import Testing
                              cLC.largest, cLC.stops, cLC.worst.x, cLC.worst.y, cLC.steps, cLC.near, cLC.elsewhere))
             }
 
-            // Removal seam check: two 640x640 crops straddling tile boundaries plus one centered so the
-            // feather edge passes through the pixel with the largest 1024-vs-2048 stop difference.
             let worstPoint = c1024vs2048.worst
             let worstX = min(max(worstPoint.x - 320 + 100, 0), w - 640)
             let worstY = min(max(worstPoint.y - 320, 0), h - 640)
@@ -415,8 +361,6 @@ import Testing
             let renderSettings = DevelopSettings(grain: 0, grainSeed: 0, halation: true, sharpen: true)
 
             for (boxLabel, box) in boxes {
-                // Centered disc object mask of radius 100 px inside the 640x640 box so the object and its
-                // feather straddle the tile boundary.
                 var object = [UInt8](repeating: 0, count: box.width * box.height)
                 for y in 0..<box.height {
                     for x in 0..<box.width {
@@ -441,8 +385,6 @@ import Testing
                     let output = try await FakeRemovalEngine().run(prepared.job) { _, _ in }
                     let patch = try RemovalPipeline.finish(output, prepared: prepared, faces: [])
                     patchesByTile[tile] = patch
-                    // Identity-filled patch holding tile's own surround pixels with the real feather alphas,
-                    // isolating cross-tile mismatch across the feather seam with no model variance.
                     identityPatches[tile] = try RemovalPatch(box: box, width: box.width, height: box.height, rgb: rgb,
                                                              objectAlpha: patch.objectAlpha, effectsAlpha: patch.effectsAlpha)
                 }
@@ -450,7 +392,6 @@ import Testing
                 for (cutTile, targetTile) in [(1024, 2048), (2048, 1024)] {
                     let targetDecode = decodes[targetTile]!
 
-                    // 1. Identity-fill cross-tile composite vs unmodified target decode over the box & feather.
                     let idPatch = identityPatches[cutTile]!
                     let idStage = try LensStage(gpu: gpu, patches: FixedPatchSource([idPatch]))
                     let idLaid = try idStage.correct(targetDecode, with: ResolvedLensCorrection.identity.removing([Removal(patch: idPatch.ref)]))
@@ -484,8 +425,6 @@ import Testing
                         }
                     }
 
-                    // 2. Real pipeline patch cut at cutTile laid into targetTile, vs patch cut at targetTile laid into targetTile.
-                    // Compare both linear scene and film-rendered 16-bit sRGB (dE2000).
                     let cutPatch = patchesByTile[cutTile]!
                     let targetPatch = patchesByTile[targetTile]!
                     let crossStage = try LensStage(gpu: gpu, patches: FixedPatchSource([cutPatch]))
@@ -510,7 +449,6 @@ import Testing
                             }
                         }
                     }
-                    // Render both through Portra 400 to 16-bit sRGB and compute dE2000 over the crop region.
                     let crossFilm = try renderer.render(crossScene, settings: renderSettings)
                     let ownFilm = try renderer.render(ownScene, settings: renderSettings)
                     let crossPic = try encoder.picture(crossFilm.image.texture, colorSpace: gpu.workingColorSpace, format: .tiff16, space: .sRGB)
@@ -546,16 +484,6 @@ import Testing
         }
     }
 
-    /// RAW 9's speed in the app's paths, beside RAW 8's and the in-house decoder's, on the lossless L
-    /// sample (or ARGENT_FILES), each decode in a Core Image context of its own as the app decodes: the
-    /// sheet's 960 pixels, the frame view's 2190 filled, a full-size decode in the develop's tiles and the
-    /// frame view's refinement (the same, area-resized to 2190), warm medians of ARGENT_REPEAT (5) after
-    /// the process's first, which is the cold one; then two at once on two threads, frames a second, at
-    /// 960 and in the develop's tiles. ARGENT_PARTS picks the parts, comma separated (default `sheet`,
-    /// `view`, `tiles`, `whole`, `refine`, `inhouse`, `two`); `sheetshared` decodes the sheet through one
-    /// shared context, after which a context of its own renders a tiled decode 1.6 to 3.2 times as slowly;
-    /// `renew` renews the shared contexts, `display` makes pictures through the shared context, and
-    /// `footprint` prints it, for that measurement.
     @Test(.enabled(if: enabled))
     func speed() throws {
         let parts = Set((Self.environment["ARGENT_PARTS"] ?? "sheet,view,tiles,whole,refine,inhouse,two").split(separator: ",").map(String.init))
@@ -593,7 +521,6 @@ import Testing
                     try time("\(name) sheet 960, one shared context") { _ = try shared.decode(url, options: Self.options(version, longSide: 960)) }
                 }
                 if parts.contains("display") {
-                    // Pictures for the screen through the shared context, as the previews make them, from a decode of its own.
                     let frame = try apple.decode(url, options: Self.options(version, longSide: 2190))
                     let image = try #require(CIImage(mtlTexture: frame.texture, options: [.colorSpace: gpu.workingColorSpace]))
                     for _ in 0..<5 {
@@ -627,8 +554,6 @@ import Testing
                 try time("in-house frame view 2190") { _ = try inHouse.decode(url, options: frameView) }
                 try time("in-house full size") { _ = try inHouse.decode(url, options: DecodeOptions()) }
             }
-            // Two at once, each thread its own decodes, as the sheet's two decode lanes and the develop's two run;
-            // with `twotiles`, RAW 9 full size in each of ARGENT_TILES (0 whole), one and two at once.
             var cases: [(String, DecodeOptions, AppleRawDecoder)] = []
             if parts.contains("twotiles") {
                 for tile in (Self.environment["ARGENT_TILES"] ?? "0,768,1024,1536,2048").split(separator: ",").compactMap({ Int($0) }) {
@@ -655,13 +580,6 @@ import Testing
         }
     }
 
-    // MARK: Auto
-
-    /// How much light a dark frame's RAW 9 decode makes of its noise (docs/M3-auto.md section 16): the CC0
-    /// scene darkened ARGENT_STOPS (-3.5) in the raw with the a7 IV's noise at ISO 250 to 102400
-    /// (`SyntheticRaw.simulated`), at the sheet's 960 pixels, the level and cast as the analysis reads
-    /// them with no noise taken out, beside RAW 8's with and without its `DecodedNoise`. A decode that
-    /// lifts no noise reads the same level at every ISO.
     @Test(.enabled(if: enabled))
     func darkLevel() throws {
         let gpu = try GPU(maxIdlePoolBytes: 256 << 20)
@@ -691,12 +609,6 @@ import Testing
         }
     }
 
-    /// Auto's aims on every a7 IV frame here, measured as the app measures them, from the sheet's
-    /// 960-pixel decode of each, on the three routes: RAW 9's (the app's now), M8's (in-house to ISO 3200,
-    /// RAW 8 above) and RAW 8 alone. Each folder is a roll, its frames' aims smoothed as the app smooths
-    /// them (`RollSmoothing`); the print level in stops and the lab balance's two axes, and RAW 9's
-    /// against each of the others. The still life's and photographyblog's frames are copies with the
-    /// model written back, so they route and measure as the owner's files.
     @Test(.enabled(if: enabled))
     func autoAims() async throws {
         let gpu = try GPU(maxIdlePoolBytes: 300 << 20)
@@ -712,7 +624,6 @@ import Testing
         options.maxLongSide = FilmPreviews.previewLongSide
         var deltas: [String: [(level: Float, mired: Float, green: Float)]] = [:]
         for (set, list) in bySet.sorted(by: { $0.key < $1.key }) {
-            // The set as one roll, in its order by ISO.
             let frames = try list.enumerated().map { index, entry -> Frame in
                 Frame(id: index, url: entry.url, info: try ARWFrameInfo.read(from: entry.url))
             }
@@ -756,13 +667,6 @@ import Testing
         }
     }
 
-    // MARK: Previews
-
-    /// RAW 9's scaled decodes against its full-size develop area-resized to the same pixels, rendered as
-    /// the sheet and the frame view render them (Portra 400, capture sharpening): the three detail bands'
-    /// amplitude, in draft mode with its scaling mask, as RAW 8's previews run, and without draft mode, with
-    /// no mask (docs/M3-auto.md sections 9 and 11); the neutral raw's too. On the lossless L sample and the
-    /// still life at ISO 100 (or ARGENT_FILES), at FRAME_VIEW_SIZES.
     @Test(.enabled(if: enabled))
     func sharpness() throws {
         let gpu = try GPU(maxIdlePoolBytes: 1 << 30)
@@ -795,9 +699,6 @@ import Testing
         }
     }
 
-    /// RAW 9's decode of `url` with its long side `longSide`, as `AppleRawDecoder` makes it, with draft mode
-    /// set to `draft` and recorded so in the pins, for the measurement of which previews need which mask.
-    /// The frame is upright and untrimmed: only for the Bayer modes, whose trim is none.
     static func learnedScaled(_ url: URL, longSide: Int, draft: Bool, gpu: GPU) throws -> LinearFrame {
         let filter = try #require(CIRAWFilter(imageURL: url))
         var options = Self.options(.learned, longSide: longSide)
@@ -818,9 +719,6 @@ import Testing
         return LinearFrame(image: texture, decoderVersion: pins.decoderVersion, scale: pins.scale, pins: pins, readback: readback)
     }
 
-    /// RAW 9 repeats bit for bit at full size in the develop's tiles, the sheet's 960 pixels and the frame
-    /// view's 2190: the SHA-256 of the decode's pixels, ARGENT_REPEAT (3) times in one process; run it
-    /// in two processes to compare across them.
     @Test(.enabled(if: enabled))
     func repeats() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)

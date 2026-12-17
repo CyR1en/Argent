@@ -13,8 +13,6 @@ public enum CullScoreFile {
         public var errorDescription: String? { "line \(line): \(message)" }
     }
 
-    /// The frames in `data`; no frames for an empty file. A malformed file throws `ReadError`,
-    /// naming the line of the frame at fault.
     public static func read(_ data: Data) throws -> [CullInput] {
         let bytes = [UInt8](data)
         guard bytes.contains(where: { !isWhitespace($0) }) else { return [] }

@@ -1,24 +1,13 @@
 import Foundation
 
-/// The new Subject's frozen design (research tasks V3 to V7, X1 to X3, Y2, Z1; docs/masking-plan.md decisions 19 to 24): S3OD-sod's region on every click, the EoMT "no subject" gate
-/// only when Vision's foreground instances found nothing, the 1024 seed and, inside X1's low-light rule, Vision's fallback, the hole fill and ViTMatte's alpha. Every constant is the
-/// research's and may not change; what chose each is in docs/provenance.md.
 public enum SubjectDesign {
-    /// What a seed's provenance names as its design; a change of meaning is a new version.
     public static let version = "v7-x3-z1-1"
-    /// A pixel of S3OD's mask is selected at or above half.
     public static let select: Float = 0.5
-    /// "Found nothing": the selection under 0.1 % of the frame.
     public static let found = 0.001
-    /// EoMT's most probable classes that mean there is no subject (V3's `STUFF_NAMES` as ADE20K-150 indices).
     public static let stuff: Set<Int> = [0, 2, 3, 4, 5, 6, 9, 11, 13, 16, 17, 21, 26, 29, 34, 46, 52, 53, 54, 59, 60, 68, 72, 91, 94, 128]
-    /// The gate rejects a selection when more than this share of it is stuff.
     public static let stuffMaximum = 0.80
-    /// A hole is filled when at least this share of its pixels lie in Vision's foreground.
     public static let cover = 0.9
 
-    /// The stuff share of the `selected` mask (content-sized, `layout`'s) by EoMT's most probable class at 192 cells on its padded 768 square, resampled nearest to the selection's
-    /// grid (V4's measure).
     public static func stuffShare(selected: [Float], layout: ModelSquareLayout, maps: EomtMaps) -> Double {
         let cell = maps.layout.side / EomtModelRunner.mapSide
         let x0 = Int((Double(maps.layout.originX) / Double(cell)).rounded()), y0 = Int((Double(maps.layout.originY) / Double(cell)).rounded())
@@ -36,9 +25,6 @@ public enum SubjectDesign {
         return on > 0 ? Double(stuff) / Double(on) : 0
     }
 
-    /// Hole fill inside the low-light rule, X2's design: on the 8-bit S3OD seed, each 4-connected component of pixels under 128 that touches no edge of the frame is set to 255 when at
-    /// least `cover` of its pixels lie in Vision's foreground (labels > 0, nearest neighbour to the seed's grid). Without a Vision foreground the seed stands. `vision` is Vision's seed
-    /// plane, 0 or 255.
     public static func fillHoles(seed: [UInt8], width w: Int, height h: Int, vision: MaskRaster?) -> [UInt8] {
         guard let vision else { return seed }
         let visionOnSeed = nearestNeighbour(vision.plane, width: vision.width, height: vision.height, toWidth: w, height: h)
@@ -82,16 +68,12 @@ public enum SubjectDesign {
 }
 
 extension SmartSeed {
-    /// The steps the click needs from the models, as a seam: the engine's are the bundled ones, a test's are fakes.
     public struct SubjectModels: Sendable {
         public var region: ModelProvenance
         public var gate: ModelProvenance
         public var matte: ModelProvenance
-        /// S3OD's masks for the click's picture: loaded, run and let go.
         public var runRegion: @Sendable () async throws -> S3odOutputs
-        /// EoMT's maps for the click's picture: loaded, run and let go. Only when Vision found nothing.
         public var runGate: @Sendable () async throws -> EomtMaps
-        /// ViTMatte's alpha for a seed: loaded, run and let go. Only inside the rule.
         public var runMatte: @Sendable (MaskRaster) async throws -> SubjectMatte.Result
 
         public init(region: ModelProvenance, gate: ModelProvenance, matte: ModelProvenance, runRegion: @escaping @Sendable () async throws -> S3odOutputs,
@@ -101,8 +83,6 @@ extension SmartSeed {
         }
     }
 
-    /// The whole Subject click after Vision has run: S3OD's region, the gate where Vision found nothing, the selection, and inside the rule the fallback, hole fill and matte. Provenance on
-    /// the seed names every recipe, weight and decision. Vision's result is `vision`, as `AppleSegmentation.subject` returned it for this picture.
     public static func subject(vision: SmartResult, picture: AppleSegmentation.Picture, source: SeedSource, rule: LowLightRule.Decision, models: SubjectModels) async throws -> SmartResult {
         let visionRaster = vision.seed?.raster
         let visionFound = visionRaster != nil
@@ -161,7 +141,6 @@ extension SmartSeed {
             return .seed(SmartSeed(kind: .subject, raster: raster, provenance: provenance("rule off"), edge: .crisp))
         }
 
-        // Inside the rule: Vision's fallback when the selection was empty, the hole fill on S3OD's seed, then the matte on either.
         var seed: MaskRaster
         var outcome: String
         if let frozenSeed {

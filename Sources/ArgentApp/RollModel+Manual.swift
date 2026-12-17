@@ -4,12 +4,9 @@ import AppKit
 import Foundation
 
 extension ManualEdit {
-    /// Compare through the same pin, lens and crop. Clear balance before resolving the edit,
-    /// since the resolver incorporates Warmth and Magenta into the paper filtration.
     var startingPointForComparison: ManualEdit {
         var copy = self
         copy.adjustments = .identity.setting([.lens, .geometry], from: adjustments)
-        // A recorded light compiler can be unavailable. There is no light adjustment left to compile.
         if !ManualRenderSettings.supports(version: curveVersion) { copy.curveVersion = ManualRenderSettings.currentVersion }
         return copy
     }
@@ -36,7 +33,6 @@ struct HeldCurvePoint {
 
     func restoring(_ points: [CurvePoint]) -> [CurvePoint] {
         var merged = points.filter { $0.input != originalInput && $0.input != point.input }
-        // A full curve gives up the nearest interior point so the drag can keep both endpoints.
         if merged.count == ChannelCurve.maximumPoints,
            let nearest = merged.indices.dropFirst().dropLast().min(by: {
                abs(merged[$0].input - point.input) < abs(merged[$1].input - point.input)
@@ -66,8 +62,6 @@ private extension ManualEdit {
                 warpMode: live.warpMode != old.warpMode ? live.warpMode : restored.warpMode,
                 constrainToImage: live.constrainToImage != old.constrainToImage ? live.constrainToImage : restored.constrainToImage
             ) {
-                // Keep a live turn's original framing when the unrelated edit being undone
-                // leaves its pixels intact. A different warp or crop starts its own fit.
                 if merged.ignoringInactiveState == live.ignoringInactiveState,
                    merged.constrainToImage == live.constrainToImage {
                     values = values.settingGeometry((try? live.settingAspectLock(merged.aspectLock)) ?? merged)
@@ -163,8 +157,6 @@ private extension MaskNotes {
     }
 }
 
-/// One frame's part of a paste's undo step: its edit as `ManualUndoState` holds it, and its own Rated at and Lab balance, which a paste
-/// carries and no other step does (docs/context-menus-plan.md, rule 6).
 struct PasteUndoState: Equatable {
     var frame: URL
     var edit: ManualUndoState
@@ -176,20 +168,14 @@ enum ManualSaveOutcome: Sendable {
     case failed
 }
 
-/// A frame's save that failed, and the edit revision it was saving.
 struct ManualSaveFailure: Equatable {
     let revision: UInt64
     let message: String
 }
 
-/// What reading a frame's saved recipe into the session came to.
 enum ManualLoad {
-    /// Read, or found to be unusable, which `manualErrors` says; with the recipe checked against
-    /// its raw when the raw's digest is known.
     case loaded(RecipeStore.Checked?)
-    /// Its raw could not be read; see `loadManualRecipe(for:generation:)`.
     case unread
-    /// Another session began meanwhile.
     case superseded
 }
 
@@ -206,52 +192,34 @@ extension RollModel {
 
     func hasManualAdjustments(_ frame: Frame) -> Bool { manualEdits[frame.url] != nil }
 
-    /// Where the frame's edits start: its Original once chosen, else Auto (docs/manual-development.md,
-    /// "Starting from Original").
     func startingPoint(for frame: Frame) -> AutomaticBaseline.Origin { manualEdits[frame.url]?.baseline.origin ?? .auto }
 
-    /// Whether the frame's adjustments can change. The first one pins the automatic result on screen
-    /// (`AutomaticBaseline`), so it waits for the roll's settled decision and for that decision's film
-    /// to be the one shown: a pin is never taken of an aim the roll is about to leave.
     func canAdjust(_ frame: Frame) -> Bool {
         guard isReadyToPin(frame) else { return false }
         if manualEdits[frame.url] != nil { return true }
         return settledVisibleAutomatic(for: frame) != nil
     }
 
-    /// A first edit's guards short of Auto's: the session ready, the frame's recipe read, its RAW
-    /// verified as it is now, its measurement made and no issue.
     private func isReadyToPin(_ frame: Frame) -> Bool {
         guard !isScanning, !isQuitting, !isRestoringManual, frameMove == nil, manualLoaded.contains(frame.url), adjustmentIssue(for: frame) == nil,
               let verified = manualReadySources[frame.url], SourceStamp.of(frame.url) == verified.source else { return false }
         return analysis(for: frame) != nil
     }
 
-    /// Start from Original and Frame > Reset to Original: a first edit's guards, without waiting for
-    /// the roll's settled decision, which an Original pin does not read; and something to clear, a
-    /// frame from Auto or an Original with refinements.
     func canStartFromOriginal(_ frame: Frame) -> Bool {
         guard isReadyToPin(frame) else { return false }
-        // A frame from Auto is pinned anew, through its stock: none installed, nothing to pin through.
         guard let edit = manualEdits[frame.url], edit.baseline.origin == .original else { return stock(for: frame) != nil }
         return !edit.adjustments.isIdentity
     }
 
-    /// Reset to Current Auto: an edit to release, while the session is not opening, quitting or restoring.
     func canResetManual(_ frame: Frame) -> Bool {
         hasManualAdjustments(frame) && !isScanning && !isQuitting && !isRestoringManual && frameMove == nil
     }
 
-    /// The inspector's Start from can choose the other starting point: Auto as Reset to Current Auto
-    /// can, or Original as a first edit could.
     func canChangeStartingPoint(_ frame: Frame) -> Bool {
         startingPoint(for: frame) == .original ? canResetManual(frame) : isReadyToPin(frame)
     }
 
-    /// The settled aim paired with the automatic render already on screen. A changed cast under
-    /// Neutral, Warm or Cool can leave that render unchanged, so no film task runs to record the new
-    /// aim. Matching the settings lets the first edit pin the settled aim without waiting for a
-    /// redundant render; a change that affects the picture still waits until it is shown.
     private func settledVisibleAutomatic(for frame: Frame) -> VisibleAutomatic? {
         let index = stockIndex(for: frame)
         guard isBalanced, let visible = visibleAutomatic[frame.url], let stock = stock(for: frame),
@@ -262,22 +230,15 @@ extension RollModel {
                                 stockID: visible.stockID, stockDigest: visible.stockDigest, controls: controls(for: frame))
     }
 
-    /// Whether the roll's settled decision aims the edited frame elsewhere than its pin, which stays
-    /// where it is: Auto never moves a pinned frame, nor learns from its edits. An Original has no
-    /// Auto to follow.
     func hasUpdatedAuto(_ frame: Frame) -> Bool {
         guard isBalanced, let edit = manualEdits[frame.url], edit.baseline.origin == .auto else { return false }
         return edit.baseline.aim != printAim(for: frame)
     }
 
-    /// What keeps the frame from printing its edit: an issue with the edit itself (`adjustmentIssue`), or a smart mask's seed that is
-    /// missing or damaged (`maskSeedIssue`). Develop refuses a frame with one, and the frame view shows no film for it.
     func manualIssue(for frame: Frame) -> String? {
         adjustmentIssue(for: frame) ?? maskSeedIssue(for: frame)
     }
 
-    /// An issue with the edit itself, which stops the frame being adjusted and a develop starting. A lost seed is not one: the mask
-    /// that names it must stay removable, and it holds up only its own frame's save and develop.
     func adjustmentIssue(for frame: Frame) -> String? {
         adjustmentIssue(for: frame, edit: manualEdits[frame.url], issue: manualErrors[frame.url],
                         stockIndex: stockIndex(for: frame), controls: controls(for: frame), grain: grain(for: frame))
@@ -326,11 +287,9 @@ extension RollModel {
 
     func prepareManualAdjustments(for frame: Frame) async {
         let generation = manualGeneration
-        // The roll restore owns each frame's first read, so an edit cannot race restoration.
         if let restoration = manualRestoreTask { await restoration.value }
         guard !Task.isCancelled, generation == manualGeneration,
               roll?.frames.contains(where: { $0.url == frame.url }) == true else { return }
-        // A recipe the restore could not read is read first: its saved adjustments come before any edit.
         if !manualLoaded.contains(frame.url) {
             guard case .loaded = await loadManualRecipe(for: frame, generation: generation) else { return }
         }
@@ -355,7 +314,6 @@ extension RollModel {
 
     func beginManualGesture(for frame: Frame) {
         guard manualGestures[frame.url] == nil else { return }
-        // Any print left after a rejected handoff belongs to the previous gesture.
         takePrintedLight(for: frame, writing: false)
         manualGestures[frame.url] = undoState(for: frame)
     }
@@ -366,8 +324,6 @@ extension RollModel {
         if !finishingLightGesture, values == current { return true }
         let standalone = manualGestures[frame.url] == nil
         if finishingLightGesture, isScanning || isQuitting {
-            // Opening and quitting block new input before they flush. The active Light gesture can
-            // still write to its existing edit while the frame and its RAW are ready in this session.
             guard !standalone, manualEdits[frame.url] != nil, !isRestoringManual, frameMove == nil,
                   manualLoaded.contains(frame.url), adjustmentIssue(for: frame) == nil, analysis(for: frame) != nil,
                   let verified = manualReadySources[frame.url], SourceStamp.of(frame.url) == verified.source else { return false }
@@ -413,15 +369,10 @@ extension RollModel {
         if developPhase == .done { developPhase = .idle }
     }
 
-    /// Ends the frame's gesture as one undo step called `actionName`. An edit from Auto left with no
-    /// refinement releases its pin; an Original keeps its own (docs/manual-development.md, "Starting
-    /// from Original"). A mask that went with it is no longer selected.
     func endManualGesture(for frame: Frame, actionName: String = "Adjust Frame") {
-        // A Light row's steps the print took reach the edit first, inside the gesture, so they are this step (`moveLight`).
         if manualGestures[frame.url] != nil { takePrintedLight(for: frame, writing: true) }
         guard let before = manualGestures.removeValue(forKey: frame.url) else { return }
         agentEdits.clearGesture(for: frame.url)
-        // A removal whose patch arrived during the gesture enters the edit after it, as a step of its own.
         defer { removalRuns.gestureEnded(on: frame.url) }
         finishManualEdit(for: frame)
         if frame.url == shownFrame?.url {
@@ -449,9 +400,6 @@ extension RollModel {
         smartMasksChanged(for: frame)
     }
 
-    /// Abandons the frame's gesture: back to how it began, with no undo step and nothing to save. A smart selection that arrived
-    /// while the gesture was open is no part of it (`attachArrivals` wrote it into the edit, with no step) and stays, as it does
-    /// through an Undo; what was saved as it arrived held the gesture's own changes, so the frame is saved again as it now is.
     func cancelManualGesture(for frame: Frame) {
         takePrintedLight(for: frame, writing: false)
         guard let before = manualGestures.removeValue(forKey: frame.url) else { return }
@@ -466,8 +414,6 @@ extension RollModel {
         }
     }
 
-    /// Reset to Current Auto, and Start from Auto: every value cleared and the pin released, an
-    /// Original's too. A Light-tab drag held on the frame goes on after it, as after a group reset.
     func resetManualAdjustments(for frame: Frame, actionName: String = "Adjust Frame") {
         guard canResetManual(frame) else { return }
         let held = suspendLightAdjusting(on: [frame.url])
@@ -481,12 +427,6 @@ extension RollModel {
         isComparingAuto = false
     }
 
-    /// Start from Original, Frame > Reset to Original, and the inspector's Reset on an Original: Light
-    /// and Curves cleared and the Original the starting point, in one undo step called `actionName`.
-    /// An Original keeps its pin, at the current compiler as a new edit takes; a frame from Auto is
-    /// pinned anew at the neutral aim, at the current stock, controls and resolver, without waiting
-    /// for the roll's settled decision, which the pin does not read. A Light-tab drag held on the frame goes on after it, as after
-    /// a group reset.
     func startFromOriginal(for frame: Frame, actionName: String = "Start from Original") {
         guard canStartFromOriginal(frame) else { return }
         let held = suspendLightAdjusting(on: [frame.url])
@@ -514,8 +454,6 @@ extension RollModel {
         isComparingAuto = false
     }
 
-    /// The inspector's Start from: Auto as Reset to Current Auto, or Original. Each clears every adjustment the frame holds,
-    /// every focus's, one undo step named for the choice.
     func startFrom(_ origin: AutomaticBaseline.Origin, for frame: Frame) {
         guard origin != startingPoint(for: frame) else { return }
         switch origin {
@@ -524,22 +462,14 @@ extension RollModel {
         }
     }
 
-    /// The Light tab's Reset Light (its Reset with Option held, as Lightroom's group headings): the
-    /// six Light values to zero in one undo step, Curves, masks, Presence and the pin kept. With nothing
-    /// left, the gesture's end releases an Auto pin, as Reset to Current Auto does; an Original stays.
     func resetLight(for frame: Frame) { reset(.light, for: frame) }
 
     func resetBalance(for frame: Frame) { reset(.balance, for: frame) }
 
-    /// Presence's five, Texture, Clarity, Dehaze, Vibrance and Saturation, cleared in one undo step, Light, the curves and the masks
-    /// kept, as Reset Light keeps Presence. A frame left with nothing lets its pin go, as Reset Light's does.
     func resetPresence(for frame: Frame) { reset(.presence, for: frame) }
 
-    /// Reset Color: Color's page cleared, Warmth and Magenta with Vibrance and Saturation, in one undo step, and everything
-    /// else kept, Detail's three among it though they are Presence's too. A frame left with nothing lets its pin go.
     func resetColor(for frame: Frame) { reset(AdjustInspectorTab.color.sliders, for: frame) }
 
-    /// Reset Detail: Texture, Clarity and Dehaze cleared in one undo step, and everything else kept.
     func resetDetail(for frame: Frame) { reset(AdjustInspectorTab.detail.sliders, for: frame) }
 
     func resetLens(for frame: Frame) { reset(.lens, for: frame) }
@@ -552,15 +482,10 @@ extension RollModel {
         cropEditor.activeTool = .crop
     }
 
-    /// A group reset. A Light-tab drag held on the frame is ended first and opened again after, as a paste ends and resumes one
-    /// (`suspendLightAdjusting`): its pending values reach the edit before the reset rather than over it, and what it sets after the
-    /// reset is printed from the cleared edit and written at its release (docs/presence-plan.md, section 3).
     private func reset(_ parts: ManualAdjustments.Parts, for frame: Frame, actionName: String = "Adjust Frame") {
         reset(for: frame, actionName: actionName) { $0.clearing(parts) }
     }
 
-    /// A page's reset, of sliders that are not a part by themselves: each back at zero. Presence with all five at zero is its
-    /// identity again, whatever version it had (`Presence.setting`).
     private func reset(_ sliders: [ManualAdjustments.Slider], for frame: Frame) {
         reset(for: frame, actionName: "Adjust Frame") { values in
             sliders.reduce(values) { cleared, slider in (try? cleared.setting(slider, to: 0)) ?? cleared }
@@ -578,16 +503,11 @@ extension RollModel {
         if manualEdits[frame.url] == nil { isComparingAuto = false }
     }
 
-    /// Update Automatic Baseline: the edit's values on its starting point taken again at the current
-    /// versions, an Original's at the neutral aim, so an Original with no refinement can update too.
-    /// A changed edit takes precedence while the request waits for the frame or the roll.
     func updateAutomaticBaseline(for frame: Frame) {
         guard let edit = manualEdits[frame.url], !edit.isEmpty else { return }
         replaceBaseline(for: frame, values: edit.adjustments, notes: edit.maskNotes, origin: edit.baseline.origin)
     }
 
-    /// Reapply Adjustments onto new bytes: placed shapes come across with their ids and names. Smart mask seeds
-    /// and removal patches belong to the old picture. An Auto edit with nothing left follows the roll again.
     func reapplyManualAdjustments(for frame: Frame) {
         let url = frame.url
         guard let old = heldManualEdits[url] else { return }
@@ -638,8 +558,6 @@ extension RollModel {
             guard !Task.isCancelled, generation == manualGeneration else { return }
             await prepareManualAdjustments(for: frame)
             guard !Task.isCancelled, generation == manualGeneration, undoState(for: frame) == startingState else { return }
-            // Pinned to the roll's settled decision, never to an aim it is about to leave. An Original
-            // reads no decision.
             if origin == .auto { guard await settledDecision(priority: .veryHigh) != nil else { return } }
             guard !Task.isCancelled, generation == manualGeneration, !isScanning, !isQuitting,
                   undoState(for: frame) == startingState,
@@ -657,22 +575,18 @@ extension RollModel {
                     stockDigest: digest, controls: controls, aim: aim,
                     analysisVersion: ExposureAnalysis.currentVersion, resolverVersion: DevelopmentResolver.currentVersion,
                     baseRender: Recipe.Render(settings: base, grain: grain), origin: origin)
-                // The held slider can be a step ahead of the print. Take that step before changing its gesture generation.
                 if lightAdjusting == frame.url, let queued = queuedLightSliderWrite,
                    queued.frame == frame.url, queued.generation == lightGestureGeneration {
                     queued.write()
                 }
-                // The held Light drag's printed values go into the upgrade, and the rest of the drag starts from it.
                 let held = suspendLightAdjusting(on: [frame.url])
                 defer { resumeLightAdjusting(on: held) }
                 let before = undoState(for: frame)
                 var currentValues = values
                 if held != nil, startingState.edit != nil {
-                    // A drag that cleared the last Auto adjustment released its pin.
                     guard let edit = before.edit else { return }
                     currentValues = values.setting(.sliders, from: edit.adjustments)
                 }
-                // The current baseline and the current compilers, Light, curves, masks and Presence alike.
                 let updated = try currentValues.updatingVersions()
                 manualEdits[frame.url] = ManualEdit(adjustments: updated, baseline: baseline,
                                                     curveVersion: ManualRenderSettings.currentVersion, maskNotes: notes)
@@ -687,7 +601,6 @@ extension RollModel {
         }
     }
 
-    /// Takes the frame's edit, held edit and issue for a later undo or redo.
     func undoState(for frame: Frame) -> ManualUndoState {
         ManualUndoState(edit: manualEdits[frame.url], held: heldManualEdits[frame.url], issue: manualErrors[frame.url])
     }
@@ -713,11 +626,8 @@ extension RollModel {
         return body()
     }
 
-    /// Registers the step back to `state`, named `actionName`; its Redo keeps the name.
     private func registerManualUndo(_ state: ManualUndoState, for frame: Frame,
                                     actionName: String = "Adjust Frame", reveal: Bool = true) {
-        // A step that brings a smart mask back brings its seed's name back: the sweep keeps that seed while the step exists. A
-        // removal's patch likewise: Try Again leaves the patch it replaced for its Undo to return to.
         undoSeeds.formUnion([state.edit, state.held].compactMap { $0 }.flatMap(\.adjustments.masks.rasters).map(\.id))
         undoPatches.formUnion([state.edit, state.held].compactMap { $0 }.flatMap(\.adjustments.removals).map(\.patch.id))
         guard let manager = manualUndoManager, manager.isUndoRegistrationEnabled else { return }
@@ -735,9 +645,6 @@ extension RollModel {
             restoreAgentManualUndo(state, for: current, actionName: actionName)
             return
         }
-        // A gradient moving under the pointer is let go first: the undo cannot sit inside its gesture. A Light drag still held is taken
-        // back with the step, unwritten, and goes on from what the undo leaves; the undo opens this frame, so a drag on another is
-        // left behind too.
         maskEditor.cancelPress()
         cropEditor.canvas?.cancelDrag()
         let held = suspendLightAdjusting(on: Set(roll?.frames.map(\.url) ?? []), writing: false)
@@ -760,7 +667,6 @@ extension RollModel {
         if developPhase == .done { developPhase = .idle }
     }
 
-    /// Restores committed edits below any active gesture. Returns the previous masks for selection reconciliation.
     func putBack(_ state: ManualUndoState, for frame: Frame, gestureAutoPin: AutomaticBaseline? = nil) -> [Mask] {
         let url = frame.url
         let masksBefore = masks(for: frame)
@@ -771,7 +677,6 @@ extension RollModel {
         manualEdits[url] = state.edit
         heldManualEdits[url] = state.held
         manualErrors[url] = state.issue
-        // A historical baseline may never attach itself to a replaced RAW via Undo.
         if let edit = state.edit {
             let verified = manualReadySources[url]
             if verified?.sha256 != edit.baseline.sourceSHA256 || verified?.source != SourceStamp.of(url) {
@@ -800,9 +705,6 @@ extension RollModel {
         return masksBefore
     }
 
-    /// Registers a paste's step back to `states`, every frame it wrote, named `actionName`; its Redo keeps the name. With `reveal`,
-    /// a paste on one frame, the Undo selects and opens that frame as any edit's does; a batch's moves neither the selection nor the
-    /// page (docs/context-menus-plan.md, rule 6).
     func registerPasteUndo(_ states: [PasteUndoState], actionName: String, reveal: Bool, preserveGestures: Bool = false,
                            autoPins: [URL: AutomaticBaseline] = [:]) {
         let edits = states.flatMap { [$0.edit.edit, $0.edit.held].compactMap { $0 } }
@@ -867,8 +769,6 @@ extension RollModel {
         if developPhase == .done { developPhase = .idle }
     }
 
-    /// Every frame's own Rated at and Lab balance at once, as a paste and its Undo give them: one write, so the roll's choices are
-    /// saved once (`settingsChanged`), not once a frame. Whether that saved them.
     func writeOverrides(_ own: [URL: FrameControls], agentSaveScope: AgentChoiceSaves.Scope? = nil) -> Bool {
         guard own != overrides else { return false }
         let saves = roll != nil && !isScanning && manualRestoreTask == nil
@@ -880,7 +780,6 @@ extension RollModel {
         return saves
     }
 
-    /// Saves a frame a paste or its Undo wrote, unless saving the roll's choices just did (`writeOverrides`).
     func savePasted(_ frame: Frame, choicesSaved: Bool, onSave: ((ManualSaveOutcome) -> Void)? = nil) {
         if choicesSaved && savesWithChoices(frame.url) { recordAgentFrameChange(for: frame) }
         else { saveManualFrame(frame, onSave: onSave) }
@@ -899,8 +798,6 @@ extension RollModel {
         if let frame = roll?.frames.first(where: { $0.url == url }) { recordAgentFrameChange(for: frame) }
     }
 
-    /// A held edit is the frame's own again once its RAW is back as the bytes the edit was pinned
-    /// on, as a replaced RAW put back is.
     private func releaseHeldManual(_ url: URL, sha256: String?) {
         guard manualEdits[url] == nil, let held = heldManualEdits[url], held.baseline.sourceSHA256 == sha256 else { return }
         manualEdits[url] = held
@@ -911,8 +808,6 @@ extension RollModel {
 
     func saveManualChoices(finishingRestore: Bool = false) {
         guard (!isScanning || finishingRestore), manualRestoreTask == nil, let roll else { return }
-        // Save roll choices through frames that already need a recipe. A first save on an
-        // untouched copy of a missing raw can overwrite the missing raw's journal.
         let scope = agentChoiceSaves.scope
         for frame in roll.frames where scope?.frames.contains(frame.url) ?? true {
             if savesWithChoices(frame.url) { saveManualFrame(frame, onSave: scope?.callbacks[frame.url]) }
@@ -920,9 +815,6 @@ extension RollModel {
         }
     }
 
-    /// Whether saving the roll's choices saves the frame: its recipe was read, and it has an edit, a held one, its own controls
-    /// (stock, Rated at, Lab balance, grain or halation), or a recipe, read or on its way from a save this session began. So a frame given
-    /// only its own stock has its first recipe saved, and one that follows the roll again before that save lands is saved again.
     private func savesWithChoices(_ url: URL) -> Bool {
         manualLoaded.contains(url) && (manualEdits[url] != nil || heldManualEdits[url] != nil || manualRecipes[url] != nil
             || overrides[url] != nil || manualSaveTasks[url] != nil)
@@ -930,8 +822,6 @@ extension RollModel {
 
     func saveManualFrame(_ frame: Frame, onSave: ((ManualSaveOutcome) -> Void)? = nil) {
         recordAgentFrameChange(for: frame)
-        // A frame whose files are on their way out of the roll was saved before they went (`RollModel+Frames`); a save
-        // now would leave a recipe beside a raw that is no longer there. A raw removed outside the app also keeps its last save.
         guard let stock = stock(for: frame), !movingFrames.contains(frame.url), !SourceStamp.isMissing(frame.url) else {
             onSave?(.failed)
             return
@@ -949,7 +839,6 @@ extension RollModel {
         let edit = saved.edit, hold = saved.held
         let released = releasedHeldEdits[frame.url]?.sha256
         let previous = manualRecipes[frame.url], digest = stockDigests[stockIndex(for: frame)]
-        // The mapping the frame's pictures are shown with, so the recipe records the one its preview has.
         let gamut = outputGamut(for: frame)
         let preceding = manualSaveTasks[frame.url]
         manualSaveMessage = "Saving adjustments…"
@@ -960,7 +849,6 @@ extension RollModel {
             do {
                 let verified = try await Task.detached(priority: .utility) { try SourceDigests.shared.digest(of: frame.url) }.value
                 if let released, released != verified.sha256 { throw ManualSaveError.sourceChanged }
-                // Back on the bytes it was pinned on, a held edit is saved as the frame's edit.
                 let restored = edit == nil && hold?.baseline.sourceSHA256 == verified.sha256
                 let manual = restored ? hold : edit, held = restored ? nil : hold
                 let (saveStock, saveDigest) = archivedBaselineStock(for: manual, installed: stock, digest: digest)
@@ -972,8 +860,6 @@ extension RollModel {
                         editRevision: revision, editLineage: lineage, heldManual: held, sourceSHA256: verified.sha256,
                         decoderVersion: decoder, outputGamut: gamut)
                 } catch {
-                    // Preserve undo intent for an unavailable baseline without pretending it
-                    // can be re-resolved. Rendering/export remain blocked until explicit update.
                     guard let manual else { throw error }
                     var recorded = manual.baseline.baseRender.settings
                     if let compiled = previous?.render.manual, compiled.adjustments == manual.adjustments,
@@ -989,8 +875,6 @@ extension RollModel {
                         editRevision: revision, editLineage: lineage, heldManual: held, resolved: recorded, outputGamut: gamut)
                 }
                 if let manual, manual.baseline.sourceSHA256 != verified.sha256 { throw ManualSaveError.sourceChanged }
-                // When the roll's stock is missing, keep its original stock reference in recipes for
-                // frames following the roll so unrelated edits never overwrite it with the preview fallback.
                 if own.stock == nil, let missingRollID {
                     if let prevStock = previous?.stock, prevStock.id == missingRollID {
                         recipe.stock = prevStock
@@ -1025,9 +909,6 @@ extension RollModel {
                 if let failure = manualSaveFailures.values.first { manualSaveMessage = failure.message }
                 else if revision == editRevision { manualSaveMessage = nil }
             } catch RecipeWriter.Failure.missingRaster, RecipeWriter.Failure.missingPatch {
-                // A seed that is nowhere, or a removal's patch, is this frame's issue (`maskSeedIssue`): the writer wrote nothing, the edit stays here, and
-                // the session's saves are not failed by it, so no other frame waits. A save of the frame after its mask goes, or after
-                // its pack is back beside the raw, writes it.
                 guard generation == manualGeneration else { return }
                 maskSeedUnsaved.insert(frame.url)
                 manualSaveFailures[frame.url] = nil
@@ -1036,7 +917,6 @@ extension RollModel {
                 else if revision == editRevision { manualSaveMessage = nil }
             } catch {
                 guard generation == manualGeneration else { return }
-                // The raw can disappear after its save is queued. Keep the last recipe and let other frames save.
                 if SourceStamp.isMissing(frame.url) {
                     clearMissingSourceSaveFailures()
                     if revision == editRevision { manualSaveMessage = manualSaveFailures.values.first?.message }
@@ -1050,7 +930,6 @@ extension RollModel {
         }
     }
 
-    /// A save failure for a missing raw should no longer hold up the roll.
     func clearMissingSourceSaveFailures() {
         let missing = manualSaveFailures.keys.filter(SourceStamp.isMissing)
         guard !missing.isEmpty else { return }
@@ -1063,7 +942,6 @@ extension RollModel {
         clearMissingSourceSaveFailures()
         manualSaveFailed = false
         guard let roll else { return }
-        // Only the saves that failed, and those a lost seed held back: a frame whose recipe could not be read must not be saved over it.
         for frame in roll.frames where manualLoaded.contains(frame.url)
             && (manualSaveFailures[frame.url] != nil || maskSeedUnsaved.contains(frame.url)) {
             saveManualFrame(frame)
@@ -1076,7 +954,6 @@ extension RollModel {
             await restoration.value
             try validate?()
         }
-        // Frames a lost seed held back are tried again, once: a pack put back beside the raw since then gives the seed back.
         for frame in roll?.frames ?? [] where maskSeedUnsaved.contains(frame.url) && manualLoaded.contains(frame.url) {
             saveManualFrame(frame)
         }
@@ -1099,8 +976,6 @@ extension RollModel {
         if manualSaveFailed { throw ManualSaveError.failed(manualSaveMessage ?? "Adjustments could not be saved") }
     }
 
-    /// A save whose library write failed stays with the writer until its flush persists it; then
-    /// it is saved, with its revision or a later one, and no longer a failure.
     private func adoptFlushed(_ persisted: [URL: Recipe]) {
         var cleared = false
         for (url, recipe) in persisted where manualLoaded.contains(url) {
@@ -1120,7 +995,6 @@ extension RollModel {
     }
 
     func clearManualSession() {
-        // A Halation gesture does not outlive the roll it began on.
         suspendHalationAdjusting(writing: false)
         manualRestoreTask?.cancel()
         manualRestoreTask = nil
@@ -1144,9 +1018,6 @@ extension RollModel {
         isRestoringManual = false
     }
 
-    /// Lets go of everything the session holds for the frame at `url`, which has left the roll (`dropFrames`): its edit and
-    /// the one held aside, its recipe as read, what stood in the way of its saves, and a
-    /// smart mask's selection still running for it. Its recipe beside its raw went with the raw, as it was last saved.
     func forgetManual(_ url: URL) {
         for key in smartMasks.runs.keys where key.frame == url { stopSelection(key) }
         manualGestures[url] = nil; manualSaveTasks[url] = nil
@@ -1176,8 +1047,6 @@ extension RollModel {
                 }
             }
             guard !Task.isCancelled, generation == manualGeneration else { return }
-            // The protected journal carries the latest roll choices even if a v1 binary
-            // replaced its ordinary sidecars. Do not replace choices after an intervening edit.
             let latest = RestoredRoll(frames: roll.frames, checked: restored)
             isApplyingRestoredChoices = true
             if !manualChoicesChangedDuringRestore {
@@ -1186,11 +1055,6 @@ extension RollModel {
             }
             restoreFrameLooks(for: roll.frames, checked: restored)
             isApplyingRestoredChoices = false
-            // On a locked card only the journal records a develop, so the sidecars the roll opened
-            // with gave neither the folder it developed to nor the measurements it printed from.
-            // The recipes' measurement of a frame's raw as it is now is its measurement, in place of
-            // one its decode gave first: the roll balances only after this, so its first decision
-            // does not depend on which finished first.
             if chosenDevelopFolder == nil, let folder = latest.destination {
                 chosenDevelopFolder = restoredDevelopFolder(folder, for: roll)
             }
@@ -1202,9 +1066,7 @@ extension RollModel {
             for frame in roll.frames { recordAgentFrameChange(for: frame) }
             manualRestoreTask = nil
             isRestoringManual = false
-            // A switch can already be scanning the next roll while it waits for this save.
             if manualChoicesChangedDuringRestore { saveManualChoices(finishingRestore: true) }
-            // The roll's choices are restored: its decision can be taken once every frame is measured.
             autoControlsChanged()
             balanceIfReady()
         }
@@ -1212,18 +1074,12 @@ extension RollModel {
 }
 
 extension RollModel {
-    /// Reads the frame's saved recipe into the session. A raw that cannot be read, as a share can
-    /// fail to for a moment, leaves its saved adjustments unknown rather than absent: the frame stays
-    /// out of `manualLoaded`, so nothing saves over them, with an error that reading it again
-    /// clears, from the inspector's Retry or before the next develop (`retryUnreadManualRecipes`).
     func loadManualRecipe(for frame: Frame, generation: UUID) async -> ManualLoad {
         defer {
             if generation == manualGeneration, manualLoaded.contains(frame.url) { recordAgentFrameChange(for: frame) }
         }
         do {
             let recipe = try await RecipeWriter.shared.load(for: frame, library: recipeLibrary)
-            // A held edit on the bytes it was pinned on is the frame's: its RAW was put back while the app
-            // was closed, or a build before 2026-10-22 saved it held, and copies of the roll share that record.
             var restored: SourceDigests.Verified?
             if let recipe, recipe.manual == nil, recipe.heldManual != nil {
                 restored = try await Task.detached(priority: .userInitiated) { try SourceDigests.shared.digest(of: frame.url) }.value
@@ -1244,7 +1100,6 @@ extension RollModel {
             editRevision = max(editRevision, recipe.editRevision ?? 0)
             if let lineage = recipe.editLineage {
                 manualLineages[frame.url] = lineage
-                // An arrival keeps its own journal, while new records use a lineage from this roll.
                 if !FrameFiles.isIncoming(recipe, for: frame) {
                     editLineage = RecipeWriter.rollLineage(lineage, of: frame)
                 }
@@ -1269,8 +1124,6 @@ extension RollModel {
         }
     }
 
-    /// Reads again the recipes the restore could not read, so a moment's failure to read a raw
-    /// does not keep the roll from developing until it is opened again.
     func retryUnreadManualRecipes(_ frames: [Frame]) async {
         let generation = manualGeneration
         for frame in frames where !manualLoaded.contains(frame.url) {
@@ -1279,26 +1132,17 @@ extension RollModel {
     }
 }
 
-// MARK: - Masks
-
-/// A mask's gestures, each one undo step with its name. Masks are part of the frame's edit, so they ride the
-/// path Light does: a gesture opens, `setManualAdjustments` writes through it, and its end registers the step
-/// and saves. A slider or Amount goes that same way and touches nothing but its value, so `Mask.coverage` is
-/// the same before and after, and no coverage is rebuilt (plan section 4, rule 2).
 extension RollModel {
     func masks(for frame: Frame) -> [Mask] { manualAdjustments(for: frame).masks.masks }
 
     func mask(_ id: UUID, for frame: Frame) -> Mask? { masks(for: frame).first { $0.id == id } }
 
-    /// The selected mask, on the frame showing.
     func selectedMask(for frame: Frame) -> Mask? { maskEditor.selection.flatMap { mask($0.mask, for: frame) } }
 
-    /// A mask's name, from the edit's notes, not its pixels: renaming one never develops it again.
     func maskName(_ id: UUID, for frame: Frame) -> String {
         manualEdits[frame.url]?.maskNotes.names[id.uuidString] ?? "Mask"
     }
 
-    /// What the frame's compiler lets a first mask do (`MaskCompilerGate`).
     func maskCompilerGate(for frame: Frame) -> MaskCompilerGate {
         let edit = manualEdits[frame.url]
         return .forFirstMask(curveVersion: edit?.curveVersion, adjustments: edit?.adjustments ?? .identity)
@@ -1314,21 +1158,14 @@ extension RollModel {
         return manualEdits[frame.url]?.curveVersion ?? ManualRenderSettings.currentVersion
     }
 
-    /// Whether a tile can start a mask: a mask is a first edit, so it waits for what a slider does, and its
-    /// compiler has a say, and a frame holds so many.
     func canAddMask(_ frame: Frame) -> Bool {
         canAdjust(frame) && maskCompilerGate(for: frame) != .needsUpdate && masks(for: frame).count < MaskSet.maximumMasks
     }
 
-    /// Whether the masks' handles and overlay step back, and a press on the picture does nothing: Space,
-    /// Compare to Auto, the clipping view, and a frame that cannot be adjusted.
     func masksStandDown(_ frame: Frame) -> Bool {
         isComparing || isComparingAuto || lightClipping != nil || !canAdjust(frame)
     }
 
-    /// Whether the mask the overlay shows on `frame` evaluates its selection per pixel in the print (tier 2, `MaskRefiner.perPixelPlan`
-    /// over the frame's whole list, so its place in the list counts), for the sharp raster to read as the print does. False for a
-    /// component shown alone, which prints with no such thing, and for what is not the selected or hovered mask.
     func overlayReadsPerPixel(for frame: Frame) -> Bool {
         let editor = maskEditor
         let id: UUID?
@@ -1346,13 +1183,9 @@ extension RollModel {
         return MaskRefiner.perPixelPlan(all).contains { $0.slot == slot }
     }
 
-    /// What the overlay shows on `frame` now, by the plan's rule (`MaskOverlayVisibility`): the selected mask's
-    /// components with any shape in progress, or the row the pointer rests on's; nil for nothing.
     func overlayComponents(for frame: Frame) -> [MaskComponent]? {
         let editor = maskEditor
         guard editor.selection != nil || editor.hover != nil else { return nil }
-        // A slider moving hides it whatever else holds (`MaskOverlayVisibility`): asked first, so the overlay reads no mask, and a
-        // write of the slider's does not build the overlay again at each step (measured, G).
         guard !editor.isAdjusting else { return nil }
         let inputs = MaskOverlayVisibility.Inputs(standsDown: masksStandDown(frame), isAdjusting: editor.isAdjusting, isPlacing: editor.isPlacing,
                                                   isHovering: editor.hover != nil, hasSelection: editor.selection != nil,
@@ -1371,7 +1204,6 @@ extension RollModel {
             switch editor.hover {
             case .mask(let id): return mask(id, for: frame)?.components
             case .component(let id, let index):
-                // That component alone, as it selects.
                 guard let components = mask(id, for: frame)?.components, components.indices.contains(index) else { return nil }
                 return [MaskComponent(shape: components[index].shape, invert: components[index].invert)]
             case nil: return nil
@@ -1379,7 +1211,6 @@ extension RollModel {
         }
     }
 
-    /// A picture's far corner in `MaskSpace`, by its shape, for a gradient placed with no pointer.
     private func maskExtent(for frame: Frame) -> MaskPoint {
         frame.info.isPortrait ? MaskPoint(x: 2.0 / 3, y: 1) : MaskPoint(x: 1, y: 2.0 / 3)
     }
@@ -1502,7 +1333,6 @@ extension RollModel {
         return MaskLens(correction, extent: maskExtent(for: snapshot.frame))
     }
 
-    /// Moves gradients and brushes into the picture shown. A brush with an unavailable measured shape stays as stored.
     func inPicture(_ mask: Mask, lens: MaskLens?) -> Mask {
         guard let lens else { return mask }
         var moved = mask
@@ -1523,7 +1353,6 @@ extension RollModel {
         if moved != mask { replaceMask(moved, for: frame) }
     }
 
-    /// The gradient Return would place on `frame`, which a shape's number resets to.
     func placedShape(_ tool: MaskEditor.Tool, for frame: Frame) -> MaskShape? {
         let geometry = geometrySettings(for: frame)
         let resolved: ResolvedGeometry?
@@ -1536,8 +1365,6 @@ extension RollModel {
         return MaskHandleModel.placed(tool, extent: maskExtent(for: frame), resolved: resolved)
     }
 
-    /// A tile, or M or Shift-M: the tab comes up, and a tool is in hand if the frame can take a mask. With
-    /// `operation`, adding to the selected mask. The keyboard goes to the photograph, where Return places one.
     func armMaskTool(_ tool: MaskEditor.Tool, adding operation: MaskOperation? = nil) {
         guard let frame = shownFrame else { return }
         showInspector(tab: .masks)
@@ -1546,13 +1373,11 @@ extension RollModel {
         maskEditor.requestPhotographFocus()
     }
 
-    /// Whether the selected mask can take another component.
     func canAddComponent(for frame: Frame) -> Bool {
         guard canAdjust(frame), let mask = selectedMask(for: frame) else { return false }
         return mask.components.count < MaskSet.maximumComponents
     }
 
-    /// N: a tool like the selected mask's last component, for a new mask.
     func armToolLikeSelected() {
         guard let frame = shownFrame, let last = selectedMask(for: frame)?.components.last else { return }
         switch last.shape {
@@ -1563,10 +1388,6 @@ extension RollModel {
         }
     }
 
-    /// Opens the gesture of a drawn shape and writes it: a new mask, named and selected by the caller, or a
-    /// component of the selected one. What it writes stays in that gesture to its end. Taking a first mask
-    /// moves an edit from a compiler that renders it the same way to the current one, inside this same step.
-    /// Nil if the frame cannot take it, with nothing changed.
     func beginDrawnShape(_ shape: MaskShape, tool: MaskEditor.Tool, operation: MaskOperation?, for frame: Frame) -> MaskEditor.Selection? {
         let shape = shape.geometry == nil ? shape.stamped((maskEditor.lens(on: frame) ?? maskLens(for: frame, settings: lensSettings(for: frame)))?.picture) : shape
         if let operation {
@@ -1599,8 +1420,6 @@ extension RollModel {
         return true
     }
 
-    /// Return with a gradient tool in hand: one in the usual place, as one step, selected and showing, so a
-    /// gradient needs no pointer. Whether one was placed.
     @discardableResult func placeArmedGradient() -> Bool {
         let editor = maskEditor
         guard let frame = shownFrame, let tool = editor.tool, !masksStandDown(frame), let shape = placedShape(tool, for: frame) else { return false }
@@ -1612,7 +1431,6 @@ extension RollModel {
         return true
     }
 
-    /// "Linear 1", the lowest number no mask has.
     func nextMaskName(_ title: String, for frame: Frame) -> String {
         let names = Set(masks(for: frame).map { maskName($0.id, for: frame) })
         var number = 1
@@ -1620,7 +1438,6 @@ extension RollModel {
         return "\(title) \(number)"
     }
 
-    /// `mask` in place of the one with its id, through the path a Light slider takes. Whether it was written.
     @discardableResult private func replaceMask(_ mask: Mask, for frame: Frame) -> Bool {
         let values = manualAdjustments(for: frame)
         guard let set = try? values.masks.replacing(mask) else { return false }
@@ -1628,9 +1445,6 @@ extension RollModel {
         return self.mask(mask.id, for: frame) == mask
     }
 
-    /// One whole gesture of its own: a press under way ends first, so that it stays one step too. That press writes the edit as it
-    /// ends (a stroke, a gradient's drag), so `change` reads the masks it changes for itself: a copy read before this call is the
-    /// edit without the press, and writing it would take the press away again.
     private func maskStep(for frame: Frame, _ actionName: String, _ change: () -> Void) {
         maskEditor.finishPress()
         guard canAdjust(frame) else { return }
@@ -1639,7 +1453,6 @@ extension RollModel {
         endManualGesture(for: frame, actionName: actionName)
     }
 
-    /// A step that changes the mask `id` alone: `change` gets it as the press that just ended left it.
     private func maskStep(for frame: Frame, _ actionName: String, changing id: UUID, _ change: (inout Mask) -> Void) {
         maskStep(for: frame, actionName) {
             guard var mask = mask(id, for: frame) else { return }
@@ -1648,38 +1461,29 @@ extension RollModel {
         }
     }
 
-    // MARK: Sliders
-
-    /// A mask's Light control, in a gesture its row opens.
     func setMaskValue(_ control: ManualAdjustments.Control, to value: Float, mask id: UUID, for frame: Frame) {
         guard var mask = mask(id, for: frame), let values = try? mask.adjustments.setting(control, to: value) else { return }
         mask.adjustments = values
         replaceMask(mask, for: frame)
     }
 
-    /// A mask's Amount, stored 0 to 2, in a gesture its row opens.
     func setMaskAmount(_ amount: Float, mask id: UUID, for frame: Frame) {
         guard var mask = mask(id, for: frame), amount.isFinite, Mask.amountRange.contains(amount) else { return }
         mask.amount = amount
         replaceMask(mask, for: frame)
     }
 
-    /// A mask's Warmth or Magenta, in a gesture its row opens.
     func setMaskBalance(_ control: MaskBalanceControl, to value: Float, mask id: UUID, for frame: Frame) {
         guard var mask = mask(id, for: frame), MaskBalance.range.contains(value) else { return }
         mask.balance = control.setting(value, in: mask.balance)
         replaceMask(mask, for: frame)
     }
 
-    /// A mask row's gesture began (`MaskPanel`): a slider's drag, a scrub of its number, a key's step or a typed value. Its
-    /// values go to the print alone (`moveMaskValue`, `moveMaskAmount`) until `endMaskAdjusting`.
     func beginMaskAdjusting(for frame: Frame) {
         beginManualGesture(for: frame)
         maskEditor.sliderBegan()
     }
 
-    /// A mask's Light control from its row, inside the gesture the row opened: to the print (`MaskEditor.printedValues`), so the
-    /// edit, and the tab that reads it, change once, as the gesture ends. With no gesture open, to the edit.
     func moveMaskValue(_ control: ManualAdjustments.Control, to value: Float, mask id: UUID, for frame: Frame) {
         guard maskEditor.isAdjusting else { return setMaskValue(control, to: value, mask: id, for: frame) }
         guard var values = movingValues(of: id, for: frame), let adjusted = try? values.adjustments.setting(control, to: value) else { return }
@@ -1687,7 +1491,6 @@ extension RollModel {
         maskEditor.print(values)
     }
 
-    /// A mask's Amount from its row, as `moveMaskValue`.
     func moveMaskAmount(_ amount: Float, mask id: UUID, for frame: Frame) {
         guard maskEditor.isAdjusting else { return setMaskAmount(amount, mask: id, for: frame) }
         guard var values = movingValues(of: id, for: frame), amount.isFinite, Mask.amountRange.contains(amount) else { return }
@@ -1695,7 +1498,6 @@ extension RollModel {
         maskEditor.print(values)
     }
 
-    /// A mask's Warmth or Magenta from its row, as `moveMaskValue`.
     func moveMaskBalance(_ control: MaskBalanceControl, to value: Float, mask id: UUID, for frame: Frame) {
         guard maskEditor.isAdjusting else { return setMaskBalance(control, to: value, mask: id, for: frame) }
         guard var values = movingValues(of: id, for: frame), MaskBalance.range.contains(value) else { return }
@@ -1703,15 +1505,12 @@ extension RollModel {
         maskEditor.print(values)
     }
 
-    /// A mask's values as its row moves them: what the print took last, or the edit's as the gesture began.
     private func movingValues(of id: UUID, for frame: Frame) -> MaskEditor.PrintedValues? {
         if let printed = maskEditor.printedValues, printed.frame == frame.url, printed.mask == id { return printed }
         guard canAdjust(frame), let mask = mask(id, for: frame) else { return nil }
         return MaskEditor.PrintedValues(frame: frame.url, mask: id, amount: mask.amount, adjustments: mask.adjustments, balance: mask.balance)
     }
 
-    /// A mask row's gesture ended: the edit takes what the print took, before the print lets go of it in the same turn (as a
-    /// gradient's release does), so the film on screen is the edit's and no render starts for it; then the one undo step.
     func endMaskAdjusting(for frame: Frame) {
         if let values = maskEditor.printedValues, values.frame == frame.url, var mask = mask(values.mask, for: frame) {
             mask.amount = values.amount
@@ -1723,7 +1522,6 @@ extension RollModel {
         endManualGesture(for: frame, actionName: "Adjust Mask")
     }
 
-    /// A component's shape, in a gesture a press or a number's row opens.
     func setComponentShape(_ shape: MaskShape, of id: UUID, component: Int, for frame: Frame) {
         guard var mask = mask(id, for: frame), mask.components.indices.contains(component),
               mask.components[component].shape != shape else { return }
@@ -1731,15 +1529,11 @@ extension RollModel {
         replaceMask(inPicture(mask, lens: maskEditor.lens(on: frame) ?? maskLens(for: frame, settings: lensSettings(for: frame))), for: frame)
     }
 
-    /// A component added at the end of a mask, in a gesture of the caller's: the drive hook's stand-in for painting a stroke until the
-    /// brush's painting UI lands. Whether it was written.
     @discardableResult func appendMaskComponent(_ component: MaskComponent, to id: UUID, for frame: Frame) -> Bool {
         guard var mask = mask(id, for: frame) else { return false }
         mask.components.append(component)
         return replaceMask(inPicture(mask, lens: maskEditor.lens(on: frame) ?? maskLens(for: frame, settings: lensSettings(for: frame))), for: frame)
     }
-
-    // MARK: Steps
 
     func renameMask(_ id: UUID, to name: String, for frame: Frame) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1747,8 +1541,6 @@ extension RollModel {
         maskStep(for: frame, "Rename Mask") { manualEdits[frame.url]?.maskNotes.names[id.uuidString] = name }
     }
 
-    /// A copy beside its original, selected. A copy of a mask whose selection is being found waits for it with its original
-    /// (`joinSelection`).
     func duplicateMask(_ id: UUID, for frame: Frame) {
         guard canAddMask(frame), mask(id, for: frame) != nil else { return }
         var made: UUID?
@@ -1770,7 +1562,6 @@ extension RollModel {
         maskEditor.selection = MaskEditor.Selection(mask: made, component: nil)
     }
 
-    /// A mask's switch: off, it changes no pixel and keeps everything.
     func setMaskEnabled(_ isEnabled: Bool, mask id: UUID, for frame: Frame) {
         guard let mask = mask(id, for: frame), mask.isEnabled != isEnabled else { return }
         maskStep(for: frame, isEnabled ? "Turn Mask On" : "Turn Mask Off", changing: id) { $0.isEnabled = isEnabled }
@@ -1785,7 +1576,6 @@ extension RollModel {
         }
     }
 
-    /// Delete: the selected component if it has others beside it, or else the mask. Whether it took the key.
     func deleteSelection(for frame: Frame) -> Bool {
         guard canAdjust(frame), let selection = maskEditor.selection, let mask = mask(selection.mask, for: frame) else { return false }
         if let component = selection.component, mask.components.count > 1 {
@@ -1796,8 +1586,6 @@ extension RollModel {
         return true
     }
 
-    /// Invert: of the selected component, or with only the mask selected, its first (a mask has no Invert of
-    /// its own, plan section 6, since what it means depends on the shape).
     func invertSelectedComponent(for frame: Frame) {
         guard let selection = maskEditor.selection, let mask = mask(selection.mask, for: frame) else { return }
         let index = selection.component ?? 0
@@ -1808,7 +1596,6 @@ extension RollModel {
         }
     }
 
-    /// A component's Add, Subtract or Intersect. The first is always added.
     func setComponentOperation(_ operation: MaskOperation, component: Int, of id: UUID, for frame: Frame) {
         guard let mask = mask(id, for: frame), component > 0, mask.components.indices.contains(component),
               mask.components[component].operation != operation else { return }
@@ -1818,8 +1605,6 @@ extension RollModel {
         }
     }
 
-    /// A component out of its mask; the last one left takes the mask with it. The one that comes first
-    /// after is added, since a mask starts from nothing and has nothing to subtract from.
     func removeComponent(_ component: Int, of id: UUID, for frame: Frame) {
         guard let mask = mask(id, for: frame), mask.components.indices.contains(component) else { return }
         guard mask.components.count > 1 else {
@@ -1833,15 +1618,12 @@ extension RollModel {
         }
     }
 
-    /// Reset masks: every mask gone in one step, Light, curves and the pin kept, unless nothing else was
-    /// holding it, when it goes as it does for Reset Light.
     func resetMasks(for frame: Frame) {
         guard !manualAdjustments(for: frame).masks.isEmpty else { return }
         maskStep(for: frame, "Reset Masks") { setManualAdjustments(manualAdjustments(for: frame).settingMasks(.empty), for: frame) }
         if manualEdits[frame.url] == nil { isComparingAuto = false }
     }
 
-    /// The previous or next mask in the list, wrapping; the first if none is selected.
     func selectMask(by offset: Int, for frame: Frame) {
         let all = masks(for: frame)
         guard !all.isEmpty else { return }
@@ -1850,8 +1632,6 @@ extension RollModel {
         maskEditor.selection = MaskEditor.Selection(mask: all[next].id, component: nil)
     }
 
-    /// The selection after an Undo or a Redo. Only where the masks' list is on screen: elsewhere nothing shows
-    /// a selection, and one left behind would reappear with its handles.
     private func reconcileMaskSelection(from old: [Mask], for frame: Frame) {
         guard openAdjustSection == .masks, isAdjustmentsShown, frame.url == shownFrame?.url else {
             maskEditor.selection = nil
@@ -1861,20 +1641,13 @@ extension RollModel {
     }
 }
 
-/// The alert shown when adjustments could not be saved before the roll goes, as another roll opens or
-/// the app quits: Retry, keep the roll open, or go on without saving them.
 struct UnsavedAdjustments {
     enum Answer { case retry, keep, discard }
 
-    /// Why the adjustments could not be saved.
     var error: any Error
-    /// The second button's title, which keeps the roll open, and the third's, which goes on without them.
     var keep: String
     var discard: String
 
-    /// Shows the alert and waits for its answer, as `RollModel.askAboutUnsavedAdjustments` does unless a
-    /// test gives its own. A test process cannot answer an alert and would wait for ever, so it stops
-    /// here instead.
     @MainActor static func alert(_ unsaved: UnsavedAdjustments) -> Answer {
         if ProcessInfo.isRunningTests {
             fatalError("A test reached the unsaved adjustments alert: give the model its own askAboutUnsavedAdjustments")

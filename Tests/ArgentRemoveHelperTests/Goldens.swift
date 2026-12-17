@@ -1,10 +1,7 @@
 import Foundation
 @testable import ArgentRemoveHelper
 
-/// The tensors package H1 recorded from ObjectClear in PyTorch (`$R/goldens`, outside the repository and never in Git): four runs,
-/// every tensor a port crosses. Suites that read them are enabled only where the folder is, with the reason.
 struct Goldens {
-    /// `ARGENT_REMOVE_GOLDENS`, else where the research keeps them.
     static let root: URL = {
         if let path = ProcessInfo.processInfo.environment["ARGENT_REMOVE_GOLDENS"] { return URL(fileURLWithPath: path, isDirectory: true) }
         return URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
@@ -20,7 +17,6 @@ struct Goldens {
     let height: Int
     let steps: Int
     let guidance: Float
-    /// UNet rows a step: 2 when guided.
     let batch: Int
 
     init(_ run: String) throws {
@@ -36,7 +32,6 @@ struct Goldens {
     var latentWidth: Int { width / 8 }
     var latentHeight: Int { height / 8 }
 
-    /// A float32 `.npy`, little-endian, C order: its values.
     func tensor(_ name: String) throws -> [Float] {
         let data = try Data(contentsOf: folder.appendingPathComponent(name + ".npy"))
         let headerLength = Int(data[8]) | Int(data[9]) << 8
@@ -52,7 +47,6 @@ struct Goldens {
         try tensor(String(format: "step_%02d/", index) + name)
     }
 
-    /// A recorded PNG's bytes: `channels` 3 for the pictures, 1 for the mask and the maps.
     func picture(_ name: String, channels: Int, latent: Bool = false) throws -> [UInt8] {
         let w = latent ? latentWidth : width, h = latent ? latentHeight : height
         guard let bytes = Pictures.pixels(of: folder.appendingPathComponent(name + ".png"), width: w, height: h, channels: channels) else {
@@ -62,7 +56,6 @@ struct Goldens {
     }
 }
 
-/// The worst difference of two tensors, and how many values differ at all.
 func difference(_ a: [Float], _ b: [Float]) -> (worst: Float, differing: Int) {
     precondition(a.count == b.count, "\(a.count) values against \(b.count)")
     var worst: Float = 0, differing = 0
@@ -73,7 +66,6 @@ func difference(_ a: [Float], _ b: [Float]) -> (worst: Float, differing: Int) {
     return (worst, differing)
 }
 
-/// Peak signal to noise of two 8-bit pictures, in dB.
 func psnr(_ a: [UInt8], _ b: [UInt8]) -> Double {
     precondition(a.count == b.count)
     var squared = 0.0

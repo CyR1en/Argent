@@ -58,7 +58,6 @@ import Testing
         #expect(graph.selectedPoint == 4)
         #expect(phases.isEmpty)
 
-        // Return at the white end adds before it, on the existing point curve.
         let before = graph.curve.compiled().samples
         graph.keyDown(with: try key(.carriageReturn))
         #expect(graph.curve.points.count == 6 && graph.selectedPoint == 4)
@@ -68,7 +67,6 @@ import Testing
         #expect(zip(before, graph.curve.compiled().samples).allSatisfy { abs($0 - $1) <= 1.0 / 255 })
         #expect(phases == [true, false])
 
-        // Arrows edit the added point, and Shift-Return adds before the selected one.
         graph.keyDown(with: try key(.upArrow))
         #expect(graph.curve.points[4] == (try CurvePoint(input: 223, output: added.output + 1)))
         graph.select(2)
@@ -77,7 +75,6 @@ import Testing
         graph.keyDown(with: try key(.enter))
         #expect(graph.selectedPoint == 3 && graph.curve.points[3].input == 112)
 
-        // Delete removes the selected interior point and selects the one after it.
         graph.keyDown(with: try typed("\u{7f}", keyCode: 51))
         #expect(graph.curve.points.count == 7 && graph.selectedPoint == 3 && graph.curve.points[3].input == 128)
         graph.select(0)
@@ -85,7 +82,6 @@ import Testing
         #expect(graph.curve.points.count == 7)
         #expect(phases.count == 10)
 
-        // Keys with Command, Control or Option belong to menus, not to the graph.
         graph.keyDown(with: try typed("=", flags: .command))
         #expect(graph.selectedPoint == 0)
     }
@@ -95,7 +91,6 @@ import Testing
         let graph = CurveGraphView(frame: NSRect(x: 0, y: 0, width: 240, height: 240))
         graph.curve = try ChannelCurve(points: [(0, 0), (1, 1), (2, 2), (255, 255)].map { try CurvePoint(input: $0.0, output: $0.1) })
         graph.select(1)
-        // Neither neighbour interval is two units wide, so the widest interval takes it.
         #expect(graph.addPoint())
         #expect(graph.curve.points.map(\.input) == [0, 1, 2, 128, 255] && graph.selectedPoint == 3)
         graph.curve = try ChannelCurve(points: (0..<31).map { try CurvePoint(input: $0, output: $0) } + [CurvePoint(input: 255, output: 255)])
@@ -118,14 +113,11 @@ import Testing
         #expect(chosen.count == 4)
     }
 
-    /// What the graph passes on up the responder chain, where the menu bar would take F for Flag.
     private final class Passed: NSResponder {
         var keys: [String] = []
         override func keyDown(with event: NSEvent) { keys.append(event.charactersIgnoringModifiers ?? "") }
     }
 
-    /// F is Frame > Flag elsewhere; with the graph focused it does nothing, as in a text field, with a
-    /// point selected or not, and another letter still goes on up the chain.
     @Test func fNeverLeavesTheGraph() throws {
         _ = NSApplication.shared
         let graph = CurveGraphView(frame: NSRect(x: 0, y: 0, width: 240, height: 240))
@@ -142,8 +134,6 @@ import Testing
         #expect(passed.keys == ["g"])
     }
 
-    /// 1 to 4 choose the graph's channel; 5 to 9, the Stock keys past them, do nothing there either,
-    /// so no digit switches the stock while the graph has focus. With Command they still go on.
     @Test func noDigitLeavesTheGraphForTheStockMenu() throws {
         _ = NSApplication.shared
         let graph = CurveGraphView(frame: NSRect(x: 0, y: 0, width: 240, height: 240))

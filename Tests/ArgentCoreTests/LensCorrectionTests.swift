@@ -3,20 +3,11 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// The file's lens corrections and the in-house decoder's distortion correction
-/// (docs/decoder.md, section 13).
 @Suite(.serialized) struct LensCorrectionTests {
-    /// The CC0 sample's distortion curve (FE 50mm F2.5 G at f/5.6): it rises to 37 and ends at 36.
     static let sampleCurve = SonyLensCorrection.Curve(knots: [-2, 0, 3, 5, 9, 13, 17, 22, 26, 30, 33, 35, 37, 37, 37, 36])
-    /// Made-up curves of the two kinds that matter: one rising past its corner value and falling
-    /// back, so the corner's factor is not the largest, and a strong barrel lens's falling one.
     static let peaked = SonyLensCorrection.Curve(knots: [0, 2, 8, 18, 31, 47, 64, 82, 99, 114, 126, 134, 138, 136, 126, 108])
     static let barrel = SonyLensCorrection.Curve(knots: (0..<16).map { -2 * $0 * $0 })
 
-    // MARK: The tags
-
-    /// Every curve and setting comes out of the raw IFD, full frame and APS-C; a curve whose count
-    /// does not fit its tag is left out without refusing the file.
     @Test func readsTheTags() throws {
         let shading: [Int16] = [16, 0, 0, 128, 416, 800, 1248, 1760, 2304, 2848, 3424, 4000, 4544, 5312, 6496, 8288, 9856]
         let colour: [Int16] = [32] + (0..<16).map { Int16(-128 * ($0 / 4)) } + (0..<16).map { Int16(128 * ($0 / 5)) }
@@ -35,7 +26,6 @@ import Testing
         #expect(lens.red?.knots == colour[1...16].map(Int.init) && lens.blue?.knots == colour[17...32].map(Int.init))
         #expect(lens.distortionSetting == 17 && lens.distortion == Self.sampleCurve && lens.correctsDistortion)
 
-        // APS-C crop mode: 11 knots, the rest of the tag zero; the colour tag's count is both halves.
         let crop: [Int16] = [11] + Self.sampleCurve.knots.prefix(11).map(Int16.init) + [0, 0, 0, 0, 0]
         let cropColour: [Int16] = [22] + (0..<22).map { Int16($0 < 11 ? -128 : 256) } + [Int16](repeating: 0, count: 10)
         let malformed: [Int16] = [20] + [Int16](repeating: 5, count: 16)
@@ -60,13 +50,11 @@ import Testing
         #expect(rejected.distortion == nil && rejected.distortionSetting == 17 && rejected.shading == nil)
         #expect(rejected.lateralColourSetting == 1)
 
-        // A file without the tags has no lens data.
         let bare = try temporaryRaw(syntheticLosslessFile(across: 3, down: 2, tiles: tiles))
         defer { try? FileManager.default.removeItem(at: bare) }
         #expect(try SonyLosslessRaw.read(from: bare).lens == nil)
     }
 
-    /// The CC0 sample's own corrections, as the camera wrote them.
     @Test(.enabled(if: SonyLosslessRawTests.hasSample))
     func readsTheSample() throws {
         let lens = try #require(try SonyLosslessRaw.read(from: SonyLosslessRawTests.sample).lens)
@@ -75,9 +63,6 @@ import Testing
         #expect(lens.lateralColourSetting == 1 && lens.red?.knots.count == 16 && lens.blue?.knots.last == -384)
     }
 
-    // MARK: The plan
-
-    /// Linear between knots, from the centre to the corner.
     @Test func interpolatesTheCurve() {
         #expect(Self.sampleCurve.value(at: 0) == -2 && Self.sampleCurve.value(at: 1) == 36)
         #expect(Self.sampleCurve.value(at: 6.5 / 15) == 19.5)
@@ -92,8 +77,6 @@ import Testing
             #expect(warp.scale == 1 + Double(curve.knots.last!) / 16384)
             let corner = warp.source(x: -0.5, y: -0.5)
             #expect(abs(corner.x + 0.5) < 1e-9 && abs(corner.y + 0.5) < 1e-9)
-            // Half way out along the diagonal the curve is below the corner's, so the corrected
-            // picture there reads nearer the centre: what was there moves out.
             let t = 0.5, inner = warp.source(x: warp.centreX - t * 3504, y: warp.centreY - t * 2336)
             let expected = (1 + curve.value(at: t) / 16384) / warp.scale
             #expect(abs((warp.centreX - inner.x) / (t * 3504) - expected) < 1e-12)
@@ -101,8 +84,6 @@ import Testing
         }
     }
 
-    /// Where the corner's factor would read past the real samples, the scale rises just enough:
-    /// a barrel lens's correction at the middle of the long edges.
     @Test func zoomsWhereTheCornersWouldReadPastTheSamples() throws {
         let margin = (x: 12, y: 8), width = 7008, height = 4672
         let warp = try #require(LensWarp.plan(Self.barrel, width: width, height: height, margin: margin))
@@ -115,33 +96,23 @@ import Testing
             furthest = max(furthest, overX, overY, -1e9)
             #expect(overX <= 1e-6 && overY <= 1e-6, "reads past the samples at \(x), \(y): \(s)")
         }
-        // Just enough: some read lands on the limit.
         #expect(furthest > -1e-6)
-        // The curve the sample carries reads inside them at the corner's factor.
         let sample = try #require(LensWarp.plan(Self.sampleCurve, width: width, height: height, margin: margin))
         #expect(sample.scale == 1 + 36.0 / 16384)
     }
 
-    /// A curve that is the same everywhere moves nothing once divided by its corner, so there is no
-    /// correction to make.
     @Test func aFlatCurveMovesNothing() {
         #expect(LensWarp.plan(.init(knots: [Int](repeating: 37, count: 16)), width: 7008, height: 4672, margin: (12, 8)) == nil)
     }
 
-    /// A curve within the tag's bounds can still fold the picture, its radius read falling as the
-    /// radius grows; the edge no longer holds the furthest read, so the plan refuses it, and so
-    /// does the decoder (review 5: this curve read 1.8 px past the samples and seamed the bands).
     @Test func refusesACurveThatFolds() {
         let folds = SonyLensCorrection.Curve(knots: [0, 0, 0, 0, 0, 0, 8191, -8191, 0, 0, 0, 0, 0, 0, 0, 0])
         #expect(!LensWarp.readRises(folds))
         #expect(LensWarp.plan(folds, width: 700, height: 467, margin: (12, 8)) == nil)
         for curve in [Self.sampleCurve, Self.peaked, Self.barrel] { #expect(LensWarp.readRises(curve)) }
-        // More knots than the kernel holds.
         #expect(LensWarp.plan(.init(knots: Array(0..<17)), width: 700, height: 467, margin: (12, 8)) == nil)
     }
 
-    /// For the curves it takes, every pixel's read stays inside the samples and inside its band's
-    /// rows, swept pixel by pixel rather than at the points the plan itself looks at.
     @Test func everyReadStaysInsideForTheCurvesTaken() throws {
         let width = 700, height = 467, margin = (x: 12, y: 8)
         for curve in [Self.sampleCurve, Self.peaked, Self.barrel] {
@@ -163,8 +134,6 @@ import Testing
         }
     }
 
-    /// Each band of corrected rows is given every uncorrected row its reads touch, with the
-    /// interpolation's reach.
     @Test func bandsHoldTheirReads() throws {
         for curve in [Self.peaked, Self.barrel] {
             let warp = try #require(LensWarp.plan(curve, width: 700, height: 467, margin: (12, 8)))
@@ -181,10 +150,6 @@ import Testing
         }
     }
 
-    // MARK: On the GPU
-
-    /// The corrected frame is the uncorrected one read at the warp's positions by Catmull-Rom: the
-    /// kernel's centre, radius, curve, scale and band offsets agree with `LensWarp`.
     @Test func readsTheUncorrectedFrameWhereTheWarpSays() throws {
         let harness = try DemosaicHarness()
         let width = 216, height = 168, margin = 8
@@ -217,14 +182,11 @@ import Testing
         }
         #expect(checked > crop.width * crop.height / 2)
         #expect(worst < 1.5e-3, "worst difference \(worst)")
-        // And it moved something: by several pixels somewhere.
         var moved = 0.0
         warp.forEachReadPoint { x, y in let s = warp.source(x: x, y: y); moved = max(moved, abs(s.x - x), abs(s.y - y)) }
         #expect(moved > 5)
     }
 
-    /// Bands of any height give the same frame, with and without noise reduction: each pixel's
-    /// demosaic and noise reduction depend on its position, not on the band it is rendered in.
     @Test func bandsJoinWithoutSeams() throws {
         let gpu = try GPU()
         let demosaic = try BayerDemosaic(device: gpu.device)
@@ -269,8 +231,6 @@ import Testing
         }
     }
 
-    /// The correction is made before the frame is turned upright: a turned decode is the plain
-    /// one's pixels turned.
     @Test func turnsTheCorrectedFrameUpright() throws {
         let harness = try DemosaicHarness()
         let width = 120, height = 88
@@ -296,8 +256,6 @@ import Testing
         }
     }
 
-    /// The correction follows the option and the camera's setting, and the pins record the option
-    /// as Apple's do.
     @Test func followsTheOptionAndTheCameraSetting() throws {
         let harness = try DemosaicHarness()
         let width = 96, height = 72

@@ -3,7 +3,6 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// The counts and words the window gives a develop and a roll's unreadable raws.
 struct RollStatusReportTests {
     private let destination = URL(fileURLWithPath: "/tmp/out", isDirectory: true)
 
@@ -23,7 +22,6 @@ struct RollStatusReportTests {
         #expect(report.developed == 3 && report.written == 2 && report.alreadyDeveloped == 1)
         #expect(report.processed == 4 && !report.wasStopped)
         #expect(report.failures.map(\.fileName) == ["DSC00602.ARW"])
-        // The name the developer puts in front goes; the list shows the file beside the reason.
         #expect(report.failures.first?.reason == "the raw data is truncated")
         #expect(report.failure(for: roll[2].url) != nil && report.failure(for: roll[0].url) == nil)
         #expect(report.sharedReason == nil)
@@ -46,7 +44,6 @@ struct RollStatusReportTests {
         ], destination: destination)
         #expect(report.wasStopped && report.stopped == 3 && report.processed == 2)
         #expect(report.countsLine == "1 of 5 developed, 1 failed, 3 not started")
-        // Resuming finds the developed frame and tries the failed one again; one still fails.
         let resumed = DevelopReport(frames: frames(5), outcomes: [
             .alreadyDeveloped(file(0)), .failed("DSC00601: decode failed"), .developed(file(2)), .developed(file(3)), .developed(file(4)),
         ], destination: destination)
@@ -55,9 +52,6 @@ struct RollStatusReportTests {
         #expect(resumed.failures.map(\.frame.id) == [1])
     }
 
-    /// A develop failed one frame; Develop Again was stopped before reaching it. The new report
-    /// has no failure, but the frames it never reached stay on the bar as not started, not as
-    /// failed, and the details and Resume stay offered.
     @Test func aRetryStoppedBeforeTheFailedFrameStillSaysWhatIsLeft() {
         let roll = frames(6)
         let first = DevelopReport(frames: roll, outcomes: [
@@ -73,12 +67,10 @@ struct RollStatusReportTests {
         #expect(retry.isUnfinished)
         #expect(RollIssues.line(unreadable: 0, report: retry) == "4 frames not started")
         #expect(retry.countsLine == "2 of 6 developed (all from before), 4 not started")
-        // The earlier failure is not carried over as this develop's: frame 4 is only not started.
         #expect(retry.failure(for: roll[4].url) == nil)
         #expect(RollIssues.line(unreadable: 2, report: retry) == "4 frames not started, 2 raw files could not be read")
     }
 
-    /// Stopped while the frames were still being analysed: nothing started, all of it left.
     @Test func aDevelopStoppedDuringAnalysisLeavesEveryFrame() {
         let report = DevelopReport(frames: frames(3), outcomes: Array(repeating: .stopped, count: 3), destination: destination)
         #expect(report.processed == 0 && report.files.isEmpty)
@@ -109,7 +101,6 @@ struct RollStatusReportTests {
         #expect(RollIssues.line(unreadable: 0, report: nil) == nil)
     }
 
-    /// The button counts frames with a file, not every frame finished, and grows once, at the first failure.
     @Test func progressCountsFilesAndFailuresApart() {
         var progress = DevelopProgress(total: 12)
         #expect(progress.label == "0 of 12 developed" && progress.template == "12 of 12 developed")
@@ -121,7 +112,6 @@ struct RollStatusReportTests {
         #expect(progress.label == "2 of 12 developed, 1 failed")
         #expect(progress.template == "12 of 12 developed, 12 failed")
         #expect(progress.fraction == 3.0 / 12.0)
-        // Never past the total, whatever arrives.
         for _ in 0..<20 { progress.record(.developed(file(3))) }
         #expect(progress.processed == 12 && progress.fraction == 1)
         #expect(DevelopProgress(total: 0).fraction == 0)
@@ -148,7 +138,6 @@ struct RollStatusReportTests {
                 == "None of the 5 ARW files in Bad could be read: DSC00001.ARW, DSC00002.ARW, DSC00003.ARW and 2 more")
     }
 
-    /// What the app is given for a folder of corrupt raws only, and for an empty one.
     @Test func corruptOnlyAndEmptyFoldersScanApart() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("argent-status-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: base) }

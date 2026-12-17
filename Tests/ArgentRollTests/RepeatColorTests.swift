@@ -77,7 +77,6 @@ import Testing
     @Test func aNonuniformShiftStaysUnlinkedAndCannotChangeTheOtherPrints() throws {
         var (roll, link) = try series(SIMD2(0, -1))
         let a = roll.frames[0], b = roll.frames[1], c = roll.frames[2]
-        // Two earlier observations keep the median gray at zero.
         for id in [-1, -2] {
             let frame = Frame(id: id, url: URL(fileURLWithPath: "/series/\(id).ARW"), info: a.info)
             roll.frames.insert(frame, at: 0)
@@ -116,7 +115,6 @@ import Testing
         var (roll, link) = try series()
         let b = roll.frames[1].url, c = roll.frames[2].url
         var small = try #require(roll.descriptors[b])
-        // Both axes move the right way but by less than half the proposed step.
         for k in stride(from: 0, to: small.rgb.count, by: 3) {
             small.rgb[k] *= exp2(Float(0.005))
             small.rgb[k + 1] *= exp2(Float(-0.005))

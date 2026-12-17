@@ -71,8 +71,6 @@ def chart():
               "patches": patches}
     return np.round(rgb * 65535).astype("<u2"), layout
 
-
-# The locality chart's levels in stops under the sensor's white, and its square sizes.
 SIZES = [8, 16, 32, 64, 128, 256, 512]
 ROWS = [("bright on dark", -7.0, -2.0), ("bright on mid", -4.5, -2.0), ("dark on bright", -2.0, -7.0)]
 
@@ -82,7 +80,6 @@ def locality(scale=1.0):
     sizes = SIZES if scale == 1.0 else [max(2, round(size * scale)) for size in SIZES]
     row_h = H // (len(ROWS) + 1)
     img = np.empty((H, W))
-    # Band 0: a smooth ramp from 12 stops under white to white, the flat response.
     img[:row_h] = np.exp2(-12 * (1 - (np.arange(W) + 0.5) / W))[None, :]
     squares = []
     for r, (name, surround, level) in enumerate(ROWS):
@@ -102,8 +99,6 @@ def locality(scale=1.0):
                        for i, (n, s, l) in enumerate(ROWS)], "squares": squares}
     return np.round(np.repeat(img[:, :, None], 3, axis=2) * 65535).astype("<u2"), layout
 
-
-# The adaptation charts' content below the ramp, by name: what the rest of the frame holds.
 CONTENT = {
     "dark": "all 7 stops under white",
     "mid": "all 3.5 stops under white",
@@ -115,9 +110,6 @@ CONTENT = {
 
 
 def adaptation(content, scale=1.0):
-    """A 3000 x 2000 frame: a smooth ramp from 12 stops under white to white in rows 0-399, the
-    same in every chart, over `content` in rows 400-1999. Lightroom's change on the ramp's top rows,
-    far from the content, shows whether its controls follow the rest of the frame."""
     W, H, band = round(3000 * scale), round(2000 * scale), round(400 * scale)
     img = np.empty((H, W))
     img[:band] = np.exp2(-12 * (1 - (np.arange(W) + 0.5) / W))[None, :]
@@ -140,9 +132,6 @@ def adaptation(content, scale=1.0):
               "content": content, "description": CONTENT[content]}
     return np.round(np.repeat(img[:, :, None], 3, axis=2) * 65535).astype("<u2"), layout
 
-
-# The mask session's charts. The ramp's every row is the same, so a mask that changes down the rows
-# meets every tone at every coverage; the flat chart is one tone, for the shape of a mask's edge.
 MASK_RAMP = (2000, 1200)
 MASK_FLAT = (1600, 1000)
 MASK_FLAT_STOPS = -2.5
@@ -163,7 +152,6 @@ def mask_flat(scale=1.0, stops=MASK_FLAT_STOPS):
 
 
 def tiff(entries, pixels):
-    """A little-endian TIFF with one strip; `entries` are (tag, type, count, packed value)."""
     h, w, _ = pixels.shape
     data = pixels.tobytes()
     entries = sorted(entries + [(273, 4, 1, struct.pack("<I", 0)), (278, 4, 1, struct.pack("<I", h)),
@@ -215,13 +203,10 @@ def write_chart_tiff(path, pixels, icc="/System/Library/ColorSync/Profiles/ACESC
                short(284, 1), (34675, 7, len(icc), icc)]
     Path(path).write_bytes(tiff(entries, pixels))
 
-
-# XYZ (D65) to linear sRGB: the chart's camera is linear sRGB, so a gray is neutral as shot.
 XYZ_TO_SRGB = [3.2404542, -1.5371385, -0.4985314, -0.9692660, 1.8760108, 0.0415560, 0.0556434, -0.2040259, 1.0572252]
 
 
 def write_dng(path, pixels, matrix=XYZ_TO_SRGB):
-    """`matrix` is ColorMatrix1, XYZ (D65) to the chart's linear RGB, row by row."""
     h, w, _ = pixels.shape
     entries = [long_(254, 0), long_(256, w), long_(257, h), short(258, 16, 16, 16), short(259, 1), short(262, 34892),
                ascii_(271, "Argent"), ascii_(272, "Probe Chart"), short(274, 1), short(277, 3), short(284, 1),

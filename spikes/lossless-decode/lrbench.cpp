@@ -1,27 +1,6 @@
-// Argent spike, lossless-decode. Measurement prototype, not shipped code.
-//
-// lrbench times LibRaw's stages on one ARW (open_file, unpack, a copy of the raw
-// buffer, dcraw_process, dcraw_make_mem_image) and can dump the unpacked raw buffer,
-// which tiledec's --compare uses as its bit-exact reference. It links LibRaw 0.22.2,
+// It links LibRaw 0.22.2,
 // which is LGPL-2.1 (or CDDL-1.0). That is fine here because this tool is not
 // distributed with the app; the app's own rule on LibRaw is in docs/SPEC.md.
-//
-// Build, with LibRaw built as README.md in this folder describes:
-//   clang++ -O3 -std=c++17 -ILibRaw-0.22.2 lrbench.cpp LibRaw-0.22.2/lib/libraw.a -lz -o lrbench
-
-// lrbench: time LibRaw stages on one ARW.
-//
-// usage: lrbench <file.arw> [--qual N] [--unpack-only] [--iters N] [--warmup N]
-//                           [--green] [--mem] [--raw-color] [--tag T]
-//
-// Stages timed per iteration (wall clock, std::chrono::steady_clock):
-//   open_ms     LibRaw::open_file()          metadata parse
-//   unpack_ms   LibRaw::unpack()             decompression into raw_image / image
-//   copy_ms     memcpy of the raw buffer     stands in for the upload to a Metal buffer
-//   process_ms  LibRaw::dcraw_process()      black, WB, demosaic (user_qual), colour
-//   mem_ms      LibRaw::dcraw_make_mem_image 16-bit RGB output buffer (only with --mem)
-//
-// Prints one "ITER" line per timed iteration and a final "SUMMARY" JSON line.
 
 #include "libraw/libraw.h"
 
@@ -163,7 +142,6 @@ int main(int argc, char **argv)
     for (int k = 0; k < 4; k++) cam_mul[k] = lr.imgdata.color.cam_mul[k];
     iw = lr.imgdata.sizes.iwidth; ih = lr.imgdata.sizes.iheight;
 
-    // Copy of whatever unpack produced: raw_image (Bayer), color3_image, or image (legacy decoders).
     {
       const void *src = nullptr; size_t bytes = 0;
       if (lr.imgdata.rawdata.raw_image) { src = lr.imgdata.rawdata.raw_image; bytes = (size_t)lr.imgdata.sizes.raw_pitch * raw_h; }
@@ -196,8 +174,6 @@ int main(int argc, char **argv)
 
     if (want_green && it == 0 && lr.imgdata.rawdata.raw_image && filters)
     {
-      // Mean green of the visible area after black subtraction, over (16383-512),
-      // and also over LibRaw's own (maximum - black).
       const ushort *raw = lr.imgdata.rawdata.raw_image;
       size_t pitch = lr.imgdata.sizes.raw_pitch / sizeof(ushort);
       double sum = 0; long long n = 0, nsat = 0, nbelow = 0; unsigned mn = 65535, mx = 0;

@@ -32,12 +32,9 @@ extension AgentToolHandler {
         return AgentToolResult(fields: ["stocks": .array(stocks)])
     }
 
-    /// A stock's film look, the choices `set_roll_look` takes for it: only for a stock that offers one
-    /// (`RollControls.offersFilmLook`), so a stock without one lists exactly what it did before.
     static func filmLook(of stock: Stock) -> AgentObject {
         guard RollControls.offersFilmLook(stock) else { return [:] }
         let illuminants = stock.captureResponse.map { capture in
-            // The native light first, then the others by name.
             capture.illuminants.sorted {
                 let first = $0.key == capture.nativeIlluminant, second = $1.key == capture.nativeIlluminant
                 if first != second { return first }

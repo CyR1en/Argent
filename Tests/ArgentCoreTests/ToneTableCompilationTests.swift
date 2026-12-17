@@ -62,7 +62,6 @@ import Testing
         let count = version == "2026-10-09-curves-1" ? 1025 : 1021
         for (curve, channel) in zip([ChannelCurve.identity, handles], channels) {
             #expect(!channel.active)
-            // The graph reads the table even when the renderer bypasses it. Every tangent here is one.
             let knots = curve.points.map { Float($0.input) / 255 }
             let expected: [Float] = (0..<count).map { i in
                 let t = Float(i) / Float(count - 1)

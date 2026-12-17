@@ -1,9 +1,4 @@
 #!/bin/zsh
-# Tries the tools on the three-frame smoke roll, not a measurement: a launch, the sheet idle, the frames
-# opened, a JPEG develop with its timeline and the frame view read during it, the outputs counted and
-# let go, the timeline and pictures collected.
-#
-#   scripts/measure/develop-memory/smoke.zsh EVIDENCE
 set -uo pipefail
 EVIDENCE=${1:?usage: smoke.zsh EVIDENCE}
 here=${0:A:h}

@@ -10,7 +10,6 @@ enum AgentPreviewEncoder {
         let label = Data("ICC_PROFILE\0".utf8) + Data([1, 1])
         let length = label.count + CFDataGetLength(profile) + 2
         guard let size = UInt16(exactly: length) else { return nil }
-        // JFIF with square pixels and no thumbnail. The only profile is the system's sRGB profile.
         var data = Data([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0])
         data.append(contentsOf: [0xff, 0xe2, UInt8(size >> 8), UInt8(truncatingIfNeeded: size)])
         data.append(label)

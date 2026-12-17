@@ -4,7 +4,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// The Remove tab's words and rules that the model and the interface both read (docs/remove-plan.md, section 4.8).
 @MainActor @Suite struct RemoveStateTests {
     @Test func aRowHasOneCaptionAndTheRunComesFirst() {
         typealias Row = RemovalRowState
@@ -15,7 +14,6 @@ import Testing
         #expect(Row.caption(run: nil, isMissing: false, redrewFace: true, olderDecode: true, isSoft: true) == .redrewFace)
         #expect(Row.caption(run: nil, isMissing: false, redrewFace: false, olderDecode: true, isSoft: true) == .olderDecode)
         #expect(Row.caption(run: nil, isMissing: false, redrewFace: false, olderDecode: false, isSoft: true) == .soft)
-        // That no model drew it is said last, where nothing else is.
         #expect(Row.caption(run: nil, isMissing: false, redrewFace: false, olderDecode: false, isSoft: true, isHealed: true) == .soft)
         #expect(Row.caption(run: nil, isMissing: false, redrewFace: false, olderDecode: false, isSoft: false, isHealed: true) == .healed)
         #expect(Row.caption(run: .loading, isMissing: false, redrewFace: false, olderDecode: false, isSoft: false, isHealed: true) == .loading)

@@ -3,10 +3,6 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// A frame's output gamut mapping (`OutputGamut`) in its recipe (`Recipe.Render.outputGamut`). A recipe made with the
-/// mapping records it at version 27, so a build from before it refuses the recipe and leaves it alone. One made without it,
-/// as every recipe was before the mapping existed, records none and keeps the clip, its version and its bytes. So do its
-/// develops: a develop is made again only when the mapping it was made with is not the frame's.
 @Suite struct OutputGamutRecipeTests {
     private struct Scene {
         let root: URL
@@ -25,7 +21,6 @@ import Testing
             file = root.appendingPathComponent("frame.jpg")
         }
 
-        /// The recipe of an automatic frame with no edit, everything in it fixed, made with `gamut`.
         func recipe(_ gamut: OutputGamut = .clip) throws -> Recipe {
             var recipe = try Recipe.make(frame: frame, byteCount: 4096, stock: stock, stockDigest: stock.digest, roll: RollControls(),
                                          own: FrameControls(), analysis: ExposureAnalysis(meanStops: -0.3, validWeight: 1),
@@ -35,7 +30,6 @@ import Testing
             return recipe
         }
 
-        /// A develop of `recipe` to `file` as it stands, its render and the render graph's version its own.
         func develop(of recipe: Recipe) -> Recipe.Develop {
             let pins = DecodePins(version: DecodePins.currentVersion, decoderVersion: AppleRawDecoder.pinnedDecoderVersion,
                                   baselineExposure: 0, shadowBias: 0, sharpness: 0, boost: 0, boostShadow: 0,
@@ -64,17 +58,13 @@ import Testing
         #expect(!String(decoding: try clipped.encoded(), as: UTF8.self).contains("outputGamut"))
         #expect(try Recipe.decodeStrict(bytes) == mapped)
         #expect(try Recipe.decodeStrict(bytes).encoded() == bytes)
-        // The build before the mapping reads version 26 at most: it refuses the recipe, and keeps the file.
         #expect(throws: Recipe.ReadFailure.unsupportedVersion(27)) { try Recipe.decodeStrict(bytes, readerVersion: 26) }
-        // Nothing else differs: without the mapping it is the recipe made before it, byte for byte.
         var stripped = mapped
         stripped.render.outputGamut = nil
         stripped.version = stripped.requiredVersion
         #expect(try stripped.encoded() == clipped.encoded())
     }
 
-    /// A recipe without the mapping reads as the clip, and saves again as it was; a record that claims less than version 27
-    /// with the mapping, or a mapping this build does not know, is refused.
     @Test func aRecipeWithoutTheMappingKeepsTheClipAndARecordMustNameOneItKnows() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -94,8 +84,6 @@ import Testing
         }
     }
 
-    /// A frame keeps the mapping its recipe records, the clip where it records none, and a frame without a recipe takes the
-    /// current one (`Recipe.outputGamut(of:)`), so a recipe made again over one from before the mapping is the same recipe.
     @Test func aFrameKeepsItsRecipesMappingAndOneWithoutARecipeTakesTheCurrent() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -110,8 +98,6 @@ import Testing
         #expect(try scene.recipe(Recipe.outputGamut(of: restored)).encoded() == first.encoded())
     }
 
-    /// The render graph's version is the same either way; a develop's render records its mapping, so a develop made under the
-    /// clip is made again for a frame with the mapping, and one made under the mapping is not.
     @Test func aDevelopIsMadeAgainOnlyForAnotherMapping() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
@@ -127,14 +113,11 @@ import Testing
         #expect(!mapped.lastDevelopMatches(file: scene.file, output: scene.output))
         mapped.develops = [underMapping]
         #expect(mapped.lastDevelopMatches(file: scene.file, output: scene.output))
-        // Wherever a render is kept: a develop under the mapping in the record of a frame without it requires version 27.
         clipped.develops = [underMapping]
         #expect(!clipped.lastDevelopMatches(file: scene.file, output: scene.output))
         #expect(clipped.requiredVersion == 27)
     }
 
-    /// An edit's starting point keeps none of the mapping, which is the frame's: an edit made on a frame with the mapping
-    /// requires nothing more of a frame without it.
     @Test func anAutomaticBaselineKeepsNoMapping() throws {
         let scene = try Scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }

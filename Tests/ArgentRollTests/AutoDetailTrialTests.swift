@@ -11,7 +11,6 @@ import Testing
     }
 
     @Test func bothPatchesMustReachTheSameHighlightOrShadowRegion() throws {
-        // A shorter negative range puts the print's shoulder and toe near the 1.75-stop boundary.
         let base = try AutoDetailTests.compressedStock()
         let encoding = LogEncoding(stopsBelowMidGray: 4, stopsAboveMidGray: 2.5)
         let stock = Stock(id: NeutralAuto.stockID, displayName: "Neutral", status: "digital", boxSpeed: 100,
@@ -37,7 +36,6 @@ import Testing
         var moved = prior
         moved.level += 0.125
         #expect(protect(2.75, stock: stock, prior: prior) == moved)
-        // Reusing the prior level's filtration would also accept this move on the brighter texture.
         #expect(protect(3.5, stock: stock, prior: prior) == prior)
     }
 
@@ -61,14 +59,11 @@ import Testing
         #expect(first.dodge > prior.dodge + 0.0625)
         #expect(first.dodge < next.dodge && next.dodge < prior.dodge + 0.125)
         #expect(first.level == prior.level && next.level == prior.level)
-        // A larger lift fails the guards in deeper shadows. Retain the smallest safe step.
         let deep = protected(-3.375)
         #expect(deep.dodge == prior.dodge + 0.0625 && deep.level == prior.level)
     }
 
     @Test func linkedPrintKeepsTheShadowDetailUsedToSolveItsLightness() throws {
-        // The shared patches are the same, but only the first frame has
-        // enough shadow texture to justify a lift.
         let stock = softToe()
         let frames = (0..<2).map { i in
             Frame(id: i, url: URL(fileURLWithPath: "/linked-detail/\(i).ARW"),

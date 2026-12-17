@@ -4,11 +4,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// What Presence's analysis builds hold and take at a develop's size, against the develop's memory gate
-/// (`PresenceAnalyses.developBytes`, docs/presence-plan.md section 4.3). Like `DevelopBudgetMeasureTests` they need the samples and
-/// run only with ARGENT_MEASURE=1, in a release build with testing on, one process a test:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --filter PresenceAnalysisMeasureTests/textureBand
 @Suite(.serialized) struct PresenceAnalysisMeasureTests {
     static var enabled: Bool { FrameViewMeasureTests.enabled }
     static let sample = FrameViewMeasureTests.root.appendingPathComponent("samples/ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW")
@@ -16,7 +11,6 @@ import Testing
 
     static func megabytes(_ bytes: Int) -> String { String(format: "%.1f MB", Double(bytes) / 1e6) }
 
-    /// How many texels of two `rg32Float` textures of one size differ in any bit.
     static func differing(_ a: MTLTexture, _ b: MTLTexture) -> Int {
         func texels(_ texture: MTLTexture) -> [UInt64] {
             var values = [UInt64](repeating: 0, count: texture.width * texture.height)
@@ -43,9 +37,6 @@ import Testing
         return (made, try #require(builder.lastBuild), ms, peak, held)
     }
 
-    /// Texture's band from the full-size decode, 3504 by 2336 at radius 10, built in bands of rows: what Metal allocated for it, the
-    /// footprint's rise while it is made, and its time, five builds after one that compiles, against `developBytes`' Texture term.
-    /// Then the band against the base's unbanded field, to the bit.
     @Test(.enabled(if: enabled))
     func textureBand() async throws {
         let gpu = try GPU(maxIdlePoolBytes: 300 << 20)
@@ -77,8 +68,6 @@ import Testing
         #expect(differing == 0)
     }
 
-    /// Dehaze's airlight at its 1024 field from the full-size decode: the CPU's wait for the field's light and its eroded least channel
-    /// (the area average reads every frame pixel), and the CPU's quantile and median after it, seven builds after one that compiles.
     @Test(.enabled(if: enabled))
     func airlight() async throws {
         let gpu = try GPU(maxIdlePoolBytes: 300 << 20)
@@ -105,7 +94,6 @@ import Testing
               + "GPU \(FrameViewMeasureTests.summary(gpuTimes))")
     }
 
-    /// Dehaze on a field of one colour, as a backdrop or a chart can fill a frame: the airlight's quantile chooses every pixel.
     @Test(.enabled(if: enabled))
     func dehazeOnASquareFieldOfOneColour() async throws {
         let colour = SIMD3<Float>(0.3, 0.32, 0.35)
@@ -118,9 +106,6 @@ import Testing
         try await Self.dehazeInAFreshProcess(width: 1024, height: 683, airlight: colour) { _, _ in colour }
     }
 
-    /// A 3:2 field whose upper half is a sky clipped to one colour, over ground in a gradient with texture, every channel darker than
-    /// the sky's least. The 12-pixel erosion leaves the sky's least channel on its first 329 rows, so the airlight chooses 336,896
-    /// pixels, nearly half the field.
     @Test(.enabled(if: enabled))
     func dehazeOnAGradientHalfClipped() async throws {
         let sky = SIMD3<Float>(0.95, 1.0, 1.08), width = 1024, height = 683, horizon = height / 2
@@ -132,10 +117,6 @@ import Testing
         }
     }
 
-    /// Dehaze built from a frame its field's own size, so the area average copies it, as the process's first large work: the frame is
-    /// filled a row at a time and the kernels are compiled on a 16 by 16 frame first, so no memory the process freed before can hide
-    /// what the build takes. Run one process a test. Each build's peak footprint is held under `developBytes`' Dehaze term, the first
-    /// and seven more, and the seven give the airlight's CPU time. The airlight is the chosen colour, as a half float.
     static func dehazeInAFreshProcess(width: Int, height: Int, airlight chosen: SIMD3<Float>,
                                       pixel: (Int, Int) -> SIMD3<Float>) async throws {
         let gpu = try GPU(maxIdlePoolBytes: 300 << 20)
@@ -173,9 +154,6 @@ import Testing
         print("MEASURE Presence Dehaze \(width)x\(height): the airlight's CPU \(FrameViewMeasureTests.summary(times))")
     }
 
-    /// A develop's whole analysis of the full-size decode, Texture's band, Clarity's fields and Dehaze's, built in the cache's order
-    /// through the cache a develop runs (it keeps none), five times after one that compiles: the footprint's peak rise against
-    /// `developBytes` for all three, and what each part's build allocated, from the builder alone in the same order.
     @Test(.enabled(if: enabled))
     func wholeAnalysis() async throws {
         let gpu = try GPU(maxIdlePoolBytes: 300 << 20)
@@ -211,10 +189,6 @@ import Testing
         #expect(sum <= term)
     }
 
-    /// F2 Q9 on the CC0 sample (the probe's p-raw): a quarter-size decode's airlight against the full-size decode's, each made from its
-    /// own decode's 1024 field, as the frame view's preview and the develop make theirs. The bar is F2's table for this frame, made by
-    /// `fit_dehaze.py`: every channel within 0.25 %, where the table's furthest, blue, is 0.2225 % apart and F2's text rounded that to
-    /// 0.2 %. Beside it, within 0.0003 in u'v', where the table has 0.00027, and 0.25 % in luminance.
     @Test(.enabled(if: enabled))
     func aQuarterDecodesAirlightIsTheFullDecodes() throws {
         let gpu = try GPU(maxIdlePoolBytes: 300 << 20)
@@ -225,7 +199,6 @@ import Testing
         options.scale = 0.25
         let small = try decoder.decode(Self.sample, options: options)
         let quarter = try builder.haze(of: small, constants: Self.constants).airlight
-        /// CIE XYZ of linear Rec. 2020 light (D65).
         func xyz(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
             SIMD3((SIMD3<Float>(0.636958, 0.144617, 0.168881) * rgb).sum(), (SIMD3<Float>(0.2627, 0.677998, 0.059302) * rgb).sum(),
                   (SIMD3<Float>(0, 0.028073, 1.060985) * rgb).sum())

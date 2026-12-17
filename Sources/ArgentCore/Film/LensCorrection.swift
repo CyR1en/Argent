@@ -2,16 +2,13 @@ import CryptoKit
 import Foundation
 
 public enum LensCorrectionError: Error, Equatable {
-    /// An invalid knot count, a non-finite table value, or a factor sample or framing scale outside 0.5...2.
     case malformedTable
     case readRadiusFalls(at: Double)
     case localScale(Double, at: Double)
-    /// A gain sample that is not positive, exceeds 64, or is not 1 at the centre.
     case gain
     case decoderCorrected
 }
 
-/// A radial curve from centre to half diagonal, held at its last sample beyond the corner.
 public struct RadialTable: Sendable, Hashable {
     // Both 15 and 10 divide this grid, so the file's 16 and 11 knots are copied exactly.
     static let intervals = 960
@@ -49,7 +46,6 @@ public enum LensSource: Sendable, Hashable {
     }
 }
 
-/// Resolved intent. Inactive bands carry no hue state into render identity.
 public struct DefringeParameters: Sendable, Hashable {
     public struct Band: Sendable, Hashable {
         public let amount: Float
@@ -65,7 +61,6 @@ public struct DefringeParameters: Sendable, Hashable {
     }
 }
 
-/// One immutable, validated map, resolved at full size and reused at every render size.
 public struct ResolvedLensCorrection: Sendable, Equatable {
     public struct Status: Sendable, Hashable {
         public var distortion: LensSource, lateralColour: LensSource, vignetting: LensSource
@@ -84,9 +79,6 @@ public struct ResolvedLensCorrection: Sendable, Equatable {
     public private(set) var digest: String
     private let warpDigest: String
     public private(set) var defringe: DefringeParameters?
-    /// The objects taken out of the frame, as the settings this was resolved from hold them (`LensSettings.removals`). The lens stage
-    /// composites those that are on into the decode before its warp, so the warp, Defringe and the vignette act on a patch as on the
-    /// rest of the decode (docs/remove-plan.md, section 4.3).
     public private(set) var removals: [Removal] = []
     public let geometry: LensGeometry
     public private(set) var legacy: LensGeometry?
@@ -129,8 +121,6 @@ public struct ResolvedLensCorrection: Sendable, Equatable {
         return copy
     }
 
-    /// This correction for a frame with `removals`. Only those that are on reach the digest, so a frame whose removals are all off
-    /// has the keys of a frame with none, and turning one off returns to a decode the cache may still hold.
     public func removing(_ removals: [Removal]) -> ResolvedLensCorrection {
         var copy = self
         copy.removals = removals
@@ -138,8 +128,6 @@ public struct ResolvedLensCorrection: Sendable, Equatable {
         return copy
     }
 
-    /// The warp's digest, hashed with Defringe's values when a band is on, then named with the removals that are on. With neither
-    /// it is the warp's own, as before either existed.
     private func digested() -> String {
         var staged = warpDigest
         if let parameters = defringe {

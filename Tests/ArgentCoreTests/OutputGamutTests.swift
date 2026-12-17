@@ -6,7 +6,6 @@ import Testing
 import simd
 @testable import ArgentCore
 
-/// Oklab, output spaces and textures for the output gamut's tests, in double precision from the mapping's own derivation.
 enum GamutTestColour {
     static func oklab(_ rgb: SIMD3<Double>) -> SIMD3<Double> {
         let lms = OutputGamut.Parameters.lmsFromRec2020 * rgb
@@ -18,7 +17,6 @@ enum GamutTestColour {
         return OutputGamut.Parameters.lmsFromRec2020.inverse * (roots * roots * roots)
     }
 
-    /// Linear Rec. 2020 to the space's linear RGB.
     static func toSpace(_ space: OutputSpace) -> simd_double3x3 {
         OutputGamut.Parameters.xyzFromRGB(space.primaries).inverse * OutputGamut.Parameters.xyzFromRGB(OutputGamut.Parameters.rec2020)
     }
@@ -32,7 +30,6 @@ enum GamutTestColour {
 
     static func double(_ v: SIMD3<Float>) -> SIMD3<Double> { SIMD3<Double>(v) }
 
-    /// The Oklab chroma at which (`lightness`, `hue` in radians) leaves Rec. 2020's cube.
     static func rec2020Chroma(lightness: Double, hue: Double) -> Double {
         var lo = 0.0, hi = 1.0
         for _ in 0..<60 {
@@ -43,8 +40,6 @@ enum GamutTestColour {
         return lo
     }
 
-    /// Colours over the working space and past it: a grid of Rec. 2020's cube, random light from a little below black to past
-    /// paper white, every edge of the cube, grays and saturated colours above white.
     static func samples(count: Int = 6000, seed: UInt64 = 7) -> [SIMD3<Float>] {
         var colours: [SIMD3<Float>] = []
         let steps: [Float] = [0, 0.02, 0.1, 0.25, 0.5, 0.75, 0.9, 0.98, 1]
@@ -98,9 +93,7 @@ enum GamutTestColour {
         #expect(OutputGamut(version: "2026-12-12-1") == .current)
         #expect(OutputGamut(version: "clip") == nil && OutputGamut(version: "2099-01-01-1") == nil)
         #expect(OutputGamut.current.version == OutputGamut.currentVersion && OutputGamut.clip.version == nil)
-        // Settings clip unless given the mapping, as every picture did before it: the app gives each frame its own.
         #expect(DevelopSettings().outputGamut == .clip)
-        // The render graph's version does not name the mapping, which a receipt's render records.
         var mapped = DevelopSettings()
         mapped.outputGamut = .current
         #expect(RenderGraph.version(for: mapped) == RenderGraph.version(for: DevelopSettings()))
@@ -108,7 +101,6 @@ enum GamutTestColour {
         #expect(OutputGamut.clip.mapped(SIMD3(2, -1, 0.5), into: .sRGB) == SIMD3(2, -1, 0.5))
     }
 
-    /// The parameters' layout is the Metal struct's: five float3x3, five floats, three ints.
     @Test func theParametersAreLaidOutAsTheKernelReadsThem() {
         #expect(MemoryLayout<OutputGamut.Parameters>.size == 5 * 48 + 5 * 4 + 3 * 4)
         #expect(MemoryLayout<OutputGamut.Parameters>.offset(of: \.threshold) == 240)
@@ -116,8 +108,6 @@ enum GamutTestColour {
         #expect(MemoryLayout<OutputGamut.Parameters>.offset(of: \.blueTangent) == 268)
     }
 
-    /// The spaces' matrices are Core Image's conversions to within its profiles' rounding: what the mapping takes for the
-    /// boundary is where Core Image clips.
     @Test(arguments: OutputSpace.allCases)
     func theMatricesAreCoreImages(space: OutputSpace) throws {
         let gpu = try GPU()
@@ -141,8 +131,6 @@ enum GamutTestColour {
         space == .adobeRGB ? pow(max(v, 0), 563.0 / 256.0) : (v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4))
     }
 
-    /// Every colour of Rec. 2020, and light past it, comes out inside the space; Oklab's hue holds; a colour already well
-    /// inside keeps its bits.
     @Test(arguments: OutputSpace.allCases)
     func everyColourLandsInsideWithItsHue(space: OutputSpace) {
         let matrix = GamutTestColour.toSpace(space)
@@ -170,8 +158,6 @@ enum GamutTestColour {
         #expect(worstHue < 0.05)
     }
 
-    /// A colour whose light sits well inside the space keeps its bits: every channel at least 0.08 from either end, where none
-    /// of 200,000 a space moved in the research (`08_final.py`; at 0.05, 0.04 percent moved, by at most 0.0009).
     @Test(arguments: OutputSpace.allCases)
     func aColourWellInsideKeepsItsBits(space: OutputSpace) {
         let fromSpace = GamutTestColour.toSpace(space).inverse
@@ -184,8 +170,6 @@ enum GamutTestColour {
         }
     }
 
-    /// Along a line of rising chroma at one Oklab lightness and hue, out to Rec. 2020's boundary, the mapped chroma never falls,
-    /// and the part past the space's boundary keeps a gradation rather than the clip's one colour.
     @Test(arguments: OutputSpace.allCases)
     func aSaturationRampStaysARamp(space: OutputSpace) {
         var falls = 0
@@ -207,11 +191,9 @@ enum GamutTestColour {
         #expect(falls == 0, "\(space): chroma fell \(falls) times")
     }
 
-    /// Light above paper white maps as every other colour does, with no seam where a highlight crosses white.
     @Test(arguments: OutputSpace.allCases)
     func lightAboveWhiteHasNoSeam(space: OutputSpace) {
         let matrix = GamutTestColour.toSpace(space)
-        // An orange from well inside to past white, in steps of a hundredth of a stop.
         var last: SIMD3<Double>?
         var largest = 0.0
         for i in 0...400 {
@@ -226,8 +208,6 @@ enum GamutTestColour {
         #expect(largest < 0.02)
     }
 
-    /// The GPU's mapping is the CPU's, in half and full floats, in place and into a texture of its own, and leaves a colour it
-    /// keeps bit for bit.
     @Test(arguments: [MTLPixelFormat.rgba16Float, .rgba32Float], [false, true])
     func theGPUMapsAsTheCPUDoes(format: MTLPixelFormat, inPlace: Bool) throws {
         let gpu = try GPU()
@@ -260,7 +240,6 @@ enum GamutTestColour {
         }
     }
 
-    /// Under the clip a picture is made as it always was: the same bytes as Core Image's conversion of the texture alone.
     @Test(arguments: OutputSpace.allCases)
     func aPictureUnderTheClipIsTodays(space: OutputSpace) throws {
         let gpu = try GPU()
@@ -271,7 +250,6 @@ enum GamutTestColour {
         let tiff = try encoder.picture(texture, colorSpace: gpu.workingColorSpace, format: .tiff16, space: space, gamut: .clip)
         #expect(try Self.bytes(jpeg) == Self.bytes(try encoder.surfacePicture(image, space: space)))
         #expect(try Self.bytes(tiff) == Self.bytes(try encoder.memoryPicture(image, format: .tiff16, space: space)))
-        // A picture whose every colour sits well inside the space is the same under the mapping.
         let fromSpace = GamutTestColour.toSpace(space).inverse
         let gentle = (0..<4096).map { i -> SIMD3<Float> in
             let t = Double(i) / 4096
@@ -282,9 +260,6 @@ enum GamutTestColour {
                 == Self.bytes(try encoder.picture(calm, colorSpace: gpu.workingColorSpace, format: .tiff16, space: space, gamut: .clip)))
     }
 
-    /// A picture under the mapping is Core Image's conversion of the stage's mapped light, from the texture or a resize of it,
-    /// and leaves the caller's texture as it was unless the caller gives it up. (The stage's light is the CPU's to a step of a
-    /// half float, `theGPUMapsAsTheCPUDoes`; on the boundary such a step can move a channel near zero by a few codes.)
     @Test(arguments: OutputSpace.allCases)
     func aPictureMapsBeforeCoreImage(space: OutputSpace) throws {
         let gpu = try GPU()
@@ -299,7 +274,6 @@ enum GamutTestColour {
             let reference = try encoder.picture(mapped.texture, colorSpace: gpu.workingColorSpace, format: format, space: space, gamut: .clip)
             #expect(try Self.bytes(picture, sixteen: true) == Self.bytes(reference, sixteen: true))
         }
-        // A resize maps the resized picture.
         let small = try encoder.picture(texture, colorSpace: gpu.workingColorSpace, format: .tiff16, space: space, longEdge: 32,
                                         gamut: .current)
         let resized = try AreaResize(gpu: gpu).resized(texture, scale: 32 / Double(max(texture.width, texture.height)))
@@ -307,7 +281,6 @@ enum GamutTestColour {
         let smallMapped = try #require(try gpu.outputGamutStage().map(resized.texture, into: space, gamut: .current, inPlace: false))
         #expect(try Self.bytes(small, sixteen: true)
                 == Self.bytes(try encoder.picture(smallMapped.texture, colorSpace: gpu.workingColorSpace, format: .tiff16, space: space), sixteen: true))
-        // Given up, the texture holds the mapped light, and the picture is the same.
         let given = try encoder.picture(texture, colorSpace: gpu.workingColorSpace, format: .tiff16, space: space, gamut: .current,
                                         consumingTexture: true)
         #expect(try Self.bytes(given, sixteen: true)
@@ -334,15 +307,6 @@ enum GamutTestColour {
     }
 }
 
-/// What the mapping costs on the GPU, per megapixel. Runs only with ARGENT_MEASURE=1 (it times the GPU's work alone, so a
-/// debug build measures it as a release one does):
-///
-///     ARGENT_MEASURE=1 swift test --filter OutputGamutMeasureTests
-///
-/// A 24-megapixel picture in half floats, mapped into each space in place (a develop's resized picture, or its render given up)
-/// and into a copy (a preview's picture at its own size): one of gentle colours that the mapping leaves (it still finds each
-/// hue's cusp), one where every pixel is past the space, and one of the audit's spread of light. A blit of the same picture is
-/// the floor a pass over it costs.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1"))
 struct OutputGamutMeasureTests {
     @Test func costPerMegapixel() throws {

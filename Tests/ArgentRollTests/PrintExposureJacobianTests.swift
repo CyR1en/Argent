@@ -4,15 +4,9 @@ import simd
 import Testing
 @testable import ArgentRoll
 
-/// The bake's `print.exposureJacobian` (colour audit 2026-12-08, A2) through the stock loader, its variants, the manifest's
-/// round trip, the digests a recipe pins, and Auto's level read back through the same map.
 @Suite struct PrintExposureJacobianTests {
-    /// Rows the red, green and blue paper layers, columns the cyan, magenta and yellow dyes, with `Schema3Fixture`'s
-    /// `-exposurePerUnit * densityRange` on the diagonal; asymmetric, so a transposed read would show.
     static let base: [[Double]] = [[-2.0, -0.04, -0.002], [-0.37, -2.05, -0.31], [-0.06, -0.22, -1.975]]
-    /// Endura's, for its exposurePerUnit [0.7, 0.72, 0.69] in the stock's density range of 2.5.
     static let endura: [[Double]] = [[-1.75, -0.03, -0.001], [-0.33, -1.8, -0.28], [-0.05, -0.2, -1.725]]
-    /// The push's own exposurePerUnit and Jacobian, in its density range of 2.7.
     static let pushExposure: [Double] = [0.78, 0.8, 0.77]
     static let push: [[Double]] = [[-2.106, -0.04, -0.002], [-0.38, -2.16, -0.32], [-0.06, -0.23, -2.079]]
 
@@ -31,8 +25,6 @@ import Testing
         return url
     }
 
-    /// The fixture with a Jacobian on the base print, on Endura (not on Vision 2383), and on a push that brings its own
-    /// exposurePerUnit.
     static func withJacobians(_ manifest: inout [String: Any]) {
         Schema3Fixture.set(&manifest, ["print", "exposureJacobian"], base)
         var variants = manifest["printVariants"] as! [[String: Any]]
@@ -56,12 +48,10 @@ import Testing
                 #expect(abs(jacobian[dye][layer] - Float(Self.base[layer][dye])) < 1e-7, "layer \(layer), dye \(dye)")
             }
         }
-        // A unit of cyan dye darkens the red layer most, and the green and blue layers a little.
         #expect(simd_reduce_max(abs(jacobian * SIMD3(1, 0, 0) - SIMD3(-2.0, -0.37, -0.06))) < 1e-7)
         let map = stock.printExposureMap
         #expect(map.jacobian == jacobian && map.densityRange == 2.5 && map.exposurePerUnit == SIMD3(0.8, 0.82, 0.79))
 
-        // A stop of print exposure is one on every layer, and Warm's lab balance moves red and blue alone.
         let stop = Float(log10(2.0))
         let exposure = -(jacobian * DevelopSettings(printExposure: 1).printOffset(for: stock)) / stop
         #expect(simd_reduce_max(abs(exposure - SIMD3(repeating: 1))) < 1e-5, "\(exposure)")
@@ -81,12 +71,10 @@ import Testing
 
         let onEndura = try stock.resolved(processID: nil, printMediumID: "endura")
         #expect(Self.close(onEndura.exposureJacobian, endura))
-        // Vision 2383 carries none, so its print keeps the diagonal of its own exposurePerUnit.
         let onVision = try stock.resolved(processID: nil, printMediumID: "vision-2383")
         #expect(onVision.exposureJacobian == nil && onVision.printExposureMap.isDiagonal)
         let pushed = try stock.resolved(processID: "push1", printMediumID: nil)
         #expect(Self.close(pushed.exposureJacobian, push) && pushed.densityRange == 2.7)
-        // Endura under the push: Endura's, in the push's density range, as its diagonal is.
         let both = try stock.resolved(processID: "push1", printMediumID: "endura")
         #expect(Self.close(both.exposureJacobian, endura * Float(2.7 / 2.5)))
         for view in [stock, onEndura, pushed, both] {
@@ -96,12 +84,10 @@ import Testing
                     "\(String(describing: view.resolvedProcessID)), \(String(describing: view.resolvedPrintMediumID))")
         }
 
-        // A process with no exposurePerUnit keeps the stock's print and its Jacobian, in the process's density range.
         let plainPush = try Stock.load(from: Schema3Fixture.write(to: root.appendingPathComponent("base")) {
             Schema3Fixture.set(&$0, ["print", "exposureJacobian"], Self.base)
         }).resolved(processID: "push1", printMediumID: nil)
         #expect(plainPush.exposurePerUnit == SIMD3(0.8, 0.82, 0.79) && Self.close(plainPush.exposureJacobian, base * Float(2.7 / 2.5)))
-        // One with its own exposurePerUnit and no Jacobian keeps the diagonal of that exposurePerUnit.
         let diagonalPush = try Stock.load(from: Schema3Fixture.write(to: root.appendingPathComponent("diagonal")) { manifest in
             Schema3Fixture.set(&manifest, ["print", "exposureJacobian"], Self.base)
             var processes = manifest["processVariants"] as! [[String: Any]]
@@ -168,15 +154,12 @@ import Testing
             let folder = try Schema3Fixture.write(to: root.appendingPathComponent(UUID().uuidString), edit: edit)
             #expect(throws: StockError.self, "\(label)") { try Stock.load(from: folder) }
         }
-        // No float holds it, so the manifest does not decode.
         let huge = try Schema3Fixture.write(to: root.appendingPathComponent(UUID().uuidString)) {
             Schema3Fixture.set(&$0, ["print", "exposureJacobian"], [[-2.0, 1e39, 0]] + Self.base.dropFirst())
         }
         #expect(throws: (any Error).self) { try Stock.load(from: huge) }
     }
 
-    /// Schema 1 and 2 have no place for it: a schema 2 manifest's is not read, and a schema 2 stock that carries one cannot
-    /// be written, which would drop it.
     @Test func schema2NeitherReadsNorWritesIt() throws {
         let root = try Self.scratch()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -196,7 +179,6 @@ import Testing
                              exposureJacobian: Self.matrix(Self.base), negative: legacy.negative, print: legacy.print,
                              grain: legacy.grain, halation: legacy.halation)
         #expect(throws: StockError.self) { try carrying.write(to: root.appendingPathComponent("carrying")) }
-        // Made in code, it is another look than the same stock without it.
         #expect(carrying.digest != legacy.digest)
     }
 
@@ -207,7 +189,6 @@ import Testing
             try Stock.load(from: Schema3Fixture.write(to: root.appendingPathComponent(UUID().uuidString), edit: edit))
         }
         let plain = try load()
-        // The fixture's digests as `main` computed them at 08870c3e, before the field existed.
         #expect(plain.digest == Self.digestBeforeTheField)
         #expect(try plain.resolvedLookDigest(processID: "push1", printMediumID: "endura") == Self.pushedEnduraDigestBeforeTheField)
 
@@ -217,7 +198,6 @@ import Testing
             Schema3Fixture.set(&$0, ["print", "exposureJacobian"], [[-2.0, -0.05, -0.002]] + Self.base.dropFirst())
         }
         #expect(other.digest != withBase.digest)
-        // A print variant's is that print's look, not the base print's.
         let withEndura = try load { manifest in
             var variants = manifest["printVariants"] as! [[String: Any]]
             variants[0]["exposureJacobian"] = Self.endura
@@ -231,8 +211,6 @@ import Testing
     static let digestBeforeTheField = "d0e52490ef36c06127a74a6bddd64bb378e402b6f5c91cc90b8cd429b5e8e018"
     static let pushedEnduraDigestBeforeTheField = "d7124c49ffb413b6d71706461369a3aec37785337aecd77a7f7bf22499dc7f49"
 
-    /// Auto's level and filtration read a dye difference back as stops through the map the render turns them into an offset
-    /// with, so the offset cancels the difference exactly, on a stock with cross-talk as on one without.
     @Test func autoLevelThroughTheJacobianPrintsMidGrayBackToItsDensity() throws {
         let stock = Stock(id: "toy", displayName: "Toy", status: "synthetic", boxSpeed: 400, densityRange: 2.5,
                           exposurePerUnit: SIMD3(0.8, 0.82, 0.79), exposureJacobian: Self.matrix(Self.base),

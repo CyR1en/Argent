@@ -4,7 +4,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// A TIFF value for the builder below.
 private enum TIFFValue {
     case short([UInt16])
     case long([UInt32])
@@ -12,8 +11,6 @@ private enum TIFFValue {
     case ascii(String)
 }
 
-/// Writes a minimal TIFF: a header, IFD0 with the given entries and a SubIFDs tag, then one
-/// IFD per entry of `subs`, each followed by its out-of-line values.
 private func makeTIFF(littleEndian: Bool, ifd0: [(UInt16, TIFFValue)], subs: [[(UInt16, TIFFValue)]]) -> Data {
     func u16(_ v: UInt16) -> [UInt8] { littleEndian ? [UInt8(v & 0xFF), UInt8(v >> 8)] : [UInt8(v >> 8), UInt8(v & 0xFF)] }
     func u32(_ v: UInt32) -> [UInt8] {
@@ -70,7 +67,6 @@ private func writeTemporary(_ data: Data) throws -> URL {
     return url
 }
 
-/// The full-frame lossless S raw IFD of the a7 IV sample, as the camera writes it.
 private let fullFrameSmall: [(UInt16, TIFFValue)] = [
     (0x00FE, .long([0])), (0x0100, .short([3584])), (0x0101, .short([2560])),
     (0x0103, .short([7])), (0x0106, .short([6])),
@@ -88,7 +84,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
     }
 
     @Test func readsBigEndianRationalsAndSonysOwnCropTags() throws {
-        // No DNG crop tags, so the Sony copies are read, here as rationals and longs.
         let sub: [(UInt16, TIFFValue)] = [
             (0x00FE, .long([0])), (0x0100, .long([7040])), (0x0101, .long([4688])),
             (0x0103, .short([7])), (0x0106, .short([32803])),
@@ -114,7 +109,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
             defer { try? FileManager.default.removeItem(at: url) }
             let layout = try ARWLayout.read(from: url)
             #expect(layout.encoding == expected, "Compression \(compression)")
-            // Without crop tags the crop is the stored size.
             #expect(layout.cropSize == .init(width: 7040, height: 4688))
             #expect(layout.model == "")
         }
@@ -134,7 +128,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
         defer { try? FileManager.default.removeItem(at: noSubIFD) }
         #expect(throws: ARWLayout.ReadError.self) { try ARWLayout.read(from: noSubIFD) }
 
-        // An IFD offset past the end of the file.
         var truncated = makeTIFF(littleEndian: true, ifd0: [], subs: [fullFrameSmall])
         truncated[4] = 0xFF
         truncated[5] = 0xFF
@@ -167,8 +160,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
         #expect(BodyProfile.named("ILCE-7M3") == nil)
     }
 
-    /// The full-frame S trim covers the bad band measured at each scale (23 by 16, 13 by 9,
-    /// 7 by 5 and 5 by 3) and keeps the frame 3:2.
     @Test func trimsFullFrameSmallPastItsValidData() throws {
         let small = try #require(BodyProfile.a7IV.mode(for: fullFrameS))
         let expected: [(Float, Int, Int)] = [(1, 24, 16), (0.5, 15, 10), (0.25, 9, 6), (0.125, 9, 6)]
@@ -179,11 +170,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
         #expect(3504 - 24 == 3480 && 2336 - 16 == 2320 && 3480 * 2 == 2320 * 3)
     }
 
-    /// Filled to the frame view's 1690 pixels, full-frame S is decoded at 1690 / 3480, which puts
-    /// the full-size decode's 3480 columns on exactly those pixels. Its 16 trimmed rows end 7.770
-    /// rows up; centring its 1126.667 rows scaled on the picture's 1127 moves that a sixth of a
-    /// pixel down, so the picture starts at row 8 and samples 0.397 of a pixel below its rows. The
-    /// bad data reaches 3 pixels past the overrun's 1691.94 columns and 6.80 rows.
     @Test func fillsFullFrameSmallWithTheFilesOwnArea() throws {
         let small = try #require(BodyProfile.a7IV.mode(for: fullFrameS))
         let picture = try #require(small.filled(for: fullFrameS, longSide: 1690))
@@ -192,15 +178,10 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
         #expect(abs(picture.rowPhase + 0.3966) < 0.0005, "\(picture.rowPhase)")
         #expect(picture.cleanWidth == 1688 && picture.cleanBottom == 10)
 
-        // At every size up to the whole raw: exactly the asked pixels at 3:2, the rows within half a
-        // pixel of the decode's, meeting the file's at the middle and within a sixth of a pixel at
-        // the ends, and at most two columns and four rows given over to the bad data from 900 on.
         for longSide in 300..<3480 {
             let p = try #require(small.filled(for: fullFrameS, longSide: longSide))
             let s = Double(p.scale)
             let height = Int((Double(longSide) * 2 / 3).rounded())
-            // Where the picture's rows sample the decode at its lower edge, middle and top, and the
-            // trimmed picture's edges and middle scaled: 16, 1176 and 2336 rows up the window.
             let start: Double = Double(p.bottom) + p.rowPhase
             let middle: Double = start + Double(p.height) / 2, top: Double = start + Double(p.height)
             let lowerError: Double = abs(start - 16 * s), middleError: Double = abs(middle - 1176 * s)
@@ -217,12 +198,10 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
             }
         }
 
-        // As long as the trimmed raw or longer: the whole raw at full size, trimmed as a develop is.
         for longSide in [3480, 3500, 4000] {
             #expect(small.filled(for: fullFrameS, longSide: longSide)
                     == RawMode.FilledPicture(scale: 1, width: 3480, height: 2320, bottom: 16, rowPhase: 0, cleanWidth: 3480, cleanBottom: 16))
         }
-        // Modes without a trim decode as they would anyway.
         let apsc = try #require(BodyProfile.a7IV.mode(for: apscS)), medium = try #require(BodyProfile.a7IV.mode(for: fullFrameM))
         #expect(apsc.filled(for: apscS, longSide: 1690) == nil && medium.filled(for: fullFrameM, longSide: 1690) == nil)
         var unknownValid = fullFrameS
@@ -248,7 +227,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
     }
 }
 
-/// Runs only where the CC0 sample raws from `scripts/fetch-samples.sh` are present.
 @Suite struct RawModeSampleTests {
     private static let samples = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -291,8 +269,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
         return halves
     }
 
-    /// Counts pixels per edge line that are out of range: a channel above 6, past the
-    /// highlight-recovery ceiling after the gain, or below -0.1.
     private func badFraction(_ texture: MTLTexture, column: Int? = nil, row: Int? = nil) -> Double {
         let width = texture.width, height = texture.height
         let halves = halves(texture)
@@ -327,10 +303,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
         }
     }
 
-    /// Asked to fill its long side, a lossless S decode makes up the trim and is exactly as long
-    /// as asked, at the scale that puts the full-size decode's 3480 columns on it, clean past the
-    /// bad data and 3:2 to the pixel; otherwise the trim leaves it short. Where it lies against the
-    /// file is `FrameViewRegistrationSampleTests`.
     @Test(.enabled(if: RawModeSampleTests.hasSamples))
     func fullFrameSmallFillsTheLongSideItIsAskedFor() throws {
         let gpu = try GPU()
@@ -351,7 +323,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
                 #expect(badFraction(frame.texture, row: frame.height - k) < 0.01, "\(longSide), row -\(k)")
             }
         }
-        // Larger than the raw: the whole raw, trimmed, as without the option.
         var options = DecodeOptions()
         options.maxLongSide = 4000
         options.fillsMaxLongSide = true
@@ -385,7 +356,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
         return copy
     }
 
-    /// A texture's pixels, each its four half floats as one word, bottom row first.
     private func words(_ texture: MTLTexture) -> [UInt64] {
         var words = [UInt64](repeating: 0, count: texture.width * texture.height)
         words.withUnsafeMutableBytes { buffer in
@@ -395,15 +365,12 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
         return words
     }
 
-    /// `pixels`, `width` by `height` and bottom row first as a texture holds them, turned
-    /// upright for `orientation` as Exif defines it, top down.
     private func turned(_ pixels: [UInt64], width: Int, height: Int, _ orientation: CGImagePropertyOrientation) -> [UInt64] {
         let swaps = orientation == .right || orientation == .left
         let outWidth = swaps ? height : width, outHeight = swaps ? width : height
         var out = [UInt64](repeating: 0, count: pixels.count)
         for y in 0..<outHeight {
             for x in 0..<outWidth {
-                // In top-down picture coordinates, the stored pixel that shows at (x, y).
                 let source: (x: Int, y: Int)
                 switch orientation {
                 case .down: source = (width - 1 - x, height - 1 - y)
@@ -417,10 +384,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
         return out
     }
 
-    /// A lossless S frame shot turned keeps the trim on the sensor's right and bottom, wherever
-    /// its orientation puts them: the decode is 2:3 or 3:2 to the pixel, clean on all four
-    /// edges, and the upright decode turned, pixel for pixel. The copies differ from the sample
-    /// only in their Orientation tags, so the layout, the embedded JPEGs and the raw agree.
     @Test(.enabled(if: RawModeSampleTests.hasSamples))
     func turnedSmallIsTrimmedOnTheSensorsEdges() throws {
         let gpu = try GPU()
@@ -467,9 +430,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
         }
     }
 
-    /// A canary: if a macOS update stops Apple's decoder reading past the valid data, the
-    /// untrimmed edge comes out clean and the lossless S row in `BodyProfile.a7IV` should
-    /// lose its `decoderCropOrigin`.
     @Test(.enabled(if: RawModeSampleTests.hasSamples))
     func applesDecoderStillReadsPastFullFrameSmall() throws {
         let filter = try #require(CIRAWFilter(imageURL: Self.small))
@@ -485,7 +445,6 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
             context.render(image, toBitmap: buffer.baseAddress!, rowBytes: width * 16, bounds: extent, format: .RGBAf,
                            colorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!)
         }
-        // The last column and the last row of the untrimmed decode, out of range as above.
         func bad(_ x: Int, _ y: Int) -> Bool {
             let i = (y * width + x) * 4
             return pixels[i..<(i + 3)].contains { !$0.isFinite || $0 > 6 || $0 < -0.1 }

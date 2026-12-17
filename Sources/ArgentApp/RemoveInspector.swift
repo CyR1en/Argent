@@ -2,20 +2,14 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The Remove tab's own words. A row's caption says the seam's (`RemovalRowState.Caption`), and a row's controls their table's
-/// (`RemoveRowAction`).
 enum RemoveCopy {
-    /// Under the Remove button while nothing is selected.
     static let hint = "Paint over an object, or click it."
     static let removeHelp = "Remove what is selected, with its shadow and reflections (Return)"
-    /// Under Snap to Object's name, while this Mac can.
     static let snapNote = "A stroke or a click selects the whole object."
 
-    /// The list's heading: how many removals the frame has, a run that has no patch yet among them.
     static func count(_ rows: Int) -> String { rows == 1 ? "1 removal" : "\(rows) removals" }
     static let sizeHelp = "The brush’s width, as a share of the picture’s longer side. ] and [ change it."
 
-    // Remove's model, while it is not installed: what the tab says in place of removing (`RemoveModelOffer`).
     static let modelTitle = "Remove needs its model"
     static func modelNote(size: String) -> String { "A \(size) download, free for non-commercial use." }
     static let modelDownloadHelp = "Read the model’s terms, then download it in the background"
@@ -23,7 +17,6 @@ enum RemoveCopy {
     static let modelInstalled = "Remove’s model is installed"
     static let modelDetailsHelp = "Show the download, or stop it"
 
-    /// The download's line while it runs.
     static func modelStep(_ step: MaskModelPack.Step, size: String) -> String {
         switch step {
         case .downloading(let fraction): "Downloading the model (\(size)) · \(fraction.formatted(.percent.precision(.fractionLength(0))))"
@@ -32,7 +25,6 @@ enum RemoveCopy {
         }
     }
 
-    /// Snap to Object's help: what it does, or why this Mac cannot.
     static func snapHelp(_ availability: ObjectSelector.Availability) -> String {
         switch availability {
         case .ready:
@@ -46,11 +38,7 @@ enum RemoveCopy {
     }
 }
 
-/// Which row of the Remove tab has its options open.
 enum RemoveList {
-    /// The open row after the frame's rows went from `old` to `new`: a removal that has just arrived, so Try Again is one click
-    /// from its result, and with none arrived the row that was open, if it is still a removal. The tab's first rows count as
-    /// arrived, so a frame's newest removal is open when the tab comes.
     static func opened(_ open: UUID?, from old: [RemovalRowState], to new: [RemovalRowState]) -> UUID? {
         let made = new.filter { !$0.isPending }
         let before = Set(old.filter { !$0.isPending }.map(\.id))
@@ -59,16 +47,11 @@ enum RemoveList {
     }
 }
 
-/// The Adjust inspector's Remove tab (docs/remove-plan.md, section 4.8): the brush with its size drawn beside it, Snap to
-/// Object and the Remove button, then the frame's removals under their count. The brush is in hand for as long as the tab
-/// shows, so the tab has no tool to choose: paint or click on the photograph, then Return. Remove is the tab's one action and
-/// the inspector's one primary button, with its key on it. The tab's Compare and Reset are the inspector's, at its foot.
 struct RemoveInspector: View {
     let frame: Frame
     var initialRemoval: UUID? = nil
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The row whose options show, and the rows it was last chosen from, by their frame.
     @State private var open: UUID?
     @State private var known: (frame: URL, rows: [RemovalRowState])?
 
@@ -86,7 +69,6 @@ struct RemoveInspector: View {
                     .padding(.top, Graphite.Metric.s)
             }
             .disabled(!canAdjust)
-            // No model here: what Return needs, and its download. Not the frame's to disable: it is the app's.
             if model.remove.needsModel {
                 RemoveModelOffer()
                     .padding(.top, Graphite.Metric.m)
@@ -108,7 +90,6 @@ struct RemoveInspector: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Removals for this frame")
-        // The model is wanted soon, and Snap to Object says whether it can, while this tab shows a frame.
         .onAppear { model.removeTabShown(for: frame) }
         .onChange(of: frame.url) { model.removeTabShown(for: frame) }
         .onDisappear { model.removeTabHidden() }
@@ -118,7 +99,6 @@ struct RemoveInspector: View {
         }
     }
 
-    /// Keeps the open row with the frame's rows as they change (`RemoveList.opened`); another frame's start again.
     private func follow(_ rows: [RemovalRowState]) {
         let old = known?.frame == frame.url ? known?.rows ?? [] : []
         let requested = initialRemoval.flatMap { id in
@@ -130,15 +110,10 @@ struct RemoveInspector: View {
         withAnimation(reduceMotion || old.isEmpty ? nil : Graphite.Motion.quick) { open = next }
     }
 
-    /// A click on a row's head: its options open, and the row that was open closes; on the open row, they close.
     private func toggle(_ id: UUID) {
         withAnimation(reduceMotion ? nil : Graphite.Motion.quick) { open = open == id ? nil : id }
     }
 
-    // MARK: The brush
-
-    /// The brush's one number, the Light tab's own row (`ManualAdjustmentRow`), in the masks' brush's group so its keys are the
-    /// same. It is how the next stroke paints, and no undo step.
     private var brush: some View {
         let session = model.remove, spec = AdjustmentSliderSpec.removeBrushSize
         return VStack(alignment: .leading, spacing: AdjustRowMetric.rowSpacing) {
@@ -153,8 +128,6 @@ struct RemoveInspector: View {
         }
     }
 
-    /// Snap to Object: on, a stroke or a click becomes the object under it. Where this Mac cannot, it is off and says why,
-    /// under its name and in its help tag.
     private func snap(_ selection: RemoveSelectionState) -> some View {
         let isReady = selection.snap == .ready
         return HStack(alignment: .center, spacing: Graphite.Metric.m) {
@@ -176,9 +149,6 @@ struct RemoveInspector: View {
         }
     }
 
-    // MARK: Remove
-
-    /// The tab's one action, in the primary colour, with the key that does the same on it.
     private var removeButton: some View {
         Button { model.commitRemoval(on: frame) } label: {
             HStack(spacing: 6) {
@@ -197,8 +167,6 @@ struct RemoveInspector: View {
         .accessibilityLabel("Remove")
     }
 
-    /// What to do, while nothing is selected. Its line stays when it has nothing to say, so the first stroke moves nothing
-    /// under it.
     private func hint(_ selection: RemoveSelectionState) -> some View {
         let isShown = selection.coverage == nil && selection.stroke.isEmpty && !selection.isSnapping
         return Text(verbatim: RemoveCopy.hint)
@@ -212,9 +180,6 @@ struct RemoveInspector: View {
     }
 }
 
-/// In the Remove tab while Remove's model is not installed: that Remove needs it, and its download, which goes on behind the
-/// tab once begun. Return and the Remove button open the same screen (`RollModel.commitRemoval`). It goes when the model is
-/// here (`RemoveSession.needsModel`).
 struct RemoveModelOffer: View {
     @Environment(RollModel.self) private var model
 
@@ -273,15 +238,11 @@ struct RemoveModelOffer: View {
     }
 }
 
-/// The brush's size beside its slider: a ring in a small well that grows with the slider, so the number, a share of the
-/// picture's longer side, has something to be read against before the pointer is over the photograph.
 private struct BrushSizePreview: View {
-    /// How far along its range the size stands.
     let fraction: CGFloat
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// The well beside the row, as the mock draws it: 30 points on a light fill with a fine edge.
     static let side: CGFloat = 30
 
     var body: some View {

@@ -206,7 +206,6 @@ import Testing
             let shape = try #require(MaskHandleModel.placed(tool, extent: view.maskExtent, resolved: resolved))
             let handles = MaskHandleModel.handles(of: shape, in: view)
             try #require(!handles.isEmpty)
-            // A linear's full handle may sit on the top edge, within projection rounding.
             let picture = view.picture.insetBy(dx: -1e-3, dy: -1e-3)
             for (handle, point) in handles {
                 #expect(picture.contains(point), "\(tool) \(handle) at \(point)")
@@ -333,8 +332,6 @@ import Testing
         let selection = RemoveCoverage(width: width, height: height, values: topLeftQuadrant(width: width, height: height), frame: unitFrame)
         let patch = RemoveCoverage(width: 36, height: 24, values: [UInt8](repeating: 255, count: 36 * 24),
                                    frame: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.3))
-        // The crop keeps source fractions 0.25...0.75 on both axes. After the turn, the selection occupies
-        // the top-right quadrant and the smaller patch runs from x = 0.7...1 and y = 0...0.3.
         let cases = [(coverage: selection, minX: CGFloat(0.5), maxY: CGFloat(0.5)),
                      (coverage: patch, minX: CGFloat(0.7), maxY: CGFloat(0.3))]
         for (coverage, minX, maxY) in cases {
@@ -353,7 +350,6 @@ import Testing
             }
             #expect(alpha(0.85, 0.15) >= 250, "\(coverage.frame)")
             #expect(alpha(0.25, 0.25) == 0 && alpha(0.25, 0.75) == 0 && alpha(0.85, 0.75) == 0, "\(coverage.frame)")
-            // These samples share the selection's quadrant. Only the larger selection covers them.
             let expected: UInt8 = coverage.frame == unitFrame ? 255 : 0
             #expect(alpha(0.60, 0.15) == expected && alpha(0.85, 0.40) == expected, "\(coverage.frame)")
         }
@@ -489,8 +485,6 @@ import Testing
         #expect(stub.lastRequest.pixels == 7008)
         let requestedSource = try #require(captured.fractions)
         #expect(requestedSource.width < 1 && requestedSource.height < 1)
-        // Top-left source quadrant after 90° CW + 50% crop occupies the top-right of the output; inside the centered 2× zoom,
-        // the upper-right pixel of the visible region is inside the quadrant and the lower-left is outside.
         let topRight = region.values[min(region.height - 1, region.height / 8) * region.width + (region.width - 1 - region.width / 8)]
         let bottomLeft = region.values[(region.height - 1 - region.height / 8) * region.width + (region.width / 8)]
         #expect(topRight >= 240 && bottomLeft == 0)
@@ -581,14 +575,12 @@ import Testing
             #expect(close(commands.events[1].fractions, view.sourceNormalized(end), tolerance: 1e-4))
             #expect(close(commands.events[2].fractions, view.sourceNormalized(end), tolerance: 1e-4))
 
-            // Verify ring radius scales by sourceLongSideScale (2× larger than uncropped longSide on a 50% crop).
             canvas.pointerMoved(to: view.center)
             let ringRadii = try #require(canvas.ring.radii)
             let expectedRemoveRadius = RemovePhotograph.brushRadius(size: 4) * view.sourceLongSideScale(at: view.center)
             #expect(abs(ringRadii.outer - expectedRemoveRadius) < 1e-3)
             #expect(abs(ringRadii.outer / (RemovePhotograph.brushRadius(size: 4) * view.longSide) - 2) < 0.02)
 
-            // Mask brush ring scales identically under crop + rotation.
             model.showInspector(tab: .masks)
             model.maskEditor.arm(.brush)
             model.maskEditor.brush.settings = MaskBrushSettings(size: 6, feather: 50, flow: 100)

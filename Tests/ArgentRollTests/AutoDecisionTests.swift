@@ -3,17 +3,12 @@ import Foundation
 import Testing
 @testable import ArgentRoll
 
-/// Settled decisions (`AutoDecisions`; docs/research/auto/sequence-consistency.md, "Stage 4 either
-/// way"): the same snapshot gives the same revision and aims bit for bit; the revision reads what the
-/// method reads and nothing else; a kept decision holds only for the same raws; the store keeps one a
-/// roll and leaves what it cannot read.
 @Suite struct AutoDecisionTests {
     private static let stock = Stock(id: "decision-test", displayName: "Decision test", status: "synthetic", boxSpeed: 400,
                                      densityRange: 2.5, exposurePerUnit: SIMD3(0.8, 0.8, 0.8),
                                      negative: LUT3D.identity(size: 2), print: LUT3D.identity(size: 2))
     private static let start = Date(timeIntervalSince1970: 1_792_000_000)
 
-    /// Six frames, the first four ten seconds apart and the last two after ten minutes.
     private static var frames: [Frame] {
         (0..<6).map { index in
             Frame(id: index, url: URL(fileURLWithPath: "/decisions/DSC0\(index).ARW"),
@@ -48,7 +43,6 @@ import Testing
         let frames = frames
         var analyses: [URL: ExposureAnalysis] = [:], identities: [URL: AutoDecisions.Identity] = [:]
         var frameControls: [URL: FrameControls] = [:]
-        // Filled in either order: a dictionary's order must not reach the decision.
         for frame in reversed ? frames.reversed() : frames {
             if !failed.contains(frame.id) { analyses[frame.url] = analysis(frame.id, shift: shift[frame.id] ?? 0) }
             identities[frame.url] = identity(frame, sha256: sha[frame.id])
@@ -72,7 +66,6 @@ import Testing
         #expect(one.revision == other.revision && one.revision.count == 64)
         #expect(Self.bits(one.aims) == Self.bits(other.aims))
         #expect(one.record == other.record)
-        // The control is roll smoothing as shipped over the whole roll.
         let analyses = Dictionary(uniqueKeysWithValues: Self.frames.map { ($0.url, Self.analysis($0.id)) })
         #expect(Self.bits(one.aims) == Self.bits(RollSmoothing.aims(Self.frames, analyses: analyses)))
         #expect(one.record.frames.map(\.initial) == Self.frames.map { AutoPrint.levelStops(Self.analysis($0.id)) })
@@ -92,22 +85,17 @@ import Testing
 
     @Test func theRevisionReadsWhatTheMethodReads() {
         let base = AutoDecisions.decide(Self.snapshot(), method: .control).revision
-        // The measurements and the raws.
         #expect(AutoDecisions.decide(Self.snapshot(shift: [2: 0.001]), method: .control).revision != base)
         #expect(AutoDecisions.decide(Self.snapshot(sha: [3: String(repeating: "a", count: 64)]), method: .control).revision != base)
-        // Roll smoothing reads neither the stock nor the controls.
         let warm = RollControls(ratedAt: .oneStopOver, labBalance: .warm)
         #expect(AutoDecisions.decide(Self.snapshot(controls: warm, own: [0: FrameControls(labBalance: .cool)]), method: .control).revision == base)
         #expect(AutoDecisions.decide(Self.snapshot(), method: .smoothing).revision != base)
-        // The control reads no parameter either: a change of the defaults leaves its revision, so
-        // its rolls are not developed again. The candidates read theirs.
         var parameters = SequenceAims.Parameters()
         parameters.neighbours = 4
         let edited = AutoDecisions.decide(Self.snapshot(), method: .control, parameters: parameters)
         #expect(edited.revision == base && Self.bits(edited.aims) == Self.bits(AutoDecisions.decide(Self.snapshot(), method: .control).aims))
         let smoothing = AutoDecisions.decide(Self.snapshot(), method: .smoothing).revision
         #expect(AutoDecisions.decide(Self.snapshot(), method: .smoothing, parameters: parameters).revision != smoothing)
-        // A method that renders through the stock reads it and the controls.
         let render = AutoDecisions.decide(Self.snapshot(), method: .render)
         #expect(AutoDecisions.decide(Self.snapshot(), method: .render, parameters: parameters).revision != render.revision)
         #expect(render.record.controls == AutoDecisions.Record.Controls(stockID: Self.stock.id, stockDigest: Self.stock.digest,
@@ -130,22 +118,17 @@ import Testing
             AutoDecisions.restored(decision.record, frames: frames, identities: identities, stockDigest: Self.stock.digest,
                                    controls: RollControls(), frameControls: [:], method: method)
         }
-        // The same raws, on a share mounted again (another device), with the same aims bit for bit.
         let again = restored(now { identities in
             for frame in frames { identities[frame.url]?.stamp?.device = 9 }
         })
         #expect(again?.revision == decision.revision && again.map { Self.bits($0.aims) } == Self.bits(decision.aims))
-        // A SHA-256 both know decides, whatever the stamp says.
         #expect(restored(now { $0[frames[0].url]?.stamp?.inode = 1 }) != nil)
         #expect(restored(now { $0[frames[0].url]?.sha256 = String(repeating: "c", count: 64) }) == nil)
-        // Otherwise the stamp: another version of a raw, another size or name invalidates it.
         #expect(restored(now { $0[frames[2].url]?.stamp?.modified += 1 }) == nil)
         #expect(restored(now { $0[frames[2].url]?.byteCount += 1 }) == nil)
         #expect(restored(now { $0[frames[2].url]?.fileName = "DSC09.ARW" }) == nil)
         #expect(restored(now(), frames: Array(frames.dropLast()))?.revision == decision.revision)
-        // Another method.
         #expect(restored(now(), method: .smoothing) == nil)
-        // Other parameters: ignored by detail/control, enforced by the shipped hybrid method and candidates.
         var parameters = SequenceAims.Parameters()
         parameters.minimumOverlap = 0.5
         #expect(AutoDecisions.restored(decision.record, frames: frames, identities: now(), stockDigest: Self.stock.digest,
@@ -158,15 +141,12 @@ import Testing
                                        controls: RollControls(), frameControls: [:], method: .smoothing) != nil)
         #expect(AutoDecisions.restored(candidate, frames: frames, identities: now(), stockDigest: Self.stock.digest,
                                        controls: RollControls(), frameControls: [:], method: .smoothing, parameters: parameters) == nil)
-        // Measurements of another version, which print the roll again: so is its decision made again.
         var stale = decision.record
         stale.frames[2].analysisVersion = "2026-10-19-1"
         #expect(AutoDecisions.restored(stale, frames: frames, identities: now(), stockDigest: Self.stock.digest,
                                        controls: RollControls(), frameControls: [:]) == nil)
-        // A frame that failed has no measurement to be stale.
         let failed = AutoDecisions.decide(Self.snapshot(failed: [2], sha: [0: sha])).record
         #expect(failed.frames[2].analysisVersion == nil)
-        // It is restored as failed, so that one measured since balances the roll again.
         #expect(AutoDecisions.restored(failed, frames: frames, identities: now(), stockDigest: Self.stock.digest,
                                        controls: RollControls(), frameControls: [:])?.failed == [frames[2].url])
     }
@@ -194,7 +174,6 @@ import Testing
 
     @Test func cullingPreservesTheRevisionAndEverySurvivingAim() throws {
         let snapshot = Self.snapshot(), original = AutoDecisions.decide(snapshot)
-        // First, middle/bridging, last, and repeated culls, including a single surviving frame.
         for removed in [[0], [1, 2], [5], [0, 1, 3, 4, 5]] {
             let frames = Self.frames.filter { !removed.contains($0.id) }
             let kept = try #require(AutoDecisions.restored(original.record, frames: frames, identities: snapshot.identities,
@@ -205,25 +184,21 @@ import Testing
             let roundTripped = try JSONDecoder().decode(AutoDecisions.Record.self, from: JSONEncoder().encode(kept.record))
             #expect(AutoDecisions.restored(roundTripped, frames: frames, identities: snapshot.identities,
                 stockDigest: Self.stock.digest, controls: RollControls(), frameControls: [:]) == kept)
-            // Membership is projected, so putting a culled file back requires a new resolution.
             #expect(AutoDecisions.restored(roundTripped, frames: Self.frames, identities: snapshot.identities,
                 stockDigest: Self.stock.digest, controls: RollControls(), frameControls: [:]) == nil)
         }
-        // Rebalancing the smaller input is allowed to move aims; ordinary culling must not do this.
         var smaller = snapshot
         smaller.input.frames.removeFirst()
         let recalculated = AutoDecisions.decide(smaller)
         #expect(recalculated.revision != original.revision)
         #expect(smaller.input.frames.contains { recalculated.aims[$0.url] != original.aims[$0.url] })
 
-        // Removed failures and stale measurements do not invalidate the surviving decision.
         var failed = AutoDecisions.decide(Self.snapshot(failed: [1])).record
         failed.frames[2].analysisVersion = "old"
         let remaining = Self.frames.filter { ![1, 2].contains($0.id) }
         let kept = try #require(AutoDecisions.restored(failed, frames: remaining, identities: snapshot.identities,
             stockDigest: Self.stock.digest, controls: RollControls(), frameControls: [:]))
         #expect(kept.failed.isEmpty && kept.revision == failed.revision)
-        // Reordering or ambiguous records are not culls.
         #expect(AutoDecisions.restored(original.record, frames: Array(Self.frames.reversed()), identities: snapshot.identities,
             stockDigest: Self.stock.digest, controls: RollControls(), frameControls: [:]) == nil)
         var duplicate = original.record
@@ -309,7 +284,6 @@ import Testing
         #expect(text.contains("\"format\" : \"camera.argent.auto-decisions\"") && text.contains("\"version\" : 1"))
         #expect(text.contains("\"status\" : \"failed\""))
 
-        // A later layout is preserved, read as none and never written over.
         var future = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         future["version"] = AutoDecisions.Record.currentVersion + 1
         let futureBytes = try JSONSerialization.data(withJSONObject: future)
@@ -318,7 +292,6 @@ import Testing
         #expect(try !store.save(record, for: roll))
         #expect(try Data(contentsOf: file) == futureBytes)
 
-        // So is a file this build cannot read.
         for unreadable in [Data("not json".utf8), Data(#"{"format":"another","version":1}"#.utf8),
                            Data(#"{"format":"camera.argent.auto-decisions","version":1,"frames":7}"#.utf8)] {
             try unreadable.write(to: file)
@@ -327,7 +300,6 @@ import Testing
             #expect(try Data(contentsOf: file) == unreadable)
         }
 
-        // Well-formed decisions from retired Auto methods are never restored, and migrate on save.
         let validBytes = try JSONEncoder().encode(record)
         for retired in ["sceneColor", "commonPrint", "materialPrint"] {
             var json = try #require(JSONSerialization.jsonObject(with: validBytes) as? [String: Any])
@@ -337,7 +309,6 @@ import Testing
             #expect(try store.save(record, for: roll))
             #expect(store.record(for: roll) == record)
 
-            // Malformed controls inside a retired-method record remain protected as unreadable.
             json["controls"] = ["roll": "malformed"]
             let damagedBytes = try JSONSerialization.data(withJSONObject: json)
             try damagedBytes.write(to: file)

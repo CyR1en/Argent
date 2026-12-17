@@ -1,15 +1,3 @@
-"""Dehaze's field on small synthetic hazy scenes, made by fit_dehaze.py's own Field and helpers, recorded for
-PresenceAnalysisBuilderTests (Tests/ArgentCoreTests): each scene as half floats, the constants it was made with, and what Field
-makes of it, the airlight, the eroded normalised dark channel and the boxed coefficients (a, b). Pixels are written as half floats'
-bit patterns, row by row and red, green, blue; what Field makes to 9 significant digits.
-
-Three cases: a field smaller than the scene by an uneven ratio with radii of several field pixels, the same with the airlight's
-brightness share above 0, and the version's own constants on a scene under 1024 pixels, where the field is the scene. Run from the
-repository root:
-
-    .venv/bin/python -I scripts/presence/analysis/haze_fixture.py
-"""
-
 import json
 import sys
 from pathlib import Path
@@ -25,8 +13,6 @@ OUT = Path(__file__).with_name("haze-fixture.json")
 
 
 def scene(width, height, seed):
-    """A hazy scene in linear Rec. 2020: a bright sky above, dark textured ground veiled more toward the horizon, a red patch, and a
-    light brighter than the haze, with a little noise; rounded to half floats, as a decode's texture holds it."""
     rng = np.random.default_rng(seed)
     y, x = np.mgrid[0:height, 0:width]
     v, u = y / height, x / width

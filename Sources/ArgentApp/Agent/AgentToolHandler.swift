@@ -42,7 +42,6 @@ struct AgentDevelopJob: Identifiable {
 
 struct AgentChange: Identifiable {
     struct Revisions {
-        /// Digests of the verified RAW, committed edit, effective film look and opening-local change count.
         let before: String
         let after: String
     }

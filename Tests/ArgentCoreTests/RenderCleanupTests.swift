@@ -56,13 +56,12 @@ import Testing
                                              CurvePoint(input: 254, output: 0),
                                              CurvePoint(input: 255, output: 255)])
         let curves = try ToneCurves(tone: steep, red: steep, green: steep, blue: steep)
-        // Compiler 2026-10-09-1's print-side Whites carries white past the curve's end.
         let regions = ManualRenderSettings.regionsVersion
         let manual = try ManualRenderSettings(adjustments: ManualAdjustments(whites: 100, curves: curves),
                                              referenceStops: 0, version: regions)
         let white = SIMD3<Float>(repeating: 1)
         let mapped = try manual.applyingPrint(to: white)
-        #expect(mapped.min() > 65504) // reproduce the overflow before the texture boundary
+        #expect(mapped.min() > 65504)
         let expected = half(mapped.clamped(lowerBound: SIMD3(repeating: -65504),
                                            upperBound: SIMD3(repeating: 65504)))
         let legacyCurves = try ToneCurves(tone: steep, red: steep, green: steep, blue: steep,
@@ -84,12 +83,9 @@ import Testing
                                              CurvePoint(input: 32, output: 255),
                                              CurvePoint(input: 33, output: 0),
                                              CurvePoint(input: 255, output: 255)])
-        // Input 32 is halfway between legacy grid samples but exact on the current grid.
-        // This narrow peak retains a visible difference after the input's half conversion.
         let pixels = [Float(0), 31.75 / 255, 32 / 255, 32.25 / 255, 33.25 / 255, 1]
             .map { SIMD3<Float>(repeating: CompiledToneCurves.decode($0)) }
         var rendered: [[SIMD3<Float>]] = []
-        // Run v1, then v2, then v1 through one pass so cache replacement is exercised too.
         for version in ["2026-10-09-curves-1", "2026-10-09-curves-2", "2026-10-09-curves-1"] {
             let curves = try ToneCurves(red: sharp, version: version)
             let manual = try ManualRenderSettings(adjustments: ManualAdjustments(curves: curves), referenceStops: 0)

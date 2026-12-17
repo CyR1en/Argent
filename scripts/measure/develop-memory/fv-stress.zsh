@@ -1,10 +1,4 @@
 #!/bin/zsh
-# S, the cases P does not reach (docs/manual-development-validation.md, "Develops started with the frame
-# view open"), all 16-bit TIFF on mixed-b: S1 three runs, S2 three, S3 two, S4 two and S5 two, in that
-# order (S5 last: it changes frame 14's exposure during the develop and puts it back after). See the
-# s*_run functions in lib.zsh.
-#
-#   scripts/measure/develop-memory/fv-stress.zsh EVIDENCE
 set -uo pipefail
 EVIDENCE=${1:?usage: fv-stress.zsh EVIDENCE}
 here=${0:A:h}

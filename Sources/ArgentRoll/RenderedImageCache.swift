@@ -2,37 +2,21 @@ import ArgentCore
 import CoreGraphics
 import Foundation
 
-/// Complete pixel provenance, independent of edit/storage revisions. DevelopSettings' derived
-/// Hashable conformance includes every resolved setting, including the manual curve version and
-/// its pinned reference, so adding a render control cannot silently omit it from a cache key.
 struct RenderedImageKey: Hashable, Sendable {
     let decode: String
     let stock: Int?
     let stockID: String?
-    /// SHA-256 digest of the stock's baked LUTs and tables (`Stock.digest`), so editing a custom stock
-    /// in place immediately misses any picture rendered with the previous version.
     let stockDigest: String?
     let settings: DevelopSettings?
-    /// The colour space the picture is encoded in. Not part of the slot, as settings are not, so a
-    /// picture in a newly chosen space cancels and takes the place of the last one's.
     let space: OutputSpace
     let pixels: Int
     let frameSized: Bool
     let renderVersion: String?
-    /// Rendered from the frame view's refined decode, the develop's own decode area-resized
-    /// (`FilmPreviews.refineFrame`), rather than the scaled one it replaced. Not part of the slot,
-    /// so the refined picture takes the place of the scaled decode's.
     var refined = false
-    /// Source decode long side for a frame-sized cropped render when it differs from `pixels`
-    /// (`FilmPreviews.frameDecodeSide`). Not part of the slot, so a zoomed-in decode cancels and
-    /// replaces a capped fitted decode for the same output size.
     var decodeSide: Int? = nil
-    /// The decode identity before the settings-dependent scene suffix.
     var familyDecode: String? = nil
     var geometry: GeometrySettings = .identity
     var cropped: Bool = true
-    /// Only a cropped warp can use the preview's constrained edge coverage. The usual render
-    /// identity drops this flag, since a full-size export never clamps those edges.
     let clampCropEdges: Bool
     let isManual: Bool
 
@@ -74,7 +58,6 @@ struct RenderedImageKey: Hashable, Sendable {
         let frameSized: Bool
     }
 
-    /// Auto and its latest manual render have separate slots; comparisons must survive a drag.
     struct Slot: Hashable, Sendable {
         let family: Family
         let manual: Bool
@@ -82,17 +65,13 @@ struct RenderedImageKey: Hashable, Sendable {
     }
 }
 
-/// One strict byte budget for every settings-dependent picture and the neutral comparison.
-/// The lock protects cost accounting, deterministic LRU order, and request generations together.
 final class RenderedImageCache: @unchecked Sendable {
     static let maximumBytes = 256 << 20
     static let maximumMetadataEntries = 512
     let entryLimit: Int
     private let lock = NSLock()
-    /// Under `lock`.
     private var limit: Int
     private var images: [RenderedImageKey: Entry] = [:]
-    /// O(1) lookup of the sole cached key per slot so slider drags and stores never scan `images`.
     private var keysBySlot: [RenderedImageKey.Slot: RenderedImageKey] = [:]
     private var requests: [RenderedImageKey.Slot: Request] = [:]
     private var cover: (key: CoverKey, coverage: RegionCoverage)?
@@ -143,7 +122,6 @@ final class RenderedImageCache: @unchecked Sendable {
         self.entryLimit = min(Self.maximumMetadataEntries, max(0, entryLimit))
     }
 
-    /// The pictures' byte budget; lowering it lets the least wanted go at once.
     var byteLimit: Int {
         get { lock.withLock { limit } }
         set {
@@ -186,7 +164,6 @@ final class RenderedImageCache: @unchecked Sendable {
         }
     }
 
-    /// An off-window cover takes only the space left by the window's pictures and cover.
     func storeOffWindowCover(_ coverage: RegionCoverage, for key: CoverKey) {
         lock.withLock {
             guard coverage.values.count <= limit - bytes - coverBytes else { return }
@@ -208,7 +185,6 @@ final class RenderedImageCache: @unchecked Sendable {
         }
     }
 
-    /// Called before decoding, so an older request cannot become latest merely by decoding last.
     func beginRequest(for key: RenderedImageKey) -> Ticket {
         let slot = key.slot
         return lock.withLock {
@@ -231,16 +207,12 @@ final class RenderedImageCache: @unchecked Sendable {
         lock.withLock { requests[ticket.slot]?.generation == ticket.generation }
     }
 
-    /// Keep at most one queued render per source/stock/size and Auto/manual slot. A superseded
-    /// running operation receives cancellation too and drops its result after the GPU finishes.
     func attach(_ operation: Operation, to ticket: Ticket) {
         lock.withLock {
             guard let request = requests[ticket.slot], request.generation == ticket.generation else {
                 operation.cancel()
                 return
             }
-            // Identical callers wait for the existing render and then reuse its cached image.
-            // A cancelled first caller leaves no image, so the second can still render normally.
             if let previous = request.operation, previous !== operation, !previous.isFinished {
                 if !previous.isExecuting, previous.queuePriority.rawValue < operation.queuePriority.rawValue {
                     previous.queuePriority = operation.queuePriority
@@ -257,8 +229,6 @@ final class RenderedImageCache: @unchecked Sendable {
         return lock.withLock {
             if let ticket {
                 guard requests[ticket.slot]?.generation == ticket.generation else { return false }
-                // A decode can fall back to another decoder after reserving its ticket. The
-                // actual decoder's newer demand must still win over the original request.
                 if slot != ticket.slot, let destination = requests[slot], destination.generation > ticket.generation {
                     return false
                 }
@@ -266,8 +236,6 @@ final class RenderedImageCache: @unchecked Sendable {
             let cost = image.bytesPerRow.multipliedReportingOverflow(by: image.height)
             guard !cost.overflow, cost.partialValue <= limit, entryLimit > 0 else { return false }
             if key.frameSized, key.isManual, focusedPrefix != nil, !isFocused(key) { return false }
-            // Slider positions and successive live Auto aims replace their own family slot.
-            // The other slot remains available for instantaneous Auto comparison.
             if let old = keysBySlot[slot] { remove(old) }
             images[key] = Entry(picture: Picture(image: image, scene: scene), bytes: cost.partialValue, slot: slot, used: tick())
             keysBySlot[slot] = key
@@ -277,8 +245,6 @@ final class RenderedImageCache: @unchecked Sendable {
         }
     }
 
-    /// Navigation releases old full-size adjusted pictures, while small sheet/stock-strip
-    /// pictures remain ordinary LRU entries. The focused picture and Auto are evicted last.
     func focus(on framePath: String?) {
         lock.withLock {
             focusedPrefix = framePath.map { $0 + "|" }
@@ -301,7 +267,6 @@ final class RenderedImageCache: @unchecked Sendable {
         }
     }
 
-    /// Drops every cached picture whose key matches `predicate` and cancels matching in-flight requests.
     func remove(where predicate: (RenderedImageKey) -> Bool) {
         lock.withLock {
             cover = nil
@@ -314,7 +279,6 @@ final class RenderedImageCache: @unchecked Sendable {
         }
     }
 
-    /// Drops every cached picture rendered through any stock in `stockIDs` and cancels matching in-flight requests.
     func removeImages(forStockIDs stockIDs: Set<String>) {
         guard !stockIDs.isEmpty else { return }
         remove { key in

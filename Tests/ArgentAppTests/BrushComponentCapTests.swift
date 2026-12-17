@@ -70,7 +70,6 @@ import Testing
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-brush-cap-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        // A TIFF header with an EXIF IFD giving the roll reader the RAW's ISO.
         let header: [UInt8] = [
             0x49, 0x49, 42, 0, 8, 0, 0, 0,
             1, 0, 0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0,

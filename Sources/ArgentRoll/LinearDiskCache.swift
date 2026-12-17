@@ -5,17 +5,12 @@ import Foundation
 import Metal
 import Synchronization
 
-/// The contact sheet's scene-linear decodes kept on disk, so a roll opened again renders from
-/// files instead of decoding every raw again: 0.7 ms to read one into a texture against about
-/// 160 ms to decode it (measured, docs/M2-shell.md section 8).
-///
 /// Each entry is one file in Caches named by its key: the raw's content (the SHA-256 of the whole
 /// raw, `SourceDigests`, so a raw changed anywhere, even at the same size, is a miss), the decode pins' version, the decoder that made it (RAW 8, RAW 9
 /// or the in-house one, `DecoderChoices`, so a frame from one is never read back for another), the
 /// preview size, the macOS build, since an update may change what Apple's decoder returns, and the entries' own
 /// `version`. The pixels are the
 /// half-float texture as it is, 4.7 MB at 960 by 640; LZFSE saved a third for 560 ms a frame.
-/// Least recently used entries go first once the folder passes `limitBytes`.
 public final class LinearDiskCache: @unchecked Sendable {
     public let folder: URL
     private let folderPath: String
@@ -26,15 +21,9 @@ public final class LinearDiskCache: @unchecked Sendable {
     private static let tempCounter = Atomic<UInt64>(0)
     private static let processPID = getpid()
     private let lock = NSLock()
-    /// Held by a trim from its scan to its last deletion and by each write's rename, so a trim never deletes an entry written
-    /// over since it read the entry's size and time: one queue wrote and trimmed, and a write ran wholly before or after a trim.
     private let renameLock = NSLock()
-    /// Called by a trim between its scan and its deletions, holding `renameLock`, for tests.
     var trimScanned: (@Sendable () -> Void)?
-    /// The numbers a write's temporary files are named by, in place of `tempCounter`, for tests; read when an entry is stored.
     var temporaryNumber: (@Sendable () -> UInt64)?
-    /// Called by a write once its temporary file is written and closed, before it takes `renameLock` to rename it, for tests;
-    /// read when an entry is stored.
     var temporaryWritten: (@Sendable () -> Void)?
     private let pending = NSCondition()
     private var pendingByteCount = 0
@@ -49,11 +38,9 @@ public final class LinearDiskCache: @unchecked Sendable {
     private let write: @Sendable (Data, URL) throws -> Void
     private let usesConcurrentWrites: Bool
 
-    /// Bytes reserved by copies and writes not yet finished.
     var pendingBytes: Int { pending.withLock { pendingByteCount } }
     private var storesSinceTrim = 0
     private let writeQueue = DispatchQueue(label: "Argent linear previews: disk", qos: .utility)
-    /// Writes a few at a time, each lane one after another, so a write waiting its turn holds no thread.
     private let writeLanes = (0..<4).map { DispatchQueue(label: "Argent linear previews: disk io \($0)", qos: .utility) }
     private let writeGroup = DispatchGroup()
 
@@ -64,19 +51,12 @@ public final class LinearDiskCache: @unchecked Sendable {
         var decoderVersion: String
         var pins: DecodePins?
         var readback: DecodeReadback?
-        /// The picture's full size. An entry written before it was recorded has neither, and is read as before: its frame takes its own
-        /// size for a mask's field, which at the sheet's size has the picture's aspect.
         var pictureWidth: Int?
         var pictureHeight: Int?
     }
 
-    /// The longest header `load` reads, and `store` writes. A header is the frame's sizes and scale, its decoder's version and
-    /// its `DecodePins` and `DecodeReadback`: numbers and short names the decoder sets, a few hundred bytes. A longer one read
-    /// is a damaged or foreign file, a miss rather than allocated for; a longer one stored is not written, since no load
-    /// would read it, and removes the key's earlier entry, since the key's picture is now the one not written.
     static let maxHeaderBytes = 64 << 10
 
-    /// At most 64 MiB of pending payloads by default: about thirteen 960 by 640 frames.
     public convenience init(folder: URL = LinearDiskCache.defaultFolder, limitBytes: Int = 3 << 30,
                             pendingLimitBytes: Int = 64 << 20) {
         self.init(folder: folder, limitBytes: limitBytes, pendingLimitBytes: pendingLimitBytes,
@@ -106,10 +86,6 @@ public final class LinearDiskCache: @unchecked Sendable {
         try atomicWrite(data, toPath: url.path, renameLock: nil)
     }
 
-    /// Writes `data` to a temporary file of its own beside `destPath` and renames it there, holding `renameLock` for the rename.
-    /// The temporary file is always made new (`O_EXCL`), as `Data.write(to:options: .atomic)` made it: a name left by a process
-    /// that ended, or a link someone put there, is passed over for the next, never truncated or written through.
-    /// `temporaryNumber` and `temporaryWritten` are the cache's hooks for tests, `nil` in the app.
     private static func atomicWrite(_ data: Data, toPath destPath: String, renameLock: NSLock?,
                                     temporaryNumber: (@Sendable () -> UInt64)? = nil,
                                     temporaryWritten: (@Sendable () -> Void)? = nil) throws {
@@ -160,15 +136,10 @@ public final class LinearDiskCache: @unchecked Sendable {
         }
     }
 
-    /// Caches/Argent/Linear Previews, inside the app's container when sandboxed; a test process may not
-    /// use it (`Caches`).
     public static var defaultFolder: URL {
         Caches.folder.appendingPathComponent("Linear Previews", isDirectory: true)
     }
 
-    /// The key for `raw` decoded to `longSide` pixels with today's pins by the decoder whose
-    /// version is `decoderVersion`; `nil` if the raw cannot be read whole. Reads the raw whole
-    /// unless `digests` knows its version.
     public static func key(for raw: URL, longSide: Int, decoderVersion: String, lensCorrection: Bool = true, digests: SourceDigests = .shared) -> String? {
         guard let content = try? digests.digest(of: raw) else { return nil }
         return key(sha256: content.sha256, longSide: longSide, decoderVersion: decoderVersion, lensCorrection: lensCorrection)
@@ -179,13 +150,6 @@ public final class LinearDiskCache: @unchecked Sendable {
     /// entries in the owner's cache did, so no entry written before it is read (docs/decoder.md section 18).
     public static let version = "2"
 
-    /// The key for a raw whose SHA-256 is `sha256`, as `key(for:longSide:decoderVersion:digests:)`.
-    ///
-    /// A merged frame's decode is kept under its merge document's SHA-256, which names each member by its own SHA-256, its
-    /// measured stops and fit and the base (`MergeDocument`), so the document's content is the merge's input whole; `mergeLaw`,
-    /// the merge's law version (`BracketMerge.lawVersion`), keys how it was merged, and `decoderVersion` is its base's. A raw's
-    /// key, without `mergeLaw`, is as it was, and no merged decode can be read for a raw: the two hash different files, and a
-    /// merged key holds a part no raw's does.
     public static func key(sha256: String, longSide: Int, decoderVersion: String, lensCorrection: Bool = true,
                            mergeLaw: Int? = nil) -> String {
         var hash = SHA256()
@@ -200,9 +164,6 @@ public final class LinearDiskCache: @unchecked Sendable {
         return hash.finalize().hexString
     }
 
-    /// Whether `key` names one entry in the folder: a file name of its own, with no separator to lead out of the folder and no
-    /// NUL to end the path early. The keys this cache makes are SHA-256 hex (the `key` functions above), which every caller
-    /// in the app passes; `load` and `store` make no path of anything else: a key that is not a name is a miss, and is not stored.
     static func isEntryName(_ key: String) -> Bool {
         !key.isEmpty && key != "." && key != ".." && !key.utf8.contains { $0 == UInt8(ascii: "/") || $0 == 0 }
     }
@@ -224,8 +185,6 @@ public final class LinearDiskCache: @unchecked Sendable {
         return true
     }
 
-    /// The entry for `key` in a texture from `pool`, or `nil` if there is none, it cannot be
-    /// read, or `key` is not an entry's name. A hit counts as a use for eviction.
     public func load(_ key: String, pool: TexturePool) -> LinearFrame? {
         guard Self.isEntryName(key) else { return nil }
         let path = filePath(key)
@@ -268,7 +227,6 @@ public final class LinearDiskCache: @unchecked Sendable {
             offset += length
 
             guard header.width > 0, header.height > 0, header.scale.isFinite, header.scale > 0 else { return nil }
-            // Grain reconstructs the develop's long side from a reduced frame's scale.
             let longSide = max(header.width, header.height)
             guard header.scale >= 1 || Int(exactly: (Float(longSide) / header.scale).rounded()) != nil else { return nil }
             let rowBytes = header.width.multipliedReportingOverflow(by: 8)
@@ -322,16 +280,12 @@ public final class LinearDiskCache: @unchecked Sendable {
         }
     }
 
-    /// Waits for room, copies `frame` out of its texture, and writes it in the background. Nothing is stored under a key
-    /// that is not an entry's name (`isEntryName`).
     public func store(_ frame: LinearFrame, key: String) {
-        // Before anything is written or removed for it: the key's path would not be in the folder.
         guard Self.isEntryName(key) else { return }
         let header = Header(width: frame.width, height: frame.height, scale: frame.scale,
                             decoderVersion: frame.decoderVersion, pins: frame.pins, readback: frame.readback,
                             pictureWidth: frame.picture?.width, pictureHeight: frame.picture?.height)
         guard let json = try? JSONEncoder().encode(header), json.count <= Self.maxHeaderBytes else {
-            // The frame cannot be written, so the key's earlier entry, if any, is not its picture: removed in the key's turn.
             remove(key)
             return
         }
@@ -436,9 +390,6 @@ public final class LinearDiskCache: @unchecked Sendable {
         pending.unlock()
     }
 
-    /// Removes `key`'s entry where its writes are queued, so the removal lands after each write of `key` stored before it and
-    /// before each stored after, and `flush` waits for it. It holds `renameLock` as a write's rename does, so a trim's scan
-    /// never counts an entry removed before its deletions.
     private func remove(_ key: String) {
         let path = filePath(key)
         writeGroup.enter()
@@ -453,15 +404,12 @@ public final class LinearDiskCache: @unchecked Sendable {
         }
     }
 
-    /// The lane `key`'s writes take: always the same one, so a key stored twice is written in the order it was stored, as
-    /// one queue wrote every entry, and its later picture is the one kept. Keys are SHA-256 hex, so they spread over the lanes.
     private func lane(for key: String) -> DispatchQueue {
         var hash: UInt32 = 2_166_136_261
         for byte in key.utf8 { hash = (hash ^ UInt32(byte)) &* 16_777_619 }
         return writeLanes[Int(hash % UInt32(writeLanes.count))]
     }
 
-    /// Waits for the writes queued so far, for tests.
     public func flush() {
         if usesConcurrentWrites {
             for lane in writeLanes { lane.sync {} }
@@ -470,7 +418,6 @@ public final class LinearDiskCache: @unchecked Sendable {
         writeQueue.sync {}
     }
 
-    /// Deletes the least recently used entries until the folder is under `limitBytes`.
     public func trim() {
         writeQueue.sync { performTrim() }
     }
@@ -486,11 +433,10 @@ public final class LinearDiskCache: @unchecked Sendable {
         while let entryPtr = readdir(dir) {
             let entry = entryPtr.pointee
             let len = Int(entry.d_namlen)
-            guard len > 7 else { continue } // ".linear"
+            guard len > 7 else { continue }
             var dName = entry.d_name
             withUnsafePointer(to: &dName) { tuplePtr in
                 tuplePtr.withMemoryRebound(to: CChar.self, capacity: len + 1) { p in
-                    // Check ".linear" suffix
                     guard p[len - 7] == 46 && p[len - 6] == 108 && p[len - 5] == 105 && p[len - 4] == 110
                             && p[len - 3] == 101 && p[len - 2] == 97 && p[len - 1] == 114 else { return }
                     var st = stat()
@@ -510,7 +456,6 @@ public final class LinearDiskCache: @unchecked Sendable {
         }
     }
 
-    /// Empties the cache.
     public func removeAll() {
         writeGroup.wait()
         writeQueue.sync {

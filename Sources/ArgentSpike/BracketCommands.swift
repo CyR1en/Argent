@@ -6,9 +6,6 @@ import ImageIO
 import Metal
 import UniformTypeIdentifiers
 
-// argent-spike bracket-synth and argent-spike merge: a synthetic bracket written from the uncompressed sample,
-// and a folder's bracket merged (docs/bracket-merge-plan.md, section 5.1), for measuring and for looking.
-
 let bracketUsage = """
 usage: argent-spike bracket-synth SAMPLE.ARW FOLDER [--stops S,S,...] [--shift INDEX:DX,DY] [--noise scaled | modelled:SEED]
                                   [--first N] [--apart SECONDS]
@@ -93,7 +90,6 @@ func bracketSynth(_ arguments: [String]) -> Never {
     }
 }
 
-/// A decoder that hands the pipeline a frame already made, the merged one.
 private final class MadeFrame: RawDecoder {
     let frame: LinearFrame
     init(_ frame: LinearFrame) { self.frame = frame }
@@ -118,7 +114,6 @@ func mergeBracket(_ arguments: [String]) -> Never {
     let files = collectRawFiles(inputs)
     guard files.count >= 2 else { bracketFail("a merge needs two frames or more; found \(files.count)", code: 2) }
     do {
-        // The planner's checks, base, fits and left-out members, as the app's Merge dialog has them (MergePlanner).
         let frames = try files.enumerated().map { Frame(id: $0.offset, url: $0.element, info: try ARWFrameInfo.read(from: $0.element)) }
         let base: URL?
         if let baseName {
@@ -147,7 +142,6 @@ func mergeBracket(_ arguments: [String]) -> Never {
         print("status   \(plan.status.line)")
         print(String(format: "plan     %.0f ms", (ContinuousClock.now - fitStart).milliseconds))
 
-        // The merge at the size asked for, through FrameDecoder, as a develop or a preview makes it.
         var mergeOptions = DecodeOptions()
         mergeOptions.maxLongSide = longSide
         mergeOptions.lensCorrection = false
@@ -185,7 +179,6 @@ func mergeBracket(_ arguments: [String]) -> Never {
     }
 }
 
-/// The texture's RGBA as a half-float TIFF, top row first: the texture runs from the picture's bottom.
 func writeHalfFloatTIFF(_ texture: MTLTexture, colorSpace: CGColorSpace, to url: URL) throws {
     let width = texture.width, height = texture.height, row = width * 8
     var pixels = [UInt8](repeating: 0, count: row * height)
@@ -205,7 +198,6 @@ func writeHalfFloatTIFF(_ texture: MTLTexture, colorSpace: CGColorSpace, to url:
     guard CGImageDestinationFinalize(destination) else { throw ArrayError(description: "could not write \(url.path)") }
 }
 
-/// An `r8Unorm` mask as a gray PNG, top row first.
 func writeMask(_ texture: MTLTexture, to url: URL) throws {
     let width = texture.width, height = texture.height
     var bytes = [UInt8](repeating: 0, count: width * height)

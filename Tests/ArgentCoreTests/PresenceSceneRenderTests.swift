@@ -3,12 +3,9 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// The scene stages in a render's own passes, through the Negative LUT pass and the halation field as `FilmRenderer` makes them, with the
-/// hand-made inputs of `PresenceSceneRig`.
 @Suite struct PresenceSceneRenderTests {
     static let presence: [Presence.Control: Float] = [.dehaze: 100, .clarity: 60, .texture: -50]
 
-    /// A gain-table compiler's tone controls with their base field, the oldest compiler, and masks, each with `presence`.
     static func edits(_ presence: [Presence.Control: Float] = presence) throws -> [ManualRenderSettings] {
         let masked = try MaskRender.manual(try ManualAdjustments(exposureEV: 0.3, shadows: 40), masks: [
             MaskRender.mask(MaskRender.linear(0.5, 0.1, 0.5, 0.7), try ManualAdjustments(exposureEV: 1, highlights: -60)),
@@ -22,7 +19,6 @@ import Testing
         DevelopSettings(ratedAt: 200, labBalance: SIMD3(0.1, -0.05, 0.03), printExposure: 0.3, halation: halation, manual: manual, tone: tone)
     }
 
-    /// The light `scene_at` (or `scene_masked_at`) gives each pixel of `frame`, bound as the Negative pass binds it for `settings`.
     static func mapped(_ rig: PresenceSceneRig, _ renderer: FilmRenderer, _ frame: LinearFrame, _ settings: DevelopSettings,
                        inputs: PresenceSceneInputs) throws -> [SIMD3<Float>] {
         let stock = renderer.stock
@@ -34,9 +30,6 @@ import Testing
         }
     }
 
-    /// The halation source maps the light the Negative pass does. Each is checked against a frame that already holds that light, rendered
-    /// with no edit: the glow made from the frame with the stages set matches the glow made from that frame, and so do the densities, to
-    /// the half floats that frame is held in. Without the stages in the source, the glow would be the one made with none.
     @Test func theHalationSourceMapsTheLightTheNegativePassDoes() throws {
         let gpu = try GPU()
         let rig = try PresenceSceneRig(gpu)
@@ -59,11 +52,6 @@ import Testing
         }
     }
 
-    /// Auto's tone step takes the light the stages leave, and the base of the light Dehaze leaves: with a dodge alone, which takes no
-    /// colour, the toned kernels' light is the untoned kernels' bit for bit. While Dehaze is 0 the base they leave for the print pass is the
-    /// one they leave without Presence, to the bit, whatever Clarity, Texture and Light do, on each Light compiler. With Dehaze set it is
-    /// that base through Dehaze's map, `PresenceScene.dehazedBase`, with halation and without, and light Dehaze takes below black leaves
-    /// the darkest base.
     @Test func autosToneStepTakesTheStagesLightAndTheDehazedBase() throws {
         let gpu = try GPU()
         let rig = try PresenceSceneRig(gpu)
@@ -94,8 +82,6 @@ import Testing
         #expect(belowBlack > 0, "Dehaze +100 takes some of the frame below black")
     }
 
-    /// The masked toned kernels are made from the toned kernels' text, so a frame with masks takes the tone step's base as one without
-    /// does: through the masked Negative pass under Dehaze, its alpha is the base it leaves without Presence through Dehaze's map.
     @Test func aMaskedTonedRenderUnderDehazeTakesTheDehazedBase() throws {
         let gpu = try GPU()
         let rig = try PresenceSceneRig(gpu)
@@ -125,11 +111,6 @@ import Testing
 
     static func channels(_ bits: [UInt16], _ wanted: Range<Int>) -> [UInt16] { bits.enumerated().filter { wanted.contains($0.offset % 4) }.map(\.element) }
 
-    /// The base a toned Negative pass left in each pixel's alpha, in stops against 0.18, against `untouched`'s, a render without Presence,
-    /// taken through `PresenceScene.dehazedBase` at the pixel's uv and held in a half float as the alpha holds it. They may differ by the
-    /// half's step there and by what `presence_dehazed_base` may differ from `dehazedBase` (`PresenceSceneFitTests`), 1e-4 of the
-    /// dehazed luminance's terms as a share of that luminance. Most bases must move. That share allows many stops near black, so where
-    /// Dehaze takes a pixel's grey below 0 by more than it, the alpha must be the floor's own half. Returns how many pixels that holds.
     @discardableResult
     static func expectDehazedBases(_ toned: [UInt16], untouched: [UInt16], rig: PresenceSceneRig, inputs: PresenceSceneInputs, _ label: String) -> Int {
         let reference = log2(Float(0.18)), width = PresenceSceneRig.width, height = PresenceSceneRig.height, q = inputs.parameters
@@ -156,9 +137,6 @@ import Testing
         return belowBlack
     }
 
-    /// A smart mask's coverage reads the untouched pixel, so Dehaze leaves it where it was: with the mask's Exposure alone, the masked
-    /// mapping is one gain of 2^coverage on the light, the same with and without Dehaze, on a frame large enough for the per-pixel
-    /// refinement, which reads each pixel's colour. Read at the dehazed light instead, the coverage would move.
     @Test func aSmartMasksCoverageIsTheSameWithAndWithoutDehaze() throws {
         let gpu = try GPU()
         let rig = try PresenceSceneRig(gpu)
@@ -178,7 +156,6 @@ import Testing
             var unstaged = staged
             unstaged.parameters.active = 0
             let with = try rig.maskedAt(scene, inputs: staged, pixels: placed), without = try rig.maskedAt(scene, inputs: unstaged, pixels: placed)
-            // One gain for the three channels, so green's is the pixel's.
             func coverage(_ out: SIMD3<Float>, _ light: SIMD3<Float>) -> Float? { abs(light.y) > 1e-4 ? log2(out.y / light.y) : nil }
             var compared = 0, worst: Float = 0, moved = 0, edge = 0
             for i in placed.indices {
@@ -196,7 +173,6 @@ import Testing
         }
     }
 
-    /// The largest difference of two fields, as a share of the second's largest value.
     static func apart(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>]) -> Float {
         zip(a, b).map { MaskRender.apart($0, $1) }.max()! / b.map { $0.max() }.max()!
     }

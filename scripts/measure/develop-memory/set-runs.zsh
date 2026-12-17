@@ -1,8 +1,4 @@
 #!/bin/zsh
-# Runs the sets under the shared app-run lock, P (fv-runs.zsh), S (fv-stress.zsh) and R (r-runs.zsh)
-# by default, then checks every raw's SHA-256 against the value make-rolls.py wrote.
-#
-#   scripts/measure/develop-memory/set-runs.zsh EVIDENCE [p] [s] [r]
 set -uo pipefail
 EVIDENCE=${1:?usage: set-runs.zsh EVIDENCE [p] [s] [r]}
 shift

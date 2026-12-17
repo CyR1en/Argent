@@ -1,19 +1,3 @@
-"""Auto's tone step's base under Dehaze, recorded: `fit_dehaze.py`'s own `Field.transmission` and `dehaze` run on a grey at each
-base's level, written as a Swift test fixture, so `PresenceScene.dehazedBase` is held to the fit's Dehaze without the probe kit.
-
-The cases are the scene fixture's (`PresenceSceneFitFixture.swift`, which `scene_fixture.py` writes): each recorded pixel and each floor
-case, its base the guide of its light as `probe.ToneBase` makes it, log2(sqrt(Y^2 + 1e-12)) held to 40 stops, under the coefficients
-recorded with it. Then stated bases below, at and above the floor of the guide the transmission's field is read under, log2(1e-6),
-which half floats can round a base past, under the scene fixture's floor coefficients. Then, under each of those coefficients, the
-base whose dehazed luminance crosses 0 at Dehaze +100, where its two terms cancel. The airlight is the scene fixture's, as the Swift
-test reads it. Run from the repository root, after `scene_fixture.py`:
-
-    .venv/bin/python -I scripts/presence/scene/dehazed_base_fixture.py
-
-For each case and value: the grey (y, y, y), y = 2^base, through `Field.transmission` (t at log2(max(Y, 1e-6)) of the grey) and
-`dehaze` (the gain, the fade at the grey's own ratio, A + (grey - A) G), and log2 of the result's luminance held to the floor of
-`Field`'s own guide, 1e-6, and to 40 stops: light Dehaze takes below black is the darkest base.
-"""
 import json
 import re
 import sys
@@ -46,9 +30,6 @@ def floored(Y):
 
 
 def through_dehaze(base, ab, airlight, c, values):
-    """`dehaze` of the grey at each base under its own coefficients, as `scene_fixture.floor_cases` runs the prototype per case: a
-    frame two pixels wide whose rows are the cases, under grids that hold each case's (a, b) on its row. The rows are padded to a
-    power of two, where `sample_at`'s (p + 0.5) / n * n - 0.5 is p exactly, so no row takes a share of its neighbour's."""
     count = len(base)
     rows = 1 << max(1, (count - 1).bit_length())
     base, ab = np.concatenate([base, np.repeat(base[-1:], rows - count)]), np.concatenate([ab, np.repeat(ab[-1:], rows - count, axis=0)])
@@ -62,8 +43,6 @@ def through_dehaze(base, ab, airlight, c, values):
 
 
 def crossings(ab, airlight, c):
-    """Under each (a, b), the base nearest where the grey's dehazed luminance at +100 crosses 0, from below the floor to the
-    airlight's own level, by bisection; none where it does not cross."""
     found = []
     for row in ab:
         def luminance(b):

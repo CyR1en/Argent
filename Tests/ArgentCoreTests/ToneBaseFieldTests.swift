@@ -3,17 +3,11 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// The local tone base (`ToneBaseField`) on synthetic frames: the GPU against the CPU reference,
-/// and the filter's properties. Tests of a property that holds for any constants make their own;
-/// those whose bounds hold only for the compiler's say so.
 @Suite struct ToneBaseFieldTests {
-    /// A shape like the compiler's at a smaller field, so the CPU reference stays quick.
     private static let small = ToneBaseParameters(radiusFraction: 0.05, epsilon: 0.7, fieldLongSide: 256,
                                                   coefficientRadiusShare: 0.5)
-    /// Compiler 2026-10-29-1's constants.
     private static let compiler = ToneBaseParameters.compiler2026_10_29_1
 
-    /// A frame of `light(x, y)` as the half floats a texture holds, and that light as floats.
     static func frame(_ gpu: GPU, width: Int, height: Int,
                       light: (Int, Int) -> SIMD3<Float>) throws -> (frame: LinearFrame, pixels: [SIMD3<Float>]) {
         let texture = try gpu.texturePool.acquire(width: width, height: height)
@@ -32,18 +26,14 @@ import Testing
         return (LinearFrame(image: texture, decoderVersion: "test", scale: 1), pixels)
     }
 
-    /// Gray light `stops` from mid-gray.
     static func gray(_ stops: Float) -> SIMD3<Float> { SIMD3(repeating: 0.18 * exp2(stops)) }
 
-    /// A value from 0 to 1 for each pixel, the same every run.
     static func hash(_ x: Int, _ y: Int) -> Float {
         var h = UInt32(truncatingIfNeeded: x &* 73_856_093 ^ y &* 19_349_663)
         h ^= h >> 13; h = h &* 0x5bd1_e995; h ^= h >> 15
         return Float(h & 0xffff) / 65535
     }
 
-    /// Something of everything: regions with sharp edges between them, a gradient, fine texture
-    /// and colour, with `specks` a sprinkle of signed light and black.
     private static func busy(_ x: Int, _ y: Int, width: Int, height: Int, specks: Bool = true) -> SIMD3<Float> {
         let u = Float(x) / Float(width), v = Float(y) / Float(height)
         var stops: Float = u < 0.3 ? -5 : (v < 0.4 ? 2.5 : -1 + 3 * (u - 0.3))
@@ -55,9 +45,6 @@ import Testing
         return gray(stops) * tint
     }
 
-    /// A scene that tells averaging in linear light from averaging in log: dark foliage and trees
-    /// against the sky that change a stop or two from one pixel to the next, a sky with a fine
-    /// checker, and a textured gradient.
     static func scene(_ x: Int, _ y: Int, width: Int, height: Int) -> SIMD3<Float> {
         let u = Float(x) / Float(width), v = Float(y) / Float(height)
         let stops: Float
@@ -76,9 +63,6 @@ import Testing
         zip(a, b).map { abs($0 - $1) }.max() ?? 0
     }
 
-    /// The GPU's field and each pixel's base against the CPU reference, for a frame the field's
-    /// size (no averaging), one that the field shrinks by an uneven ratio, and frames smaller than
-    /// the box, with the coefficients boxed at half the radius and at all of it.
     @Test(arguments: [(1, 1), (5, 3), (200, 130), (611, 397)], [Float(0.5), 1])
     func gpuMatchesTheCPUReference(size: (width: Int, height: Int), share: Float) throws {
         let (width, height) = size
@@ -106,8 +90,6 @@ import Testing
         #expect(a < 5e-5 && b < 5e-5 && base < 1e-4)
     }
 
-    /// Light `c` stops brighter makes a base `c` higher, to float precision: on the CPU for any
-    /// `c`, on the GPU for whole stops, which half floats scale exactly.
     @Test func addingStopsAddsThemToTheBase() throws {
         let width = 300, height = 200
         let light = { (x: Int, y: Int) in Self.busy(x, y, width: width, height: height, specks: false) }
@@ -134,7 +116,6 @@ import Testing
         #expect(worst < 1e-5 && gpuWorst < 1e-5)
     }
 
-    /// A flat frame is its own base, at any level and any constants.
     @Test func aFlatFrameIsItsOwnBase() throws {
         let gpu = try GPU()
         let field = try ToneBaseField(gpu: gpu)
@@ -150,9 +131,6 @@ import Testing
         }
     }
 
-    /// One non-finite pixel (a decode is not expected to make one) spoils only its neighbourhood:
-    /// the guide is held to ±40 stops, so the filters' running sums never turn to NaN, and the
-    /// base stays finite everywhere and exact beyond the filters' reach.
     @Test(arguments: [Float.infinity, -Float.infinity, Float.nan])
     func aNonFinitePixelStaysLocal(_ bad: Float) throws {
         let gpu = try GPU()
@@ -176,10 +154,6 @@ import Testing
         #expect(far > 0 && off == 0, "\(off) of \(far) pixels beyond the filters' reach moved")
     }
 
-    /// The base beside a step of `contrast` stops between halves of a frame (the edge cutting a
-    /// field pixel in two), against each pixel's own guide: the largest error at each whole number
-    /// of field pixels from the edge, and nothing beyond twice the radius and a pixel, where no
-    /// window reaches across.
     static func edgeProfile(_ gpu: GPU, _ field: ToneBaseField, contrast: Float,
                                      parameters: ToneBaseParameters) throws -> [Float] {
         let width = 2048, height = 1366, edge = 1001
@@ -197,9 +171,6 @@ import Testing
         return profile
     }
 
-    /// The base about a bright square `contrast` stops above its surround, 300 field pixels wide,
-    /// against each pixel's own guide: the largest error within `near` field pixels of a corner,
-    /// and of an edge's middle third.
     static func squareLean(_ gpu: GPU, _ field: ToneBaseField, contrast: Float, parameters: ToneBaseParameters,
                            near: Float = 4) throws -> (corner: Float, edge: Float) {
         let width = 2048, height = 1366, x0 = 724, x1 = 1324, y0 = 383, y1 = 983
@@ -222,10 +193,6 @@ import Testing
         return (corner, edge)
     }
 
-    /// Beyond the two radii and a pixel, no window reaches across an edge and the base is each
-    /// side's own; nearer, the base leans toward the other side the less the step's variance
-    /// outweighs epsilon. The bounds hold for the compiler's constants, radius 15 field pixels,
-    /// coefficient boxes of 8 and epsilon 0.7, which the measurement prints.
     @Test func aStrongEdgeKeepsTheBaseOnEachSide() throws {
         let gpu = try GPU()
         let field = try ToneBaseField(gpu: gpu)
@@ -243,8 +210,6 @@ import Testing
                 #expect(profile[20...].allSatisfy { abs($0) < 0.03 })
             }
         }
-        // A smaller epsilon keeps the edge closer, and so do coefficient boxes smaller than the
-        // guide's: half the radius leans less than half as far as all of it.
         func lean(_ epsilon: Float, _ share: Float) throws -> Float {
             let profile = try Self.edgeProfile(gpu, field, contrast: 8, parameters: ToneBaseParameters(
                 radiusFraction: parameters.radiusFraction, epsilon: epsilon, fieldLongSide: 1024, coefficientRadiusShare: share))
@@ -255,10 +220,6 @@ import Testing
         #expect(compiler < 0.5 * (try lean(parameters.epsilon, 1)))
     }
 
-    /// A checker of plus and minus a quarter stop: finer than a field pixel it leaves the base
-    /// flat, and coarser but finer than the window the base keeps `v / (v + epsilon)` of it, `v`
-    /// its variance, a twelfth at the compiler's epsilon, so a gain read from the base keeps the
-    /// texture.
     @Test(arguments: [Float(0.7), 0.25])
     func fineTextureStaysOutOfTheBase(epsilon: Float) throws {
         let gpu = try GPU()
@@ -287,11 +248,6 @@ import Testing
         }
     }
 
-    /// A frame and its quarter, area-resized as a preview is the develop in linear light. With
-    /// fields of one size, as a develop's and the frame view's, they are the same field; with the
-    /// quarter smaller than the field, as the contact sheet's, the quarter's field is coarser and
-    /// agrees less closely. The field is compared through the quarter's own guide, and the base
-    /// as each makes it, the frame's averaged onto the quarter's pixels.
     @Test func aFrameAndItsQuarterMakeTheSameField() throws {
         let gpu = try GPU()
         let field = try ToneBaseField(gpu: gpu)
@@ -323,9 +279,6 @@ import Testing
         var summary: String { String(format: "max %.4f p99 %.4f p90 %.4f mean %.4f stops", max, p99, p90, mean) }
     }
 
-    /// How `small`'s base agrees with `large`'s, of which it is an area-resize: through `small`'s
-    /// own guide, `large`'s field against `small`'s; and `large`'s base averaged onto `small`'s
-    /// pixels against `small`'s base.
     static func agreement(_ field: ToneBaseField, _ large: LinearFrame, _ small: LinearFrame,
                           parameters: ToneBaseParameters) throws -> (field: Errors, base: Errors) {
         let largeField = try field.field(for: large, parameters: parameters)
@@ -349,7 +302,6 @@ import Testing
         return (Errors(fieldDifferences), Errors(zip(averaged, smallBase).map { $0 - $1 }))
     }
 
-    /// `values` (`width` by `height`) area-averaged onto `ow` by `oh`, weighted as `AreaResize`.
     static func areaAverage(_ values: [Float], width sw: Int, height sh: Int, to ow: Int, _ oh: Int) -> [Float] {
         var out = [Float](repeating: 0, count: ow * oh)
         for oy in 0..<oh {
@@ -371,8 +323,6 @@ import Testing
         return out
     }
 
-    /// A field takes three field-sized textures from the pool and gives back two when it is made;
-    /// another frame of the size reuses them, and nothing frame-sized is taken.
     @Test func fieldsReuseThePoolAndTakeNothingFrameSized() throws {
         let gpu = try GPU()
         let field = try ToneBaseField(gpu: gpu)
@@ -436,19 +386,12 @@ import Testing
     }
 }
 
-/// The local tone base on the CC0 a7 IV sample and at a develop's size: how a develop's base
-/// agrees with its previews', and what the field costs. Runs only with ARGENT_MEASURE=1 and the
-/// samples (`scripts/fetch-samples.sh`):
-///
-///     ARGENT_MEASURE=1 swift test --filter ToneBaseFieldMeasureTests
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1"), .serialized)
 struct ToneBaseFieldMeasureTests {
     private static let sample = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("samples/ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW")
 
-    /// The full-size decode against its area-resizes to the frame view's sizes and the contact
-    /// sheet's, with the compiler's constants, and the field's GPU time for each.
     @Test(.enabled(if: FileManager.default.fileExists(atPath: ToneBaseFieldMeasureTests.sample.path)))
     func aDevelopAndItsPreviewsAgree() throws {
         let gpu = try GPU()
@@ -478,9 +421,6 @@ struct ToneBaseFieldMeasureTests {
         }
     }
 
-    /// The halo beside edges and at a bright square's corners, and the texture each keeps, with
-    /// the coefficients boxed at the guide's radius and at half of it, for the provisional and the
-    /// fitted constants.
     @Test func haloOfFullAndHalfRadiusCoefficientBoxes() throws {
         let gpu = try GPU()
         let field = try ToneBaseField(gpu: gpu)
@@ -513,10 +453,6 @@ struct ToneBaseFieldMeasureTests {
         }
     }
 
-    /// The field's GPU time at a develop's size and the previews' on `scene`, whose pixel-sized
-    /// random texture makes it slower than a decode (11 ms at 33 MP against the sample's 5.5, as
-    /// the texture's lossless compression has less to work with, it seems), from the pool's
-    /// textures after the first, with the compiler's constants.
     @Test func cost() throws {
         let gpu = try GPU()
         let field = try ToneBaseField(gpu: gpu)

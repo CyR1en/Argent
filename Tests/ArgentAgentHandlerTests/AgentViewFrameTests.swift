@@ -27,7 +27,6 @@ struct AgentViewFrameTests {
                 if let raw {
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
                     try FileManager.default.copyItem(at: raw, to: folder.appendingPathComponent(raw.lastPathComponent))
-                    // Backdating mtime still changes ctime, so let the copy settle before the model opens it.
                     try await Task.sleep(for: .milliseconds(2100))
                 }
                 model = agentFixtureModel(files)

@@ -3,8 +3,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// The base of docs/remove-plan.md in the roll's layer: recipe version 12, the pack's place beside a raw, the patch store's files
-/// through the mechanics it shares with the masks' seeds, and the queue as far as a run that reaches the engine.
 @Suite struct RemovalBaseTests {
     private func recipe(in folder: URL, manual: Bool = false) throws -> Recipe {
         let raw = folder.appendingPathComponent("frame.ARW")
@@ -28,8 +26,6 @@ import Testing
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }
-
-    // MARK: the recipe
 
     @Test func aRemovalAnywhereRequiresVersion12AndNothingElseDoes() throws {
         let folder = try library()
@@ -59,7 +55,6 @@ import Testing
         current.version = 12
         #expect(try Recipe.decodeStrict(current.encoded()).manual?.adjustments.removals == values.removals)
 
-        // A removal that is off is still in the record, and a vignette alone still needs only 11.
         var hidden = original
         hidden.heldManual = ManualEdit(adjustments: try .identity.settingRemovals([try Self.removal().setting(isOn: false)]), baseline: baseline)
         #expect(hidden.requiredVersion == 12)
@@ -74,8 +69,6 @@ import Testing
         #expect(RecipeStore.patchesBesideRaw(raw).deletingLastPathComponent() == raw.deletingLastPathComponent())
         #expect(RecipeStore.masksBesideRaw(raw).lastPathComponent == "DSC00601.argentmasks")
     }
-
-    // MARK: the store
 
     @Test func aPatchHasItsOwnFolderBesideTheSeedsAndTheStoreKnowsWhatItLacks() throws {
         let folder = try library()
@@ -104,7 +97,6 @@ import Testing
             try Data([1]).write(to: file)
             try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
         }
-        // A seed of the same name in the masks' store, and a stranger in the patches' folder, are not this store's to remove.
         let seeds = MaskRasterStore(library: folder)
         let seed = seeds.url(for: RasterID(hex: orphan.hex)!)
         try FileManager.default.createDirectory(at: seed.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -119,13 +111,10 @@ import Testing
         #expect(store.contains(named) && !store.contains(orphan) && store.contains(young))
         #expect(FileManager.default.fileExists(atPath: seed.path) && FileManager.default.fileExists(atPath: stranger.path))
 
-        // Kept alive, an old patch counts as young.
         try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: store.url(for: young).path)
         store.keepAlive([young])
         #expect(store.collectGarbage(keeping: [named]).isEmpty)
     }
-
-    // MARK: the queue and the previews
 
     @Test func aRunAskedOfTheQueueReachesTheEngine() async throws {
         let queue = RemovalQueue(engine: FakeRemovalEngine())

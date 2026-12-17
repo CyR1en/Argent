@@ -42,7 +42,6 @@ import Testing
         if let restoration = model.manualRestoreTask { await restoration.value }
         #expect(model.roll?.folder == target)
         #expect(model.selectedFrame?.url.lastPathComponent == (reopenSameRoll ? "A.ARW" : "B.ARW"))
-        // Both rolls select frame zero: selection's observer cannot detect this transition.
         #expect(model.selectedFrame?.id == 0)
         #expect(!model.isFrameOpen)
         #expect(model.frameZoom == FrameZoom())

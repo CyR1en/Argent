@@ -2,50 +2,16 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-/// Exposure brackets made from one real raw, so the merge can be built and measured before a real
-/// bracket exists (docs/bracket-merge-plan.md, section 5.1). Only five sample raws exist and none is a
-/// bracket.
-///
-/// From an a7 IV uncompressed raw, the CC0 sample `ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW`,
-/// it writes one new ARW a member: the mosaic's values scaled about the black level by `2^stops` and
-/// clipped at the white level, the picture shifted by whole Bayer periods where asked (a hand-held
-/// bracket), and the headers rewritten in place, every field at its own length, so the members read
-/// as frames taken moments apart at different exposures:
-///
-/// - Exif ExposureTime: the sample's times `2^stops`, the shutter a bracket in aperture priority moves.
 /// - Exif ExposureBiasValue: the sample's plus `stops` less the bracket's middle member's, since a
 ///   camera centres its bracket on the meter.
-/// - DateTime (IFD0 and IFD1), Exif DateTimeOriginal and DateTimeDigitized, and the three SubSecTime
-///   fields: the sample's capture time plus `secondsAfterFirst`, to the digits the fields hold.
-/// - Exif ShutterSpeedValue where the file has one; ISOSpeedRatings and RecommendedExposureIndex when
-///   a member sets its ISO.
-/// - The three embedded JPEGs (IFD0's preview, IFD1's thumbnail, IFD2's full-size picture), which the
-///   contact sheet and the import review show before any decode: the camera's picture taken to linear
-///   light through the sRGB curve, given the member's gain, clipped and encoded again into the bytes
-///   the original held, the rest zero. A stand-in for the camera's own rendering, which would place
-///   its tone curve elsewhere; a picture that will not fit even at the lowest quality tried is left
-///   as it was.
-///
 /// Sony's maker note, which repeats some of these in enciphered blocks, is left as it is: neither
 /// `ARWFrameInfo` nor either decoder reads it. The members are named `DSC0xxxx.ARW` from `firstNumber`.
-///
-/// The noise is the sample's own, scaled with its signal (`Noise.scaled`), or modelled
-/// (`Noise.modelled`): the sample is taken as the scene, clean, and each member is given the shot and
-/// read noise `BodyNoise` gives at its exposure and ISO, so a brighter member is cleaner in the shadows
-/// as a real one is. The sample's own noise is then part of that scene, the same in every member and in
-/// every seed; a measurement of the noise a merge leaves takes the difference of two seeds.
 public enum BracketSynth {
     public struct Member: Sendable, Equatable {
-        /// The member's exposure over the sample's, in stops: its signal is the sample's times `2^stops`.
         public var stops: Double
-        /// The picture's shift in whole Bayer periods, two samples each, right and down on the sensor.
         public var shift: SIMD2<Int>
-        /// When the member was taken, after the sample's capture time.
         public var secondsAfterFirst: Double
-        /// The ISO written into the header and used for modelled noise; `nil` for the sample's.
         public var iso: Int?
-        /// The exposure the header states, in stops over the sample's, when it should lie about the
-        /// pixels (a test of the refusal); `nil` for the truth, `stops`.
         public var headerStops: Double?
 
         public init(stops: Double, shift: SIMD2<Int> = .zero, secondsAfterFirst: Double = 0, iso: Int? = nil,
@@ -59,18 +25,13 @@ public enum BracketSynth {
     }
 
     public enum Noise: Sendable, Equatable {
-        /// The sample's own noise, scaled with its signal.
         case scaled
-        /// The sample as the scene, with the shot and read noise of each member's exposure from a
-        /// generator seeded by `seed`, the member's place in the bracket and the row.
         case modelled(seed: UInt64)
     }
 
     public enum Failure: Error, CustomStringConvertible {
         case noMembers
-        /// The sample is not an uncompressed raw of a body with a noise model.
         case unsupportedSample(String)
-        /// A field the rewrite needs is missing or has a form it does not write.
         case header(String)
         case numberOutOfRange(Int)
 
@@ -84,11 +45,8 @@ public enum BracketSynth {
         }
     }
 
-    /// The camera's name for file number `number`: `DSC04101.ARW`.
     public static func fileName(number: Int) -> String { String(format: "DSC%05d.ARW", number) }
 
-    /// A bracket of `count` members spread evenly from `-span` to `+span` stops about the sample,
-    /// `secondsApart` apart in that order, unshifted.
     public static func evenly(count: Int, span: Double, secondsApart: Double = 0.2) -> [Member] {
         guard count > 1 else { return [Member(stops: 0)] }
         return (0..<count).map { i in
@@ -96,8 +54,6 @@ public enum BracketSynth {
         }
     }
 
-    /// Writes one ARW for each of `members`, in order, into `folder` as `DSC0xxxx.ARW` numbered from
-    /// `firstNumber`, replacing files of those names. Returns their URLs.
     public static func write(from sample: URL, into folder: URL, members: [Member], noise: Noise,
                              firstNumber: Int) throws -> [URL] {
         guard !members.isEmpty else { throw Failure.noMembers }
@@ -117,7 +73,6 @@ public enum BracketSynth {
             try mosaic.withUnsafeMutableBytes { try raw.unpack(bytes, into: $0.baseAddress!) }
         }
         let previews = header.previews.map { range in original.subdata(in: range.offset..<(range.offset + range.length)) }
-        // The bracket is centred on its middle member, the lower of two: the meter's exposure.
         let centre = members.map(\.stops).sorted()[(members.count - 1) / 2]
         let sampleISO = info.iso ?? 100
 
@@ -155,11 +110,6 @@ public enum BracketSynth {
         return urls
     }
 
-    // MARK: The mosaic
-
-    /// The member's mosaic from the sample's: shifted, scaled about black and clipped at white, with
-    /// the noise asked for. Rows run in parallel, each from its own generator, so the bytes are the same
-    /// every run.
     static func expose(_ mosaic: [UInt16], raw: SonyUncompressedRaw, member: Member, noise: Noise, index: Int,
                        sensor: SensorNoise) -> [UInt16] {
         let width = raw.width, height = raw.height
@@ -173,7 +123,6 @@ public enum BracketSynth {
                 let rows = Rows(source: source.baseAddress!, target: target.baseAddress!)
                 DispatchQueue.concurrentPerform(iterations: height) { y in
                     let source = rows.source, target = rows.target
-                    // A sample past the edge takes the nearest one of its own colour.
                     var sy = y - dy
                     if sy < 0 { sy = y & 1 } else if sy >= height { sy = height - 2 + (y & 1) }
                     var random: SplitMix?
@@ -205,13 +154,11 @@ public enum BracketSynth {
         return out
     }
 
-    /// The mosaic's rows, shared by the threads that each write their own.
     private struct Rows: @unchecked Sendable {
         let source: UnsafePointer<UInt16>
         let target: UnsafeMutablePointer<UInt16>
     }
 
-    /// SplitMix64, seeded by the bracket's seed, the member and the row, with Box-Muller pairs.
     struct SplitMix {
         var state: UInt64
 
@@ -227,7 +174,6 @@ public enum BracketSynth {
             return z ^ (z >> 31)
         }
 
-        /// In (0, 1).
         mutating func uniform() -> Double { (Double(next() >> 11) + 0.5) / 9_007_199_254_740_992 }
 
         mutating func gaussianPair() -> (Double, Double) {
@@ -235,8 +181,6 @@ public enum BracketSynth {
             return (r * cos(a), r * sin(a))
         }
     }
-
-    // MARK: The embedded pictures
 
     /// `jpeg` with `2^stops` applied in linear light, encoded again in at most `length` bytes, or `nil`
     /// where it cannot be read or will not fit. Qualities from 0.85 down to 0.35 are tried; 0.85 is
@@ -280,16 +224,11 @@ public enum BracketSynth {
         return nil
     }
 
-    // MARK: The header
-
-    /// Where the fields the rewrite changes lie in the sample, found once and written into each member.
     struct Header {
         struct Field {
             var type: Int
             var count: Int
-            /// The value's first byte: inside the entry when it fits in four bytes, else where it points.
             var position: Int
-            /// The entry's own first byte.
             var entry: Int
         }
 
@@ -300,7 +239,6 @@ public enum BracketSynth {
         var shutterSpeed: Field?
         var isoRatings: Field?
         var isoIndex: Field?
-        /// The JPEGs' bytes, and the length fields that hold their sizes.
         var previews: [(offset: Int, length: Int)] = []
         var previewLengths: [Int] = []
         let captureDate: Date
@@ -365,7 +303,6 @@ public enum BracketSynth {
             let digits = subsecond.flatMap { $0.allSatisfy(\.isNumber) && !$0.isEmpty ? $0 : nil }
             subsecondDigits = subseconds.map { $0.count - 1 }.min() ?? 0
             captureDate = date.addingTimeInterval(digits.flatMap { Double("0." + $0) } ?? 0)
-            // The exposure time is read back here so a member's is the sample's times its gain.
             let numerator = u32(time.position), denominator = u32(time.position + 4)
             guard numerator > 0, denominator > 0 else { throw Failure.header("an ExposureTime of \(numerator)/\(denominator)") }
             sampleTime = (numerator, denominator)
@@ -380,7 +317,6 @@ public enum BracketSynth {
         let sampleTime: (numerator: Int, denominator: Int)
         let sampleBias: (numerator: Int, denominator: Int)
 
-        /// Writes the member's exposure, compensation, ISO and time into `data`, a copy of the sample.
         func rewrite(_ data: inout Data, exposureStops: Double, biasStops: Double, iso: Int?, secondsAfter: Double) throws {
             func put32(_ value: UInt32, at offset: Int) {
                 withUnsafeBytes(of: value.littleEndian) { data.replaceSubrange(offset..<(offset + 4), with: $0) }
@@ -417,7 +353,6 @@ public enum BracketSynth {
             for field in subseconds { putText(stamp.subseconds, into: field) }
         }
 
-        /// Points the length field of the picture at `range` to `length`.
         func setLength(_ data: inout Data, of range: (offset: Int, length: Int), to length: Int) {
             guard let index = previews.firstIndex(where: { $0.offset == range.offset && $0.length == range.length }) else { return }
             withUnsafeBytes(of: UInt32(length).littleEndian) {
@@ -425,8 +360,6 @@ public enum BracketSynth {
             }
         }
 
-        /// The sample's time `2^stops` as a rational: exact for whole stops, else the nearest fraction
-        /// with a denominator up to a million.
         static func exposureTime(_ time: (numerator: Int, denominator: Int), stops: Double) -> (numerator: Int, denominator: Int) {
             func reduced(_ n: Int, _ d: Int) -> (Int, Int) {
                 var a = n, b = d
@@ -442,7 +375,6 @@ public enum BracketSynth {
             return nearestFraction(value, maxDenominator: 1_000_000)
         }
 
-        /// The best rational approximation with a denominator up to `maxDenominator`, by continued fractions.
         static func nearestFraction(_ value: Double, maxDenominator: Int) -> (numerator: Int, denominator: Int) {
             var (h0, h1, k0, k1) = (0, 1, 1, 0)
             var x = value
@@ -458,8 +390,6 @@ public enum BracketSynth {
             return (max(h1, 1), max(k1, 1))
         }
 
-        /// The sample's compensation plus `stops`, on the sample's denominator when that holds it
-        /// exactly, else on thirtieths, which hold thirds, halves and tenths, else on thousandths.
         static func compensation(_ bias: (numerator: Int, denominator: Int), plus stops: Double) -> (numerator: Int, denominator: Int) {
             let value = Double(bias.numerator) / Double(max(bias.denominator, 1)) + stops
             for denominator in [max(bias.denominator, 1), 30, 1000] {
@@ -471,8 +401,6 @@ public enum BracketSynth {
             return (Int((value * 1000).rounded()), 1000)
         }
 
-        /// `date` as Exif writes it, read as UTC as `ARWFrameInfo` reads it, and its fraction of a second
-        /// in `digits` digits.
         static func stamp(_ date: Date, digits: Int) -> (date: String, subseconds: String) {
             let scale = pow(10, Double(digits))
             let units = (date.timeIntervalSinceReferenceDate * scale).rounded()

@@ -141,7 +141,6 @@ import Testing
             let expected = initial.settingLens(lens.settingDefringe(suggestion))
             #expect(model.manualAdjustments(for: frame) == expected)
             #expect(model.manualUndoManager?.undoActionName == "Auto Defringe")
-            // Pressed again over what it set: it says what it found, and is no second step.
             #expect(model.finishAutoDefringe(suggestion, measuredWith: expected.lens, source: source, onDisk: true, for: frame)
                 == .found(.purple))
             model.manualUndoManager?.undo()
@@ -152,9 +151,6 @@ import Testing
         }
     }
 
-    /// Auto is asked about the photo as its file was at the press. A measurement that comes back to another file in the
-    /// raw's place is of a photograph nobody asked about: nothing is set, and nothing is said of what was measured, whether
-    /// or not the roll has heard of the change yet.
     @Test func autoDefringeIsOnlyForThePhotoItWasAskedAbout() async throws {
         try await withRoll { model, frames in
             let frame = frames[0]
@@ -169,7 +165,6 @@ import Testing
                 model.manualAdjustments(for: frame) == initial && model.manualUndoManager?.canUndo == false
             }
 
-            // The roll shows another version than the press saw, or the press saw none it could check.
             var another = asked
             another.source = SourceStamp.of(frames[1].url)
             var unknown = asked
@@ -179,10 +174,6 @@ import Testing
                 #expect(nothingWasSet())
             }
 
-            // The raw replaced on disk before the roll has heard of it. A measurement that failed says the same:
-            // "Couldn’t analyze this photo" would be about a photo that is gone.
-            // Nothing is waited for from here to the last of these: the roll's own watch of its files, which would take the
-            // frame's edit from it, has no turn before then.
             try (Data(contentsOf: frame.url) + Data([0])).write(to: frame.url, options: .atomic)
             try #require(model.pictureSource(for: frame) == asked)
             let onDisk = asked.isCurrent
@@ -195,8 +186,6 @@ import Testing
         }
     }
 
-    /// The whole run, on a raw this roll's decoder cannot read: with its file as it was at the press the failed measurement
-    /// is what is said, and with another in its place, which only the disk shows yet, that the photo changed.
     @Test func aRunThatComesBackToAnotherFileSaysThePhotoChanged() async throws {
         try await withRoll { model, frames in
             let frame = frames[0]
@@ -211,8 +200,6 @@ import Testing
         }
     }
 
-    /// A merge's own file does not change when one of the raws it was made from is replaced, so its stamp alone would let
-    /// a measurement of the old photograph through.
     @Test func autoDefringeIsNotForAMergeWhoseRawWasReplaced() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()
@@ -222,17 +209,13 @@ import Testing
             let merged = try #require(model.roll?.frames.first { $0.isMerged })
             let asked = model.pictureSource(for: merged), lens = model.lensSettings(for: merged)
             try #require(asked.members.count == 3)
-            // With every file as it was, a measurement that found nothing says so.
             let whole = await RollModel.isOnDisk(asked)
             #expect(whole && model.finishAutoDefringe(.default, measuredWith: lens, source: asked, onDisk: whole, for: merged) == .nothingFound)
 
-            // Nothing is waited for from here to the last of these: the roll's own watch of its files, which would hear of
-            // the change itself, has no turn before the roll is told of it below.
             try fixture.replace(2)
             try #require(SourceStamp.of(document) == asked.source && model.pictureSource(for: merged) == asked)
             let onDisk = asked.isCurrent
             #expect(!onDisk && model.finishAutoDefringe(.default, measuredWith: lens, source: asked, onDisk: onDisk, for: merged) == .photoChanged)
-            // And once the roll has heard of it, whatever the disk said when the measurement came back.
             try #require(model.forgetChangedSources())
             #expect(model.pictureSource(for: merged) != asked)
             #expect(model.finishAutoDefringe(.default, measuredWith: lens, source: asked, onDisk: true, for: merged) == .photoChanged)
@@ -252,7 +235,6 @@ import Testing
         ]
         for (outcome, symbol, text) in lines {
             #expect(outcome.symbol == symbol && outcome.text == text, "\(outcome)")
-            // The line stands beside the heading's name in the page's column: a longer one would be cut short there.
             let heading = InspectorSectionHeader(title: "Defringe") { StatusLabel(symbol: symbol, text: text, isCompact: true) }
             let width = NSHostingView(rootView: heading.fixedSize()).fittingSize.width
             #expect(width > 0 && width <= Graphite.Metric.adjustColumn, "\(text) needs \(width) pt of \(Graphite.Metric.adjustColumn)")
@@ -476,7 +458,6 @@ extension LensAdjustmentsTests {
                 if !AdjustmentSliderControl.sliders(in: .lens, under: root).isEmpty { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            // Defringe is under its heading on the page, never folded: every control of the lens is drawn.
             for _ in 0..<300 {
                 root.layoutSubtreeIfNeeded()
                 if AdjustmentSliderControl.sliders(in: .lens, under: root).count == LensSettings.Control.allCases.count { break }
@@ -486,8 +467,6 @@ extension LensAdjustmentsTests {
             #expect(sliders.count == LensSettings.Control.allCases.count)
             for (index, control) in LensSettings.Control.allCases.enumerated() {
                 let slider = try #require(sliders.first { $0.spec.order == index })
-                // A hue range's two ends are read on the strip they share, 0 to 100, and each knows the other; every other
-                // row keeps its control's own range.
                 let isHue = [LensSettings.Control.purpleHueLow, .purpleHueHigh, .greenHueLow, .greenHueHigh].contains(control)
                 #expect(slider.spec.range == (isHue ? 0...100 : control.range) && slider.spec.defaultValue == control.defaultValue)
                 #expect((slider.spec.trackPartner != nil) == isHue, "\(control)")
@@ -496,7 +475,6 @@ extension LensAdjustmentsTests {
             }
             let low = try #require(sliders.first { $0.spec.title == "Purple Hue Low" })
             let high = try #require(sliders.first { $0.spec.title == "Purple Hue High" })
-            // One track for the two, High laid over Low, each stopped ten short of the other.
             #expect(low.spec.trackPartner == high.spec.order && high.spec.trackPartner == low.spec.order)
             #expect(low.convert(low.bounds, to: nil) == high.convert(high.bounds, to: nil))
             #expect(low.limits == 0...60 && high.limits == 40...100)
@@ -516,8 +494,6 @@ extension LensAdjustmentsTests {
             #expect(model.lensSettings(for: frame).defringe.purpleHue == 60...70)
             step(model) { low.onReset?() }
             #expect(model.lensSettings(for: frame).defringe.purpleHue == 30...70)
-            // A press on the track is the nearer end's, whichever of the two lies on top: a double-click where Low's knob
-            // stands, given to High, resets Low and leaves High, and one where High's stands resets High.
             step(model) {
                 model.moveLight(.lens(.purpleHueHigh), to: 90, for: frame)
                 model.moveLight(.lens(.purpleHueLow), to: 50, for: frame)
@@ -534,8 +510,6 @@ extension LensAdjustmentsTests {
                                                        eventNumber: 0, clickCount: 2, pressure: 1))
             }
             let atLow = try doubleClick(atKnobOf: low), atHigh = try doubleClick(atKnobOf: high)
-            // A right-click is the nearer end's too: High lies on top and is the view a press at Low's knob reaches, and the
-            // menu it gives there is Low's, not its own.
             #expect(root.hitTest(low.convert(NSPoint(x: try #require(low.cell as? NSSliderCell).knobRect(flipped: low.isFlipped).midX, y: 8), to: root.superview)) === high)
             #expect(high.menu(for: atLow)?.items.first?.title == "Reset Purple Hue Low")
             #expect(high.menu(for: atHigh)?.items.first?.title == "Reset Purple Hue High")
@@ -546,14 +520,10 @@ extension LensAdjustmentsTests {
             step(model) { low.mouseDown(with: atHigh) }
             #expect(model.lensSettings(for: frame).defringe.purpleHue == 30...70)
 
-            // A scrub over an end's value counts along the strip's whole 0 to 100, and is held to the end's limits by its row:
-            // Low scrubbed to 95 with High at 70 stops at 60, in the value, in the print and where its knob stands, so the
-            // knob never passes High's.
             @MainActor func scrubber(_ title: String) throws -> ValueScrubView {
                 @MainActor func found(_ view: NSView) -> [ValueScrubView] { ((view as? ValueScrubView).map { [$0] } ?? []) + view.subviews.flatMap(found) }
                 return try #require(found(root).first { $0.spec.title == title })
             }
-            // Once the rows have been drawn with the range the resets left, as they are before any pointer reaches them.
             for _ in 0..<100 where low.limits != 0...60 || low.doubleValue != 30 {
                 root.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(10))
@@ -582,9 +552,6 @@ extension LensAdjustmentsTests {
         }
     }
 
-    /// A hue range's reset, its name double-clicked or the arrow beside it: both ends at their defaults in one undo step,
-    /// from wherever they stand. Each end is stopped ten short of the other as it is set, so the end that has room goes
-    /// first; set in the other order, the first would be stopped short and left there.
     @Test func aHueRangesResetReturnsBothEndsFromEitherSide() async throws {
         try await withRoll { model, frames in
             let frame = frames[0]
@@ -596,11 +563,8 @@ extension LensAdjustmentsTests {
                     let lens = model.manualAdjustments(for: frame).lens
                     return lens.value(for: low)...lens.value(for: high)
                 }
-                // Above both defaults: Low's default has room under High, and goes first.
-                // Below both: High stands under Low's default, and goes first.
                 for moved in [Float(80)...Float(95), 5...15, defaults.lowerBound...95, 5...defaults.upperBound] {
                     step(model) {
-                        // Whichever end has room first, as the reset itself must choose.
                         let first = moved.lowerBound <= model.manualAdjustments(for: frame).lens.value(for: high) - RollModel.lensHueGap ? low : high
                         for control in [first, first == low ? high : low] {
                             model.moveLight(.lens(control), to: control == low ? moved.lowerBound : moved.upperBound, for: frame)
@@ -609,13 +573,11 @@ extension LensAdjustmentsTests {
                     #expect(range() == moved, "\(low) set to \(moved)")
                     step(model) { model.resetLensHue(low: low, high: high, for: frame) }
                     #expect(range() == defaults, "\(low) from \(moved)")
-                    // One step: undoing it puts both ends back where they stood.
                     undo.undo()
                     #expect(range() == moved, "\(low) undone to \(moved)")
                     undo.redo()
                     #expect(range() == defaults)
                 }
-                // At its defaults a reset is nothing, and no undo step.
                 let before = undo.undoActionName, canUndo = undo.canUndo
                 model.resetLensHue(low: low, high: high, for: frame)
                 #expect(undo.undoActionName == before && undo.canUndo == canUndo && range() == defaults)

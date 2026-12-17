@@ -5,10 +5,7 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// Skin as auto lab balance's second estimate (docs/M3-auto.md section 16).
 @Suite struct SkinBalanceTests {
-    /// Linear RGB with red against blue `redBlue` and green against magenta `greenMagenta` stops, at
-    /// luminance near `level` stops against mid-gray.
     static func colour(redBlue: Float, greenMagenta: Float, level: Float = 0) -> SIMD3<Float> {
         let cast = AutoBalance.cast(redBlue: redBlue, greenMagenta: greenMagenta)
         return 0.18 * exp2(level) * SIMD3(exp2(cast.x), exp2(cast.y), exp2(cast.z))
@@ -25,10 +22,8 @@ import Testing
         return pixels
     }
 
-    /// The skin of a face inset is metered without its dark eyes and red lips.
     @Test func metersSkinWithoutEyesAndLips() throws {
         let skin = Self.colour(redBlue: 1.1, greenMagenta: -0.02)
-        // A face box over the middle of a 960 by 640 frame; rows of the buffer run from the bottom.
         let box = CGRect(x: 0.4, y: 0.3, width: 0.2, height: 0.4)
         let pixels = Self.frame(960, 640) { x, y in
             let fx = Float(x) / 960, fy = 1 - Float(y) / 640
@@ -39,7 +34,6 @@ import Testing
         }
         let faces = FaceMeter.meter([box], pixels: pixels, width: 960, height: 640)
         let measured = try #require(faces.first?.skin)
-        // Cells across an eye's or the lips' edge mix in a little of them.
         let m = AutoBalance.axes(SIMD3(log2(measured[0]), log2(measured[1]), log2(measured[2])))
         let truth = AutoBalance.axes(SIMD3(log2(skin.x), log2(skin.y), log2(skin.z)))
         #expect(abs(m.redBlue - truth.redBlue) < 0.03 && abs(m.greenMagenta - truth.greenMagenta) < 0.03, "\(m) against \(truth)")
@@ -47,7 +41,6 @@ import Testing
         #expect(try #require(faces.first?.skinArea) < faces[0].area)
     }
 
-    /// An inset that is not mostly alike, a face in a striped mask, gives no skin.
     @Test func noSkinFromAnInsetThatIsNotAlike() {
         let box = CGRect(x: 0.4, y: 0.3, width: 0.2, height: 0.4)
         let pixels = Self.frame(960, 640) { x, _ in (x / 8) % 3 == 0 ? Self.colour(redBlue: 1, greenMagenta: 0)
@@ -61,8 +54,6 @@ import Testing
         return ExposureAnalysis(meanStops: 0, validWeight: 1, grayEstimate: [light.x, light.y, light.z], faces: [face])
     }
 
-    /// While the estimate leaves every face a colour some skin has, the skin changes nothing, so a
-    /// darker or lighter person is not read as warmer or cooler light, nor is a gray statue.
     @Test func skinOfAnyToneLeavesAnAgreeingEstimate() {
         let tungsten = AutoBalance.cast(redBlue: 1.2, greenMagenta: 0.05)
         for tone: Float in [0, 0.6, 1.0, 1.4, 1.9] {
@@ -73,19 +64,13 @@ import Testing
         }
     }
 
-    /// A green field fools the gray estimate into a green light, which would print the face
-    /// magenta; the face's skin, under the true daylight, pulls the estimate's green against
-    /// magenta back by half of how far it would have to move to leave the face inside skin's range,
-    /// and its red against blue not at all.
     @Test func skinPullsAnEstimateThatLeavesAFaceNoSkinColour() throws {
         let fooled = AutoBalance.cast(redBlue: 0.3, greenMagenta: 0.5)
         var analysis = Self.analysis(light: .zero, skin: 1.0, 0)
         analysis.grayEstimate = [fooled.x, fooled.y, fooled.z]
         let moved = AutoBalance.axes(AutoBalance.cast(analysis))
-        // Under the estimate the face's green against magenta is -0.5, past skin's range.
         #expect(abs(moved.greenMagenta - (0.5 + SkinBalance.weight * (-0.5 - SkinBalance.greenMagenta.lowerBound))) < 1e-4)
         #expect(abs(moved.redBlue - 0.3) < 1e-4)
-        // A face too small to count changes nothing.
         var tiny = Self.analysis(light: .zero, skin: 1.0, 0, area: 0.01)
         tiny.grayEstimate = [fooled.x, fooled.y, fooled.z]
         #expect(simd_distance(AutoBalance.cast(tiny), fooled) < 1e-5)

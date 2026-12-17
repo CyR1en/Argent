@@ -19,7 +19,6 @@ import Testing
             #expect(model.isBalanced && model.autoDecision?.revision == original.revision)
             #expect(model.analysis(for: removed) == nil && model.sourceStamp(for: removed) == nil)
             #expect(model.measurementFailures[removed.url] == MeasurementFailure(source: nil))
-            // A later failed read must not undo preservation or start a balance.
             model.recordFailure(at: nil, for: removed)
             await model.analyze(removed)
             let remaining = frames.filter { $0.url != removed.url }
@@ -38,7 +37,6 @@ import Testing
             await again.analysisTask?.value
             #expect(again.isBalanced && again.autoDecision?.revision == original.revision)
 
-            // An explicit Rebalance is a new input snapshot and may change surviving prints.
             again.rebalanceRoll()
             let rebalanced = try #require(await again.settledDecision())
             #expect(rebalanced.revision != original.revision)
@@ -69,7 +67,6 @@ import Testing
             #expect(culled.decisions.record(for: fixture.roll)?.frames.count == remaining.count)
             AutoDecisionStateTests.close(culled, waiting)
 
-            // Even a former member is an addition to the saved membership and must resolve again.
             try raw.write(to: removed.url)
             let added = fixture.model(), measuring = MeasurementGate()
             measuring.analyses[removed.url.lastPathComponent] = AutoDecisionStateTests.analysis(2, shift: 1)

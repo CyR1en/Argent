@@ -4,12 +4,9 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// An import's review with a bracket on the card: each of its frames says `Bracket of 3`, all three go together, and
-/// the Cull section's Keep brackets whole switch is kept with the other cull settings.
 @MainActor @Suite struct ImportBracketTests {
     static let card = Card(volume: URL(fileURLWithPath: "/Volumes/Untitled"), name: "Untitled", rawCount: 5)
 
-    /// A header at `stops` over 1/1000 s, f/8, ISO 100, from one body and lens.
     static func header(stops: Double) -> ARWFrameInfo {
         var lens = LensMetadata()
         lens.lensModel = "FE 24-70mm F2.8 GM II"
@@ -17,8 +14,6 @@ import Testing
         return ARWFrameInfo(model: "ILCE-7M4", exposureTime: pow(2, stops) / 1000, fNumber: 8, iso: 100, lensMetadata: lens)
     }
 
-    /// DSC1 alone; DSC2 to DSC4 a bracket shot as fast as a burst, one picture, its dark frame failing on its own score;
-    /// DSC5 alone. Without the bracket the cull keeps DSC3 and leaves DSC2 and DSC4.
     static func inputs() -> [CullInput] {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         func input(_ number: Int, seconds: Double, face: Double = 0.5, aesthetics: Double = 0.5, print: [Float], stops: Double? = nil) -> CullInput {
@@ -69,7 +64,6 @@ import Testing
         #expect(off.badge("DSC4.ARW") == .reason(.sameMoment(keeper: "DSC3.ARW")))
         #expect(off.importCount == 3)
 
-        // A click on one frame sends it alone.
         var review = off
         review.toggle("DSC3.ARW")
         #expect(!review.isKept("DSC3.ARW") && !review.isKept("DSC2.ARW") && !review.isKept("DSC4.ARW"))
@@ -209,7 +203,6 @@ import Testing
         #expect(ImportSettings(defaults: defaults).cull.keepsBracketsWhole == false)
     }
 
-    /// A model whose library is a scratch folder; the import settings it saves to the standard defaults are put back.
     private static func withModel(_ body: (RollModel) throws -> Void) throws {
         let saved = UserDefaults.standard.data(forKey: ImportSettings.key)
         defer { UserDefaults.standard.set(saved, forKey: ImportSettings.key) }

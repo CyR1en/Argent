@@ -28,7 +28,6 @@ struct ImportTopBar: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// What the strip's buttons are for, which changes how many there are and what they say.
     private enum Phase: Equatable { case none, reading, reviewing, copying, failed }
 
     private static func phase(_ session: ImportSession) -> Phase {
@@ -55,21 +54,16 @@ struct ImportTopBar: View {
                     if phase != .none {
                         dismissal(session)
                     }
-                    // One button while the frames are read and once they are: two, each with its own way in and out,
-                    // would have one leave over Close as the other came.
                     if phase == .reading || phase == .reviewing {
                         importButton(session)
                     }
                 }
                 .fixedSize()
             }
-            // Import goes back into Close when there is nothing to import, an import that failed.
             .animation(reduceMotion ? nil : Graphite.Motion.bud, value: phase)
         }
     }
 
-    /// Close, or Cancel for a copy: the strip is not up while the frames are copied (`RollModel.workspacePage`), where
-    /// the Rolls page has Cancel, so this is Close whenever it shows.
     private func dismissal(_ session: ImportSession) -> some View {
         var copyingTo: URL?
         if case .copying(_, let folder, _, _) = session { copyingTo = folder }
@@ -84,7 +78,6 @@ struct ImportTopBar: View {
               ?? "Close without importing. Nothing at the source is changed. Escape.")
     }
 
-    /// Import, which waits while the frames are read and then says how many it takes.
     private func importButton(_ session: ImportSession) -> some View {
         var review: ImportReview?
         if case .reviewing(let reviewed) = session { review = reviewed }
@@ -290,7 +283,6 @@ private struct ImportReviewSheet: View {
                 .fixedSize()
                 .accessibilityLabel("Show")
             Spacer(minLength: Graphite.Metric.m)
-            // How many are selected stays whole in a narrow window; the hint after it shortens first.
             if review.selected.count > 1 {
                 Text("\(review.selected.count) selected")
                     .font(Graphite.Typeface.small.monospacedDigit())
@@ -333,14 +325,12 @@ private struct ImportReviewSheet: View {
             model.reviewImport { $0.toggleSelected() }
             return .handled
         }
-        // With Shift an arrow, Home or End extends the selection from where it started to the frame reached.
         .onKeyPress(keys: [.leftArrow]) { press in move { $0.moveSelection(by: -1, extending: press.modifiers.contains(.shift)) } }
         .onKeyPress(keys: [.rightArrow]) { press in move { $0.moveSelection(by: 1, extending: press.modifiers.contains(.shift)) } }
         .onKeyPress(keys: [.upArrow]) { press in move { $0.moveSelection(by: -columns, extending: press.modifiers.contains(.shift)) } }
         .onKeyPress(keys: [.downArrow]) { press in move { $0.moveSelection(by: columns, extending: press.modifiers.contains(.shift)) } }
         .onKeyPress(keys: [.home]) { press in move { $0.selectEnd(last: false, extending: press.modifiers.contains(.shift)) } }
         .onKeyPress(keys: [.end]) { press in move { $0.selectEnd(last: true, extending: press.modifiers.contains(.shift)) } }
-        // Edit > Select All, Command-A, while the review has the keys: every frame shown.
         .onCommand(#selector(NSResponder.selectAll(_:))) { model.reviewImport { $0.selectAll() } }
         .onAppear { focused = true }
         .accessibilityElement(children: .contain)
@@ -382,9 +372,7 @@ private struct ImportGrid: NSViewRepresentable {
     let geometry: SheetGeometry
     let review: ImportReview
     let loader: ThumbnailLoader
-    /// The menu for a right-click on a frame's cell, or on the ground between them (`ImportMenu`).
     let menu: (ImportFrame.ID?) -> [MenuEntry]
-    /// A click on a frame's cell, with what the keys held with it ask.
     let click: (ImportFrame.ID, SelectionClick) -> Void
 
     func makeNSView(context: Context) -> NSScrollView { controller.makeScrollView() }
@@ -394,10 +382,6 @@ private struct ImportGrid: NSViewRepresentable {
     }
 }
 
-/// The review's menu, on a frame's cell or the ground between them: the frame, or the several selected when it is one
-/// of them, sent to import or left at the source with the rest of any bracket they are in, and Select All. Made when it
-/// is asked for, from the review as it is then. A right-click on a frame that is not one of several selected selects it
-/// first, and changes nothing of where it goes.
 @MainActor enum ImportMenu {
     static func entries(on frame: ImportFrame.ID?, model: RollModel) -> [MenuEntry] {
         guard case .reviewing(let review) = model.importSession else { return [] }
@@ -410,7 +394,6 @@ private struct ImportGrid: NSViewRepresentable {
         return MenuEntry.sections([sending(review.withBrackets(frames), review: review, model: model), [selectAll]])
     }
 
-    /// "Import" and "Leave on the Card", or with several "Import 5 Frames" and "Leave 5 Frames on the Card".
     static func sending(_ frames: [ImportFrame.ID], review: ImportReview, model: RollModel) -> [MenuEntry] {
         let place = review.isFolder ? "in the Folder" : "on the Card"
         let count = frames.count > 1 ? " \(RollModel.framesTitle(frames.count))" : ""
@@ -543,13 +526,10 @@ private struct ImportGrid: NSViewRepresentable {
                   select: { [weak self] in self?.content?.click(frame.id, .toggle) })
     }
 
-    /// The menu asked for at `point` in the collection view: a cell's frame's, or the ground's (`ImportMenu`).
     private func menu(at point: NSPoint) -> NSMenu? {
         guard let content else { return nil }
         let frame = content.geometry.item(at: point, count: content.frames.count).map { content.frames[$0].id }
         let entries = content.menu(frame)
-        // A frame the menu selected is ringed at once: the grid's own update follows the model in a later turn, and the
-        // menu about to open would otherwise stand over the old ring.
         if let frame, content.review.framesActedOn(from: frame).count == 1, content.review.selected != [frame] {
             var ringed = content
             ringed.review.selection = frame
@@ -585,8 +565,6 @@ private struct ImportGrid: NSViewRepresentable {
     #endif
 }
 
-/// The roll, the cull, and how the frames divide. The cull and destination carry over to the next import.
-/// Whether to leave frames already in a roll belongs to this review.
 struct ImportPanel: View {
     let review: ImportReview
     @Environment(RollModel.self) private var model
@@ -627,8 +605,6 @@ struct ImportPanel: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Import")
     }
-
-    // MARK: The roll
 
     @ViewBuilder private var rollRows: some View {
         let organization = model.importSettings.organization
@@ -727,7 +703,6 @@ struct ImportPanel: View {
         return "Matching frames join \(matches.count) existing rolls."
     }
 
-    /// The parent folder Import makes its roll folder(s) in, without reaching a chosen folder's bookmark.
     private var destinationParent: URL { Self.parentFolder(for: model.importSettings.destination) }
 
     static func parentFolder(for destination: ImportDestination) -> URL {
@@ -755,8 +730,6 @@ struct ImportPanel: View {
         case .folder(let folder): DevelopStatusText.abbreviated(folder)
         }
     }
-
-    // MARK: Already in a roll
 
     @ViewBuilder private var alreadyInRoll: some View {
         switchHeader("Already in a roll", label: "Leave frames already in a roll \(review.leftPlace)",
@@ -793,8 +766,6 @@ struct ImportPanel: View {
         case .laterVersion: return "A later version of Argent wrote the record of imports, and this one leaves it as it is. \(detail)"
         }
     }
-
-    // MARK: Cull
 
     @ViewBuilder private var cull: some View {
         let settings = model.importSettings
@@ -864,7 +835,6 @@ struct ImportPanel: View {
         }
     }
 
-    /// A switch inside a section, under its header: the label at the panel's control size, the switch at its end.
     private func switchRow(_ title: String, isOn: Binding<Bool>, help: String) -> some View {
         HStack {
             Text(title)
@@ -902,8 +872,6 @@ struct ImportPanel: View {
                           size: .small, fillsWidth: true)
             .accessibilityLabel(label)
     }
-
-    // MARK: Tally
 
     private var tally: some View {
         let total = max(review.frames.count, 1)

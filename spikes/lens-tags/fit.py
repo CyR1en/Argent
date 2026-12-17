@@ -1,11 +1,3 @@
-"""Fit Sony's distortion model to a measured displacement field (register.py output).
-
-Model: the corrected frame at output q shows the source (uncorrected) point
-    p = c + (q - c) * (1 + u * f(n_knots_minus_1 * |q - c| / (k * rmax))) / s
-with f the knots of 0x7037 interpolated (linear or Catmull-Rom), rmax the crop's half diagonal.
-Measured: a feature at p in ours appears at q = p + d.
-Usage: fit.py field.npz knots(comma) [mincorr]
-"""
 import sys
 import numpy as np
 
@@ -18,7 +10,6 @@ def interp(knots, t, kind):
     k = np.asarray(knots, float)
     if kind == 'linear':
         return k[i] * (1 - f) + k[i + 1] * f
-    # Catmull-Rom with end knots repeated linearly.
     ext = np.concatenate([[2 * k[0] - k[1]], k, [2 * k[-1] - k[-2]]])
     p0, p1, p2, p3 = ext[i], ext[i + 1], ext[i + 2], ext[i + 3]
     return 0.5 * ((2 * p1) + (-p0 + p2) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f + (-p0 + 3 * p1 - 3 * p2 + p3) * f ** 3)
@@ -35,7 +26,7 @@ def model(params, q, W, H, knots, kind, fixed):
 
 
 def fit(p, q, W, H, knots, kind, free):
-    x = np.array([0.6103515625, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0])  # u in 1e-4: 2^-14 = 0.6104e-4
+    x = np.array([0.6103515625, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0])
     names = ['u(1e-4)', 's', 'k', 'cx', 'cy', 'tx', 'ty']
     idx = [names.index(n) for n in free]
     for _ in range(50):
@@ -73,10 +64,8 @@ def main():
             med = np.median(np.hypot(r[:, 0], r[:, 1]))
             print('%-6s free %-40s u %.4f (2^-14 = 0.6104) s %.6f (s-1)*2^14 %.2f k %.4f c (%+.2f, %+.2f) t (%+.2f, %+.2f): rms %.3f px, median %.3f'
                   % (kind, ','.join(free), x[0], x[1], (x[1] - 1) * 16384, x[2], x[3], x[4], x[5], x[6], rms, med))
-    # Identity (no correction) for scale.
     r0 = q - p
     print('no-correction rms %.3f px' % np.sqrt((r0 ** 2).sum(1).mean()))
-    # Corner-normalized prediction with nominal units.
     x = np.array([0.6103515625, 1 + 0.6103515625e-4 * knots[-1], 1, 0, 0, 0, 0])
     r = model(x, q, W, H, knots, 'linear', None) - p
     print('nominal (2^-14, knots to the corner, s = g(corner)): rms %.3f px, median %.3f' % (np.sqrt((r ** 2).sum(1).mean()), np.median(np.hypot(r[:, 0], r[:, 1]))))

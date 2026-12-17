@@ -3,7 +3,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Gaussian samples from a seed, so a synthetic mosaic is the same on every run.
 struct SeededNoise {
     private var state: UInt64
 
@@ -22,9 +21,6 @@ struct SeededNoise {
     }
 }
 
-/// A mosaic of `width` by `height` samples, RGGB, black 512 and white 16383, whose white-balanced
-/// camera RGB at each position is `colour(x, y)` under the committed D55 gains, with sensor noise
-/// `noise` drawn from `seed`.
 func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
                  _ colour: (Int, Int) -> SIMD3<Double>) -> [UInt16] {
     var random = SeededNoise(seed: seed)
@@ -43,8 +39,6 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
 }
 
 @Suite(.serialized) struct InHouseNoiseReductionTests {
-    /// The blind estimate finds the shot and read noise a synthetic mosaic was made with, on a
-    /// ramp from black to near white, with half the frame covered in texture far above the noise.
     @Test func estimatesTheSensorNoise() throws {
         for truth in [SensorNoise(shot: 0.6, read: 9), SensorNoise(shot: 4, read: 400), SensorNoise(shot: 30, read: 6000)] {
             let side = 2048
@@ -52,7 +46,6 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
             let bumps = (0..<(side * side / 256)).map { _ in texture.uniform() }
             let samples = noisyMosaic(width: side, height: side, noise: truth) { x, y in
                 let level = 0.8 * Double(x) / Double(side)
-                // Texture in every other 32-pixel square of the top half.
                 let textured = y < side / 2 && ((x / 32 + y / 32) & 1) == 0
                 let bump = textured ? 0.3 * bumps[(y / 16) * (side / 16) + x / 16] * level : 0
                 return SIMD3(repeating: level + bump * Double((x ^ y) & 1))
@@ -68,7 +61,6 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
         }
     }
 
-    /// The selection finds the same element as a sort, duplicates and all.
     @Test func selectsLikeASort() {
         var random = SeededNoise(seed: 3)
         for count in [1, 2, 3, 10, 97, 1000] {
@@ -81,15 +73,9 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
         }
     }
 
-    /// What each detail level carries per unit of shot and read noise, simulated through the
-    /// kernels on flat neutral mosaics, against `InHouseNoiseReduction.shotNoise` and `readNoise`.
-    /// ARGENT_SIM_MATRIX, nine numbers row by row, simulates another matrix instead and only prints,
-    /// at ARGENT_SIM_SIDE pixels (2048); the a7C's tables in `InHouseNoiseMeasureTests` come from it,
-    /// and `committed` simulates the committed matrix, which wrote the tables at 4096.
     @Test func levelNoise() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         if let text = ProcessInfo.processInfo.environment["ARGENT_SIM_MATRIX"] {
-            // "committed" gives no numbers and simulates the committed matrix.
             let v = text.split(whereSeparator: { $0 == "," || $0 == ";" }).compactMap { Double($0) }
             let side = Int(ProcessInfo.processInfo.environment["ARGENT_SIM_SIDE"] ?? "") ?? 2048
             let matrix = v.count == 9 ? [Array(v[0..<3]), Array(v[3..<6]), Array(v[6..<9])] : nil
@@ -99,8 +85,6 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
             print("MEASURE level noise for \(text), read: \(table(measured.read))")
             return
         }
-        // 4096 pixels a side wrote the table; 1024 is within a few percent where a level has
-        // 64 pixels a side or more, and sixteen times quicker.
         let measured = try Self.simulateLevelNoise(device: device, side: 1024)
         func table(_ v: [SIMD3<Float>]) -> String { v.map { String(format: "SIMD3(%.4f, %.4f, %.4f)", $0.x, $0.y, $0.z) }.joined(separator: ", ") }
         print("MEASURE level noise, shot: \(table(measured.shot))")
@@ -113,9 +97,6 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
         }
     }
 
-    /// The strengths follow `NoiseReduction`'s tiers: the tier's table at the frame's ISO at the
-    /// tier's own amount, scaled by any other amount; impulses only in the extreme tier; a frame
-    /// with no ISO gets the least.
     @Test func strengthsFollowTheTiers() {
         typealias N = InHouseNoiseReduction
         let at250 = N.tuning(luminance: NoiseReduction.luminanceAmount(iso: 250), colour: 0.5, iso: 250)
@@ -123,7 +104,6 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
         #expect(abs(at250.colour - N.strength(at: 250, N.colourByISO)) < 1e-6)
         let at3200 = N.tuning(luminance: NoiseReduction.luminanceAmount(iso: 3200), colour: 0.5, iso: 3200)
         #expect(abs(at3200.luminance - N.strength(at: 3200, N.highTier)) < 1e-6 && at3200.impulse == 0)
-        // The colour raised near neutral from the high tier up, and not below it.
         #expect(at250.colourNeutral == 0 && N.colourGain(at250) == nil)
         let at1250 = N.tuning(luminance: NoiseReduction.luminanceAmount(iso: 1250), colour: 0.5, iso: 1250)
         #expect(at1250.colourNeutral == 0 && N.colourGain(at1250) == nil)
@@ -132,11 +112,9 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
         #expect(N.colourGain(N.tuning(luminance: 0.6, colour: 0, iso: 3200)) == nil)
         let at51200 = N.tuning(luminance: NoiseReduction.luminanceAmount(iso: 51200), colour: 0.5, iso: 51200)
         #expect(abs(at51200.luminance - N.strength(at: 51200, N.extremeTier)) < 1e-6 && at51200.impulse == N.extremeImpulse)
-        // Interpolated in stops: a third of the way from 25600 to 51200 at 32254.
         let between = N.tuning(luminance: NoiseReduction.luminanceAmount(iso: 32254), colour: 0.5, iso: 32254)
         let a = N.extremeTier.first { $0.iso == 25600 }!.strength, b = N.extremeTier.first { $0.iso == 51200 }!.strength
         #expect(abs(between.luminance - (a + (b - a) * log2(Float(32254) / 25600))) < 1e-5)
-        // Twice the amount, twice the strength; off is off and leaves the plain demosaic.
         let doubled = N.tuning(luminance: 0.8, colour: 1, iso: 250)
         #expect(abs(doubled.luminance - 2 * at250.luminance) < 1e-6 && abs(doubled.colour - 2 * at250.colour) < 1e-6)
         let off = N.tuning(luminance: 0, colour: 0, iso: 51200)
@@ -146,9 +124,6 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
         #expect(abs(unknown.luminance - N.lowTier[0].strength) < 1e-6)
     }
 
-    /// With thresholds near zero the pyramid gives back the plain demosaic to half-float precision,
-    /// across tile edges, at an odd size and turned upright, so the noise reduction changes only what
-    /// it means to.
     @Test func withoutThresholdsThePyramidIsTheDemosaic() throws {
         let harness = try DemosaicHarness()
         let width = 157, height = 98
@@ -172,8 +147,6 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
         }
     }
 
-    /// A noisy grey field comes out several times quieter at the same mean, and a noisy step
-    /// between two greys keeps its rise.
     @Test func flattensNoiseAndKeepsAnEdge() throws {
         let harness = try DemosaicHarness()
         let side = 256, noise = SensorNoise(shot: 8, read: 200)
@@ -192,7 +165,6 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
             #expect(abs(after.mean / before.mean - 1) < 0.005, "\(columns): mean \(before.mean) to \(after.mean)")
             #expect(after.deviation < before.deviation / 3, "\(columns): deviation \(before.deviation) to \(after.deviation)")
         }
-        // The step's 10 to 90 percent rise, averaged over rows, within a pixel of the plain one's.
         func rise(_ p: Pixels) -> Float {
             var profile = [Float](repeating: 0, count: 16)
             for y in 20..<(p.height - 20) { for i in 0..<16 { profile[i] += p.rgb(side / 2 - 12 + i, y).y } }
@@ -207,25 +179,20 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
         #expect(abs(rise(denoised) - rise(plain)) < 1, "rise \(rise(plain)) px plain, \(rise(denoised)) denoised")
     }
 
-    /// A hot pixel in a flat field is pulled in with the impulse clamp on and left with it off.
     @Test func pullsInImpulses() throws {
         let harness = try DemosaicHarness()
         var samples = noisyMosaic(width: 64, height: 64, noise: SensorNoise(shot: 1, read: 20), seed: 9) { _, _ in SIMD3(repeating: 0.1) }
-        samples[32 * 64 + 33] = 16000  // a green site
+        samples[32 * 64 + 33] = 16000
         let identity: [[Double]] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
         var tuning = InHouseNoiseReduction.Tuning(luminanceAmount: 1, colourAmount: 1, luminance: 1e-4, colour: 1e-4)
         let kept = try harness.run(samples, width: 64, height: 64, matrix: identity, tuning: tuning)
         tuning.impulse = 4
         let pulled = try harness.run(samples, width: 64, height: 64, matrix: identity, tuning: tuning)
-        // The crop starts 4 samples in.
         #expect(kept.rgb(29, 28).y > 0.5)
         #expect(pulled.rgb(29, 28).y < 0.12)
         #expect(abs(pulled.rgb(10, 10).y - kept.rgb(10, 10).y) < 1e-3)
     }
 
-    /// The standard deviation of each detail level of a flat neutral field over the reference noise,
-    /// for shot noise alone and read noise alone, with `matrix` (white-balanced camera RGB to the
-    /// working space; the committed one when nil) and the default tuning's flat-area green.
     static func simulateLevelNoise(device: MTLDevice, matrix: [[Double]]? = nil, side: Int = 2048)
         throws -> (shot: [SIMD3<Float>], read: [SIMD3<Float>]) {
         let gpu = try GPU()
@@ -239,7 +206,6 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
             let m = matrix.map { $0.map(Float.init) }
             base.matrix = (m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2])
         }
-        // Any thresholds will do: the levels are read as reduced, before the rebuild.
         let unit = [SIMD3<Float>](repeating: SIMD3(1, 1, 1), count: InHouseNoiseReduction.shotNoise.count)
         let tuning = InHouseNoiseReduction.Tuning(luminanceAmount: 1, colourAmount: 1, luminance: 1, colour: 1,
                                                   shotNoise: unit, readNoise: unit)
@@ -260,14 +226,12 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
                                               pool: gpu.texturePool, into: commandBuffer)
             commandBuffer.commit()
             commandBuffer.waitUntilCompleted()
-            // The full-size level in luminance and colour ratios, rows turned top down.
             let frame = OpponentLevel(full.texture, flip: true, lift: (p.liftShot, p.liftRead))
             let reduced = pyramid.prefix(levels.count).map { OpponentLevel($0.texture, flip: false, lift: nil) }
             let all = [frame] + reduced
             let (a, b) = InHouseNoiseReduction.reference(noise: noise, parameters: p)
             let y0 = frame.mean.x
             let reference = noise.shot > 0 ? (a * y0).squareRoot() : b.squareRoot()
-            // Back to colour differences: the ratios' noise is the differences' over the base.
             let base = OpponentLevel.base(y0, p.liftShot, p.liftRead)
             let unit = SIMD3<Float>(reference, reference / base, reference / base)
             result.append((0..<levels.count).map { l in all[l].detailDeviation(coarser: all[l + 1]) / unit })
@@ -276,19 +240,16 @@ func noisyMosaic(width: Int, height: Int, noise: SensorNoise, seed: UInt64 = 1,
     }
 }
 
-/// One pyramid level read back, in luminance and the two colour ratios, top down.
 struct OpponentLevel {
     let width: Int
     let height: Int
     let values: [SIMD3<Float>]
 
-    /// The colour ratios' denominator, as the shader's `nr_base`.
     static func base(_ y: Float, _ shot: Float, _ read: Float) -> Float {
         let lum = max(y, 0)
         return max(lum + (shot * lum + read).squareRoot(), 1e-6)
     }
 
-    /// `lift`, when given, converts RGB to the pyramid's channels as the shader does.
     init(_ texture: MTLTexture, flip: Bool, lift: (shot: Float, read: Float)?) {
         let w = texture.width, h = texture.height
         var raw = [Float16](repeating: 0, count: w * h * 4)
@@ -314,7 +275,6 @@ struct OpponentLevel {
 
     var mean: SIMD3<Float> { SIMD3<Float>(values.reduce(SIMD3<Double>.zero) { $0 + SIMD3<Double>($1) } / Double(values.count)) }
 
-    /// The coarser level expanded to (x, y) as the shader does: binomial taps, edges repeated.
     func expanded(_ coarse: OpponentLevel, _ x: Int, _ y: Int) -> SIMD3<Float> {
         func taps(_ f: Int) -> (Int, [Float]) {
             let k = f >= 0 ? f / 2 : -((1 - f) / 2)
@@ -332,7 +292,6 @@ struct OpponentLevel {
         return sum
     }
 
-    /// The standard deviation of this level's detail against `coarser`, away from the edges.
     func detailDeviation(coarser: OpponentLevel) -> SIMD3<Float> {
         let margin = max(4, width / 32)
         var sum = SIMD3<Double>.zero, squares = SIMD3<Double>.zero, n = 0.0

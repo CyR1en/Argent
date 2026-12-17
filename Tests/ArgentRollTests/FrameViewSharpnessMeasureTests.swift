@@ -7,24 +7,16 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// The frame view's picture against the develop area-resized to the same pixels
-/// (docs/M3-auto.md, section 11), on Imaging Resource's ISO 100 still life through Portra 400,
-/// and what a window resize costs. Runs only with ARGENT_MEASURE=1, one test at a time:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --filter FrameViewSharpnessMeasureTests
 @Suite(.serialized) struct FrameViewSharpnessMeasureTests {
     typealias M = FrameViewMeasureTests
     typealias A = AutoMeasureTests
 
     static let stillLife = M.root.appendingPathComponent("references/corpus/imaging-resource-a7iv-wayback/A7M4hSLI000100NR0.ARW")
-    /// Full-size picture coordinates of the right edges of the chart's white and middle-gray
-    /// patches against its dark frame; textures hold their rows bottom up.
     static let whiteEdge = 3270..<3330, grayEdge = 3595..<3650, edgeRows = 3985..<4040
 
     static func scaled(_ r: Range<Int>, _ s: Float) -> Range<Int> { Int(Float(r.lowerBound) * s)..<Int(Float(r.upperBound) * s) }
     static func up(_ r: Range<Int>, _ height: Int) -> Range<Int> { (height - r.upperBound)..<(height - r.lowerBound) }
 
-    /// The two edges' 10 to 90 percent rise and overshoot, at `s` of the full size.
     static func edges(_ l: [Float], width: Int, s: Float) -> String {
         let rows = up(scaled(edgeRows, s), l.count / width), reach = max(2, 8 * s)
         let white = A.edge(l, width: width, columns: scaled(whiteEdge, s), rows: rows, reach: reach)
@@ -33,8 +25,6 @@ import Testing
                       white.rise, white.overshoot * 100, gray.rise, gray.overshoot * 100)
     }
 
-    /// The chart's dark frame beside the white patch, where a resize that rings dips: the
-    /// lowest column's mean L* and the lowest pixel.
     static func darkFrame(_ l: [Float], width: Int, s: Float) -> String {
         let columns = scaled(whiteEdge, s), rows = up(scaled(edgeRows, s), l.count / width)
         let profile = columns.map { x in rows.map { l[$0 * width + x] }.reduce(0, +) / Float(rows.count) }
@@ -48,8 +38,6 @@ import Testing
         zip(A.bands(a, width: aw), A.bands(b, width: bw)).map { String(format: "%.2f", $0 / $1) }.joined(separator: ", ")
     }
 
-    /// Writes the `width` by `height` crop at (`x`, `y`) of a linear half-float picture, top-down
-    /// picture coordinates, as an 8-bit PNG in Display P3, for looking at by eye.
     static func writeCrop(_ texture: MTLTexture, gpu: GPU, x: Int, y: Int, width: Int, height: Int, to url: URL) {
         let image = CIImage(mtlTexture: texture, options: [.colorSpace: gpu.workingColorSpace])!
         // The texture's rows are bottom up, as Core Image's are, so picture row y is texture row h - y - height.
@@ -61,11 +49,6 @@ import Testing
         CGImageDestinationFinalize(destination)
     }
 
-    /// Each window size three ways against the develop rendered at full size and area-resized
-    /// to it: the frame view as it was (a decode at the window's size rounded up to a multiple of
-    /// 512, rendered and area-resized), the frame view now (a decode at the window's own size,
-    /// rendered), and the neutral raw both ways against the full-size decode area-resized. With
-    /// FRAME_VIEW_CROPS set, writes 100 percent crops of the bottle labels to /tmp.
     @Test(.enabled(if: M.enabled))
     func againstTheDevelop() throws {
         let gpu = try GPU(maxIdlePoolBytes: 1 << 30)
@@ -101,7 +84,6 @@ import Testing
             print("MEASURE   as it was, from a \(side(before)) decode: bands \(Self.ratio(w, wasShown.width, t, target.width)); \(Self.edges(w, width: wasShown.width, s: s))")
             print("MEASURE   now, from a \(side(now)) decode: bands \(Self.ratio(n, nowShown.width, t, target.width)); \(Self.edges(n, width: nowShown.width, s: s))")
 
-            // As the app renders: grain, halation and sharpening, where a resize that rang would dip.
             let scale = Double(shown) / Double(full.width)
             let appTarget = try resize.resized(developed.texture, scale: scale)
             let appRender = try renderer.render(before, settings: asTheAppDevelops).image
@@ -112,14 +94,12 @@ import Testing
             }
             print("MEASURE   as the app renders: develop \(dark(appTarget)); as it was \(dark(appWas)); now \(dark(appNow))")
 
-            // The neutral raw: the decode itself, shown as display-linear light.
             let rawTarget = try A.area(full.texture, longSide: shown, resize: resize)
             let rawWas = try A.area(before.texture, longSide: shown, resize: resize)
             let rt = A.lightness(rawTarget.pixels), rw = A.lightness(rawWas.pixels), rn = A.lightness(ExposureAnalyzer.pixels(of: now.texture))
             print("MEASURE   neutral raw against the full-size decode area-resized: as it was \(Self.ratio(rw, rawWas.width, rt, rawTarget.width)); now \(Self.ratio(rn, now.width, rt, rawTarget.width))")
 
             if crops {
-                // The bottle labels, left of the chart, at 100 percent.
                 let x = Int(Float(1150) * s), y = Int(Float(2500) * s), cw = min(480, shown / 3), ch = min(320, shown / 4)
                 for (name, texture) in [("develop", appTarget.texture), ("was", appWas.texture), ("now", appNow.texture)] {
                     Self.writeCrop(texture, gpu: gpu, x: x, y: y, width: cw, height: ch,
@@ -129,10 +109,6 @@ import Testing
         }
     }
 
-    /// Opening frames at 2190 px through `FilmPreviews` as the app does, film and neutral raw
-    /// together, then a window resize to a size just below (2100 px) and one just above
-    /// (2600 px): how long each takes to film on screen once the window settles, and how many
-    /// decodes it took.
     @Test(.enabled(if: M.enabled))
     func aWindowResize() async throws {
         let stocks = StockLibrary.load(from: M.root.appendingPathComponent("build/stocks")).stocks

@@ -89,7 +89,6 @@ private struct AgentPasteRequest {
             let preset = try resolvePreset(id: id, revision: revision, in: model)
             sourceFrame = nil
             let available = Self.presetParts.filter { preset.includedParts.contains($0.value.saved) }.mapValues(\.paste)
-            // A preset's saved empty values also replace the destination's values.
             if let parts {
                 carried = try requestedParts(parts, available: Self.presetParts.mapValues(\.paste))
                     .intersection(available.values.reduce([]) { $0.union($1) })

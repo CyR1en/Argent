@@ -1,5 +1,3 @@
-"""The halation geometry of a 0.10 mm base, and every stock's halation against it."""
-
 import numpy as np
 import pytest
 
@@ -17,11 +15,9 @@ def _geometry(undercoat: float) -> tuple:
 
 def test_total_internal_reflection_starts_where_the_base_puts_it():
     radius, energy = returned(0.0)
-    # Past the critical angle the back surface reflects everything, from 2 t / sqrt(n^2 - 1) out.
     ring = 2 * BASE_UM / np.sqrt(1.65 ** 2 - 1)
     assert ring == pytest.approx(152, abs=1)
     assert energy[radius >= ring].sum() / energy.sum() > 0.9
-    # Independent angle quadrature with polarized launch/exit transmittances, n_g=1.54.
     assert energy.sum() == pytest.approx(0.59343, abs=.0001)
 
 
@@ -29,7 +25,7 @@ def test_a_denser_undercoat_returns_less_and_closer_in():
     (q_thin, e_thin), (q_dense, e_dense) = _geometry(UNDERCOAT_RANGE[0]), _geometry(UNDERCOAT_RANGE[1])
     assert e_dense < e_thin / 10
     assert q_dense[1] < q_thin[1] and q_dense[2] < q_thin[2]
-    assert q_thin[2] < 350  # nine tenths of the halo inside 350 um even at the thinnest undercoat
+    assert q_thin[2] < 350
 
 
 def test_the_shipped_kernel_follows_the_geometry_and_the_heavy_tail_did_not():

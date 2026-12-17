@@ -51,9 +51,7 @@ import fit_dehaze as D  # noqa: E402
 import probe  # noqa: E402
 import stand_in  # noqa: E402
 
-# Presence.Control.allCases, whose rawValue is each flag's name.
 SLIDERS = ("texture", "clarity", "dehaze", "vibrance", "saturation")
-# Portra 400 and Ektar 100, the two stocks every fit scored.
 STOCKS = ("kodak-portra-400", "kodak-ektar-100")
 PROBE_RAW = R.F.PROBE_RAW
 IDENTITY_FLAGS = ("--auto", "--no-lens")
@@ -64,8 +62,6 @@ PASS, FAIL, NOT_BUILT, PENDING, SUBSET, NOT_MEASURED, ERROR = (
 
 @dataclass(frozen=True)
 class Row:
-    """One bar: what it measures, the measured value (None until scored), its limit (None while the limit is
-    pending), and its result."""
     slider: str
     bar: str
     stock: str
@@ -81,7 +77,6 @@ def judged(ok):
 
 @dataclass(frozen=True)
 class Subset:
-    """The frames each scorer renders; None is every frame its bars name."""
     dehaze: list | None = None
     parity: list | None = None
     stability: list | None = None
@@ -96,12 +91,7 @@ SUBSETS = {
                     colour=["r-photo-horizon"], colour_stocks=list(STOCKS), detail=["p-photo-hazy"]),
 }
 
-
-# MARK: Asking the build whether a stage exists
-
 def stage(binary, slider):
-    """(None, "") when the build renders --SLIDER 50; (NOT_BUILT, the build's own line naming the piece and its
-    package) when the stage is not built yet; (ERROR, its output) when the render fails another way."""
     with tempfile.TemporaryDirectory() as out:
         run = subprocess.run([str(binary), str(PROBE_RAW), "--stock", str(D.STOCKS / STOCKS[0]), "--out", out,
                               "--no-warmup", "--no-lens", "--scale", "0.25", f"--{slider}", "50",
@@ -111,9 +101,6 @@ def stage(binary, slider):
     text = (run.stderr + run.stdout).strip()
     line = next((l.removeprefix("error: ") for l in text.splitlines() if "is not built yet" in l), None)
     return (NOT_BUILT, line) if line else (ERROR, f"--{slider} 50 failed (exit {run.returncode}): {text[-1500:]}")
-
-
-# MARK: Identity
 
 def print_file(binary, stock, extra, folder):
     folder.mkdir(parents=True, exist_ok=True)
@@ -131,8 +118,6 @@ def digest(path):
 
 
 def identity_rows(binary, sliders, work, log):
-    """Each flag at 0 against no flag, on the probe raw at full size with the app's automatic print, on each stock:
-    the print arrays bit for bit. The measured value is how many of the print's values differ."""
     rows = []
     for stock in STOCKS:
         with tempfile.TemporaryDirectory(dir=work) as folder:
@@ -147,9 +132,6 @@ def identity_rows(binary, sliders, work, log):
                                 float(differing), 0.0, judged(differing == 0), "values that differ"))
                 log(f"  identity --{s} 0 on {stock}: {differing} values differ")
     return rows
-
-
-# MARK: Dehaze: V2's bars and F2's stability
 
 def dehaze_bars(sliders):
     bars = json.loads(D.BARS.read_text())
@@ -180,9 +162,6 @@ def dehaze_scores(binary, sliders, subset, work, log):
                        SUBSET if r["pass"] is None else judged(r["pass"]), note))
     return out
 
-
-# MARK: Saturation and Vibrance: V3's bars
-
 METRIC_NAMES = {"ratio%": "chroma-ratio error %", "hueP95": "hue p95", "LP95": "L* p95", "greyC": "grey C*"}
 
 
@@ -202,7 +181,6 @@ def colour_bars(sliders):
 
 
 def colour_scores(binary, sliders, subset, work, log):
-    # Its print arrays and Lightroom's cached blocks go to the scorecard's work folder, not V3's evidence.
     C.SCRATCH = work / "colour"
     bars = json.loads((C.OUT / "bars.json").read_text())
     frames, stocks = subset.colour or C.HELD_OUT, subset.colour_stocks or sorted(bars["bars"][sliders[0]])
@@ -211,7 +189,6 @@ def colour_scores(binary, sliders, subset, work, log):
     verdicts = C.judge(scores, {s: {st: bars["bars"][s][st] for st in stocks} for s in sliders})
     rows = [Row(slider, colour_bar(value, metric), stock, got, bar, judged(ok) if whole else SUBSET)
             for slider, stock, value, metric, got, bar, ok in verdicts if got is not None]
-    # Over a subset the worst run, or a count of runs, already fails the whole set when it fails; a pass says less.
     for s in sliders:
         limit = bars["reproduce"][s]
         ok = all(d["mean"] <= limit["meanDE"] and d["p99"] <= limit["p99DE"] for d in reproduce[s])
@@ -224,9 +201,6 @@ def colour_scores(binary, sliders, subset, work, log):
         rows.append(Row(s, "at 0 leaves the print unchanged: runs that differ", "all", float(differing), 0.0,
                         judged(differing == 0) if whole or differing else SUBSET, f"{len(identity[s])} runs"))
     return rows
-
-
-# MARK: Clarity and Texture: V1's held-out bars under the explicit aim
 
 def detail_bars(sliders):
     bars = R.spike_bars()
@@ -243,7 +217,6 @@ def detail_bars(sliders):
 
 
 def detail_scores(binary, sliders, subset, work, log):
-    # Lightroom's blocks are cached in the scorecard's work folder, not in the fits' or V1's evidence.
     R.SCRATCH = work / "clarity"
     R.SCRATCH.mkdir(parents=True, exist_ok=True)
     runs = R.score_spike(binary, subset.detail, sliders=tuple(sliders), parity=True, log=log)
@@ -265,14 +238,7 @@ SUITES = (Suite(("dehaze",), dehaze_bars, dehaze_scores),
           Suite(("saturation", "vibrance"), colour_bars, colour_scores),
           Suite(("clarity", "texture"), detail_bars, detail_scores))
 
-
-# MARK: The run
-
 def reconcile(listed, scored, whole):
-    """A suite's whole list of bars with the scorer's rows laid over it, each bar once and in the list's order, so that
-    no bar passes unmeasured. A bar with no row is not measured when a subset ran and an error when the full set ran. A
-    subset's value from a full run is an error too: its scorer missed some of the bar's runs. A row for a bar off the
-    list, or a second row for one bar, is an error, since a verdict the list does not hold would otherwise go unread."""
     key = lambda r: (r.slider, r.bar, r.stock)  # noqa: E731
     names, got, stray = {key(r) for r in listed}, {}, []
     for r in scored:
@@ -296,7 +262,6 @@ def reconcile(listed, scored, whole):
 
 
 def run(binary, sliders=SLIDERS, subset=SUBSETS["full"], work=None, log=print):
-    """Every bar of `sliders` against `binary`: (rows, seconds per part)."""
     whole = subset == SUBSETS["full"]
     work = Path(work or tempfile.mkdtemp())
     work.mkdir(parents=True, exist_ok=True)
@@ -329,7 +294,6 @@ def run(binary, sliders=SLIDERS, subset=SUBSETS["full"], work=None, log=print):
 
 
 def exit_code(rows, whole=True):
-    """1 on a failure or an error, else 0 only when the full set ran and every bar passed, else 3."""
     if any(r.status in (FAIL, ERROR) for r in rows):
         return 1
     return 0 if whole and all(r.status == PASS for r in rows) else 3

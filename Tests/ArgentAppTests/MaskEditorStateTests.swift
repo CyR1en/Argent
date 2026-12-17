@@ -6,7 +6,6 @@ import Testing
 import SwiftUI
 @testable import ArgentApp
 
-/// The armed tool's life: nothing stays armed behind the photographer's back, and the routing rule.
 @MainActor @Suite(.serialized) struct MaskEditorStateTests {
     private func header(_ url: URL) throws {
         func u16(_ n: Int) -> [UInt8] { [UInt8(n & 255), UInt8(n >> 8 & 255)] }
@@ -17,7 +16,6 @@ import SwiftUI
         try Data(b).write(to: url, options: .atomic)
     }
 
-    /// A roll of two frames in a library of its own, the first open.
     private func withOpenFrame(_ body: (RollModel, Frame) throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-mask-editor-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -30,7 +28,6 @@ import SwiftUI
                               presetStore: PresetStore(folder: folder.appendingPathComponent("Presets", isDirectory: true)))
         await model.open(folder)
         if let restore = model.manualRestoreTask { await restore.value }
-        // The inspector's two preferences are the test process's own: left as they were found.
         let shown = model.isAdjustmentsShown, tab = model.adjustTab
         defer { model.adjustTab = tab; model.isAdjustmentsShown = shown }
         model.selection = try #require(model.roll?.frames.first?.id)
@@ -39,8 +36,6 @@ import SwiftUI
         try body(model, try #require(model.selectedFrame))
     }
 
-    /// Compare's split: the neutral side shows neither the red nor the mask's effect, so a tool's new press there is not the tool's (the frame view keeps it); a
-    /// press under way, a handle and a pin keep theirs wherever they are.
     @Test func theNeutralSideOfASplitIsNotATool() async throws {
         try await withBench { bench in
             let editor = bench.editor, middle = CGPoint(x: bench.geometry.picture.midX, y: bench.geometry.picture.midY)
@@ -54,13 +49,11 @@ import SwiftUI
             #expect(!editor.canvasTakesPress(at: CGPoint(x: middle.x - 1, y: middle.y), command: false))
             #expect(editor.canvasTakesPress(at: CGPoint(x: middle.x, y: middle.y), command: false), "the edge is the film side")
 
-            // A press begun on the film side keeps going across the divider.
             bench.event(.press, film)
             #expect(editor.canvasTakesPress(at: neutral, command: false))
             bench.event(.release, film)
             editor.finishPress()
 
-            // With no tool in hand, a handle on the neutral side is pressed as on the film side.
             editor.arm(.linear)
             bench.geometry.filmEdge = nil
             bench.drag(CGPoint(x: bench.geometry.picture.midX, y: bench.geometry.picture.midY - 180),
@@ -75,7 +68,6 @@ import SwiftUI
         }
     }
 
-    /// The canvas's ring follows the rule: on the film side with the brush, not on the neutral side, and a stroke under way keeps it over the divider.
     @Test func theRingStaysOnTheFilmSide() async throws {
         try await withBench { bench in
             let editor = bench.editor, middle = CGPoint(x: bench.geometry.picture.midX, y: bench.geometry.picture.midY)
@@ -114,7 +106,6 @@ import SwiftUI
             #expect(model.maskEditor.tool == .linear)
             model.adjustTab = .light
             #expect(model.maskEditor.tool == nil)
-            // The View menu's way, too.
             model.adjustTab = .masks
             model.maskEditor.arm(.radial)
             model.showInspector(tab: .curve)
@@ -166,12 +157,10 @@ import SwiftUI
             let editor = model.maskEditor
             editor.arm(.brush)
             #expect(editor.escape() && editor.tool == nil)
-            // Nothing left of the masks to take it: it goes on to close the frame, as it did.
             #expect(!editor.escape())
         }
     }
 
-    /// Escape in the name field reaches the editor, not the field, so it closes the field first and leaves the selection alone.
     @Test func escapeClosesTheNameFieldBeforeAnythingElse() async throws {
         try await withOpenFrame { model, _ in
             let editor = model.maskEditor
@@ -207,7 +196,6 @@ import SwiftUI
             model.isAdjustmentsShown = false
             model.perform(.showMasks)
             #expect(model.isAdjustmentsShown && model.adjustTab == .masks && model.curveGraphFocusRequest == nil)
-            // Only the curve graph takes the keyboard.
             model.showInspector(tab: .curve)
             #expect(model.curveGraphFocusRequest?.frame == frame.url)
             model.showInspector(tab: .light)
@@ -224,11 +212,9 @@ import SwiftUI
         }
     }
 
-    /// The rule the canvas's hit test and `FrameView`'s two gestures share.
     @Test func thePressIsTheCanvassOnlyWithAToolOverThePictureWithoutCommand() {
         let editor = MaskEditor()
         let canvas = MaskCanvasView(editor: editor)
-        // No canvas yet, or no tool: never.
         editor.arm(.linear)
         #expect(!editor.canvasTakesPress(at: CGPoint(x: 100, y: 100), command: false))
         editor.reset()
@@ -241,7 +227,6 @@ import SwiftUI
         #expect(!editor.canvasTakesPress(at: picture, command: true))
         #expect(!editor.canvasTakesPress(at: surround, command: false))
         #expect(!editor.canvasTakesPress(at: surround, command: true))
-        // Its edges: the top left is on it, the far edges are not.
         #expect(editor.canvasTakesPress(at: CGPoint(x: 27, y: 0), command: false))
         #expect(!editor.canvasTakesPress(at: CGPoint(x: 26.9, y: 0), command: false))
         #expect(!editor.canvasTakesPress(at: CGPoint(x: 1161, y: 100), command: false))
@@ -249,7 +234,6 @@ import SwiftUI
         #expect(!editor.canvasTakesPress(at: picture, command: false))
     }
 
-    /// A zoomed picture runs on past the area, and what is out there is not the frame view's.
     @Test func thePressStopsAtTheEdgeOfTheArea() {
         let editor = MaskEditor()
         let canvas = MaskCanvasView(editor: editor)
@@ -262,7 +246,6 @@ import SwiftUI
         #expect(!editor.canvasTakesPress(at: CGPoint(x: -20, y: 300), command: false))
     }
 
-    /// The rule reads the geometry each time, so a zoom a moment ago counts before SwiftUI has drawn it.
     @Test func theRuleReadsThePictureNowNotAsItLastWas() {
         let editor = MaskEditor()
         let canvas = MaskCanvasView(editor: editor)
@@ -276,10 +259,6 @@ import SwiftUI
         #expect(editor.canvasTakesPress(at: CGPoint(x: 10, y: 378), command: false))
     }
 
-    // MARK: The compiler's say
-
-    /// Masks render only under the current Light compiler, so a first mask takes an edit there only where no
-    /// pixel changes. The table is the whole rule.
     @Test func theCompilerGateTable() throws {
         let exposed = ManualRenderSettings.exposedBaseVersion, current = ManualRenderSettings.currentVersion, regions = ManualRenderSettings.regionsVersion
         let table: [(String?, ManualAdjustments, MaskCompilerGate)] = [
@@ -287,13 +266,10 @@ import SwiftUI
             (current, .identity, .open),
             (current, try ManualAdjustments(exposureEV: 1, highlights: -50, shadows: 20), .open),
             (exposed, .identity, .movesToCurrent),
-            // Exposure 0: Highlights and Shadows read the same base either way.
             (exposed, try ManualAdjustments(highlights: -50, shadows: 20), .movesToCurrent),
             (exposed, try ManualAdjustments(contrast: 30, highlights: -50, whites: 5), .movesToCurrent),
-            // Highlights and Shadows both 0: nothing reads the base.
             (exposed, try ManualAdjustments(exposureEV: 1), .movesToCurrent),
             (exposed, try ManualAdjustments(exposureEV: -2, contrast: 40, whites: 10, blacks: -10), .movesToCurrent),
-            // Both at once: the two compilers print different pictures.
             (exposed, try ManualAdjustments(exposureEV: 1, highlights: -50), .needsUpdate),
             (exposed, try ManualAdjustments(exposureEV: 0.01, shadows: 1), .needsUpdate),
             (exposed, try ManualAdjustments(exposureEV: -1, highlights: 10, shadows: 10), .needsUpdate),
@@ -307,7 +283,6 @@ import SwiftUI
         }
     }
 
-    /// An open frame with an edit, ready to adjust, a canvas over it and a clock the test turns.
     @MainActor private final class Bench {
         let model: RollModel, frame: Frame, folder: URL, canvas: MaskCanvasView
         var geometry = FrameGeometry(area: CGSize(width: 1188, height: 756), picture: CGRect(x: 27, y: 0, width: 1134, height: 756), displayScale: 2)
@@ -331,14 +306,12 @@ import SwiftUI
             editor.canvasEvent(MaskCanvasEvent(phase: phase, fractions: geometry.normalized(point), point: point, modifiers: modifiers, clickCount: 1))
         }
 
-        /// One whole press, as one group of the undo manager, as one event loop's turn is.
         func drag(_ from: CGPoint, _ to: CGPoint, steps: Int = 4, modifiers: NSEvent.ModifierFlags = []) {
             undo.beginUndoGrouping()
             press(from, to, steps: steps, modifiers: modifiers)
             undo.endUndoGrouping()
         }
 
-        /// The same with no group: for a press that must register nothing at all.
         func press(_ from: CGPoint, _ to: CGPoint, steps: Int = 4, modifiers: NSEvent.ModifierFlags = []) {
             event(.press, from, modifiers: modifiers)
             for step in 1...steps {
@@ -349,7 +322,6 @@ import SwiftUI
             event(.release, to, modifiers: modifiers)
         }
 
-        /// A step of the model's, as one group.
         func step(_ body: () -> Void) {
             undo.beginUndoGrouping()
             body()
@@ -390,7 +362,6 @@ import SwiftUI
         return Bench(model: model, frame: frame, folder: folder)
     }
 
-    /// The preferences the bench's model touches are the test process's own: left as they were found.
     private func withBench(edit: (ManualEdit) throws -> ManualEdit = { $0 }, _ body: (Bench) throws -> Void) async throws {
         let shown = UserDefaults.standard.object(forKey: "manualInspectorShown"), tab = UserDefaults.standard.object(forKey: AdjustInspectorTab.storageKey)
         let bench = try await bench(edit: edit)
@@ -404,9 +375,6 @@ import SwiftUI
 
     private static let a = CGPoint(x: 594, y: 100), b = CGPoint(x: 594, y: 400)
 
-    // MARK: Drawing a gradient
-
-    /// One drag makes the mask, with no OK: selected, named, showing, its tool gone back, one undo step.
     @Test func oneDragDrawsALinearFromFullToZero() async throws {
         try await withBench { bench in
             bench.editor.arm(.linear)
@@ -464,10 +432,6 @@ import SwiftUI
         }
     }
 
-    /// While the pointer moves, the shape reaches the print about every 33 ms and the edit only on the release,
-    /// which always lands: 120 events a second reach the overlay and handles, the print follows at 30 Hz, and
-    /// nothing else that reads the edit (the menus, the title, the list, the sliders, the strip) moves before
-    /// the release (T9: written to the edit at each flush, it relaid the window and lost a fifth of the refreshes).
     @Test func aMovingGradientReachesThePrintAtMost30TimesASecondAndTheEditOnItsRelease() async throws {
         try await withBench { bench in
             bench.editor.arm(.linear)
@@ -476,10 +440,8 @@ import SwiftUI
             bench.event(.drag, CGPoint(x: Self.a.x, y: Self.a.y + 50))
             let drawn = bench.editor.flushCount, begun = bench.model.manualEdits[bench.frame.url]
             #expect(bench.editor.printed == nil)
-            // Eight events a thirtieth of a second apart in a clock that does not move: none is flushed.
             for step in 1...8 { bench.event(.drag, CGPoint(x: Self.a.x, y: Self.a.y + 50 + CGFloat(step))) }
             #expect(bench.editor.flushCount == drawn && bench.editor.printed == nil)
-            // What shows is the pointer's place all the same.
             guard case .linear(let live)? = bench.editor.shapeUnderHandles(in: bench.frame) else { Issue.record("no live shape"); return }
             #expect(live.zero == bench.geometry.maskPoint(CGPoint(x: Self.a.x, y: Self.a.y + 58)))
             guard case .linear(let saved) = bench.masks[0].components[0].shape else { Issue.record("not linear"); return }
@@ -487,7 +449,6 @@ import SwiftUI
             bench.now += 2 * MaskEditor.flushInterval
             bench.event(.drag, CGPoint(x: Self.a.x, y: Self.a.y + 60))
             #expect(bench.editor.flushCount == drawn + 1)
-            // The flush is the print's: the frame view's edit has the shape, the edit itself has not moved.
             let id = bench.masks[0].id, flushed = bench.geometry.maskPoint(CGPoint(x: Self.a.x, y: Self.a.y + 60))
             guard case .linear(let printed)? = bench.editor.printedShape(of: id, component: 0, on: bench.frame),
                   case .linear(let printedEdit)? = bench.model.printedEdit(for: bench.frame)?.adjustments.masks.masks.first?.components.first?.shape
@@ -504,9 +465,6 @@ import SwiftUI
         }
     }
 
-    /// The App's body reads `menus`, which changes only when a menu would: each step of a slider's drag writes the
-    /// edit and leaves it alone, so the window is not rebuilt for it (T9), and a change that a menu shows reaches
-    /// it a turn later.
     @Test func aWriteOfTheEditThatChangesNoMenuLeavesTheMenusAlone() async throws {
         let shown = UserDefaults.standard.object(forKey: "manualInspectorShown"), tab = UserDefaults.standard.object(forKey: AdjustInspectorTab.storageKey)
         let bench = try await bench()
@@ -539,8 +497,6 @@ import SwiftUI
         #expect(changed.count == 1 && model.menus.armedMaskTool == .linear)
     }
 
-    /// A handle's drag is the same: the print follows it, the edit takes it once on the release in one undo step,
-    /// and Escape during it leaves the print and the edit as they were.
     @Test func aHandleDragReachesTheEditOnlyOnItsRelease() async throws {
         try await withBench { bench in
             drawnLinear(bench)
@@ -574,8 +530,6 @@ import SwiftUI
         }
     }
 
-    /// A mask row's gesture (J): its steps reach the print alone, so nothing that reads the edit (the Masks tab, the inspector)
-    /// runs for them; its end writes the edit once, the print letting go in the same turn, as one "Adjust Mask" step.
     @Test func aMaskSlidersStepsReachTheEditOnlyAtItsEnd() async throws {
         try await withBench { bench in
             drawnLinear(bench)
@@ -596,7 +550,6 @@ import SwiftUI
             #expect(bench.undo.undoActionName == "Adjust Mask")
             bench.undo.undo()
             #expect(bench.model.manualEdits[bench.frame.url] == before)
-            // Outside a row's gesture (the drive hook's `mask set`), a write goes to the edit at once, as its own step.
             bench.undo.beginUndoGrouping()
             bench.model.moveMaskValue(.shadows, to: 20, mask: id, for: bench.frame)
             bench.undo.endUndoGrouping()
@@ -604,8 +557,6 @@ import SwiftUI
         }
     }
 
-    /// A Balance row's gesture is a Light row's: its steps reach the print alone, the edit takes them once at its end as one "Adjust Mask"
-    /// step, and a Light step in the same gesture keeps what the balance moved.
     @Test func aBalanceSlidersStepsReachTheEditOnlyAtItsEnd() async throws {
         try await withBench { bench in
             drawnLinear(bench)
@@ -628,7 +579,6 @@ import SwiftUI
             #expect(bench.undo.undoActionName == "Adjust Mask")
             bench.undo.undo()
             #expect(bench.model.manualEdits[bench.frame.url] == before)
-            // Outside a row's gesture a write goes to the edit at once, and a value past the slider's end is refused.
             bench.step {
                 bench.model.moveMaskBalance(.magenta, to: 15, mask: id, for: bench.frame)
                 bench.model.moveMaskBalance(.warmth, to: 101, mask: id, for: bench.frame)
@@ -637,7 +587,6 @@ import SwiftUI
         }
     }
 
-    /// Duplicate Mask copies everything a mask holds but its id: its switch, shape, Amount, Light and balance. It once left the balance behind.
     @Test func aDuplicateKeepsEverythingButTheID() async throws {
         try await withBench { bench in
             drawnLinear(bench)
@@ -657,7 +606,6 @@ import SwiftUI
         }
     }
 
-    /// A shape in progress is what the overlay shows too, ahead of the edit.
     @Test func theOverlayShowsTheShapeInProgress() async throws {
         try await withBench { bench in
             bench.editor.arm(.linear)
@@ -674,15 +622,11 @@ import SwiftUI
         }
     }
 
-    // MARK: Handles
-
     private func drawnLinear(_ bench: Bench) {
         bench.editor.arm(.linear)
         bench.drag(Self.a, Self.b)
     }
 
-    /// With no tool in hand a handle is the canvas's and the rest of the picture is not: the frame view still
-    /// pans and closes there. The same rule answers the hit test and the frame view's own gestures.
     @Test func aHandleTakesThePressWithNoToolArmedAndNothingElseDoes() async throws {
         try await withBench { bench in
             drawnLinear(bench)
@@ -697,7 +641,6 @@ import SwiftUI
             #expect(!bench.editor.canvasTakesPress(at: elsewhere, command: false))
             #expect(bench.canvas.hitTest(elsewhere, modifiers: []) == nil)
             #expect(!bench.editor.canvasTakesPress(at: CGPoint(x: Self.a.x, y: (Self.a.y + 250) / 2), command: false))
-            // Nothing selected, no handles; the middle, where the linear's mask has its pin, is the pin's (MaskPinTests).
             bench.editor.selection = nil
             for (handle, point) in handles { #expect(bench.editor.canvasTakesPress(at: point, command: false) == handle.movesWhole) }
         }
@@ -715,7 +658,6 @@ import SwiftUI
             bench.canvas.frame = NSRect(x: 0, y: 0, width: 1188, height: 756)
             window.contentView?.addSubview(bench.canvas)
             defer { bench.canvas.removeFromSuperview() }
-            // Every handle far off the area, and then some on it and some off.
             for picture in [CGRect(x: 40_000, y: 40_000, width: 4536, height: 3024), CGRect(x: -2000, y: -300, width: 4536, height: 3024)] {
                 bench.geometry.picture = picture
                 bench.canvas.resetCursorRects()
@@ -733,7 +675,6 @@ import SwiftUI
             bench.event(.press, Self.b)
             bench.now += 1
             bench.event(.drag, CGPoint(x: Self.b.x, y: Self.b.y + 40))
-            // The handle has gone from where the press began, and the press is still the canvas's: FrameView asks at its first movement.
             #expect(bench.editor.canvasTakesPress(at: Self.b, command: false))
             #expect(bench.editor.canvasTakesPress(at: Self.b, command: true))
             bench.now += 1
@@ -777,7 +718,6 @@ import SwiftUI
         }
     }
 
-    /// A zoom under a press does not move the mask point the pointer is read at.
     @Test func handlesAreReadWhereThePictureIsNow() async throws {
         try await withBench { bench in
             drawnLinear(bench)
@@ -791,10 +731,6 @@ import SwiftUI
         }
     }
 
-    // MARK: Standing down
-
-    /// Space, Compare to Auto, the clipping view and a frame that cannot be adjusted: no handle, no overlay, and
-    /// a press on the armed picture is kept, so the frame does not pan under it, and does nothing.
     @Test(arguments: ["space", "compare", "clipping", "notReady"])
     func theToolsStandDown(_ state: String) async throws {
         try await withBench { bench in
@@ -815,14 +751,11 @@ import SwiftUI
             set(true)
             #expect(bench.model.masksStandDown(bench.frame))
             #expect(bench.model.overlayComponents(for: bench.frame) == nil && bench.editor.shapeUnderHandles(in: bench.frame) == nil)
-            // No handle to take: the press is the frame view's.
             #expect(!bench.editor.canvasTakesPress(at: handle, command: false))
-            // With a tool: kept and ignored.
             bench.editor.arm(.radial)
             #expect(bench.editor.canvasTakesPress(at: handle, command: false))
             bench.drag(handle, Self.b)
             #expect(bench.masks.count == count && bench.editor.tool == .radial && bench.editor.press == nil)
-            // Return places nothing.
             #expect(!bench.model.placeArmedGradient())
             _ = bench.editor.escape()
             set(false)
@@ -831,7 +764,6 @@ import SwiftUI
         }
     }
 
-    /// Space held during a handle's drag: it stops following, and the release still ends the one step.
     @Test func aDragStandsDownWithSpaceAndStillEndsAsOneStep() async throws {
         try await withBench { bench in
             drawnLinear(bench)
@@ -851,8 +783,6 @@ import SwiftUI
         }
     }
 
-    // MARK: The Escape ladder and Delete
-
     @Test func escapeStepsBackOneRungAtATime() async throws {
         try await withBench { bench in
             drawnLinear(bench)
@@ -860,7 +790,7 @@ import SwiftUI
             bench.editor.selection = MaskEditor.Selection(mask: id, component: 0)
             bench.editor.isPickerOpen = true
             bench.editor.arm(.radial)
-            #expect(!bench.editor.isPickerOpen) // a choice collapses the tiles
+            #expect(!bench.editor.isPickerOpen)
             bench.editor.isPickerOpen = true
             #expect(bench.editor.escape() && bench.editor.tool == nil && bench.editor.isPickerOpen)
             #expect(bench.editor.escape() && !bench.editor.isPickerOpen && bench.editor.selection?.component == 0)
@@ -870,7 +800,6 @@ import SwiftUI
         }
     }
 
-    /// Escape with a gradient half drawn: nothing to show for it, no step, and the tool still in hand.
     @Test func escapeInADrawLeavesNothingAndTheToolInHand() async throws {
         try await withBench { bench in
             let edit = bench.model.manualEdits[bench.frame.url]
@@ -882,7 +811,6 @@ import SwiftUI
             #expect(bench.masks.isEmpty && bench.editor.tool == .linear && bench.editor.selection == nil && bench.editor.press == nil)
             #expect(bench.model.manualEdits[bench.frame.url] == edit && !bench.undo.canUndo)
             #expect(bench.model.manualGestures[bench.frame.url] == nil)
-            // What the rest of the press does is nothing.
             bench.event(.drag, Self.a)
             bench.event(.release, Self.a)
             #expect(bench.masks.isEmpty && bench.editor.press == nil)
@@ -913,7 +841,6 @@ import SwiftUI
             #expect(bench.editor.deleteSelection())
             bench.undo.endUndoGrouping()
             #expect(bench.masks[0].components.count == 1 && bench.undo.undoActionName == "Remove from Mask")
-            // Its component gone, the mask stays selected.
             #expect(bench.editor.selection == MaskEditor.Selection(mask: id, component: nil))
             bench.undo.beginUndoGrouping()
             #expect(bench.editor.deleteSelection())
@@ -923,23 +850,18 @@ import SwiftUI
         }
     }
 
-    // MARK: Undo and the selection
-
     @Test func undoAndRedoKeepTheSelectionHonest() async throws {
         try await withBench { bench in
             drawnLinear(bench)
             let id = bench.masks[0].id
-            // A mask undone away is no longer selected, and redone it is again.
             bench.undo.undo()
             #expect(bench.masks.isEmpty && bench.editor.selection == nil)
             bench.undo.redo()
             #expect(bench.masks.first?.id == id && bench.editor.selection == MaskEditor.Selection(mask: id, component: nil))
-            // Deleted: gone. Undone: it comes back selected.
             bench.step { bench.model.deleteMask(id, for: bench.frame) }
             #expect(bench.editor.selection == nil)
             bench.undo.undo()
             #expect(bench.masks.first?.id == id && bench.editor.selection?.mask == id)
-            // A step on another mask brings the selection to what it changed.
             bench.editor.arm(.radial)
             bench.drag(Self.a, Self.b)
             let other = bench.masks[1].id
@@ -953,7 +875,6 @@ import SwiftUI
         }
     }
 
-    /// A selected component that an undo takes away leaves its mask selected.
     @Test func aComponentUndoneAwayLeavesItsMask() throws {
         let id = UUID()
         func shape(_ y: Float) -> MaskComponent { MaskComponent(shape: .linear(.init(full: MaskPoint(x: 0, y: 0), zero: MaskPoint(x: 0, y: y)))) }
@@ -966,7 +887,6 @@ import SwiftUI
         #expect(MaskEditor.kept(MaskEditor.Selection(mask: UUID(), component: nil), in: [one]) == nil)
     }
 
-    /// An Undo that arrives while a gradient moves lets it go, and what is restored is what the undo says.
     @Test func undoDuringADragLetsTheDragGo() async throws {
         try await withBench { bench in
             drawnLinear(bench)
@@ -998,7 +918,6 @@ import SwiftUI
         }
     }
 
-    /// A gesture under way when the tab goes ends as its one step rather than hanging open.
     @Test func aPressFinishesWhenTheTabGoes() async throws {
         try await withBench { bench in
             bench.editor.arm(.linear)
@@ -1012,9 +931,6 @@ import SwiftUI
         }
     }
 
-    // MARK: The keyboard alone
-
-    /// M, Return, and the gradient is on the frame, selected and showing, with no pointer.
     @Test func aGradientCanBePlacedWithNoPointer() async throws {
         try await withBench { bench in
             bench.model.adjustTab = .light
@@ -1025,9 +941,7 @@ import SwiftUI
             #expect(bench.editor.selection?.mask == bench.masks[0].id && bench.undo.undoActionName == "Add Linear Gradient")
             guard case .linear(let g) = bench.masks[0].components[0].shape else { Issue.record("not linear"); return }
             #expect(g.full.y == 0)
-            // With nothing in hand Return is not the masks'.
             #expect(!bench.model.placeArmedGradient())
-            // N: a new mask like the selected one's last shape, and a shape can be added the same way.
             bench.model.perform(.newLikeSelected)
             #expect(bench.editor.tool == .linear && bench.editor.pendingOperation == nil)
             bench.step { #expect(bench.model.placeArmedGradient()) }
@@ -1040,8 +954,6 @@ import SwiftUI
         }
     }
 
-    /// A component with no pointer: Next and Previous Component go round the selected mask's from the mask as a whole, and Set Component
-    /// changes a later one's operation; the first, always added, stays as it is.
     @Test func aComponentCanBeReachedWithNoPointer() async throws {
         try await withBench { bench in
             bench.model.perform(.newMask(.linear))
@@ -1106,10 +1018,6 @@ import SwiftUI
         }
     }
 
-    // MARK: The compiler and a first mask
-
-    /// On `2026-10-29-1` with no pair of controls it reads differently, a first mask takes the edit to the current
-    /// compiler in that same step, silently; Undo puts both back; and from then on it is a current edit.
     @Test(arguments: [(Float(0), Float(-50)), (1, 0)])
     func aFirstMaskMovesAnEditThatRendersTheSameInItsOwnStep(_ values: (exposure: Float, highlights: Float)) async throws {
         try await withBench(edit: { edit in
@@ -1126,7 +1034,6 @@ import SwiftUI
             #expect(moved.adjustments.exposureEV == values.exposure && moved.adjustments.highlights == values.highlights)
             #expect(moved.baseline == before.baseline && bench.model.manualIssue(for: bench.frame) == nil)
             #expect(bench.undo.undoActionName == "Add Linear Gradient")
-            // Now it is open like any current edit, and stays there through a second mask and a delete.
             #expect(bench.model.maskCompilerGate(for: bench.frame) == .open)
             bench.undo.undo()
             #expect(bench.model.manualEdits[bench.frame.url] == before && !bench.undo.canUndo)
@@ -1137,7 +1044,6 @@ import SwiftUI
         }
     }
 
-    /// Return's way takes the same step.
     @Test func placingByKeyMovesTheCompilerToo() async throws {
         try await withBench(edit: { edit in
             var edit = edit
@@ -1152,8 +1058,6 @@ import SwiftUI
         }
     }
 
-    /// Where moving would change the picture the tiles are disabled and nothing else opens the way, until the
-    /// photographer asks for Update Automatic Baseline.
     @Test(arguments: [ManualRenderSettings.exposedBaseVersion, ManualRenderSettings.regionsVersion])
     func anEditThatWouldChangeTakesNoMask(_ version: String) async throws {
         try await withBench(edit: { edit in
@@ -1164,11 +1068,9 @@ import SwiftUI
         }) { bench in
             let before = bench.model.manualEdits[bench.frame.url]
             #expect(bench.model.maskCompilerGate(for: bench.frame) == .needsUpdate && !bench.model.canAddMask(bench.frame))
-            // It can still be adjusted: only masks wait.
             #expect(bench.model.canAdjust(bench.frame))
             bench.model.perform(.newMask(.linear))
             #expect(bench.model.adjustTab == .masks && bench.editor.tool == nil)
-            // A tool that was in hand gets nowhere either.
             bench.editor.arm(.linear)
             bench.press(Self.a, Self.b)
             #expect(bench.masks.isEmpty && bench.model.manualEdits[bench.frame.url] == before && !bench.undo.canUndo)
@@ -1191,25 +1093,19 @@ import SwiftUI
         }
     }
 
-    // MARK: The overlay, through the model
-
     @Test func theOverlayFollowsThePlansRuleOnAMask() async throws {
         try await withBench { bench in
             drawnLinear(bench)
             let id = bench.masks[0].id, components = bench.masks[0].components
-            // Shown after creating.
             #expect(bench.model.overlayComponents(for: bench.frame) == components)
-            // Hidden as a slider moves, and not back once it stops.
             bench.editor.sliderBegan()
             #expect(bench.model.overlayComponents(for: bench.frame) == nil)
             bench.editor.sliderEnded()
             #expect(bench.model.overlayComponents(for: bench.frame) == nil)
-            // A handle's drag shows it again.
             bench.drag(Self.b, CGPoint(x: Self.b.x, y: Self.b.y + 30))
             #expect(bench.model.overlayComponents(for: bench.frame) == bench.masks[0].components)
             bench.editor.toggleOverlay()
             #expect(bench.model.overlayComponents(for: bench.frame) == nil)
-            // Hovering a row shows that mask, with the checkbox off, and a second mask's row shows that one.
             bench.editor.arm(.radial)
             bench.drag(Self.a, Self.b)
             bench.editor.toggleOverlay()
@@ -1217,7 +1113,6 @@ import SwiftUI
             #expect(bench.model.overlayComponents(for: bench.frame) == bench.masks[0].components)
             bench.editor.hover = nil
             #expect(bench.model.overlayComponents(for: bench.frame) == nil)
-            // A component's row shows that component alone, as it selects.
             bench.editor.arm(.linear, operation: .subtract)
             bench.drag(Self.a, Self.b)
             bench.editor.toggleOverlay()
@@ -1229,8 +1124,6 @@ import SwiftUI
         }
     }
 
-    /// With no mask selected and the pointer on no row, there is nothing to work out, and the frame view is
-    /// exactly as it was.
     @Test func nothingShowsOnAFrameWithNoMasks() async throws {
         try await withBench { bench in
             #expect(bench.model.overlayComponents(for: bench.frame) == nil)
@@ -1393,7 +1286,6 @@ extension MaskEditorStateTests {
             #expect(bench.editor.lens(on: frame) == lens)
             #expect(!FrameHeaders.shared.hasHeader(frame.url, source: stamp))
 
-            // A queued render also owns its geometry if the file disappears before the editor sees it.
             bench.editor.pictureHidden()
             try FileManager.default.removeItem(at: frame.url)
             bench.editor.filmShown(for: frame, settings: settings, picture: rendered, renderedIn: 0)
@@ -1412,7 +1304,6 @@ extension MaskEditorStateTests {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             defer { window.close() }
-            // Keep loadFilm from reporting a lens, so only takeCached can satisfy this assertion.
             model.manualPreparationErrors[frame.url] = "hold the asynchronous film path"
             try #require(model.hasManualAdjustments(frame) && model.manualIssue(for: frame) != nil)
             let host = NSHostingView(rootView: AnyView(FrameView(roll: try #require(model.roll), frame: frame)
@@ -1455,12 +1346,10 @@ extension MaskEditorStateTests {
             try await waitFor("film")
             try #require(bench.editor.lens(on: frame) == lens)
             if sourceLost {
-                // Ask again for the same stock after the raw has disappeared.
                 try FileManager.default.removeItem(at: frame.url)
                 model.developTrimGeneration &+= 1
                 try await waitFor("placeholder")
             } else {
-                // The selected stock is no longer available to render. The JPEG still is.
                 films.reloadStocks([])
                 model.stockVersion &+= 1
                 try await waitFor("preview")

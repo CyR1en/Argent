@@ -1,26 +1,9 @@
 import QuartzCore
 import SwiftUI
 
-/// The rail column's coordinate space, in which every item reports its frame for the floating hover pill.
 private let appRailSpace = "appRail"
-/// The navigation capsule's own coordinate space, so the inner gliding lens moves rigidly with the capsule.
 private let railCapsuleSpace = "railCapsule"
 
-/// The side rail: vertically centred on the workspace in the leading chrome column, structured as pure navigation
-/// in macOS Liquid Glass without dividers:
-///
-/// 1. **Contextual Back pod** (`chevron.left`): a circular Liquid Glass button that detaches smoothly above the
-///    capsule only while a single frame is open in the active roll (persisting even while Adjust is open), returning
-///    to the contact sheet.
-/// 2. **Primary Navigation capsule** (`Rolls`, `Roll`, `Develop`): a sculpted vertical Liquid Glass pill holding
-///    Argent's three mutually-exclusive rooms in workflow order, with one luminous inner lens gliding between them
-///    (`Drop`). On launch with no roll open, it compactly holds only `Rolls` and blooms open once a roll opens.
-/// 3. **Quiet Settings utility** (`gearshape`): detached below the capsule as a bare chrome glyph at rest that
-///    crystallizes into circular Liquid Glass on hover or when Settings is active.
-///
-/// Names are hidden by default and appear on hover in a compact single-line Liquid Glass pill beside the hovered
-/// button, expanding a second line only when live background work or attention status is active. Empty space in
-/// the column moves the window, as a title bar does.
 struct AppRail: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -28,14 +11,9 @@ struct AppRail: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Namespace private var glassNamespace
 
-    /// Frames of every rail control in `appRailSpace`, for positioning the floating hover pill.
     @State private var railFrames: [RailPlace: CGRect] = [:]
-    /// Frames of the room slots inside `railCapsuleSpace`, for the gliding inner lens.
     @State private var capsuleFrames: [RailPlace: CGRect] = [:]
-    /// The item currently held down by the pointer.
     @State private var pressed: RailPlace?
-    /// Hover pill tracking: `shownTip` lingers at its last button while fading out, and `shouldGlideTip`
-    /// glides vertically only when moving directly between rail buttons (never swooping in from zero on first hover).
     @State private var hovered: RailPlace?
     @State private var shownTip: RailPlace?
     @State private var shouldGlideTip = false
@@ -91,11 +69,9 @@ struct AppRail: View {
             if disabled { hovered = nil }
         }
         .frame(width: Graphite.Metric.railWidth)
-        // Centred on the workspace, which stops the bottom inset short of the window's edge.
         .frame(maxHeight: .infinity)
         .padding(.bottom, Graphite.Metric.workspaceInset)
         .background {
-            // Empty chrome in the column moves the window; the rail's buttons take clicks first.
             Color.clear
                 .contentShape(Rectangle())
                 .gesture(WindowDragGesture())
@@ -107,8 +83,6 @@ struct AppRail: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Navigation")
     }
-
-    // MARK: - Primary Navigation Capsule
 
     private func roomsCapsule(page: WorkspacePage, here: RailPlace, hasRoll: Bool, isRollRoomDisabled: Bool) -> some View {
         let rooms = RailPlace.visibleRooms(hasRoll: hasRoll)
@@ -199,7 +173,6 @@ struct AppRail: View {
         }
     }
 
-    /// The luminous inner lens gliding between rooms inside the Liquid Glass capsule.
     private func capsuleLens(on place: RailPlace, at frame: CGRect) -> some View {
         let isPressed = pressed == place && !reduceMotion
         return Drop(id: place, span: Span(start: frame.minY, end: frame.maxY)) { span in
@@ -213,8 +186,6 @@ struct AppRail: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
-
-    // MARK: - Hover Pill Overlay
 
     @ViewBuilder
     private func hoverPillOverlay(isRailDisabled: Bool, showsBackPod: Bool, hasRoll: Bool) -> some View {
@@ -271,15 +242,9 @@ struct AppRail: View {
     }
 }
 
-// MARK: - Navigation Model & Tooltip Content
-
-/// The rail's navigation elements: three mutually-exclusive rooms in the primary glass capsule
-/// (`rolls`, `roll`, `develop`), the contextual back pod (`back`) when viewing a single frame, and
-/// the quiet detached utility (`settings`).
 enum RailPlace: Hashable, Sendable {
     case back, rolls, roll, develop, settings
 
-    /// Whether this item sits inside the primary navigation capsule and carries its gliding lens.
     var isRoom: Bool {
         switch self {
         case .rolls, .roll, .develop: true
@@ -287,18 +252,14 @@ enum RailPlace: Hashable, Sendable {
         }
     }
 
-    /// The rooms shown inside the primary navigation capsule. On launch with no roll open, only `rolls`
-    /// is shown; once a roll opens, the capsule blooms to hold `rolls`, `roll` and `develop`.
     static func visibleRooms(hasRoll: Bool) -> [RailPlace] {
         hasRoll ? [.rolls, .roll, .develop] : [.rolls]
     }
 
-    /// Whether the detached circular Back pod shows above the navigation capsule.
     static func showsBackPod(page: WorkspacePage, isFrameOpen: Bool, hasRoll: Bool) -> Bool {
         hasRoll && page == .roll && isFrameOpen
     }
 
-    /// The place that says where the workspace is. A frame opened from the sheet stays inside `roll`.
     static func page(_ page: WorkspacePage, isFrameOpen: Bool = false) -> RailPlace {
         switch page {
         case .rolls, .importReview: .rolls
@@ -309,8 +270,6 @@ enum RailPlace: Hashable, Sendable {
     }
 }
 
-/// What the single-line Liquid Glass hover pill shows beside a rail button: title, optional shortcut,
-/// and a second status line only when live background work or attention is active.
 struct RailTooltip: Equatable, Sendable {
     let title: String
     let shortcut: String?
@@ -371,10 +330,6 @@ struct RailTooltip: Equatable, Sendable {
     }
 }
 
-// MARK: - Visual Parts
-
-/// The gliding inner lens inside the Liquid Glass capsule. Drawn plainly on the capsule's glass so
-/// glass is never stacked on glass.
 private struct RailCapsuleLens: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -399,7 +354,6 @@ private struct RailCapsuleLens: View {
     }
 }
 
-/// One room button inside the primary navigation capsule (`Rolls`, `Roll`, `Develop`).
 private struct RailRoomButton: View {
     let title: String
     let hint: String
@@ -442,7 +396,6 @@ private struct RailRoomButton: View {
     }
 }
 
-/// The contextual circular Liquid Glass Back pod detaching above the capsule when viewing a single frame.
 private struct RailBackPod: View {
     let isDisabled: Bool
     let onHover: (Bool) -> Void
@@ -482,8 +435,6 @@ private struct RailBackPod: View {
     }
 }
 
-/// The quiet detached Settings utility pod below the capsule: bare chrome glyph at rest, crystallizing
-/// into circular Liquid Glass on hover or while Settings is active.
 private struct RailSettingsPod: View {
     let isSelected: Bool
     var progress: Double?
@@ -535,7 +486,6 @@ private struct RailSettingsPod: View {
     }
 }
 
-/// The icon, background progress ring, and attention dot shared by room buttons and Settings.
 struct RailGlyph: View {
     let symbol: String
     let size: CGFloat
@@ -578,7 +528,6 @@ struct RailGlyph: View {
     }
 }
 
-/// The compact floating Liquid Glass pill shown beside a hovered rail button.
 private struct RailHoverPill: View {
     let content: RailTooltip
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -623,8 +572,6 @@ private struct RailHoverPill: View {
         .shadow(color: Color.black.opacity(Graphite.isDark ? 0.18 : 0.06), radius: 2, y: 1)
     }
 }
-
-// MARK: - Button Styles & Geometry Helper
 
 private struct RailCapsuleItemStyle: ButtonStyle {
     let isJoined: Bool

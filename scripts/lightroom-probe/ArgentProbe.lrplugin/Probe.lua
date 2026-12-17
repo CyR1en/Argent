@@ -1,41 +1,4 @@
--- Job runner. A job is a text file <name>.job in JOBDIR:
---   OUT<TAB>/abs/output/dir
---   ITEM<TAB>/abs/photo/path<TAB>Key=value;Key=value
--- Each ITEM's photo is added to the catalog if missing, gets NEUTRAL settings plus its own,
--- and is exported as uncompressed 16-bit ProPhoto TIFF named after the photo. The job is then
--- renamed <name>.processed and a <name>.done log is written (OK or ERROR lines, then DONE).
--- CATALOG<TAB>name restricts any job to a catalog file name containing name, ignoring case.
--- Catalog-restricted jobs run only from the menu command.
---
--- A job with the line MODE<TAB>auto runs Lightroom's own Auto instead: each photo starts from NEUTRAL, Auto runs
--- in the Develop module, and the sliders it chose go to OUT/auto.tsv as it goes. A sample runs Auto a second time
--- (OUT/auto-repeat.tsv). Then every photo is exported twice, long edge AUTO_LONG_EDGE: with Auto to OUT/auto and
--- back at NEUTRAL to OUT/neutral. Item settings are ignored. Lightroom must stay in front while it runs.
---
--- Version 1.2.0 adds MODE<TAB>masks (the mask session, masks_plan.py) and MODE<TAB>dump. A masks job's items are
---   ITEM<TAB>/abs/photo<TAB>Key=value;...<TAB>/abs/table.json
--- where the JSON file holds the MaskGroupBasedCorrections table to write with the settings (MaskJob.lua reads and
--- checks it); the photo is exported as for a settings job. Other lines of a masks job:
---   CATALOG<TAB>name     the open catalog's file must contain this, or nothing runs (keeps the owner's own catalog safe)
---   GATE<TAB>n           stop the whole run if n items fail the read-back check (the smoke job uses it)
---   SETTLE<TAB>seconds   wait this long after writing the tables, before exporting
---   NOTE<TAB>text        ignored
--- What Lightroom keeps of each table is written to OUT/readback/<photo>.json, the time of each phase to OUT/timing.tsv.
--- Masks and dump jobs run only when the menu command is chosen, never from the background poll. A file named STOP in
--- the jobs folder ends the run at the next item; so does the cancel button of the progress bar.
--- MODE<TAB>dump writes the mask table Lightroom holds for each listed photo to OUT/dump/<photo>.json and exports nothing.
---
--- Version 1.3.0 adds MODE<TAB>masks-ai (the blind A/B, L2): each item is
---   ITEM<TAB>/abs/photo<TAB>KIND=sky|subject|table[<TAB>/abs/table.json for KIND=table]
--- and the job takes SERIES<TAB>e<TAB>f1,f2,... once or more (a local Exposure e and the fractions of it in its full-coverage series; without one,
--- EV<TAB>e, -1 by default, and FRACTIONS<TAB>f1,f2,...).
--- Each sky or subject photo gets an AI mask in Develop (createNewMask, polled until one new mask has stayed for a second),
--- OUT/ai.tsv says how long that took and whether the mask came. Then, in Library, every photo is exported as a 16-bit TIFF
--- into OUT/<state>/ in each state: for each series masked-e<EV*100> (the AI mask or the item's table at that Exposure) and full-e<EV*100>-<n> (coverage 1 at
--- n / 1000 of it), and base (no mask). The AI table, as read back from Lightroom, is OUT/tables/<photo>.json.
--- MODE lens-defaults exports a fresh import before any neutral settings are applied.
--- MODE lens-ranges records each lens control's SDK range and current value before
--- and after NEUTRAL, to OUT/ranges/<photo>.json. It runs only from the menu command.
+-- Lightroom must stay in front while it runs.
 local LrApplication = import 'LrApplication'
 local LrApplicationView = import 'LrApplicationView'
 local LrDate = import 'LrDate'
@@ -49,7 +12,7 @@ local LrTasks = import 'LrTasks'
 local MaskJob = require 'MaskJob'
 
 local PLUGIN_VERSION = '1.3.0'
-local JOBDIR = '@JOBDIR@'  -- set by install-plugin.sh
+local JOBDIR = '@JOBDIR@'
 
 local NEUTRAL = {
   Exposure2012 = 0, Contrast2012 = 0, Highlights2012 = 0, Shadows2012 = 0, Whites2012 = 0,
@@ -135,7 +98,6 @@ local function exportPhotos(photos, out, longEdge, stamps, shouldStop)
     local ok, result = rendition:waitForRender()
     if stamps then stamps[#stamps + 1] = LrDate.currentTime() end
     if not ok then log[#log + 1] = 'ERROR\trender\t' .. tostring(result) end
-    -- a stop request ends the export after the render in hand (masks jobs pass shouldStop)
     if shouldStop and shouldStop() then
       LrTasks.pcall(function() session:cancel() end)
       log[#log + 1] = 'ERROR\tcanceled during the export'
@@ -180,7 +142,6 @@ local function runSettingsJob(catalog, job)
   return log
 end
 
--- Lightroom's Auto, read back.
 local AUTO_LONG_EDGE = 2000
 local AUTO_REPEAT_EVERY = 13
 local AUTO_KEYS = { 'Exposure2012', 'Contrast2012', 'Highlights2012', 'Shadows2012', 'Whites2012', 'Blacks2012',
@@ -233,7 +194,6 @@ local function openInDevelop(catalog, photo)
   return false
 end
 
--- Runs Auto on the photo open in Develop and waits for its sliders to move and hold still.
 local function autoTone(photo)
   for attempt = 1, 3 do
     LrDevelopController.setAutoTone()
@@ -319,7 +279,6 @@ local function runAutoJob(catalog, job)
       failures = failures + 1
       log[#log + 1] = 'ERROR\tauto\t' .. item.path .. '\t' .. tostring(ran and reason or ok)
     end
-    -- Three failures from the start mean the route is broken: stop rather than export nothing useful.
     if i == 3 and answered == 0 then
       scope:done()
       log[#log + 1] = 'ERROR\taborted: Auto failed on the first three photos'
@@ -358,8 +317,6 @@ local function runAutoJob(catalog, job)
   return log
 end
 
--- The mask session (MODE masks). ---------------------------------------------------------------------------------
-
 local MASK_PROCESS_VERSION = '15.4'
 
 local function stopRequested()
@@ -377,7 +334,6 @@ local function writeFile(path, text)
   f:close()
 end
 
--- Reads and checks each item's table. Returns the items to run, and logs the ones refused.
 local function readTables(job, log)
   local items = {}
   for _, item in ipairs(job.items) do
@@ -424,7 +380,6 @@ local function runMasksJob(catalog, job, state)
   local scope = LrProgressScope { title = 'Argent probe: ' .. LrPathUtils.leafName(job.path or 'masks') }
   local photos, failures, canceled = {}, 0, false
 
-  -- 1. write every item's settings and table, in one gate
   catalog:withWriteAccessDo('Argent probe masks', function()
     for i, item in ipairs(items) do
       if scope:isCanceled() or stopRequested() then canceled = true break end
@@ -448,7 +403,6 @@ local function runMasksJob(catalog, job, state)
   local written = lap()
   if job.settle and job.settle > 0 then LrTasks.sleep(job.settle) end
 
-  -- 2. read back what Lightroom kept: the structure must match (a dropped component means a refused table)
   local checked = 0
   for _, item in ipairs(items) do
     if item.applied then
@@ -475,19 +429,16 @@ local function runMasksJob(catalog, job, state)
   state.maskFailures = (state.maskFailures or 0) + failures
   log[#log + 1] = 'INFO\treadback\t' .. checked .. ' items, ' .. failures .. ' failed'
 
-  -- 3. the gate: a table Lightroom does not take is no use to the jobs after this one
   local stopped = false
   if job.gate and job.gate > 0 and failures >= job.gate then
     stopped = true
     log[#log + 1] = 'ERROR\taborted: ' .. failures .. ' of ' .. checked .. ' tables came back without their components; nothing more will run'
   end
 
-  -- 4. export, as a settings job does
   local stamps = {}
   if not canceled and not stopped and #photos > 0 then
     scope:setCaption('exporting ' .. #photos)
     scope:setPortionComplete(#items, #items * 2)
-    -- an export that throws must not skip the cleanup below
     local ran, exportLog = LrTasks.pcall(exportPhotos, photos, job.out, nil, stamps, function() return scope:isCanceled() or stopRequested() end)
     if ran then
       for _, line in ipairs(exportLog) do
@@ -528,13 +479,9 @@ local function runMasksJob(catalog, job, state)
   return log
 end
 
--- The AI masks' session (MODE masks-ai, L2). -------------------------------------------------------------------
+local AI_APPEAR_LIMIT = 60
+local AI_STILL = 1
 
-local AI_APPEAR_LIMIT = 60     -- seconds to wait for a new mask to appear
-local AI_STILL = 1             -- it must stay this long, as R1's reported route waited
-
--- Waits for the mask `createNewMask` asked for. Returns the outcome ('made' or 'none'), the seconds until it appeared and
--- until its digest was there, and the mask count; a mask that never appears is 'none' (R1: a "No sky detected" kind of result).
 local function waitForAiMask(photo, before, clock, t0, shouldStop)
   local appeared, digestAt, stillSince = nil, nil, nil
   while clock() - t0 < AI_APPEAR_LIMIT do
@@ -594,7 +541,6 @@ local function runMasksAiJob(catalog, job, state)
     end
   end
 
-  -- 1. the AI masks, one photo at a time, with Develop in front
   catalog:withWriteAccessDo('Argent probe AI neutral', function()
     for _, item in ipairs(items) do item.photo:applyDevelopSettings(neutralAi(), 'Argent probe neutral') end
   end, { timeout = 600 })
@@ -804,7 +750,7 @@ local function runJob(path, explicit, state)
     return runLensRangesJob(catalog, job)
   end
   if job.mode == 'masks' or job.mode == 'dump' or job.mode == 'masks-ai' then
-    if not explicit then return nil end  -- only the menu command runs these, never the poll
+    if not explicit then return nil end
     if job.mode == 'dump' then return runDumpJob(catalog, job) end
     if job.mode == 'masks-ai' then return runMasksAiJob(catalog, job, state) end
     return runMasksJob(catalog, job, state)
@@ -813,7 +759,6 @@ local function runJob(path, explicit, state)
   return runSettingsJob(catalog, job)
 end
 
--- Runs the pending jobs in the order of their names. `explicit` is true for the menu command.
 function M.runPending(explicit)
   if busy then return end
   busy = true
@@ -827,7 +772,6 @@ function M.runPending(explicit)
     if stopRequested() or state.stop then break end
     local ok, log = LrTasks.pcall(runJob, name, explicit, state)
     if ok and log == nil then
-      -- left pending: a masks job outside the menu command, or in the wrong catalog
     else
       if not ok then log = { 'ERROR\t' .. tostring(log), 'DONE\t0' } end
       local f = io.open((name:gsub('%.job$', '.done')), 'w')

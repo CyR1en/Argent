@@ -5,8 +5,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// The base of docs/remove-plan.md in the app: a copy never takes a removal, a paste and a reset never move or drop one, and the
-/// Remove tab is named and not yet shown (section 4.1).
 @MainActor @Suite(.serialized) struct RemovalGuardTests {
     private func header(_ url: URL) throws {
         func u16(_ n: Int) -> [UInt8] { [UInt8(n & 255), UInt8(n >> 8 & 255)] }
@@ -21,7 +19,6 @@ import Testing
         Removal(patch: try PatchRef(id: PatchID(hex: String(repeating: byte, count: 32))!, width: 512, height: 1328))
     }
 
-    /// A roll of one frame that is ready to adjust, holding `adjustments`.
     private func fixture(_ adjustments: ManualAdjustments) async throws -> (RollModel, Frame, URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-removal-guard-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -68,7 +65,6 @@ import Testing
         #expect(reset.removals == removals && reset.lens.hasDefaultValues)
         #expect(!InspectorMenus.canReset(.lens, frame, model: model), "nothing of the lens is left to reset")
 
-        // What the Lens tab and the drive hook do: new lens values through `settingLens`.
         model.manualUndoManager?.beginUndoGrouping()
         model.setManualAdjustments(reset.settingLens(try LensSettings(arguments: "distortion-amount=60")), for: frame)
         model.manualUndoManager?.endUndoGrouping()

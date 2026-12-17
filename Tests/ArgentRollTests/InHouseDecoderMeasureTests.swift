@@ -5,35 +5,18 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// The in-house decoder against Apple's, behind docs/decoder.md. Like the other measurement
-/// suites these read the CC0 samples, the git-ignored corpus and build/stocks, and run only with
-/// ARGENT_MEASURE=1, one test at a time, in a release build so the CPU statistics are quick:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --filter InHouseDecoderMeasureTests/speed
-///
-/// The corpus has one lossless L file, the CC0 sample. The colour fit and the per-scene
-/// comparisons also run the decoder's GPU half on uncompressed frames, whose mosaics are the same
-/// sensor's samples at the same black and white levels (`MeasureMosaic`); everything that touches
-/// the lossless tiles runs on the sample.
 @Suite(.serialized, .syntheticRaws) struct InHouseDecoderMeasureTests {
     static var enabled: Bool { FrameViewMeasureTests.enabled }
     static let root = FrameViewMeasureTests.root
     static let lossless = root.appendingPathComponent("samples/ILCE-7M4_DSC06674_FullFrame-LossLess-Compressed-Large.ARW")
     static func corpus(_ path: String) -> URL { root.appendingPathComponent("references/corpus/" + path) }
 
-    /// The frames `InHouseColor` is fitted on, all of them data whose licence allows choosing
-    /// constants on it (docs/provenance.md): the CC0 lossless L sample, the uncompressed CC0 sample
-    /// of the same scene, the CC0 APS-C uncompressed sample at ISO 640, and synthetic colour patches
-    /// written into a copy of the uncompressed sample (`SyntheticRaw.patches`).
     static let cc0Frames: [URL] = [
         lossless,
         root.appendingPathComponent("samples/ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW"),
         root.appendingPathComponent("references/exposure/pixls-ilce-7m4-samples/ILCE-7M4_DSC06678_APS-C-Raw-Uncompressed.ARW"),
     ]
 
-    /// The frames the colour was first fitted on (milestone 1): two CC0 samples, six photographyblog
-    /// frames (two of them in portrait) and four still lifes from Imaging Resource's ISO ladder. Their
-    /// terms allow evaluation only, so they are now the held-out check and choose nothing.
     static let evaluationFrames: [URL] = [
         lossless,
         root.appendingPathComponent("samples/ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW"),
@@ -44,13 +27,6 @@ import Testing
         corpus("imaging-resource-a7iv-wayback/A7M4hSLI001600NR0.ARW"), corpus("imaging-resource-a7iv-wayback/A7M4hSLI102400NR0.ARW"),
     ]
 
-    // MARK: Colour
-
-    /// One frame's 16-pixel block means: this decoder's camera RGB (black-subtracted,
-    /// white-normalized, no gains) and Apple's linear Rec. 2020 with its exposure gain divided out,
-    /// lens correction and noise reduction off on both, blocks with a channel past 0.9 of its clip or
-    /// under 0.003 left out. With `flatOnly`, only blocks whose four neighbours agree with them within
-    /// half a percent: the inside of a synthetic frame's patches.
     struct ColourBlocks {
         var name: String
         var camera: [SIMD3<Double>]
@@ -60,8 +36,6 @@ import Testing
     static func colourBlocks(_ url: URL, name: String? = nil, flatOnly: Bool = false, decoder: InHouseDecoder, apple: AppleRawDecoder,
                              gpu: GPU) throws -> ColourBlocks {
         let gains = InHouseColor.daylightGains
-        // White-balanced camera RGB back to plain camera RGB: the output is black-subtracted,
-        // white-normalized camera RGB with no gain.
         let unbalance = (0..<3).map { r in (0..<3).map { c in r == c ? 1 / gains[r] : 0 } }
         let source = try MeasureMosaic.load(url, device: gpu.device)
         let (ours, _) = try decoder.render(source.buffer, layout: source.layout, orientation: source.orientation,
@@ -92,9 +66,6 @@ import Testing
         return ColourBlocks(name: name ?? url.lastPathComponent, camera: camera, apple: target)
     }
 
-    /// The gains and matrix fitted to `frames` by weighted least squares, equal weight per frame and
-    /// each block by its relative error: the neutral is the camera RGB the fit maps to equal channels,
-    /// normalized to green, and the matrix is the fit after it.
     static func fitColour(_ frames: [ColourBlocks]) -> (gains: [Double], matrix: [[Double]]) {
         var xtx = [[Double]](repeating: [0, 0, 0], count: 3), xty = [[Double]](repeating: [0, 0, 0], count: 3)
         for frame in frames {
@@ -112,8 +83,6 @@ import Testing
         return (gains, (0..<3).map { r in (0..<3).map { c in fit[r][c] / gains[c] } })
     }
 
-    /// How a set of constants lands on each frame: block luminance against Apple's, median in stops,
-    /// and the 95th percentile of each channel's error.
     static func colourReport(_ label: String, gains: [Double], matrix: [[Double]], frames: [ColourBlocks]) {
         let m = (0..<3).map { r in (0..<3).map { c in matrix[r][c] * gains[c] } }
         for frame in frames {
@@ -136,11 +105,6 @@ import Testing
         }
     }
 
-    /// Re-derives `InHouseColor` from the decoder's own camera-space output and Apple's decode with
-    /// lens correction and noise reduction off, on the CC0 samples and synthetic colour patches, each
-    /// set alone and together (the committed constants are the two together), and prints how the
-    /// committed constants and each fit land on every frame, the restricted evaluation frames among
-    /// them (evaluation only). ARGENT_FIT=milestone1 also fits the milestone-1 frames, to compare.
     @Test(.enabled(if: InHouseDecoderMeasureTests.enabled))
     func colourFit() throws {
         let gpu = try GPU()
@@ -169,12 +133,6 @@ import Testing
         }
     }
 
-    // MARK: Against Apple
-
-    /// The decoder against Apple's on the lossless L sample and four uncompressed scenes: per-pixel
-    /// and per-block luminance in stops, against Apple with lens correction and noise reduction
-    /// off (the demosaic and the colour alone) and with the production pins (what a develop gets
-    /// today), and Delta E 2000 between the two through Portra 400.
     @Test(.enabled(if: InHouseDecoderMeasureTests.enabled))
     func againstApple() throws {
         let gpu = try GPU()
@@ -206,11 +164,6 @@ import Testing
         }
     }
 
-    // MARK: The tiles
-
-    /// The tile decoder against the spike's C++ decoder (spikes/lossless-decode/tiledec.cpp,
-    /// itself bit-exact with LibRaw on this file): ARGENT_SPIKE_MOSAIC names the mosaic it wrote
-    /// with `--out`, 7168 by 5120 little-endian samples.
     @Test(.enabled(if: InHouseDecoderMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_SPIKE_MOSAIC"] != nil))
     func tilesMatchTheSpike() throws {
         let spike = try Data(contentsOf: URL(fileURLWithPath: ProcessInfo.processInfo.environment["ARGENT_SPIKE_MOSAIC"]!))
@@ -227,13 +180,6 @@ import Testing
         #expect(mismatches == 0)
     }
 
-    // MARK: Speed and memory
-
-    /// Decode-only wall time on the lossless L sample: the in-house decoder by stage, its tiles on
-    /// one thread, and Apple's decoder as a develop uses it (a context per decode, 1024-pixel
-    /// tiles) and whole through one shared context; one decode at a time, then two at once on two
-    /// threads. ARGENT_REPEAT sets the decodes a configuration (default 10). Other agents may be
-    /// using the machine, so read the medians and say so.
     @Test(.enabled(if: InHouseDecoderMeasureTests.enabled))
     func speed() throws {
         let repeats = Int(ProcessInfo.processInfo.environment["ARGENT_REPEAT"] ?? "") ?? 10
@@ -269,8 +215,6 @@ import Testing
 
         print("MEASURE   tiles on one thread: \(FrameViewMeasureTests.summary(try Self.tilesOnOneThread(repeats: max(3, repeats / 3))))")
 
-        // The GPU half in the extreme tier, where impulses are pulled in: Imaging Resource's ISO
-        // 102400 still life, an uncompressed full-frame mosaic.
         let extreme = try MeasureMosaic.load(Self.corpus("imaging-resource-a7iv-wayback/A7M4hSLI102400NR0.ARW"), device: gpu.device)
         let iso = extreme.iso.map(Float.init)
         for (name, options) in [("with noise reduction", DecodeOptions()), ("without", Self.inHouseOff)] {
@@ -294,7 +238,6 @@ import Testing
             print("MEASURE \(name), one at a time: \(FrameViewMeasureTests.summary(times))")
         }
 
-        // Two at once, each on its own thread, as the develop's two lanes run.
         func twoAtOnce(_ name: String, _ decode: @escaping @Sendable () throws -> Void) {
             let times = LockedTimes()
             let clock = ContinuousClock(), start = clock.now
@@ -315,8 +258,6 @@ import Testing
         print("MEASURE load average at end: \(Self.loadAverage())")
     }
 
-    /// The tiles one after another on one thread, the single-core cost, for comparing with the
-    /// spike's C++ decoder (`tiledec --threads 1`) under the same load.
     @Test(.enabled(if: InHouseDecoderMeasureTests.enabled))
     func tilesOneThread() throws {
         print("MEASURE load average: \(Self.loadAverage())")
@@ -340,11 +281,6 @@ import Testing
         return serial
     }
 
-    /// The process's peak footprint while it decodes the lossless L sample three times, one
-    /// decoder a process, chosen by ARGENT_DECODE_MEMORY: inhouse, inhouse-off (noise reduction
-    /// off), inhouse-lens-off (lens correction off), apple-develop (a context per decode and the develop's tiles, as a develop runs it),
-    /// raw9-develop (RAW 9 the same way), raw9 (RAW 9 whole, shared context) or apple (whole, shared context). Run
-    /// each in its own `swift test` so the kernel's lifetime peak is this decoder's.
     @Test(.enabled(if: InHouseDecoderMeasureTests.enabled && ProcessInfo.processInfo.environment["ARGENT_DECODE_MEMORY"] != nil))
     func peakMemory() throws {
         let which = ProcessInfo.processInfo.environment["ARGENT_DECODE_MEMORY"]!
@@ -390,14 +326,6 @@ import Testing
               + "after each decode \(after.map(mb).joined(separator: ", ")) (pools hold the last frame and mosaic)")
     }
 
-    // MARK: Noise, sharpness and the lens
-
-    /// What the missing noise reduction and the different demosaic do: noise in Imaging
-    /// Resource's flat gray card up the ISO ladder and the 10 to 90 percent rise of two
-    /// ColorChecker edges at ISO 100 (the patches `AutoMeasureTests/captureSharpening` uses), in
-    /// scene-linear luminance, against Apple's production decode and Apple's with noise reduction
-    /// and lens correction off. The still lifes are uncompressed, so the decoder's GPU half runs
-    /// on their mosaics.
     @Test(.enabled(if: InHouseDecoderMeasureTests.enabled))
     func noiseAndSharpness() throws {
         let gpu = try GPU()
@@ -434,8 +362,6 @@ import Testing
             if !edges.isEmpty { print("MEASURE ISO 100 edge rise 10-90%: " + edges.joined(separator: "; ")) }
         }
 
-        // The lossless L sample's flattest 128-pixel patch, chosen on Apple's decode with noise
-        // reduction and lens correction off among patches between 0.05 and 1 in luminance.
         let ours = try decoder.decode(Self.lossless, options: DecodeOptions())
         let oursOff = try decoder.decode(Self.lossless, options: Self.inHouseOff)
         let off = try apple.decode(Self.lossless, options: Self.appleOptions(lens: false, noiseReduction: false))
@@ -466,11 +392,6 @@ import Testing
         print(line)
     }
 
-    /// Apple's production decode against the in-house one, with the in-house decoder's own lens
-    /// correction since argent-4 (milestone 1 measured it without): the brightness ratio by distance
-    /// from the centre (vignetting), and where patches near the corners and edges moved (distortion
-    /// and lateral chromatic aberration), on the lossless L sample, the still life and a Tamron frame,
-    /// or the files in ARGENT_FILES. `LensMeasureTests/againstApple` measures the whole frame on a grid.
     @Test(.enabled(if: InHouseDecoderMeasureTests.enabled))
     func lens() throws {
         let gpu = try GPU()
@@ -482,7 +403,6 @@ import Testing
             let ours = Pixels(try Self.inHouse(url, decoder: decoder, gpu: gpu).texture)
             let production = Pixels(try apple.decode(url, options: DecodeOptions()).texture)
             let lensOff = Pixels(try apple.decode(url, options: Self.appleOptions(lens: false, noiseReduction: true)).texture)
-            // Vignetting: median block ratio in rings of the normalized radius, half the diagonal at 1.
             let block = 32
             let mo = ours.blockMeans(block, clipAbove: 3), mp = production.blockMeans(block, clipAbove: 3), ml = lensOff.blockMeans(block, clipAbove: 3)
             let across = ours.width / block, down = ours.height / block
@@ -505,9 +425,6 @@ import Testing
             let offText = (0..<10).map { String(format: "%+.3f", Stats.median(ringsOff[$0])) }.joined(separator: ", ")
             print("MEASURE \(url.lastPathComponent) Apple production over in-house, stops by radius: \(ringText)")
             print("MEASURE \(url.lastPathComponent) Apple lens off over in-house, same rings: \(offText)")
-            // Distortion and lateral chromatic aberration: where Apple's production decode put each
-            // patch, per channel, against the in-house decode, in pixels down and across the picture.
-            // A patch whose best correlation is under 0.3 has too little detail to register.
             let side = 256
             let spots: [(String, Double, Double)] = [
                 ("top left", 0.12, 0.12), ("top", 0.5, 0.12), ("top right", 0.88, 0.12), ("left", 0.08, 0.5),
@@ -524,15 +441,12 @@ import Testing
                 }
                 let r = Registration.shift(production, ours, centreX: cx, centreY: cy, side: side, channel: 0, reach: 64)
                 let b = Registration.shift(production, ours, centreX: cx, centreY: cy, side: side, channel: 2, reach: 64)
-                // Rows run bottom up; y is reported down the picture.
                 shifts.append(String(format: "%@ G (%+.2f, %+.2f) r %.2f, R-G (%+.2f, %+.2f) r %.2f, B-G (%+.2f, %+.2f) r %.2f", name,
                                      g.x, -g.y, g.correlation, r.x - g.x, -(r.y - g.y), r.correlation, b.x - g.x, -(b.y - g.y), b.correlation))
             }
             print("MEASURE \(url.lastPathComponent) Apple production patch moved by, px: " + shifts.joined(separator: "; "))
         }
     }
-
-    // MARK: Helpers
 
     static func appleOptions(lens: Bool, noiseReduction: Bool) -> DecodeOptions {
         var options = DecodeOptions()
@@ -544,8 +458,6 @@ import Testing
         return options
     }
 
-    /// The in-house decode of `url` with `options`: the decoder itself for the lossless file, its
-    /// GPU half on the mosaic for an uncompressed one.
     static func inHouse(_ url: URL, decoder: InHouseDecoder, gpu: GPU, options: DecodeOptions = DecodeOptions(),
                         tuning: InHouseNoiseReduction.Tuning? = nil) throws -> LinearFrame {
         if InHouseDecoder.supports(url), tuning == nil { return try decoder.decode(url, options: options) }
@@ -556,7 +468,6 @@ import Testing
                                   tuning: tuning).0
     }
 
-    /// In-house decode options with noise reduction off.
     static var inHouseOff: DecodeOptions {
         var options = DecodeOptions()
         options.luminanceNoiseReduction = 0
@@ -571,7 +482,6 @@ import Testing
         return getloadavg(&loads, 3) == 3 ? String(format: "%.2f %.2f %.2f", loads[0], loads[1], loads[2]) : "unknown"
     }
 
-    /// The process's physical footprint now and the kernel's record of its lifetime peak.
     static func footprint() -> (current: Int, peak: Int) {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
@@ -582,7 +492,6 @@ import Testing
     }
 }
 
-/// Samples the footprint every 2 ms on a thread of its own.
 final class FootprintSampler: @unchecked Sendable {
     private let lock = NSLock()
     private var peak = 0
@@ -615,14 +524,11 @@ final class LockedTimes: @unchecked Sendable {
     var values: [Double] { lock.withLock { times } }
 }
 
-/// Carries non-Sendable decoders into the measurement's worker threads; each is safe to share.
 struct UncheckedBox<T>: @unchecked Sendable {
     let value: T
     init(_ value: T) { self.value = value }
 }
 
-/// Where a patch of one frame sits in another: the integer shift with the best normalized
-/// correlation of their high-passed channel, refined to a fraction of a pixel by a parabola.
 enum Registration {
     static func shift(_ moved: Pixels, _ reference: Pixels, centreX: Int, centreY: Int, side: Int, channel: Int,
                       reach: Int) -> (x: Double, y: Double, correlation: Double) {
@@ -652,7 +558,6 @@ enum Registration {
             scores[dy + reach][dx + reach] = s
             return s
         }
-        // Coarse on a grid of 4, then every pixel near the best.
         var best = (dx: 0, dy: 0, s: -2.0)
         for dy in stride(from: -reach, through: reach, by: 4) {
             for dx in stride(from: -reach, through: reach, by: 4) {
@@ -678,14 +583,11 @@ enum Registration {
     }
 }
 
-/// A frame's mosaic in a buffer: the lossless L tiles decoded, or an uncompressed ARW's strip, read as
-/// the decoder reads them (`SonyLosslessRaw`, `SonyUncompressedRaw`), whatever the camera or crop.
 struct MeasureMosaic {
     var buffer: MTLBuffer
     var layout: BayerMosaicLayout
     var orientation: Int
     var iso: Int?
-    /// The file's lens corrections, as the decoder reads them.
     var lens: SonyLensCorrection? = nil
     var encoding: ARWLayout.Encoding = .losslessBayer
 
@@ -706,7 +608,6 @@ struct MeasureMosaic {
     }
 }
 
-/// A frame's RGBA half floats on the CPU, rows bottom up as the textures hold them.
 struct Pixels {
     let width: Int
     let height: Int
@@ -723,8 +624,6 @@ struct Pixels {
         return SIMD3(Double(values[i]), Double(values[i + 1]), Double(values[i + 2]))
     }
 
-    /// Mean RGB of each `size`-pixel block, row by row; `nil` for a block with any channel above
-    /// `clipAbove`.
     func blockMeans(_ size: Int, clipAbove: Double) -> [SIMD3<Double>?] {
         let across = width / size, down = height / size
         var out = [SIMD3<Double>?](repeating: nil, count: across * down)
@@ -772,8 +671,6 @@ enum Stats {
                        median: median(v), p95: percentile(absolute, 0.95))
     }
 
-    /// log2 of `a`'s luminance over `b`'s, per `block`-pixel block, where both are above 0.01
-    /// (a stop and a half under the floor of the Negative LUT's useful range is noise either way).
     static func luminanceStops(_ a: Pixels, _ b: Pixels, block: Int) -> Summary {
         var out: [Double] = []
         let ma = a.blockMeans(block, clipAbove: .infinity), mb = b.blockMeans(block, clipAbove: .infinity)
@@ -786,9 +683,6 @@ enum Stats {
         return summary(out)
     }
 
-    /// The decoders in the highlights, on 8-pixel blocks by Apple's luminance: from green's clip
-    /// in the decode (2.24 at the anchor's gain) to Apple's ceiling (5.6), and the two stops under
-    /// green's clip; luminance in stops, chroma as the gap in Rec. 2020 chromaticity, and the prints.
     static func highlights(_ a: Pixels, _ b: Pixels, _ printA: Pixels, _ printB: Pixels) -> String {
         let ma = a.blockMeans(8, clipAbove: .infinity), mb = b.blockMeans(8, clipAbove: .infinity)
         let pa = printA.blockMeans(8, clipAbove: .infinity), pb = printB.blockMeans(8, clipAbove: .infinity)
@@ -811,7 +705,6 @@ enum Stats {
         return text.joined(separator: "; ")
     }
 
-    /// CIEDE2000 between two prints in display-linear Rec. 2020 with white at 1, per `block`.
     static func deltaE(_ a: Pixels, _ b: Pixels, block: Int) -> Summary {
         let ma = a.blockMeans(block, clipAbove: .infinity), mb = b.blockMeans(block, clipAbove: .infinity)
         var out: [Double] = []
@@ -825,7 +718,6 @@ enum Stats {
 }
 
 enum Colour {
-    /// Linear Rec. 2020 to CIELAB against D65, the primaries' white.
     static func lab(_ rgb: SIMD3<Double>) -> SIMD3<Double> {
         let x = 0.636958 * rgb.x + 0.144617 * rgb.y + 0.168881 * rgb.z
         let y = 0.262700 * rgb.x + 0.677998 * rgb.y + 0.059302 * rgb.z
@@ -835,7 +727,6 @@ enum Colour {
         return SIMD3(116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz))
     }
 
-    /// CIEDE2000 (Sharma, Wu and Dalal 2005).
     static func deltaE2000(_ p: SIMD3<Double>, _ q: SIMD3<Double>) -> Double {
         let (l1, a1, b1, l2, a2, b2) = (p.x, p.y, p.z, q.x, q.y, q.z)
         let c1 = (a1 * a1 + b1 * b1).squareRoot(), c2 = (a2 * a2 + b2 * b2).squareRoot()

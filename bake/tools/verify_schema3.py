@@ -79,21 +79,16 @@ def measure(path, bundles, reflectances=None):
     printer = Printer(paper,p.dyes,p.base,stage.stage)
     offsets = calibrate(printer,neg.dye_amounts(p,.18*native))
     rng = np.random.default_rng(5731)
-    # Full supported scene range, independently varying record ratios, at box speed and UI ratings.
     scene = .18*np.exp2(rng.uniform(-8,8,(60000,3)))
     scene = compress(scene)
     rating = np.exp2(rng.integers(-2,2,(len(scene),1)))
     x = scene*rating
-    # Add achromatic exposures and primary/secondary rays through toe and shoulder,
-    # at every supported integer rating. Compress before applying the rating.
     directions = np.vstack((np.eye(3), 1-np.eye(3), native))
     for rgb in directions:
         ray = compress(.18*rgb*np.exp2(np.linspace(-8, 8, 257))[:, None])
         x = np.vstack((x, *(ray*2.**ev for ev in (-2, -1, 0, 1))))
     mid = neg.mid_gray_log_exposure(p.box_speed)
     if manifest["schema"] < 3:
-        # Schema 2 stored the scene address; compare inside its supported scene interval.
-        # The legacy oracle receives the same independently clamped encoded scene as the LUT.
         x = np.clip(x,.18/256,.18*256)
         address = (np.log2(x/.18)+8)/16
         layers = neg.dye_amounts(p,x)

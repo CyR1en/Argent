@@ -62,18 +62,14 @@ import Testing
         #expect(NoiseReduction.luminanceAmount(iso: -1) == 0.4)
     }
 
-    /// RAW 9's amounts are its table's at the knots, run linearly in stops between them, flat beyond
-    /// the ends, never fall as the ISO rises, and give a frame with no usable ISO the least.
     @Test func raw9AmountsFollowItsTable() {
         let table = NoiseReduction.learnedLuminanceTable
         for knot in table { #expect(NoiseReduction.learnedLuminanceAmount(iso: knot.iso) == knot.amount, "ISO \(knot.iso)") }
         for iso: Float in [50, 100, 250, 400, 640] { #expect(NoiseReduction.learnedLuminanceAmount(iso: iso) == table.first!.amount) }
         for iso: Float in [32000, 51200, 102400, 204800] { #expect(NoiseReduction.learnedLuminanceAmount(iso: iso) == table.last!.amount) }
-        // Halfway in stops between ISO 1600 and 2000.
         let between = NoiseReduction.learnedLuminanceAmount(iso: 1600 * Float(1.25).squareRoot())
         let low = table.first { $0.iso == 1600 }!.amount, high = table.first { $0.iso == 2000 }!.amount
         #expect(abs(between - (low + high) / 2) < 1e-5)
-        // Apple's defaults at a few third stops, which the table pins (docs/decoder.md section 18).
         for (iso, amount): (Float, Float) in [(800, 0.012408), (3200, 0.175559), (6400, 0.297300), (12800, 0.400002)] {
             #expect(abs(NoiseReduction.learnedLuminanceAmount(iso: iso) - amount) < 1e-6, "ISO \(iso)")
         }
@@ -97,7 +93,6 @@ import Testing
     @Test func readsTheRatingWhenItIsUsable() {
         #expect(AppleRawDecoder.isoSpeed(exif: [ratings: [400], recommended: 400]) == 400)
         #expect(AppleRawDecoder.isoSpeed(exif: [ratings: [250]]) == 250)
-        // The first rating wins when a file lists several.
         #expect(AppleRawDecoder.isoSpeed(exif: [ratings: [800, 1600]]) == 800)
     }
 
@@ -135,8 +130,6 @@ import Testing
         #expect(try JSONDecoder().decode(DecodeReadback.self, from: readbackData) == readback)
     }
 
-    /// RAW 9's pins leave out the colour amount and detail it does not take; a record written before,
-    /// with both, reads as it was written.
     @Test func controlsADecoderDoesNotTakeReadAsAbsent() throws {
         var pins = DecodePins(
             version: DecodePins.currentVersion, decoderVersion: "9", baselineExposure: 0, shadowBias: 0, sharpness: 0,
@@ -163,8 +156,6 @@ import Testing
     }
 }
 
-/// Runs where the CC0 sample raws from `scripts/fetch-samples.sh` are present, including in
-/// `scripts/regression.sh`, the required real-RAW regression suite.
 @Suite struct AppleRawDecoderTests {
     private static let sample = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -196,11 +187,6 @@ import Testing
         return exp2(logSum / count)
     }
 
-    /// The street scene in this sample measured a geometric-mean luminance of 0.0764 with
-    /// the decode pinned at baseline 0, no shadow bias and the camera's white balance. The
-    /// gain takes that to 0.172. Apple's defaults (baseline +0.3, shadow bias 3) would read
-    /// 0.09; no gain would read 0.076. The D55 pin moves daylight files by a few hundredths
-    /// of a stop, inside the tolerance; the test prints what it measured.
     @Test(.enabled(if: AppleRawDecoderTests.hasSample))
     func putsAMeteredFrameNearMidGray() throws {
         let gpu = try GPU()
@@ -220,8 +206,6 @@ import Testing
         #expect(abs(offByStops) < 0.15, "geometric-mean luminance \(measured), \(offByStops) stops from 0.172")
     }
 
-    /// A decode whose extent is empty, infinite or not a number has no pixels, and says so rather than
-    /// trapping on the conversion to whole pixels.
     @Test func onlyAFiniteExtentWithAreaHasPixels() {
         #expect(AppleRawDecoder.hasPixels(CGRect(x: 0, y: 12, width: 7008, height: 4660)))
         #expect(AppleRawDecoder.hasPixels(CGRect(x: 0, y: 0, width: 1, height: 1)))
@@ -231,10 +215,6 @@ import Testing
         #expect(!AppleRawDecoder.hasPixels(CGRect(x: 0, y: 0, width: 7008, height: CGFloat.infinity)))
     }
 
-    /// The row shift a filled lossless S decode gets (`AppleRawDecoder.cut`) makes each row the
-    /// image `phase` pixels above it, Core Image's y being up: a single bright row moves down by
-    /// about the phase, its light all kept. Its centroid moves by the Lanczos-3 kernel's own
-    /// first moment, 0.389 for 0.4 and 0.230 for 0.25. Textures hold Core Image's rows bottom up.
     @Test func rowShiftMovesRowsUp() throws {
         let gpu = try GPU()
         let extent = CGRect(x: 0, y: 0, width: 4, height: 32)
@@ -272,8 +252,6 @@ import Testing
         }
     }
 
-    /// Every pin reads back from the filter, and the white balance readback says what
-    /// Apple's camera profile makes of D55 today: 5501 K, tint +10.0.
     @Test(.enabled(if: AppleRawDecoderTests.hasSample))
     func configureAppliesEveryPinAndReadsThemBack() throws {
         let filter = try #require(CIRAWFilter(imageURL: Self.sample))
@@ -326,7 +304,6 @@ import Testing
         #expect(abs(readback.neutralTint - 10) < 1)
         #expect(readback.asShotTemperature >= 2000 && readback.asShotTemperature <= 50000)
 
-        // An explicit amount wins over the ISO keying.
         options.luminanceNoiseReduction = 0.15
         let explicit = AppleRawDecoder.configure(filter, options: options, iso: iso)
         #expect(filter.luminanceNoiseReductionAmount == 0.15)
@@ -336,10 +313,6 @@ import Testing
     private static let medium = sample.deletingLastPathComponent()
         .appendingPathComponent("ILCE-7M4_DSC06675_FullFrame-LossLess-Compressed-Medium.ARW")
 
-    /// RAW 9 takes RAW 8's pins where it has the control, its own luminance amount from Argent's table
-    /// (Apple's RAW 9 default, pinned), and leaves the colour amount, detail and moire reduction it
-    /// does not take unset and recorded absent. An amount on RAW 9's scale wins over the table, and one
-    /// on RAW 8's does not reach it. A file without RAW 9, as lossless M, is refused when it is asked for.
     @Test(.enabled(if: AppleRawDecoderTests.hasSample))
     func raw9AppliesItsPinsAndLeavesWhatItDoesNotTake() throws {
         let filter = try #require(CIRAWFilter(imageURL: Self.sample))
@@ -364,7 +337,6 @@ import Testing
         #expect(pins.neutralChromaticity == AppleRawDecoder.daylightNeutral && pins.highlightRecovery && pins.sharpness == 0)
         #expect(pins.version == DecodePins.currentVersion && pins.rawMode == "lossless L")
 
-        // Apple's own default for the file today, which the table pins.
         let fresh = try #require(CIRAWFilter(imageURL: Self.sample))
         fresh.decoderVersion = CIRAWDecoderVersion(rawValue: "9")
         print(String(format: "MEASURE RAW 9 at ISO %.0f: Apple's default luminance amount %.4f, the table's %.4f; D55 reads back %.0f K tint %.1f, as shot %.0f K tint %.1f",
@@ -381,7 +353,6 @@ import Testing
         #expect(classic.pins.decoderVersion == AppleRawDecoder.pinnedDecoderVersion)
     }
 
-    /// A frame's summed light per channel and its 16-pixel blocks' mean light.
     private static func colour(_ texture: MTLTexture) -> (mean: SIMD3<Double>, blocks: [SIMD3<Double>]) {
         let pixels = ExposureAnalyzer.pixels(of: texture), width = texture.width, height = texture.height
         var sum = SIMD3<Double>(repeating: 0)
@@ -433,9 +404,6 @@ import Testing
         #expect(lit.count > a.blocks.count / 4 && cyan * 100 < lit.count)
     }
 
-    /// RAW 9's working space, extended linear sRGB in half floats, keeps colours outside sRGB, whose
-    /// components are negative there: Rec. 2020's primaries and a saturated cyan go into the working
-    /// space and come out in Rec. 2020 within a half float's step.
     @Test func raw9sWorkingSpaceKeepsColoursOutsideSRGB() throws {
         let gpu = try GPU()
         let extent = CGRect(x: 0, y: 0, width: 4, height: 4)
@@ -455,8 +423,6 @@ import Testing
         }
     }
 
-    /// RAW 9 repeats bit for bit: the lossless sample twice through one decoder, and through another
-    /// GPU's decoder with a Core Image context of its own.
     @Test(.enabled(if: AppleRawDecoderTests.hasSample))
     func raw9RepeatsBitForBit() throws {
         let gpu = try GPU(), other = try GPU()
@@ -472,12 +438,6 @@ import Testing
         #expect(first == again && first == elsewhere)
     }
 
-    /// A full-size RAW 9 decode is the same bits in a develop's two tile sizes, 1024 and 2048 pixels, with the decoder's own lens
-    /// correction off, as the develop, the frame view's refinement and the removal input decode. So the Settings choice that moves
-    /// a develop's tile (`DevelopBudget.learnedDecodeTile(forMemoryTarget:)`) moves no pixel, and a removal's patch cut at one tile
-    /// lies exactly in a decode at the other: 0 of 98,224,128 samples differed on the lossless L and the uncompressed sample
-    /// (measured 2026-11-23, docs/decoder.md section 18). With lens correction on the two differ, on 0.03 percent of samples.
-    /// This fails the day a macOS update makes the tile show.
     @Test(.enabled(if: AppleRawDecoderTests.hasSample))
     func raw9DevelopTilesAreTheSameBits() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -512,7 +472,6 @@ import Testing
         let decoder = AppleRawDecoder(gpu: try GPU())
         var options = DecodeOptions()
         options.lensCorrection = false
-        // Sensor-clipped sky patches, in full-size coordinates from the top left.
         for (file, left, top) in [(Self.uncompressed, 5546, 90), (Self.compressed, 616, 10)] {
             let frame = try decoder.decode(file, options: options)
             let side = 8

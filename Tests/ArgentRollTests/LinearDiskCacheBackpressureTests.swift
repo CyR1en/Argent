@@ -15,8 +15,6 @@ import Testing
         return LinearFrame(image: image, decoderVersion: "8", scale: 1)
     }
 
-    /// Twenty stores on threads of their own, against a limit that holds two; their writes held until the test lets them go.
-    ///
     /// What it waits for it waits on, as long as a test can take: a write begun, and every store made once the writes go. The
     /// writer is the cache's own queue, at utility, which a thread of the process's pools serves only when the suites beside this
     /// one leave it one; on a busy Mac the first write had not begun after 5 s. The producers once waited on those threads too,

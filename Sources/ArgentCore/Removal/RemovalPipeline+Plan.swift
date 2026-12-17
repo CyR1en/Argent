@@ -1,9 +1,6 @@
 import Foundation
 
-/// The plan's steps: a selection carried to the decode's pixels, and the crop's box (docs/remove-plan.md, section 4.4, steps 1
-/// and 2).
 extension RemovalPipeline {
-    /// A box of pixels by its first and last column and row.
     struct Bounds: Sendable, Equatable {
         var x0: Int, y0: Int, x1: Int, y1: Int
         var width: Int { x1 - x0 + 1 }
@@ -13,13 +10,11 @@ extension RemovalPipeline {
         }
     }
 
-    /// A selection at the decode's pixels: the mask over `area` of the frame, and the box of what it selects.
     struct Carried: Sendable {
         let area: Bounds
         let mask: [UInt8]
         let bounds: Bounds?
 
-        /// The mask over `box`, which may reach past `area`: nothing is selected there.
         func cut(to box: RemovalPatch.Box) -> [UInt8] {
             var out = [UInt8](repeating: 0, count: box.width * box.height)
             let columns = max(area.x0, box.x)..<min(area.x1 + 1, box.x + box.width)
@@ -34,11 +29,8 @@ extension RemovalPipeline {
         }
     }
 
-    /// The decode as a lens geometry: every radius read where it is. A remap from it to a corrected picture's geometry carries a
-    /// decode pixel to where the lens stage shows it, since the stage reads the decode at the radius its green table gives.
     static var decodeGeometry: LensGeometry { ResolvedLensCorrection.identity.geometry }
 
-    /// Pointers for a loop over row bands, each band writing its own rows.
     private struct Bands: @unchecked Sendable {
         let coverage: UnsafePointer<UInt8>
         let mask: UnsafeMutablePointer<UInt8>
@@ -46,13 +38,6 @@ extension RemovalPipeline {
         let ratio: UnsafePointer<Float>?
     }
 
-    /// Step 1. Each decode pixel's middle is carried to the corrected picture (`LensRemap` from the decode's geometry to
-    /// `geometry`; a plain stretch with none) and the coverage is read there between its four nearest texels, as a texture is.
-    /// A pixel is selected at 128 and above after rounding.
-    ///
-    /// Only the part of the frame the selection can reach is visited: its texels' box in the corrected picture, carried back to
-    /// the decode by the opposite remap. The two remaps are tables and not exact inverses, so the part is widened until what it
-    /// selects no longer touches its edge.
     static func carried(_ selection: Selection, geometry: LensGeometry?, frameWidth: Int, frameHeight: Int) -> Carried {
         let extent = MaskPoint(x: Float(frameWidth), y: Float(frameHeight))
         let toPicture = geometry.flatMap { LensRemap(from: decodeGeometry, to: $0, extent: extent) }
@@ -68,8 +53,6 @@ extension RemovalPipeline {
         }
     }
 
-    /// The decode pixels a selection can reach. A sample between texels is at 128 only beside a texel that is, so the reach is
-    /// the selected texels' box and one texel more; under a lens, that box's outline carried to the decode.
     private static func reach(of selection: Selection, geometry: LensGeometry?, frameWidth: Int, frameHeight: Int) -> Bounds {
         let w = selection.width, h = selection.height
         var texels = Bounds(x0: w, y0: h, x1: -1, y1: -1)
@@ -82,12 +65,10 @@ extension RemovalPipeline {
             }
         }
         let fw = Float(frameWidth), fh = Float(frameHeight)
-        // In the corrected picture's pixels, a texel's middle at its index and a half.
         let left = max(0, (Float(texels.x0) - 0.5) * fw / Float(w)), right = min(fw, (Float(texels.x1) + 1.5) * fw / Float(w))
         let top = max(0, (Float(texels.y0) - 0.5) * fh / Float(h)), bottom = min(fh, (Float(texels.y1) + 1.5) * fh / Float(h))
         var low = MaskPoint(x: left, y: top), high = MaskPoint(x: right, y: bottom)
         if let geometry, let toDecode = LensRemap(from: geometry, to: decodeGeometry, extent: MaskPoint(x: fw, y: fh)) {
-            // The remap is radial and one to one, so the outline's picture bounds the inside's.
             low = MaskPoint(x: .infinity, y: .infinity); high = MaskPoint(x: -.infinity, y: -.infinity)
             func visit(_ x: Float, _ y: Float) {
                 let p = toDecode.point(MaskPoint(x: x, y: y))
@@ -113,7 +94,6 @@ extension RemovalPipeline {
     private static func sampled(_ selection: Selection, over area: Bounds, toPicture: LensRemap?, frameWidth: Int, frameHeight: Int) -> Carried {
         let w = selection.width, h = selection.height, fw = Float(frameWidth), fh = Float(frameHeight)
         let across = Float(w) / fw, down = Float(h) / fh
-        // `LensRemap.point` to the letter, with the frame's half diagonal taken once for all its pixels.
         let centreX = fw / 2, centreY = fh / 2, halfDiagonal = hypot(fw, fh) / 2, intervals = RadialTable.intervals
         var mask = [UInt8](repeating: 0, count: area.width * area.height)
         let bands = max(1, min(area.height, 4 * ProcessInfo.processInfo.activeProcessorCount))
@@ -138,7 +118,6 @@ extension RemovalPipeline {
                                         let i = min(Int(t), intervals - 1)
                                         let r = ratio[i] + (ratio[i + 1] - ratio[i]) * (t - Float(i))
                                         px = centreX + dx * r; py = centreY + dy * r
-                                        // The corrected picture shows nothing of a decode pixel it frames out.
                                         guard px >= 0, px <= fw, py >= 0, py <= fh else { continue }
                                     }
                                     let u = min(max(px * across - 0.5, 0), Float(w - 1)), v = min(max(py * down - 0.5, 0), Float(h - 1))
@@ -165,22 +144,16 @@ extension RemovalPipeline {
         return Carried(area: area, mask: mask, bounds: bounds)
     }
 
-    /// Step 2: the object's box with context on every side, of a size the model can work on at the picture's own scale or at the
-    /// largest that fits it, centred on the object and moved inside the frame (`contextShare`, and why).
     static func cropBox(around object: Bounds, frameWidth: Int, frameHeight: Int) throws -> RemovalPatch.Box {
         let limit = RemovalPatch.longSideLimit
         let wide = object.x1 - object.x0 + 1, tall = object.y1 - object.y0 + 1
         let context = min(max(Int(Float(max(wide, tall)) * contextShare), contextRange.lowerBound), contextRange.upperBound)
         var width = wide + 2 * context, height = tall + 2 * context
         if max(width, height) <= limit {
-            // The picture's own scale: each side on the grid, with the model's training size at least.
             func stepped(_ side: Int) -> Int { min(limit, max(RemovalPatch.shortSide, (side + sizeStep - 1) / sizeStep * sizeStep)) }
             width = stepped(width)
             height = stepped(height)
         } else {
-            // Reduced until its long side is the limit. The shorter side is widened, with context, until its working length is
-            // on the grid and the model's training size at least; within half a working pixel of the grid it is on it. A square
-            // crop stays square.
             let scale = Double(limit) / Double(max(width, height))
             func widened(_ side: Int) -> Int {
                 let steps = Int(((Double(side) * scale - 0.5) / Double(sizeStep)).rounded(.up))

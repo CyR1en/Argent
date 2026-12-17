@@ -75,11 +75,7 @@ CHART_VALUES = [-100, -50, -25, 25, 50, 100]
 RAW_VALUES = [-100, -75, -50, -25, -10, 10, 25, 50, 75, 100]
 PHOTO_VALUES = [-100, -50, 50, 100]
 
-
-# MARK: Colour
-
 def lab_xyz(xyz):
-    """CIELAB (D50) of XYZ with white Y = 1."""
     xyz = np.asarray(xyz, dtype=np.float64) / D50
     f = np.where(xyz > (6 / 29) ** 3, np.cbrt(np.maximum(xyz, 0)), xyz / (3 * (6 / 29) ** 2) + 4 / 29)
     return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], axis=-1)
@@ -90,12 +86,8 @@ def lab_prophoto(rgb):
 
 
 def blocks(a, k=probe.BLOCK):
-    """k x k means of an (h, w, ...) array, in linear light."""
     h, w = a.shape[0] // k * k, a.shape[1] // k * k
     return a[:h, :w].reshape(h // k, k, w // k, k, *a.shape[2:]).mean(axis=(1, 3))
-
-
-# MARK: Lightroom's renders
 
 def export_path(job, name):
     return DATA / f"exports-{job}" / f"{job}_{name}.tif"
@@ -106,16 +98,10 @@ def value_name(value):
 
 
 def lightroom(job, value=0, name=None):
-    """A Lightroom export as linear ProPhoto RGB (D50), float32."""
     return presence_stats.linear(export_path(job, name or value_name(value)))[0]
 
 
 class ToneModel:
-    """Lightroom's render of a DNG chart after the develop settings: its raw tone curve f, measured on the base render
-    of p-dehaze-flat's neutral ramp, applied to the largest and smallest channel and the middle one interpolated between
-    them (hue preserving). Its inverse undoes a render pixel by pixel. On p-haze-none's base the forward model is
-    within a median Delta E of 0.53 (measured)."""
-
     SHOULDER = 0.14
 
     def __init__(self):
@@ -161,18 +147,13 @@ def tone():
 
 
 def chart_input(name):
-    """A chart's input as linear Rec. 2020 (D65), as Argent's scene would hold it."""
     chart = presence_charts.CHARTS[name]()
     img = chart.img.astype(np.float64)
     if chart.primaries == "sRGB":
         img = img @ SRGB_TO_REC2020.T
     return img, chart
 
-
-# MARK: The candidates
-
 def area_down(img, long_side):
-    """Exact area averaging of an (h, w, c) array to `long_side` on its longer side, as ToneBaseField's guide pass."""
     h, w = img.shape[:2]
     n = min(long_side, max(h, w))
     fw, fh = (n, probe.rounded(h * n / w)) if w >= h else (probe.rounded(w * n / h), n)
@@ -183,7 +164,6 @@ def area_down(img, long_side):
 
 
 def _running(x, r, fn):
-    """`fn` (np.minimum or np.maximum) over a (2r+1)-square window, edges clamped."""
     for axis in (0, 1):
         n = x.shape[axis]
         p = np.take(x, np.clip(np.arange(-r, n + r), 0, n - 1), axis=axis)
@@ -222,14 +202,13 @@ def sample_at(grid, shape, step=1, rows=None):
 
 @dataclass
 class Constants:
-    """Every constant of the stage. Radii are shares of the field's long side; epsilon is in stops squared."""
-    method: str = "dark-channel"   # or "global-veil"
+    method: str = "dark-channel"
     long_side: int = 1024
     omega: float = 0.95
     airlight_radius: float = 0.012
     airlight_quantile: float = 0.999
-    airlight_bright: float = 0.0    # keep only the brightest (1 - this) of the chosen pixels before the median
-    airlight_gain: float = 1.0      # the chosen colour times this (Lightroom's own is often brighter on photographs)
+    airlight_bright: float = 0.0
+    airlight_gain: float = 1.0
     dark_radius: float = 0.012
     opening: bool = True
     guide_radius: float = 0.03
@@ -237,14 +216,8 @@ class Constants:
     veil_quantile: float = 0.01
     t_min: float = 0.05
     fade: bool = True
-    # Positive values: G = t^-kappa(v) ("beer-lambert") or 1 / (1 - kappa (1 - t)) ("linear-t"), kappa linear between
-    # the knots.
     positive_law: str = "beer-lambert"
-    # Negative values: "crossfade", G = 1 - s(v) (1 - t^c(v)); "power", the same law with the sign turned,
-    # G = t^s(v); "mirror", the positive result reflected about the input, G = 2 - t^-s(v).
     negative_law: str = "crossfade"
-    # Where negative values pull toward A: "linear" light, or "gamma", values encoded as (I / A)^(1 / 2.2) (on the haze
-    # charts Lightroom's negative map is affine with R² 0.999 there, against 0.9955 in linear light, at -50).
     negative_space: str = "linear"
     kappa_values: list = dc_field(default_factory=lambda: [0, 25, 50, 100])
     kappa: list = dc_field(default_factory=lambda: [0, 0.3, 0.55, 1.0])
@@ -253,7 +226,6 @@ class Constants:
     haze_power: list = dc_field(default_factory=lambda: [2.0, 2.0, 2.3, 4.0])
 
     def gain(self, t, value):
-        """G for transmission `t` at slider `value` (-100 to 100)."""
         if value > 0:
             k = np.interp(value, self.kappa_values, self.kappa)
             return t ** (-k) if self.positive_law == "beer-lambert" else 1 / np.maximum(1 - k * (1 - t), 1e-3)
@@ -267,10 +239,6 @@ class Constants:
 
 
 class Field:
-    """What the stage makes once per frame from the untouched frame: the airlight colour A, and the transmission's
-    coefficient grids (a, b) at field size, so t = a g + b at any pixel, g the pixel's own log2 luminance. For the
-    global veil the grids are constant: a = 0 and b the frame's one transmission."""
-
     def __init__(self, scene, c: Constants, F=None):
         F = area_down(scene, c.long_side) if F is None else F
         n = max(F.shape[:2])
@@ -302,21 +270,17 @@ class Field:
         self.a, self.b = probe.box(a, r_c), probe.box(b, r_c)
 
     def transmission(self, scene, c: Constants, frame_shape=None, step=1, rows=None):
-        """t at every pixel of `scene`, which may be the frame of `frame_shape` read every `step` pixels from
-        step // 2, or its rows `rows` (the grids are then read where those pixels sit in the frame)."""
         g = np.log2(np.maximum(scene @ Y2020, 1e-6))
         shape = frame_shape or scene.shape[:2]
         return np.clip(sample_at(self.a, shape, step, rows) * g + sample_at(self.b, shape, step, rows), c.t_min, 1.0)
 
 
 def dehaze(scene, value, fld: Field, c: Constants, t=None):
-    """The per-pixel step: O = A + (I - A) G. Slider 0 returns the scene itself (the stage is bypassed)."""
     if value == 0:
         return scene
     t = fld.transmission(scene, c) if t is None else t
     G = c.gain(t, value)
     if value > 0 and c.fade:
-        # Light brighter than the airlight (sun, specular light, the airlight's own patch) is not haze.
         ratio = (scene @ Y2020) / (fld.A @ Y2020)
         G = 1 + (G - 1) * np.clip(2 - ratio, 0, 1)
     if value < 0 and c.negative_space == "gamma":
@@ -324,12 +288,7 @@ def dehaze(scene, value, fld: Field, c: Constants, t=None):
         return fld.A * np.maximum(1 + (encoded - 1) * G[..., None], 0) ** 2.2
     return fld.A + (scene - fld.A) * G[..., None]
 
-
-# MARK: Argent's render
-
 class NegativeLUT:
-    """A stock's Negative LUT read from its .cube (red fastest), sampled tetrahedrally as LUT3D.sample does."""
-
     def __init__(self, stock):
         meta = json.loads((stock / "stock.json").read_text())
         rows = [line.split() for line in (stock / meta["negative"]["file"]).read_text().splitlines()]
@@ -364,8 +323,6 @@ class NegativeLUT:
         return (1 - fy) * c(0, 0, 0) + (fy - fx) * c(0, 1, 0) + (fx - fz) * c(1, 1, 0) + fz * c(1, 1, 1)
 
     def gray_compensation(self, stops):
-        """RollControls.grayCompensation: the print exposure per channel that brings a gray exposed `stops` off a metered
-        mid-gray back to a neutral mid-gray's dye amounts at box speed."""
         stops = np.asarray(stops, dtype=np.float64)
         if not stops.any():
             return np.zeros(3)
@@ -375,7 +332,6 @@ class NegativeLUT:
 
 
 def auto_balance_correction(cast):
-    """AutoBalance.correction: 0.7 of the cast within 60 mired either way, green against magenta half that."""
     limit = 60 * 1.24 / 130
     red_blue, green_magenta = cast[0] - cast[2], cast[1] - (cast[0] + cast[2]) / 2
     rb = np.clip(0.7 * red_blue, -limit, limit)
@@ -384,10 +340,6 @@ def auto_balance_correction(cast):
 
 
 def aim_flags(raw, stock, binary=SPIKE):
-    """The spike's flags that print `raw` as `--auto` does, without Auto's tone step: the aim's level as the manual
-    reference and the lab balance RollControls derives from the aim (box speed). Auto's tone step reads its base from
-    the scene it is given, so it would read a dehazed scene's base through --scene-in, which the app's stage would not
-    (fit-common fact 2); leaving the step out keeps that out of the scores."""
     with tempfile.TemporaryDirectory() as out:
         text = probe.spike(raw, out, stock, "--auto", "--scale", 0.25, "--tiff", "--no-lens", binary=binary)
     line = next(l for l in text.splitlines() if "auto:" in l and "aim level" in l)
@@ -396,20 +348,11 @@ def aim_flags(raw, stock, binary=SPIKE):
     balance = NegativeLUT(stock).gray_compensation(level + auto_balance_correction(cast))
     return ["--lab-balance", ",".join(f"{x:.6f}" for x in balance), "--reference-stops", f"{level:.6f}"], level, cast
 
-
-# MARK: Lightroom's terms on the charts
-
 STEP = 4
 
 
 class ChartCase:
-    """A chart in Lightroom's terms: its input read every STEP pixels, the tone model's render of it, and Lightroom's
-    change from its own base at each value, in CIELAB. A candidate's change is its output rendered by the same tone
-    model less the input rendered by it, so the model's own error (median Delta E 0.13 on p-haze-neutral's base)
-    mostly cancels."""
-
     def __init__(self, name, values=CHART_VALUES, job=None):
-        """`job` reads Lightroom's renders of chart `name` from another job (round 3's r-haze-neutral)."""
         img, _ = chart_input(name)
         job = job or name
         self.name, self.shape = job, img.shape[:2]
@@ -421,7 +364,6 @@ class ChartCase:
         self.change = {v: lab_prophoto(lightroom(job, v)[STEP // 2::STEP, STEP // 2::STEP]) - lr0 for v in values}
 
     def field(self, c):
-        """The candidate's field; the chart's area-averaged downsample is kept between calls."""
         if c.long_side not in self.downsampled:
             self.downsampled[c.long_side] = area_down(self.img, c.long_side)
         return Field(self.img, c, F=self.downsampled[c.long_side])
@@ -434,12 +376,10 @@ class ChartCase:
         return lab_prophoto(tone().render(out @ REC2020_TO_PROPHOTO.T)) - self.base
 
     def error(self, c, value, fld=None, t=None):
-        """Mean CIE76 distance between the candidate's change and Lightroom's, over the chart's sampled pixels."""
         return float(np.linalg.norm(self.candidate_change(c, value, fld, t) - self.change[value], axis=-1).mean())
 
 
 def golden(fn, lo, hi, tol=0.01):
-    """The minimum of a unimodal `fn` on [lo, hi]."""
     r = (5 ** 0.5 - 1) / 2
     a, b = lo, hi
     c, d = b - r * (b - a), a + r * (b - a)
@@ -457,9 +397,6 @@ def golden(fn, lo, hi, tol=0.01):
 
 
 def fit_law(cases, c, values, log=print):
-    """With the field's constants fixed, the slider's law at each value, fitted on every case that has a render at
-    that value (mean change error over those cases): kappa for positive values, and for negative ones the parameters of
-    `c.negative_law` (crossfade: share and power; power and mirror: one exponent). Returns {value: fit}."""
     fields = {id(k): k.field(c) for k in cases}
     fits = {}
     for value in values:
@@ -498,7 +435,6 @@ def fit_law(cases, c, values, log=print):
 
 
 def with_law(c, fits):
-    """Constants whose slider tables are the per-value fits."""
     out = Constants(**asdict(c))
     pos = sorted(v for v in fits if v > 0)
     neg = sorted(-v for v in fits if v < 0)
@@ -513,8 +449,6 @@ def with_law(c, fits):
 
 
 def dehaze_frame(scene, value, fld: Field, c: Constants, k=1, tile=512):
-    """`dehaze` over a whole frame in bands of `tile` rows, so a 33 MP frame never holds more than a band of
-    temporaries; with k > 1 it returns the k x k block means of the result instead."""
     h = scene.shape[0] // k * k if k > 1 else scene.shape[0]
     out = [] if k > 1 else np.empty(scene.shape, np.float32)
     for y0 in range(0, h, tile):
@@ -530,7 +464,6 @@ def dehaze_frame(scene, value, fld: Field, c: Constants, k=1, tile=512):
 
 
 def scaled_by(scene, R, tile=512):
-    """`scene` times a per-channel ratio grid `R`, read bilinearly at every pixel, in bands of `tile` rows."""
     out = np.empty(scene.shape, np.float32)
     for y0 in range(0, scene.shape[0], tile):
         y1 = min(scene.shape[0], y0 + tile)
@@ -538,11 +471,7 @@ def scaled_by(scene, R, tile=512):
                                              axis=-1).astype(np.float32)
     return out
 
-
-# MARK: The photographs in Lightroom's terms
-
 def sources():
-    """Each raw job's source raw, from the probe's manifests (round 1 and round 3)."""
     jobs = json.loads(MANIFEST.read_text())["jobs"] + json.loads(ROUND3.read_text())["jobs"]
     return {j["name"]: Path(j["source"]) for j in jobs if j["kind"] in ("probe raw", "photo")}
 
@@ -557,10 +486,6 @@ def oriented(scene, shape):
 
 
 class RenderModel:
-    """A photograph's render by Lightroom, modelled as one monotone curve from linear luminance to the export's linear
-    luminance, applied hue-preservingly (as ToneModel). It is fitted on Argent's decode against Lightroom's base, so its
-    input scale is Argent's scene; Dehaze's math is exposure-equivariant, so only the curve's shape matters."""
-
     def __init__(self, scene_prophoto, export):
         x = np.log2(np.maximum(scene_prophoto @ probe.PROPHOTO_Y, 1e-7)).ravel()
         y = np.log2(np.maximum(export @ probe.PROPHOTO_Y, 1e-7)).ravel()
@@ -581,8 +506,6 @@ class RenderModel:
     TOP = 0.97
 
     def inverse_curve(self, v):
-        """The inverse, with exports held at TOP: above it the curve is too flat to read back. Unheld, the probe raw's
-        near-white sky read back 55 % bluer from 8-pixel blocks than from 4-pixel blocks, and so did its airlight."""
         lv = np.log2(np.clip(v, 1e-12, self.TOP))
         lo_slope = (self.xo[3] - self.xo[0]) / (self.xi[3] - self.xi[0])
         out = np.interp(lv, self.xo, self.xi)
@@ -595,7 +518,6 @@ class RenderModel:
 
 
 def scene_blocks(raw, stock, *flags, shape=None):
-    """Argent's decode of `raw` (full size, no lens corrections), turned to `shape`, as 4 x 4 block means."""
     scene = scene_io.scene_of(raw, stock, "--no-lens", *flags, binary=SPIKE)
     if shape is not None:
         scene = oriented(scene, shape)
@@ -605,13 +527,10 @@ def scene_blocks(raw, stock, *flags, shape=None):
 
 
 def global_airlight_fit(I, O, iterations=25):
-    """M5: the one airlight A that best explains O = A + (I - A) G(x) with a free gain per sample, and that gain.
-    Samples are rows of (n, 3)."""
     A = np.quantile(I, 0.999, axis=0)
     for _ in range(iterations):
         d = I - A
         G = (((O - A) * d).sum(-1) / np.maximum((d * d).sum(-1), 1e-12))
-        # For fixed G the model is linear in A: O - I G = A (1 - G).
         w = (1 - G)
         A_new = ((O - I * G[:, None]) * w[:, None]).sum(0) / np.maximum((w * w).sum(), 1e-12)
         if np.abs(A_new - A).max() < 1e-6:
@@ -624,17 +543,7 @@ def global_airlight_fit(I, O, iterations=25):
 
 
 class PhotoCase:
-    """A raw job in Lightroom's terms: Lightroom's base and changes at 4 x 4 blocks, its base linearised by the photo's
-    render model, and a candidate's change rendered back through that model; with k = 8 the linearised data are then
-    averaged 2 x 2, so both sizes share one model. The candidate's field is made from Lightroom's linearised base, so
-    its airlight has Lightroom's colours: made from Argent's decode, whose colours differ from Lightroom's by a median
-    Delta E of 3 to 12 on these photographs, the mean error at +100 rose from 6.2 to 8.7. Near white the model's curve
-    is flat and its inverse ill-conditioned: a sky there reads back with an uncertain colour (55 % apart in blue on the
-    probe raw between models fitted at 4- and 8-pixel blocks), so an airlight taken from such a sky is uncertain too."""
-
     def __init__(self, job, values, stock=STOCKS / "kodak-portra-400", k=probe.BLOCK, lr=None, scene=None):
-        """`lr`, a LightroomFrame, and `scene`, Argent's decode as 4 x 4 blocks already turned onto the export, spare
-        the case its own reads when the caller holds them."""
         self.job = self.name = job
         lr0 = lr.lin[0] if lr is not None else blocks(lightroom(job))
         self.shape = (lr0.shape[0] * probe.BLOCK, lr0.shape[1] * probe.BLOCK)
@@ -666,22 +575,12 @@ class PhotoCase:
         e = np.linalg.norm(self.candidate_change(c, value, fld) - self.change[value], axis=-1)
         return float(e[self.valid].mean())
 
-
-# MARK: Through Argent's film
-
 FILM_SOURCES = ["p-raw", "p-photo-hazy", "p-photo-sky", "p-photo-foliage", "p-photo-flat"]
 FILM_STOCKS = ["kodak-portra-400", "kodak-ektar-100"]
 L_BINS = np.arange(0, 100.001, 5.0)
 
 
 def change_scores(dA, dL, base_A, valid):
-    """The scores of one value: Argent's change dA against Lightroom's dL (CIELAB, per block), over `valid` blocks.
-
-    - change error: mean CIE76 length of dA - dL, in Delta E;
-    - L* rms: rms of the two changes' L* difference;
-    - curve rms: rms over 5-L* bins of the base L* of the two binned-median L* changes (as score.py, coarser);
-    - reach: Lightroom's mean change length, for scale;
-    - L* bias: the mean of Argent's L* change less Lightroom's (positive: Argent's print ends lighter)."""
     e = np.linalg.norm(dA - dL, axis=-1)[valid]
     dl = (dA[..., 0] - dL[..., 0])[valid]
     ca = probe.binned_median(base_A[valid], dA[..., 0][valid], L_BINS, minimum=200)
@@ -703,17 +602,12 @@ def print_lab(raw, stock, scene, flags, shape):
 
 
 def lightroom_ratio(case, value):
-    """Lightroom's own change on `case` as a per-block, per-channel ratio of linear light (its export and its base, both
-    read back through the photo's render model), in Rec. 2020 channels. Applied to Argent's scene it is a perfect
-    scene-side copy of Lightroom's change: what it still misses through Argent's film is the floor of any stage placed
-    before the stock."""
     out = case.model.unrender(case.out[value]) @ np.linalg.inv(REC2020_TO_PROPHOTO).T
     ratio = out / np.where(np.abs(case.I) > 1e-6, case.I, 1e-6)
     return np.clip(np.where(case.valid[..., None], ratio, 1.0), 0, 50)
 
 
 def film_case(job, stock_name, candidates, values, oracle=True, auto=False, log=print):
-    """One source on one stock: Argent's base print and each candidate's, against Lightroom's changes."""
     raw, stock = sources()[job], STOCKS / stock_name
     flags, level, cast = aim_flags(raw, stock)
     flags = (["--auto"] if auto else flags) + ["--no-lens"]
@@ -750,11 +644,6 @@ def film_case(job, stock_name, candidates, values, oracle=True, auto=False, log=
     del scene
     return {"aim": {"level": level, "cast": cast.tolist(), "flags": flags}, "rows": rows}
 
-
-# MARK: Held-out frames (V2)
-
-# Round 3's twenty photographs in rank order of round 2's quick-decode median, ties by name. Odd ranks are half A
-# (a revision's fit half), even ranks half B (its test half): the rule was fixed before any of them was scored.
 HELD_OUT = ["r-photo-mirror-lights", "r-photo-magenta-night", "r-photo-disco", "r-photo-chandeliers", "r-photo-hall",
             "r-photo-gull-flight", "r-photo-tower", "r-photo-horizon", "r-photo-fog-woods", "r-photo-flower",
             "r-photo-concrete", "r-photo-wave", "r-photo-bird-branches", "r-photo-holly", "r-photo-chickadee",
@@ -765,10 +654,6 @@ PROTOCOLS = ("aim", "auto")
 
 
 class LightroomFrame:
-    """Lightroom's renders of one frame at 4 x 4 blocks, each value against its own job's base: linear ProPhoto means
-    (`lin`, keyed by value, 0 the base), the base in CIELAB, each value's change, and the blocks holding a clipped pixel
-    (a channel at code 0 or 65535) in the base or that value's render, where the export no longer records the change."""
-
     def __init__(self, job, values):
         self.job, self.values = job, list(values)
         self.lin, clipped = {}, {}
@@ -783,9 +668,6 @@ class LightroomFrame:
 
 
 def registration(decode_blocks, lab0):
-    """The quarter turns k for which np.rot90(decode, k) lies on Lightroom's export: of the turns that give the export's
-    shape, the one whose log luminance correlates best with the export's L* over 32-pixel blocks. A frame no turn
-    registers (correlation under 0.8) is refused rather than scored misaligned."""
     y = np.log2(np.maximum(decode_blocks @ Y2020, 1e-6))
     L = blocks(lab0[..., 0], 8).ravel()
     corr = {k: float(np.corrcoef(blocks(np.rot90(y, k), 8).ravel(), L)[0, 1])
@@ -797,7 +679,6 @@ def registration(decode_blocks, lab0):
 
 
 def print_blocks(raw, stock, scene, flags, k, binary=SPIKE):
-    """The print of `scene` as CIELAB (D50) 4 x 4 blocks, turned onto the export."""
     p = scene_io.print_of(raw, stock, scene, *flags, binary=binary)
     out = lab_xyz(np.rot90(blocks(scene_io.print_xyz(p)), k))
     del p
@@ -805,10 +686,6 @@ def print_blocks(raw, stock, scene, flags, k, binary=SPIKE):
 
 
 def describe_frame(case, lr, candidates):
-    """What step 2 ranks the misses by, from Lightroom's renders alone: the airlight Lightroom implies (M5) over the
-    field's rule at ±100, the share of clear-sky blocks (F2's rule: top quarter, hue 220 to 300, L* over 50, C* over 5),
-    the share of clipped blocks, Lightroom's reach, the field's median transmission, and each candidate in Lightroom's
-    terms (mean CIE76, F2's blocks and with clipped blocks left out). The field is the first candidate's."""
     c = next(iter(candidates.values()))
     fld = case.field(c)
     lab = case.lab0
@@ -838,9 +715,6 @@ def describe_frame(case, lr, candidates):
 
 
 def airlights(job, values, c):
-    """The airlight Lightroom implies on a photograph (M5: one A with a free gain per block, fitted on its linearised
-    base and render, at -100 where the pull toward A pins it best, and at +100) against the field's rule on the same
-    linearised base: both in linear ProPhoto, their luminance ratio and their distance in u'v'."""
     lr = LightroomFrame(job, values)
     case = PhotoCase(job, values, lr=lr)
     A_rule = case.field(c).A @ REC2020_TO_PROPHOTO.T
@@ -857,15 +731,6 @@ def airlights(job, values, c):
 
 
 def held_out_case(job, candidates, values=HELD_OUT_VALUES, stocks=FILM_STOCKS, floor=True, log=print):
-    """One frame through Argent's film on each stock, with F2's protocol and metrics, and the same stage under the
-    app's automatic print.
-
-    - "aim": F2's protocol. The explicit aim (`aim_flags`), no tone step, the stage's field from the untouched decode.
-    - "auto": `--auto` through `--scene-in`. Auto's tone step reads its base from the dehazed scene it is given, which
-      the app's stage would not show it (fit-common fact 2); it is the nearest the prototype comes to the app's print.
-    - "floor": Lightroom's own change copied onto Argent's scene (F2's oracle), under "aim".
-
-    Each row holds the scores over F2's blocks ("f2") and with Lightroom's clipped blocks left out ("clip")."""
     raw = sources()[job]
     lr = LightroomFrame(job, values)
     scene = scene_io.scene_of(raw, STOCKS / stocks[0], "--no-lens", binary=SPIKE)
@@ -912,13 +777,11 @@ def held_out_case(job, candidates, values=HELD_OUT_VALUES, stocks=FILM_STOCKS, f
 
 
 def frame_score(entry, stock, name, protocol="aim", mask="f2", metric="change", values=HELD_OUT_VALUES):
-    """One frame's score: the mean over `values` of one metric of one row family."""
     rows = entry["stocks"][stock]["rows"]
     return float(np.mean([rows[f"{name} {protocol} {v:+d}"][mask][metric] for v in values]))
 
 
 def set_score(data, jobs, stock, name, protocol="aim", mask="f2", metric="change", values=HELD_OUT_VALUES):
-    """The mean over `jobs` of each frame's mean over `values` (F2's "mean of the sources")."""
     return float(np.mean([frame_score(data[j], stock, name, protocol, mask, metric, values) for j in jobs]))
 
 
@@ -928,7 +791,6 @@ def spearman(x, y):
 
 
 def summarise(held, inside, log=print):
-    """Step 1's comparison and verdict, step 2's ranking and step 5's protocol gap, as markdown and as numbers."""
     names = {"kodak-portra-400": "Portra 400", "kodak-ektar-100": "Ektar 100"}
     jobs, ins = [j for j in HELD_OUT if j in held], [j for j in FILM_SOURCES if j in inside]
     out = {"frames": jobs, "inSample": ins, "means": {}, "verdict": {}, "byValue": {}, "rank": [], "protocol": {}}
@@ -1026,15 +888,12 @@ def summarise(held, inside, log=print):
 
 
 LAW_VALUES = [10, 25, 50, 75, 100, -100, -75, -50, -25, -10]
-# Step 4's variants of F2's constants: the overrides, and whether the slider's law is refitted for them (on round 1's
-# eleven raws and half A, in Lightroom's terms, as F2's `fit` did on the eleven alone).
 VARIANTS = {"no fade": (lambda: {"fade": False}, False),
             "brighter airlight": (lambda: {"airlight_gain": float(json.loads(
                 (VALIDATION / "airlight-screen.json").read_text())["best"])}, True)}
 
 
 def variant_constants(name, log=print):
-    """F2's recommended constants with a variant's overrides, the law refitted at every knot when the variant asks."""
     overrides, refit = VARIANTS[name][0](), VARIANTS[name][1]
     c = Constants(**{**asdict(load_constants()["dark-channel"]), **overrides})
     if not refit:
@@ -1045,10 +904,6 @@ def variant_constants(name, log=print):
 
 
 def airlight_screen(gains=(1.0, 1.25, 1.5, 2.0), log=print):
-    """Step 4's fit for a brighter airlight, on round 1's eleven raws and half A in Lightroom's terms (8 x 8 blocks, as
-    F2's fit): for each gain on the rule's airlight, the best kappa at +50 and +100 and the best -100 share at F2's
-    -100 power, each by the mean change error over the cases that have the value. A gain that does not beat 1 here is
-    rejected before any film test."""
     base = load_constants()["dark-channel"]
     cases = photo_cases(log=log) + [PhotoCase(j, HELD_OUT_VALUES, k=8) for j in HELD_OUT if HALF[j] == "A"]
     power = float(np.interp(100, base.haze_values, base.haze_power))
@@ -1079,8 +934,6 @@ def airlight_screen(gains=(1.0, 1.25, 1.5, 2.0), log=print):
 
 
 def compare_on(held, variant, jobs, name, log=print):
-    """A variant's film scores against F2's constants' on `jobs` (F2's protocol, F2's blocks and without clipped
-    ones): per stock and metric, F2's mean, the variant's, and whether the variant beats F2's."""
     out = {}
     for stock in FILM_STOCKS:
         for mask in ("f2", "clip"):
@@ -1094,8 +947,6 @@ def compare_on(held, variant, jobs, name, log=print):
 
 
 def run_frames(path, jobs, candidates, values, fresh=False, floor=True, log=print):
-    """Scores `jobs` into the JSON at `path`, one frame at a time, keeping frames already there (`fresh` rescores
-    `jobs` and keeps the rest), so an interrupted run resumes where it stopped."""
     done = json.loads(path.read_text()) if path.exists() else {}
     for job in jobs:
         if job in done and not fresh:
@@ -1108,9 +959,6 @@ def run_frames(path, jobs, candidates, values, fresh=False, floor=True, log=prin
         log(f"  {job}: {done[job]['seconds']} s")
     return done
 
-
-# MARK: The pass bar and the Swift build's scorer (V2)
-
 BARS = VALIDATION / "bars.json"
 APP_FLAGS = ["--auto", "--no-lens"]
 MEAN_MARGIN = 0.05
@@ -1119,13 +967,6 @@ PARITY_FRAMES = ["r-photo-fog-woods", "r-photo-mirror-lights"]
 
 
 def make_bars(held, frames, constants_path):
-    """The pass bar for the app's automatic print (`APP_FLAGS` with `--dehaze VALUE`, against the same flags without
-    it), from the prototype's held-out scores with Lightroom's clipped blocks left out. The prototype cannot render
-    that protocol: through `--scene-in`, Auto's tone step reads the dehazed scene, where the app's reads the untouched
-    frame. So each bar takes the worse of the prototype's two renders, `--auto` through `--scene-in` and the explicit
-    aim without the tone step, plus a margin: 5 % on the means (half floats and the GPU's bilinear reads, a guess),
-    and per frame the larger of 0.5 ΔE and 10 %. Parity against the prototype, under the explicit aim where the
-    prototype is exact, is what catches an implementation error the margins could hide."""
     bars = {
         "made": time.strftime("%Y-%m-%d %H:%M"), "script": "scripts/lightroom-probe/fit_dehaze.py bar",
         "constants": str(constants_path), "frames": frames, "values": HELD_OUT_VALUES, "stocks": FILM_STOCKS,
@@ -1164,9 +1005,6 @@ def make_bars(held, frames, constants_path):
 
 
 def judge(bars, scores):
-    """The Swift build's scores against the bar. `scores[stock][frame][value]` holds `change_scores`' metrics. A
-    fidelity mean over fewer than every bar frame is another number, so it comes with the count of its frames and
-    `pass` None: a subset's value, not a verdict."""
     rows = []
     for stock in bars["stocks"]:
         got = scores.get(stock, {})
@@ -1186,8 +1024,6 @@ def judge(bars, scores):
 
 
 def has_dehaze_flag(binary):
-    """Whether the spike's usage lists --dehaze. The spike prints its usage on --help; an unknown flag would be read
-    as an input file, so the flag cannot be probed by passing it."""
     run = subprocess.run([str(binary), "--help"], capture_output=True, text=True)
     return "--dehaze" in run.stdout + run.stderr
 
@@ -1203,7 +1039,6 @@ def require_dehaze_flag(binary):
 
 
 def spike_blocks(binary, raw, stock, flags, k):
-    """The spike's own print of `raw` with `flags` as CIELAB (D50) 4 x 4 blocks, turned onto the export."""
     with tempfile.TemporaryDirectory() as out:
         probe.spike(raw, out, stock, *flags, "--print-out", Path(out) / "print.npy", binary=binary)
         p = np.load(Path(out) / "print.npy")
@@ -1213,9 +1048,6 @@ def spike_blocks(binary, raw, stock, flags, k):
 
 
 def score_spike(binary, bars, frames=None, parity=True, log=print):
-    """The Swift build's Dehaze through its own render, scored against the bar: every bar frame at every value on each
-    stock with the app's flags, then parity with this prototype under the explicit aim and identity at 0. Returns the
-    judged rows."""
     require_dehaze_flag(binary)
     scores = {s: {} for s in bars["stocks"]}
     for job in frames or bars["frames"]:
@@ -1239,8 +1071,6 @@ def score_spike(binary, bars, frames=None, parity=True, log=print):
 
 
 def parity_rows(binary, bars, log=print):
-    """Parity: the Swift stage against this prototype's, both rendered by `binary` under the explicit aim, where the
-    prototype's protocol is exact; and identity: --dehaze 0 against no --dehaze."""
     c = Constants(**json.loads(Path(bars["constants"]).read_text())["candidates"]["dark-channel"]["constants"])
     p = bars["parity"]
     rows = []
@@ -1276,11 +1106,6 @@ def parity_rows(binary, bars, log=print):
 
 
 def emulate_spike(argv):
-    """A stand-in for a spike that has --dehaze, built from today's spike and this prototype, so `spike` can be run
-    end to end before the Swift stage exists: --dehaze V decodes with --scene-out, applies the recommended constants'
-    stage (its field from that untouched scene) and renders the result through --scene-in with the same flags. It is
-    the prototype's "auto" protocol when the flags hold --auto, and exactly the prototype under the explicit aim, so
-    the bar must pass and parity must be 0."""
     if "--help" in argv or "-h" in argv:
         run = subprocess.run([str(SPIKE), "--help"], capture_output=True, text=True)
         print(run.stdout + "  --dehaze V       Dehaze -100...100, emulated by fit_dehaze.py through --scene-in")
@@ -1323,22 +1148,11 @@ def command_spike(binary, frames=None, parity=True, log=print):
         f"{len(rows)} bars met, {len(subset)} a subset's value")
     return 1 if failed else 3 if subset else 0
 
-
-# MARK: Stability on a Swift build (F2 section 10, which V2 leaves standing)
-
 STABILITY_FRAMES = ["p-raw", "p-photo-hazy"]
-# F2 section 10 measured Portra 400 alone and wrote "same" for Ektar 100. On Ektar 100 at -100 the prototype measured 1.713
-# (p-raw) and 1.733 (p-photo-hazy) through stability-check, so that limit is the worse plus 5 %, as every other bar is set.
 STABILITY_MAX = {"kodak-portra-400": {100: 0.8, -100: 1.5}, "kodak-ektar-100": {100: 0.8, -100: 1.82}}
 
 
 def stability_rows(binary, bars, frames=STABILITY_FRAMES, log=print):
-    """F2's stability bar on a build, at a quarter-size decode under the explicit aim: the build's print with --dehaze
-    VALUE, whose stage makes its field from that decode, against this prototype's stage on the same decode with the
-    full frame's field, both printed by `binary`. A build cannot be handed another decode's field, so the prototype
-    carries the full frame's. The measure is `scale_check`'s estimate, mean CIE76 per quarter pixel between the two
-    prints. For the prototype itself (stability-check) it is `scale_check`'s estimateDE. For a build it also holds the
-    build's own difference from the prototype, which parity bounds at full size."""
     require_dehaze_flag(binary)
     c = Constants(**json.loads(Path(bars["constants"]).read_text())["candidates"]["dark-channel"]["constants"])
     rows = []
@@ -1381,28 +1195,16 @@ def command_stability(binary, frames=None, log=print):
 
 
 def stand_in_spike(folder):
-    """A launcher for `emulate_spike`: today's spike with this prototype's stage behind --dehaze."""
     launcher = Path(folder) / "argent-spike"
     launcher.write_text(f"#!/bin/sh\nexec {sys.executable} -I {Path(__file__).resolve()} emulate-spike \"$@\"\n")
     launcher.chmod(0o755)
     return launcher
-
-
-# MARK: Composition with the Light controls and Saturation (M6)
 
 PAIRS = {"ex-1": "deh+50_ex-1", "ex+1": "deh+50_ex+1", "sat+50": "deh+50_sat+50", "hl-100": "deh+50_hl-100",
          "sh+100": "deh+50_sh+100"}
 
 
 def composition(job="p-raw-combos", single_job="p-raw"):
-    """Which order Lightroom composes Dehaze +50 with each partner in, told from its own renders in its linearised
-    space: each order is built from the two single renders and scored against the pair's render (mean CIE76).
-
-    - "dehaze first": the partner acts on the dehazed light. Exposure, Highlights and Shadows as their per-block gain
-      from the single (their base read from the untouched frame); Saturation as its chroma factor in CIELAB.
-    - "partner first": Dehaze acts on the partner's output, with the airlight and per-block gain of the Dehaze single
-      (one airlight, M5): O = A + (P - A) G.
-    - "sum": the two singles' CIELAB changes added, no interaction, for scale."""
     case = PhotoCase(single_job, [50])
     model, lin0, lab0 = case.model, case.lin0, case.lab0
     deh = model.unrender(case.out[50])
@@ -1436,15 +1238,7 @@ def composition(job="p-raw-combos", single_job="p-raw"):
                         "pairChange": float(np.linalg.norm(target - lab0, axis=-1)[ok].mean())}
     return out
 
-
-# MARK: Noise and skies
-
 def noise_gain(job, value=100, tile=64, c=None):
-    """Lightroom's noise gain against its own gain: in 64-pixel tiles of the linearised luminance at full size, the
-    rms of the pixel less its 5 x 5 mean (noise, where the tile is flat) after Dehaze over before, against the tile's
-    gain about the airlight's luminance. Lightroom's noise reduction is off in every render. The candidate's is
-    measured the same way on Lightroom's linearised base, so both see the same noise; its field is made from the base's
-    4 x 4 blocks, which give the same field as the full frame up to the area resampling."""
     c = c or Constants()
     case = PhotoCase(job, [value])
     fld = Field(case.I, c)
@@ -1487,8 +1281,6 @@ def noise_gain(job, value=100, tile=64, c=None):
 
 
 def sky(job="p-photo-sky", value=100, c=None):
-    """What Dehaze does to a clear blue sky: Lightroom's change and the candidate's (Lightroom's terms) over the sky's
-    blocks (the frame's top quarter where CIELAB hue is 220 to 300 degrees and L* above 50)."""
     c = c or Constants()
     case = PhotoCase(job, [value])
     lab = case.lab0
@@ -1513,18 +1305,11 @@ def sky(job="p-photo-sky", value=100, c=None):
             "candidate": describe(case.base, after_c),
             "changeError": float(np.linalg.norm(cand - lr, axis=-1)[region].mean())}
 
-
-# MARK: The chart measurements (M1 to M4)
-
 HAZE_CHARTS = ["p-haze-none", "p-haze-neutral", "p-haze-blue", "p-haze-warm", "p-haze-two"]
 STRIPS = 24
 
 
 def strip_regression(job, value, rows=None, step=4, name=None):
-    """M3: per strip of constant true transmission and per channel, Lightroom's linearised output regressed on its
-    linearised base, O_c = alpha_c I_c + beta_c. Returns per strip the true t, the gain (mean alpha), the channels'
-    spread, the implied airlight beta / (1 - alpha) where the gain is 10 % off 1, the smallest R2 and the sample count.
-    `name` reads another render of `value` in the job (a repeat)."""
     W = presence_charts.HAZE_SIZE[0]
     base = lightroom(job)[::step, ::step]
     out_v = lightroom(job, value, name)[::step, ::step]
@@ -1553,8 +1338,6 @@ def strip_regression(job, value, rows=None, step=4, name=None):
 
 
 def law_fit(strips):
-    """ln G against ln t over the strips with t below 0.9: the slope (-kappa for Beer-Lambert) and intercept, and the
-    R2 of a line through the strips; and the same for 1 / G against t (linear in t for the linear-t law)."""
     t = np.array([s["t"] for s in strips])
     g = np.array([s["gain"] for s in strips])
     m = (t < 0.9) & (g > 0)
@@ -1566,9 +1349,6 @@ def law_fit(strips):
 
 
 def flats_and_ramp():
-    """M1 and M2 on p-dehaze-flat: Lightroom's change of L*, a* and b* over the centre half of each flat field, and the
-    ramp's linearised transfer as the gain about a white airlight, (1 - O) / (1 - I), at ten levels; and p-flat-grey's
-    largest change of L*."""
     chart = presence_charts.CHARTS["p-dehaze-flat"]()
     I = chart.img.astype(np.float64) @ REC2020_TO_PROPHOTO.T
     base = lightroom("p-dehaze-flat")
@@ -1593,9 +1373,6 @@ def flats_and_ramp():
 
 
 def edge_profiles():
-    """M4 and scale: on p-steps and p-steps-half, the linearised output over input across the rising edge of three
-    bands, at offsets that are shares of the width; on p-locality and its half twin, the gain about white at the centre
-    of each square (bright on dark, bright on mid) and output over input for the dark squares on bright."""
     out = {}
     offsets = [-0.3, -0.1, -0.04, -0.01, 0.01, 0.04, 0.1, 0.3]
     for job in ("p-steps", "p-steps-half"):
@@ -1631,7 +1408,6 @@ def edge_profiles():
 
 
 def measure():
-    """Every chart measurement, as one JSON-ready dict."""
     out = {"strips": {}, "law": {}}
     for job in HAZE_CHARTS:
         for v in CHART_VALUES:
@@ -1653,11 +1429,6 @@ def measure():
                                        "candidate": A.tolist()}
     return out
 
-
-# MARK: Round 3's answers to F2's requests (V2)
-
-# Every render of p-haze-neutral's settings at each value: round 3's ten values from one job, round 3's repeats and
-# round 1's. Their bases are identical to the code; their Dehaze renders scatter (round 3's manifest).
 NEUTRAL_RENDERS = {v: [("r-haze-neutral", None)] for v in RAW_VALUES}
 for _v in (-100, -50, 25, 50, 100):
     NEUTRAL_RENDERS[_v] += [("r-again-haze-neutral", None), ("r-again-haze-neutral", "again_" + value_name(_v))]
@@ -1666,8 +1437,6 @@ for _v in CHART_VALUES:
 
 
 def crossfade_fit(t, G):
-    """The crossfade's share s and power c that best give gains G at true transmissions t, G = 1 - s (1 - t^c), by
-    least squares in ln G on a grid (s to 0.005, c to 0.125)."""
     s = np.linspace(0.005, 1.0, 200)[:, None, None]
     c = np.linspace(0.25, 12.0, 95)[None, :, None]
     model = np.maximum(1 - s * (1 - t[None, None, :] ** c), 1e-6)
@@ -1677,9 +1446,6 @@ def crossfade_fit(t, G):
 
 
 def chart_law():
-    """The slider's law at every value on the neutral haze chart, per render (M3's strips against the true t):
-    kappa = -d ln G / d ln t for positive values (strips with t under 0.9), the crossfade's share and power for
-    negative ones. The spread over the renders of one value is the chart's own scatter in the law's units."""
     out = {}
     for v, renders in NEUTRAL_RENDERS.items():
         fits = []
@@ -1698,11 +1464,6 @@ def chart_law():
 
 
 def smooth_law(c):
-    """`c` with its slider tables replaced by one smooth law per side, through its knots at 50 and 100 (the knots that
-    rest on eleven photographs), tabulated at every whole value:
-
-    - positive: kappa(v) = K v / (v + h), the form that fits round 3's neutral chart at all ten values;
-    - negative: share s(v) = S (|v| / 100)^q and power c(v) = C (|v| / 100)^r."""
     at = lambda values, table, v: float(np.interp(v, values, table))  # noqa: E731
     k50, k100 = at(c.kappa_values, c.kappa, 50), at(c.kappa_values, c.kappa, 100)
     rho = k50 / k100
@@ -1725,9 +1486,6 @@ BETWEEN = [-75, -25, -10, 10, 25, 75]
 
 
 def law_check(c, log=print):
-    """F2's slider table against the smooth law at the values between its photo-backed knots: in Lightroom's terms on
-    round 3's neutral chart (all ten values from one session) and on the probe raw, and through the film on the probe
-    raw (F2's protocol), the only photograph rendered at those values."""
     smooth, params = smooth_law(c)
     laws = {"table": c, "smooth": smooth}
     chart = ChartCase("p-haze-neutral", RAW_VALUES, job="r-haze-neutral")
@@ -1748,14 +1506,6 @@ WHITE_PATCH = (slice(1600, 1664), slice(4600, 4664))
 
 
 def white_patch(c):
-    """F2's request 4: r-haze-white's 0.95 patch, brighter than the airlight, at +50 and +100.
-
-    - Lightroom: the share of the patch's pixels at code 65535 in every channel, and its base's largest linear value.
-    - The candidate, with and without the fade above the airlight: the patch's gain about A and the share of its pixels
-      the chart's tone model renders at 1.0 or over (the export's white).
-    - Around the patch (a ring 4 to 128 pixels out): Lightroom's r-haze-white less r-haze-neutral at the same value,
-      against two renders of r-haze-white (the scatter), and the candidate's same difference (whether the patch moves
-      its surround through the field)."""
     img_w, _ = chart_input("r-haze-white")
     img_n, _ = chart_input("p-haze-neutral")
     ys, xs = WHITE_PATCH
@@ -1799,8 +1549,6 @@ def white_patch(c):
 
 
 def crop_check():
-    """F2's request 2, rechecked from the exports' codes: each cropped +100 render against the same pixels of the
-    uncropped +100 render of its session, beside two uncropped renders of the same settings (the chart scatter)."""
     def codes(job, name):
         return probe.read_tiff(export_path(job, name))[0]
     out = {}
@@ -1824,11 +1572,6 @@ def hue(lab):
 
 
 def sky_floor(c, values=(50, 100), stocks=FILM_STOCKS, log=print):
-    """How much of the field's miss on the sky photograph is Adobe Standard's hue turn, which Argent will not copy.
-    Through the film (F2's protocol), the field's change against three targets: Lightroom's change under Adobe
-    Standard (r-sky-standard, the same pixels as p-photo-sky's), the same with each sky block's hue turn replaced by the
-    matrix render's at that block (r-sky-matrix, the photograph through a colour matrix alone), and the matrix
-    render's own change. Over the sky's blocks (F2's rule) and over the whole frame."""
     raw = sources()["p-photo-sky"]
     std, mat = LightroomFrame("r-sky-standard", values), LightroomFrame("r-sky-matrix", values)
     scene = scene_io.scene_of(raw, STOCKS / stocks[0], "--no-lens", binary=SPIKE)
@@ -1874,9 +1617,6 @@ def sky_floor(c, values=(50, 100), stocks=FILM_STOCKS, log=print):
     del scene
     return out
 
-
-# MARK: Preview against develop (scale)
-
 def uv_prime(rgb2020):
     xyz = np.asarray(rgb2020, dtype=np.float64) @ presence_charts.REC2020_TO_XYZ.T
     d = xyz[..., 0] + 15 * xyz[..., 1] + 3 * xyz[..., 2]
@@ -1884,13 +1624,6 @@ def uv_prime(rgb2020):
 
 
 def scale_check(job, stock_name, c, values=(100, -100), log=print):
-    """The stage at a quarter-size decode (the preview) against full size (the develop), on one source and stock:
-
-    - the estimate: the airlight's relative difference per channel and in u'v', and the transmission at the quarter's
-      pixels against the full frame's 4 x 4 block means of its own per-pixel transmission (p50 and p99 of |difference|);
-    - its effect in the metric's unit: the quarter render's change with its own field against the same render with
-      the full frame's field (only the estimate differs), mean CIE76 and L* rms;
-    - the whole preview against the develop: the quarter render's change against the full print's 4 x 4 blocks."""
     raw, stock = sources()[job], STOCKS / stock_name
     flags, _, _ = aim_flags(raw, stock)
     flags = flags + ["--no-lens"]
@@ -1934,14 +1667,10 @@ def scale_check(job, stock_name, c, values=(100, -100), log=print):
         f"|dt| p50 {out['transmissionP50']:.4f} p99 {out['transmissionP99']:.4f}")
     return out
 
-
-# MARK: The commands
-
 PHOTO_JOBS = ["p-raw", "p-photo-hazy", "p-photo-sky", "p-photo-foliage", "p-photo-texture", "p-photo-flat",
               "p-photo-contrast", "p-photo-night", "p-photo-iso", "p-photo-saturated", "p-photo-skin"]
 LR_CHARTS = ["p-haze-neutral", "p-haze-blue", "p-haze-warm", "p-haze-two", "p-haze-none", "p-dehaze-flat",
              "p-locality", "p-steps"]
-# The field constants tried, each scored at +50 and +100 with its best kappa (the photos' mean change error).
 FIELD_GRID = {
     "literature": {},
     "airlight top 0.01 %": {"airlight_quantile": 0.9999},
@@ -1972,7 +1701,6 @@ def photo_cases(k=8, log=print):
 
 
 def kappa_score(cases, c, values=(50, 100)):
-    """Mean change error over the cases at each value, with the best single kappa for it."""
     fits = fit_law(cases, c, list(values), log=lambda *_: None)
     return {v: (fits[v]["kappa"], fits[v]["error"]) for v in values}
 
@@ -2027,8 +1755,6 @@ def command_fit(log=print):
 
 
 def command_photos(log=print):
-    """Lightroom's terms with the fitted constants: every photo at 4 x 4 blocks and every chart, per candidate and
-    value; M5 on each photo; composition; noise and skies."""
     candidates = load_constants()
     out = {"photos": {}, "charts": {}, "m5": {}}
     for job in PHOTO_JOBS:
@@ -2096,7 +1822,6 @@ def command_film(log=print):
 
 
 def scaled_law(c, value, m):
-    """`c` with its law at `value` multiplied by m: kappa for positive values, the haze share for negative ones."""
     out = Constants(**asdict(c))
     if value > 0:
         out.kappa = [k * m for k in c.kappa]
@@ -2106,8 +1831,6 @@ def scaled_law(c, value, m):
 
 
 def calibrate(c, jobs=("p-raw", "p-photo-hazy"), values=(100, -100), log=print):
-    """Per stock and sign, the one multiplier on the slider law that minimises the mean L* rms of the change through
-    the film over `jobs` (the per-stock calibration the literature note proposes; scored only on these sources)."""
     out = {}
     for stock_name in FILM_STOCKS:
         stock = STOCKS / stock_name
@@ -2139,10 +1862,6 @@ def calibrate(c, jobs=("p-raw", "p-photo-hazy"), values=(100, -100), log=print):
 
 
 def auto_contamination(c, job="p-raw", stock_name=FILM_STOCKS[0], values=(100, -100)):
-    """What `--auto` would add to the stage's change through `--scene-in` (fit-common fact 2): the change rendered with
-    `--auto` (its tone step reading the dehazed scene) less the change rendered with the explicit aim (no tone step),
-    in L* and CIE76 over 4 x 4 blocks. It holds the contamination and the tone step's own legitimate effect on the
-    change, so the contamination is at most this size."""
     raw, stock = sources()[job], STOCKS / stock_name
     explicit = aim_flags(raw, stock)[0] + ["--no-lens"]
     auto = ["--auto", "--no-lens"]
@@ -2161,8 +1880,6 @@ def auto_contamination(c, job="p-raw", stock_name=FILM_STOCKS[0], values=(100, -
 
 
 def command_negative(log=print):
-    """The negative side's alternatives to the recommended law: the crossfade in gamma-encoded light fitted in Lightroom's
-    terms, then it and the sign-turned law (fitted by `fit`) through the film at -50 and -100 on the five sources."""
     data = json.loads((EVIDENCE / "constants.json").read_text())
     c = Constants(**data["candidates"]["dark-channel"]["constants"])
     cases = photo_cases(log=log)
@@ -2189,7 +1906,6 @@ def command_scale(log=print):
 
 
 def command_report(log=print):
-    """The report's score tables, printed as markdown from film.json and photos.json."""
     film = json.loads((EVIDENCE / "film.json").read_text())
     log("Through Argent's film: change error (mean CIE76 of Argent's change less Lightroom's), L* rms, curve rms; "
         "per source and stock, mean over values")

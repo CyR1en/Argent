@@ -2,38 +2,22 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// The spine's own coordinate space, in which its items say where they are.
 private let adjustSpineSpace = "adjustSpine"
 
-/// The Adjust panel's spine: the focuses down its leading edge, a symbol over its word each, in three groups, with Edits at
-/// its foot, level with the panel's own foot. A click opens that focus's page beside it, and there is always one open: the
-/// panel shows one kind of work at a time, where it used to stack six sections under one another.
-///
-/// Where you are has one lens behind its symbol, which goes from one focus to the next as a drop does (`Drop`), longer and
-/// a little thinner on the way. It is drawn, not glass: the panel is a solid surface, and nothing in it is glass. It stands
-/// 6 points in from the panel's top and side, 10 round inside the panel's 16, so the two corners share a centre. The light
-/// fill under the pointer is one too, going from item to item (`HoverGlide`), and a focus that holds something of the
-/// frame's own has a dot at its symbol's corner.
 struct AdjustSpine: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Where each item's symbol is in the spine, for the lens.
     @State private var places: [AdjustInspectorPage: CGRect] = [:]
-    /// The item the pointer holds down.
     @State private var pressed: AdjustInspectorPage?
 
-    /// An item: as wide as the spine, its symbol's box at its top and its word under it.
     static let itemHeight: CGFloat = 50
-    /// The lens, and the box an item's symbol is centred in.
     static let lens = CGSize(width: 32, height: 28)
     static let lensRadius: CGFloat = 10
-    /// From the panel's top and its side to the lens: the panel's radius less the lens's.
     static let lensInset: CGFloat = Graphite.Metric.workspaceRadius - lensRadius
 
     var body: some View {
         let here = model.inspectorNavigation.page
-        // What VoiceOver says each focus holds, from the edit and not the print: said as a gesture ends, not at its every step.
         let held = model.inspectorEdits(of: model.manualAdjustments(for: frame), for: frame)
         VStack(spacing: 0) {
             ForEach(Array(AdjustInspectorTab.groups.enumerated()), id: \.offset) { index, group in
@@ -56,7 +40,6 @@ struct AdjustSpine: View {
             .overlay(alignment: .top) { Graphite.ink(0.08).frame(height: 1).accessibilityHidden(true) }
         }
         .padding(.top, Self.lensInset)
-        // Over the hover's fill and under the items: the lens of where you are.
         .background(alignment: .topLeading) {
             if let place = places[here] { lens(on: here, at: place) }
         }
@@ -64,14 +47,12 @@ struct AdjustSpine: View {
         .coordinateSpace(.named(adjustSpineSpace))
         .frame(width: Graphite.Metric.adjustSpine)
         .frame(maxHeight: .infinity)
-        // A shade under the panel, and a hairline between it and the page.
         .background(Color.black.opacity(Graphite.isDark ? 0.15 : 0.05))
         .overlay(alignment: .trailing) { Graphite.ink(0.07).frame(width: 1).accessibilityHidden(true) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Adjustment focus")
     }
 
-    /// A hairline between two groups.
     private var separator: some View {
         Graphite.ink(0.1)
             .frame(width: 18, height: 1)
@@ -90,7 +71,6 @@ struct AdjustSpine: View {
             .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    /// The lens of where you are, behind the symbol at `place`.
     private func lens(on page: AdjustInspectorPage, at place: CGRect) -> some View {
         let isPressed = pressed == page && !reduceMotion
         return Drop(id: page, span: Span(start: place.minY, end: place.maxY)) { span in
@@ -106,8 +86,6 @@ struct AdjustSpine: View {
     }
 }
 
-/// The spine's lens: a pane a shade lighter than the panel, with a fine rim and a little shadow under it. Drawn, since the
-/// panel it lies on is solid and no glass is laid on it.
 private struct SpineLens: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -123,17 +101,13 @@ private struct SpineLens: View {
     }
 }
 
-/// One of the spine's items: a fine line symbol in the lens's box, and its word under it. The lens and the fill under the
-/// pointer are the spine's; the item's own are its dot and its dip under a press.
 private struct SpineItem: View {
     let frame: Frame
     let page: AdjustInspectorPage
     let title: String
     let symbol: String
     let isSelected: Bool
-    /// The pointer went down on the item, or let it go.
     let pressed: (Bool) -> Void
-    /// Where the symbol's box is in the spine.
     let place: (CGRect) -> Void
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -168,8 +142,6 @@ private struct SpineItem: View {
     }
 }
 
-/// The dot at a focus's corner: the frame holds something of its own there. Apart from its item, since it follows the print
-/// through a slider's drag (`RollModel.inspectorEdits`) and the item need not.
 private struct SpineDot: View {
     let frame: Frame
     let tab: AdjustInspectorTab
@@ -187,7 +159,6 @@ private struct SpineDot: View {
             }
         }
         .frame(width: 4, height: 4)
-        // 4 points down from the item's top, and 11 in from its side: at the corner of the lens.
         .padding(.top, 4)
         .padding(.trailing, 11 - (Graphite.Metric.adjustSpine - AdjustSpine.lens.width) / 2)
         .animation(reduceMotion ? nil : Graphite.Motion.land, value: holds)
@@ -196,9 +167,7 @@ private struct SpineDot: View {
     }
 }
 
-/// A spine item under the pointer's press: its symbol and its word dip, and come back up past their rest.
 private struct SpineItemStyle: ButtonStyle {
-    /// Whether the spine's hover fill comes to it; not to the focus that is open, which has the lens.
     let isJoined: Bool
     let pressed: (Bool) -> Void
 

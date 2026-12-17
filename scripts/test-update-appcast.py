@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/update-appcast.py."""
 
 from __future__ import annotations
 
@@ -60,7 +59,6 @@ class UpdateAppcastTests(unittest.TestCase):
             root = ET.parse(appcast).getroot()
             items = root.findall("channel/item")
             self.assertEqual(len(items), 2)
-            # Sorted newest build first.
             self.assertEqual(items[0].findtext("guid"), "argent-nightly")
             self.assertEqual(items[0].findtext(f"{SP}channel"), "nightly")
             self.assertEqual(items[0].findtext(f"{SP}version"), "125")
@@ -127,7 +125,6 @@ class UpdateAppcastTests(unittest.TestCase):
                     make_manifest(version=f"0.{idx}.0", short_version=f"0.{idx}.0", build_number=str(100 + idx)),
                     keep_stable=3,
                 )
-            # Re-running the same version replaces in place.
             MOD.update_appcast(
                 appcast,
                 make_manifest(version="0.5.0", short_version="0.5.0", build_number="105", ed_signature="bmV3c2ln"),
@@ -168,7 +165,6 @@ class UpdateAppcastTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             manifests = Path(tmp) / "manifests"
             appcast = Path(tmp) / "appcast.xml"
-            # Same commit (412): nightly (4120) -> beta (4121) -> stable (4122) -> next commit nightly (4130).
             MOD.upsert_manifest_and_rebuild(
                 manifests,
                 appcast,
@@ -209,7 +205,6 @@ class UpdateAppcastTests(unittest.TestCase):
                 ),
             )
             items = ET.parse(appcast).getroot().findall("channel/item")
-            # Stable 4122 strictly beats same-commit beta 4121 and nightly 4120.
             self.assertEqual(
                 [(i.findtext("guid"), i.findtext(f"{SP}version"), i.findtext(f"{SP}channel")) for i in items],
                 [
@@ -218,7 +213,6 @@ class UpdateAppcastTests(unittest.TestCase):
                     ("argent-nightly", "4120", "nightly"),
                 ],
             )
-            # Next commit on main advances nightly to 4130, strictly above 4122.
             MOD.upsert_manifest_and_rebuild(
                 manifests,
                 appcast,
@@ -232,7 +226,6 @@ class UpdateAppcastTests(unittest.TestCase):
                     url="https://github.com/CyR1en/Argent/releases/download/nightly/Argent-nightly.dmg",
                 ),
             )
-            # Older nightly rerun must not downgrade 4130 back to 4120.
             MOD.upsert_manifest_and_rebuild(
                 manifests,
                 appcast,

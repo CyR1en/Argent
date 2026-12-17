@@ -41,12 +41,10 @@ class ArchiveError(Exception):
 
 
 def is_plain(name):
-    """Stock.isPlainFileName: a file name inside the stock folder, never a path."""
     return bool(name) and name not in (".", "..") and "/" not in name and "\\" not in name
 
 
 def regular_file(folder, name):
-    """Whether name is a regular file directly inside folder, not followed through a link (Stock.hasRegularFile)."""
     try:
         mode = os.lstat(folder / name).st_mode
     except FileNotFoundError:
@@ -57,7 +55,6 @@ def regular_file(folder, name):
 
 
 def read_regular(folder, name):
-    """The bytes of name inside folder, refusing a link as Stock.readRegularFileData does."""
     fd = os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
@@ -80,7 +77,6 @@ def manifest_of(folder):
 
 
 def declared_assets(manifest):
-    """A schema 3 manifest's assets; nothing for an earlier one, which Stock.load never shares."""
     if manifest.get("schema") != 3:
         return {}
     assets = manifest.get("assets") or {}
@@ -90,7 +86,6 @@ def declared_assets(manifest):
 
 
 def lut_files(manifest):
-    """Every (file, binary) pair Stock.load reads: the negative, the print, and each process and print variant's."""
     pairs = [manifest.get("negative") or {}, manifest.get("print") or {}]
     if manifest.get("schema") == 3:
         for process in manifest.get("processVariants") or []:
@@ -102,8 +97,6 @@ def lut_files(manifest):
 
 
 class Bundled:
-    """The bundled stocks' files by SHA-256: each file a bundled manifest declares whose bytes hold what it declares."""
-
     def __init__(self, stocks):
         self.stocks = Path(stocks)
         self.files = {}
@@ -116,7 +109,6 @@ class Bundled:
                     continue
                 data = read_regular(folder, name)
                 if sha256(data) != digest:
-                    # Stock.load would refuse the bundled stock itself.
                     raise ArchiveError(f"bundled {folder.name}/{name} does not match the SHA-256 its manifest declares")
                 self.files.setdefault(digest, (folder, name, len(data)))
 
@@ -125,7 +117,6 @@ class Bundled:
 
 
 def revisions(path):
-    """The revision folders under an archive root, or the one revision folder path is."""
     path = Path(path)
     if (path / MANIFEST).exists():
         return [path]
@@ -140,7 +131,6 @@ def revisions(path):
 
 
 def check_revision(folder, bundled):
-    """Every problem that would keep folder from loading as its revision, as text."""
     problems = []
     try:
         manifest = manifest_of(folder)
@@ -173,7 +163,6 @@ def check_revision(folder, bundled):
             if cube is None:
                 problems.append("a LUT names no file")
                 continue
-            # As Stock.load: the binary in the folder, else the binary shared by its digest, else the .cube in the folder.
             if binary and regular_file(folder, binary):
                 problem = verified(read_regular(folder, binary), binary)
             elif bundled is not None and assets and binary and not regular_file(folder, cube):

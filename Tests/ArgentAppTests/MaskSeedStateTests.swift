@@ -5,9 +5,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// Smart masks' seeds in the session: a lost or damaged one is an issue the frame shows while its mask stays removable, the resets that
-/// return to a starting point drop seeds with their masks, and undo brings them back, their files kept while any step names them.
-/// Each test has a library of its own (`recipeLibrary`), never Application Support's.
 @MainActor @Suite(.serialized) struct MaskSeedStateTests {
     private func header(_ url: URL) throws {
         func u16(_ n: Int) -> [UInt8] { [UInt8(n & 255), UInt8(n >> 8 & 255)] }
@@ -18,7 +15,6 @@ import Testing
         try Data(b).write(to: url, options: .atomic)
     }
 
-    /// A roll of two frames, the first with an edit from Auto that can be adjusted, and an undo manager of its own.
     private func fixture() async throws -> (RollModel, Frame, URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-mask-seeds-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -44,7 +40,6 @@ import Testing
         return (model, frame, folder)
     }
 
-    /// A toy stock in `folder`'s Stocks, so the model's saves resolve and reach the writer.
     private func withStockModel(_ body: (URL, RollModel) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-mask-seed-saves-\(UUID().uuidString)")
         let stock = folder.appendingPathComponent("Stocks/toy"), library = folder.appendingPathComponent("Library", isDirectory: true)
@@ -86,11 +81,6 @@ import Testing
         return ManualEdit(adjustments: try ManualAdjustments(exposureEV: exposure, masks: masks), baseline: pin)
     }
 
-    /// A lost seed is its frame's alone: that frame's save writes nothing and its edit waits in memory, while every other frame saves,
-    /// the session's saves are not failed, and nothing stops a develop of the roll; the frame says why. With its pack put back
-    /// beside the raw, the flush saves it; with its mask removed, so does the next save.
-    /// A roll of two frames, each saved with Exposure +0.5, the first with a Sky mask; then the first's seed lost from the library
-    /// and from beside its raw, and both frames changed and saved again: +0.8 on the first, which the writer refuses, +0.9 on the second.
     private struct LostSeed {
         let lost: Frame, kept: Frame, ref: RasterRef, pack: URL, packed: Data
     }
@@ -145,21 +135,16 @@ import Testing
             let issue = RollModel.seedIssue(.sky, damaged: false)
             #expect(model.manualIssue(for: lost) == issue && issue.contains("cannot be saved or developed"))
             #expect(model.adjustSaveStatus(for: lost) == .failed(issue) && model.adjustSaveStatus(for: kept) == .saved)
-            // Nothing stops a develop of the roll: the lost frame's develop fails alone, before its decode
-            // (`MaskSeedDevelopSampleTests` develops the other).
             #expect(frames.allSatisfy { model.adjustmentIssue(for: $0) == nil } && model.manualIssue(for: kept) == nil)
-            // Saving the roll's choices again saves the other frame and fails no one.
             model.saveManualChoices()
             try await model.flushManualSaves()
             #expect(!model.manualSaveFailed && model.maskSeedUnsaved == [lost.url])
 
-            // The pack put back beside the raw: the flush takes the seed from it and saves the frame.
             try packed.write(to: pack)
             try await model.flushManualSaves()
             #expect(model.maskSeedUnsaved.isEmpty && model.maskSeedStore.contains(ref.id) && model.manualIssue(for: lost) == nil)
             #expect(try await saved(lost)?.exposureEV == 0.8)
 
-            // Lost again, then the mask removed: the frame saves without it.
             try FileManager.default.removeItem(at: model.maskSeedStore.url(for: ref.id))
             try FileManager.default.removeItem(at: pack)
             model.manualEdits[lost.url]?.adjustments = try ManualAdjustments(exposureEV: 0.7, masks: try sky(ref))
@@ -174,9 +159,6 @@ import Testing
         }
     }
 
-    /// Quitting while a lost seed holds a frame's edit back asks first, as quitting with unsaved adjustments does, naming how many
-    /// frames and why, and never asks to retry: Cancel keeps the app open with the edit, and once the pack is back the next quit
-    /// saves it and asks nothing; Quit Anyway quits, the frame keeping its last saved record.
     @Test(arguments: [UnsavableAdjustments.Answer.cancel, .proceed])
     func quittingWithAnEditALostSeedHoldsBackAsksFirst(_ answer: UnsavableAdjustments.Answer) async throws {
         try await withStockModel { folder, model in
@@ -191,7 +173,6 @@ import Testing
                 asked.append(unsavable)
                 return asked.count == 1 ? answer : .cancel
             }
-            // As the app's delegate quits.
             model.isQuitting = true
             await model.finishWritesForQuit()
             let quits = await model.saveAdjustmentsForQuit()
@@ -203,7 +184,6 @@ import Testing
             let lostSaved = try await saved(scene.lost, in: model), keptSaved = try await saved(scene.kept, in: model)
             #expect(lostSaved?.exposureEV == 0.5 && keptSaved?.exposureEV == 0.9)
             guard answer == .cancel else { return }
-            // Kept open: the pack put back, the next quit saves the frame and asks nothing more.
             try scene.packed.write(to: scene.pack)
             model.isQuitting = true
             #expect(await model.saveAdjustmentsForQuit())
@@ -212,7 +192,6 @@ import Testing
         }
     }
 
-    /// A folder beside the lost seed's roll with one raw of its own, for another roll to open.
     private func otherRoll(in folder: URL) throws -> URL {
         let other = folder.appendingPathComponent("Other")
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
@@ -225,9 +204,6 @@ import Testing
         return other
     }
 
-    /// Opening another roll while a lost seed holds a frame's edit back asks first, as quitting does, with "Open Anyway": Cancel keeps
-    /// the roll open with the edit, and once the pack is back the next open saves it and asks nothing; Open Anyway opens the other roll,
-    /// the frame keeping its last saved record. Every way to another roll (a drop, Open, Open Recent, a card) comes through `open`.
     @Test(arguments: [UnsavableAdjustments.Answer.cancel, .proceed])
     func openingAnotherRollWithAnEditALostSeedHoldsBackAsksFirst(_ answer: UnsavableAdjustments.Answer) async throws {
         try await withStockModel { folder, model in
@@ -256,7 +232,6 @@ import Testing
                 return
             }
             #expect(model.manualAdjustments(for: scene.lost).exposureEV == 0.8 && model.maskSeedUnsaved == [scene.lost.url])
-            // Kept open: the pack put back, the next open saves the frame first and asks nothing more.
             try scene.packed.write(to: scene.pack)
             await open(other)
             #expect(asked.count == 1 && model.roll?.folder.canonicalPath == other.canonicalPath)
@@ -264,7 +239,6 @@ import Testing
         }
     }
 
-    /// Open Without Saving, chosen for another frame's failed save, has already let the unsaved adjustments go: no second question.
     @Test func openWithoutSavingAsksNothingMoreAboutALostSeed() async throws {
         try await withStockModel { folder, model in
             let scene = try await loseASeed(in: folder, model)
@@ -291,7 +265,6 @@ import Testing
             + "seeds are missing. Remove the masks, or put their .argentmasks packs back beside the RAWs.")
     }
 
-    /// A test that leaves the alert to the model stops there, as no test can answer it, rather than waiting for ever.
     @Test(.enabled(if: ProcessInfo.isRunningTests))
     func theUnsavableAlertStopsATestThatLeftItUnanswered() async throws {
         let stop = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
@@ -318,8 +291,6 @@ import Testing
         model.manualUndoManager?.endUndoGrouping()
     }
 
-    /// A seed the library has lost is an issue on its frame, which Develop refuses (it refuses any frame with `manualIssue`); the
-    /// frame can still be adjusted, so its mask can go, and with it the issue.
     @Test func aLostSeedIsAnIssueWhileItsMaskStaysRemovable() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -333,12 +304,10 @@ import Testing
         #expect(model.canAdjust(frame))
         step(model) { model.setManualAdjustments(model.manualAdjustments(for: frame).settingMasks(.empty), for: frame) }
         #expect(model.manualAdjustments(for: frame).masks.isEmpty && model.manualIssue(for: frame) == nil)
-        // An undo brings the mask back, and the issue with it.
         model.manualUndoManager?.undo()
         #expect(model.manualIssue(for: frame) == RollModel.seedIssue(.sky, damaged: false))
     }
 
-    /// A seed whose file holds other pixels is found when the frame's recipe is read, and is an issue until it is mended.
     @Test func aDamagedSeedIsFoundAndIsAnIssue() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -349,15 +318,12 @@ import Testing
         try png.prefix(png.count - 20).write(to: file)
         await model.verifyMaskSeeds(for: frame)?.value
         #expect(model.manualIssue(for: frame) == RollModel.seedIssue(.sky, damaged: true))
-        // Selected again, the same pixels mend the file and the issue goes.
         _ = try await model.storeMaskSeed(Self.seed)
         #expect(model.manualIssue(for: frame) == nil)
         await model.verifyMaskSeeds(for: frame)?.value
         #expect(model.manualIssue(for: frame) == nil && model.maskSeedDamage.isEmpty)
     }
 
-    /// A Follow edges stroke's measured shape goes with its mask as a seed does: Reset Masks and Delete Mask take its name off the edit in one
-    /// step, the file stays while an undo step names it and the undo brings the stroke back with a shape that loads; with no history left it goes.
     @Test func resetAndDeleteTakeAStrokesShapeAndUndoBringsItBack() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -384,9 +350,6 @@ import Testing
         #expect(await model.sweepMaskSeeds(now: later).removed == [shape.id.hex + ".png"])
     }
 
-    /// Reset to Current Auto and Reset to Original take a frame's masks and their seeds' names in one step. The seeds stay on the disk:
-    /// a sweep while the session lasts keeps what an undo step names, the undo brings the mask back with a seed that loads, and once
-    /// the session's history is gone the sweep may remove it.
     @Test func resetsDropSeedsWithTheirMasksAndUndoKeepsTheSeedsAlive() async throws {
         let (model, frame, folder) = try await fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -402,7 +365,6 @@ import Testing
         model.manualUndoManager?.redo()
         #expect(model.manualEdits[frame.url] == nil)
         model.manualUndoManager?.undo()
-        // An Original's Reset to Original: the same.
         model.manualEdits[frame.url]?.baseline.origin = .original
         model.manualEdits[frame.url]?.baseline.aim = PrintAim()
         step(model) { model.startFromOriginal(for: frame, actionName: "Reset to Original") }
@@ -410,7 +372,6 @@ import Testing
         #expect(await model.sweepMaskSeeds(now: later).removed.isEmpty)
         model.manualUndoManager?.undo()
         #expect(model.manualAdjustments(for: frame).masks.rasters == [ref] && model.manualIssue(for: frame) == nil)
-        // A new session has no history: nothing names the seed, and a month on it goes.
         model.clearManualSession()
         #expect(await model.sweepMaskSeeds(now: later).removed == [ref.id.hex + ".png"])
     }

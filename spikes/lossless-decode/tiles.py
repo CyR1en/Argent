@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-# Argent spike, lossless-decode. Measurement prototype, not shipped code.
-#
-# tiles.py walks every IFD and SubIFD of an ARW and prints the tile geometry and
-# compression tags, which is how the 140 tiles of the L stream and the 70 and 35
-# YCbCr tiles of M and S were found. Run it on one tiled file at a time: it prints the
-# raw SubIFD, which is the result, then stops with a struct.error on the IFD after it.
-# On the uncompressed file it spends minutes in a large strip tag first. Standard
-# library only.
-"""Dump TIFF tile geometry (tags 0x142/0x143/0x144/0x145, compression, bps, samples) for every IFD/SubIFD of an ARW."""
 import struct, sys
 TAGS = {0x100:"ImageWidth",0x101:"ImageLength",0x102:"BitsPerSample",0x103:"Compression",0x106:"Photometric",0x115:"SamplesPerPixel",0x142:"TileWidth",0x143:"TileLength",0x144:"TileOffsets",0x145:"TileByteCounts",0x14a:"SubIFDs",0x111:"StripOffsets",0x117:"StripByteCounts",0x116:"RowsPerStrip"}
 SZ = {1:1,2:1,3:2,4:4,5:8,6:1,7:1,8:2,9:4,10:8,11:4,12:8,13:4,16:8}

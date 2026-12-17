@@ -8,8 +8,6 @@ import UniformTypeIdentifiers
 public enum OutputFormat: Sendable, Equatable {
     case jpeg(quality: Double)
     case heic(quality: Double)
-    /// 16 bits a channel, uncompressed: LZW saved 13 percent of a 262 MB frame for ten times
-    /// the time, Deflate 37 percent for fifty times (measured, docs/M2-shell.md).
     case tiff16
 
     var type: UTType {
@@ -47,7 +45,6 @@ public enum OutputFormat: Sendable, Equatable {
     }
 }
 
-/// The colour space a developed file is encoded in, with its ICC profile embedded.
 public enum OutputSpace: String, Sendable, Codable, CaseIterable {
     case sRGB
     case displayP3
@@ -99,14 +96,6 @@ public final class ImageEncoder {
         resize = try AreaResize(gpu: gpu)
     }
 
-    /// The texture as a finished picture in `space`, its longer side at most `longEdge`
-    /// pixels, rendered now so the texture can go back to its pool before the encode.
-    /// `colorSpace` says what the texture's values mean: a stock ends in display-linear light
-    /// in the working primaries, an M0 LUT in sRGB-encoded values. A smaller size is
-    /// area-resized in linear light (`AreaResize`), `round(width * scale)` by `round(height *
-    /// scale)` with the longer side exactly `longEdge`. Light in the working space then comes into
-    /// `space` by `gamut` (`OutputGamut`), on the resized picture or, with `consumingTexture`, on
-    /// `texture` itself, which the caller lets go after; the clip leaves Core Image to clip it.
     public func picture(_ texture: MTLTexture, colorSpace: CGColorSpace, format: OutputFormat,
                         space: OutputSpace = .sRGB, longEdge: Int? = nil, gamut: OutputGamut = .clip,
                         consumingTexture: Bool = false) throws -> CGImage {
@@ -145,9 +134,6 @@ public final class ImageEncoder {
         }
     }
 
-    /// A 16-bit TIFF's picture, rendered now into plain memory. Through an IOSurface it encodes
-    /// slower (docs/M3-auto.md section 15).
-    ///
     /// Red, green and blue only: the render's alpha is always opaque, and written as a fourth sample it
     /// made the file a third larger for nothing. Core Image renders RGBA, and its RGBX formats round
     /// through half floats, up to 32 codes off (measured), so the picture is the RGBA render's own bytes
@@ -181,7 +167,6 @@ public final class ImageEncoder {
         guard CVPixelBufferCreate(nil, Int(image.extent.width), Int(image.extent.height), kCVPixelFormatType_32BGRA,
                                   attributes as CFDictionary, &buffer) == kCVReturnSuccess, let buffer
         else { throw EncodeError.imageCreation }
-        // Finished before returning, so the texture can go back to its pool.
         let destination = CIRenderDestination(pixelBuffer: buffer)
         destination.colorSpace = space.colorSpace
         _ = try gpu.ciContext.startTask(toRender: image, to: destination).waitUntilCompleted()
@@ -192,8 +177,6 @@ public final class ImageEncoder {
         return picture
     }
 
-    /// `texture`, whose values mean `colorSpace`, in linear light in the working space, so a
-    /// resize averages light and not encoded values.
     private func linear(_ texture: MTLTexture, colorSpace: CGColorSpace) throws -> PooledTexture {
         guard let image = CIImage(mtlTexture: texture, options: [.colorSpace: colorSpace]) else {
             throw EncodeError.imageCreation
@@ -250,8 +233,6 @@ public final class ImageEncoder {
         guard CGImageDestinationFinalize(destination) else { throw EncodeError.finalize(url) }
     }
 
-    /// Renders and writes in one step, for the spike: the picture in sRGB, at full size or its
-    /// longer side `longEdge`.
     public func write(_ texture: MTLTexture, to url: URL, format: OutputFormat, metadataFrom source: URL?,
                       colorSpace: CGColorSpace? = nil, longEdge: Int? = nil) throws {
         let image = try picture(texture, colorSpace: colorSpace ?? gpu.outputColorSpace, format: format,
@@ -259,7 +240,6 @@ public final class ImageEncoder {
         try write(image, to: url, format: format, metadataFrom: source)
     }
 
-    /// The source's metadata as a mutable tree, adjusted for the developed picture.
     static func metadata(from source: URL?, width: Int, height: Int, software: String?) -> CGImageMetadata {
         metadata(from: source, width: width, height: height, software: software,
                  rawExif: source.map(readRawExif(from:)) ?? RawExif())
@@ -278,7 +258,6 @@ public final class ImageEncoder {
         let set = { (dictionary: CFString, key: CFString, value: Any) in
             _ = CGImageMetadataSetValueMatchingImageProperty(metadata, dictionary, key, value as CFTypeRef)
         }
-        // The decoder has already turned the frame upright.
         set(kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFOrientation, 1)
         set(kCGImagePropertyExifDictionary, kCGImagePropertyExifPixelXDimension, width)
         set(kCGImagePropertyExifDictionary, kCGImagePropertyExifPixelYDimension, height)
@@ -290,8 +269,6 @@ public final class ImageEncoder {
         return metadata
     }
 
-    /// Patches the copied metadata tree with the UTC offsets and camera lens name read straight
-    /// from the raw's Exif IFD. Malformed offsets and empty lens strings are ignored.
     static func apply(_ rawExif: RawExif, to metadata: CGMutableImageMetadata) {
         let offsets: [(CFString, String?)] = [
             (kCGImagePropertyExifOffsetTime, rawExif.offsetTime),
@@ -308,9 +285,6 @@ public final class ImageEncoder {
         }
     }
 
-    /// Reads the EXIF UTC offsets and `LensModel` from a TIFF-structured file's Exif IFD in a few
-    /// small reads, without touching image data or the MakerNote. Returns empty fields for any
-    /// non-TIFF, unreadable, or tag-less source.
     static func readRawExif(from url: URL) -> RawExif {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return RawExif() }
         defer { try? handle.close() }
@@ -341,7 +315,6 @@ public final class ImageEncoder {
         )
     }
 
-    /// Accepts an EXIF UTC offset shaped `+HH:MM` or `-HH:MM` (00 to 23 hours, 00 to 59 minutes).
     static func validOffset(_ text: String) -> String? {
         let bytes = Array(text.utf8)
         guard bytes.count == 6,

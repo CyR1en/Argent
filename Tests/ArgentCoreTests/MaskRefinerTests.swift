@@ -4,10 +4,7 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// Synthetic frames and seeds for `MaskRefiner`, and readers. The phantoms are R8's (section 13, row 8): thin lines of one to six
-/// pixels, a baluster comb and a lattice against a sky, whose true matte is known, under a seed too coarse to hold them.
 enum Refine {
-    /// Seeds by id, as the app's store hands them over.
     struct Seeds: MaskSeedProvider {
         var rasters: [RasterID: MaskRaster] = [:]
         init(_ rasters: [MaskRaster]) { for raster in rasters { self.rasters[raster.identity] = raster } }
@@ -26,14 +23,9 @@ enum Refine {
         let left = (0.18 * Float(width)).rounded()
         return (left, left + (26 * Float(width) / 2048).rounded())
     }
-    /// The top of twig or wire `index`, on a whole pixel.
     static func twigTop(_ index: Int, height: Int) -> Float { ((0.25 + 0.05 * Float(index)) * Float(height)).rounded() }
     static func wireTop(_ index: Int, height: Int) -> Float { ((0.06 + 0.025 * Float(index)) * Float(height)).rounded() }
 
-    /// Whether a point of a `width` by `height` picture (pixels, from the top left) lies on structure: the ground; a trunk with six twigs
-    /// of 1 to 6 px growing from it, 80 px long, whose roots the seed's window sees beside the labelled trunk; six wires of the same
-    /// widths in open sky, far from anything labelled; a baluster comb (3 px bars at a 12 px pitch) and a diagonal lattice (2 px
-    /// members). Sizes scale with the width / 2048.
     static func structure(_ x: Float, _ y: Float, width: Int, height: Int) -> Bool {
         let s = Float(width) / 2048, w = Float(width), h = Float(height)
         if y > 0.66 * h { return true }
@@ -53,8 +45,6 @@ enum Refine {
         return false
     }
 
-    /// The phantom: its light and its true sky matte, row 0 the picture's bottom as a texture's, from 4 × 4 samples a pixel, with a
-    /// gentle gradient in the sky and the ground so the guide is not flat, and a little texture.
     static func scene(width: Int, height: Int) -> (pixels: [SIMD3<Float>], matte: [Float]) {
         var pixels = [SIMD3<Float>](repeating: .zero, count: width * height), matte = [Float](repeating: 0, count: width * height)
         for yTop in 0..<height {
@@ -73,9 +63,6 @@ enum Refine {
         return (pixels, matte)
     }
 
-    /// A seed of `seedWidth` by `seedHeight` from a matte (row 0 the bottom): the matte area-averaged to it, then held to 0 or 255 at
-    /// one half (`binary`, as a model's label) or kept soft; top row first, as a store holds it. `shift` moves the matte right by frame
-    /// pixels first, a seed misregistered by that much.
     static func seed(matte: [Float], width: Int, height: Int, seedWidth: Int, seedHeight: Int, binary: Bool, shift: Int = 0) throws -> MaskRaster {
         var plane = [UInt8](repeating: 0, count: seedWidth * seedHeight)
         for sy in 0..<seedHeight {
@@ -100,7 +87,6 @@ enum Refine {
         return MaskComponent(operation: operation, shape: .smart(SmartSelection(kind: kind, raster: raster.ref, frame: frame)), invert: invert)
     }
 
-    /// An `rgba16Float` texture's texels as floats, row 0 the texture's.
     static func coefficients(_ texture: MTLTexture) -> [SIMD4<Float>] {
         var halves = [Float16](repeating: 0, count: texture.width * texture.height * 4)
         halves.withUnsafeMutableBytes {
@@ -109,7 +95,6 @@ enum Refine {
         return (0..<(texture.width * texture.height)).map { SIMD4(Float(halves[$0 * 4]), Float(halves[$0 * 4 + 1]), Float(halves[$0 * 4 + 2]), Float(halves[$0 * 4 + 3])) }
     }
 
-    /// Each pixel's coverage of `slot` as the masked kernels read it, tier 2 included (`local_mask_coverage_probe`), row 0 the bottom.
     static func probe(_ gpu: GPU, _ frame: LinearFrame, _ scene: ManualSceneInputs, slot: Int) throws -> [Float] {
         let masks = try #require(scene.masks)
         let count = frame.width * frame.height
@@ -129,7 +114,6 @@ enum Refine {
         return Array(UnsafeBufferPointer(start: values, count: count))
     }
 
-    /// The scene inputs a render of `frame` would bind, from `renderer`.
     static func scene(_ renderer: FilmRenderer, _ frame: LinearFrame, _ settings: DevelopSettings) throws -> ManualSceneInputs {
         let stock = renderer.stock
         let rated = settings.exposureStops(boxSpeed: stock.boxSpeed)
@@ -144,8 +128,6 @@ enum Refine {
     }
 }
 
-/// The banded build (plan section 4, "Memory"; S3 part 2): the same coefficients as the unbanded build, value for value, in a working set
-/// under 32 MiB, with the constants of the plan's table.
 @Suite struct MaskRefinerBuildTests {
     @Test func theConstantsAreThePlansTable() {
         #expect(MaskRefineParameters.of(.sky).radius(seedWidth: 756, seedHeight: 504) == 6)
@@ -156,8 +138,6 @@ enum Refine {
         #expect(MaskRefineParameters.of(.sky).epsilon == 0.01 && MaskRefineParameters.of(.person).epsilon == 0.02
                 && MaskRefineParameters.of(.subject).epsilon == 0.02)
         #expect(SmartKind.background.invertsSeed && !SmartKind.subject.invertsSeed && !SmartKind.sky.invertsSeed)
-        // The plan's coefficient memory, rgba16Float: 2.9, 5.8 (the person matte on the coarser grid the plan allows; 23.3 on its own)
-        // and 2.0 MiB.
         #expect(MaskRefineParameters.of(.person).grid == 2)
         for (kind, w, h, mib) in [(SmartKind.sky, 756, 504, 2.9), (.person, 2016, 1512, 5.8), (.subject, 512, 512, 2.0)] {
             let size = MaskRefineParameters.of(kind).coefficientSize(seedWidth: w, seedHeight: h)
@@ -167,8 +147,6 @@ enum Refine {
         #expect(abs(Double(full.width * full.height * 8) / 1048576 - 23.3) < 0.05)
     }
 
-    /// Every band count gives the unbanded half-float coefficients bit for bit, on each stored seed shape, both grids; the working set
-    /// the budget chooses stays under 32 MiB, where the unbanded build of the person matte takes about 200.
     @Test func bandedEqualsUnbandedExactlyInUnder32MiB() throws {
         let gpu = try GPU()
         let refiner = gpu.maskRefiner
@@ -196,15 +174,11 @@ enum Refine {
                 #expect(MaskRender.bits(banded.texture) == wholeBits, "\(name): bands of \(rows)")
             }
         }
-        // S3's figure for the person matte: 8 bands, 29 MiB. A margin of r instead of 2 r would not be exact (S3: 0.28 in a coefficient).
-        // S3's figure for the person matte: 8 bands, 29.2 MiB; this budget takes 9 bands of 182 rows.
         let person = try refiner.build(seed: try refiner.upload(Refine.constant(128, width: 2016, height: 1512)), guideFrame: frame.texture,
                                        parameters: .person)
         #expect((8...9).contains(person.build.bands) && person.build.workingBytes > 26 << 20 && person.build.workingBytes < 32 << 20)
     }
 
-    /// The coefficients and the coverage they give against a double-precision reference of the same filter, unbanded, with a solve by
-    /// pivoting rather than the kernel's LDL: the difference is the half float's (R9: coverage max 0.002).
     @Test func theBuildMatchesTheCPUReference() throws {
         let gpu = try GPU()
         let (pixels, matte) = Refine.scene(width: 768, height: 512)
@@ -233,8 +207,6 @@ enum Refine {
     }
 }
 
-/// Guide independence (plan section 8's gate; R8 13, row 9): the refined mask is the same bits whatever slider, stock, grain or
-/// sharpening the render has, in both tiers, and nothing is built again.
 @Suite struct MaskRefinerGuideIndependenceTests {
     @Test func theRefinedMaskIsBitIdenticalAcrossEverySliderStockGrainAndSharpening() throws {
         let gpu = try GPU()
@@ -255,7 +227,6 @@ enum Refine {
                  DevelopSettings(ratedAt: 200, labBalance: SIMD3(0.02, -0.01, 0), printExposure: 0.2, grain: 0.6, grainSeed: 99, halation: true, sharpen: true)),
                 (try ManualAdjustments(exposureEV: 0.75), try ManualAdjustments(shadows: 70), DevelopSettings(sharpen: true, tone: LightCompilerBaselineTests.toneStep)),
             ]
-            // Every variant on the toy stock, and one on each baked stock in turn.
             for (maskValues, panel, base) in index == 0 ? variants : [variants[index % variants.count]] {
                 var settings = base
                 settings.manual = try MaskRender.manual(panel, masks: [Mask(components: [sky], amount: index == 0 ? 1 : 1.7, adjustments: maskValues)],
@@ -276,28 +247,24 @@ enum Refine {
             }
         }
         #expect(cases >= 6)
-        // One refinement and one field for the whole run: every other render hit both.
         #expect(gpu.maskRefiner.statistics.builds == 1)
         #expect(gpu.maskFields.statistics.bakes == 1)
-        // And the mask moves a pixel: Exposure through it is not nothing.
         #expect(try #require(first).tier2.contains { $0 > 0.9 } && first!.tier2.contains { $0 < 0.1 })
     }
 }
 
-/// R8 section 13, row 8: phantoms with a known matte under a coarse seed.
 @Suite struct MaskRefinerPhantomTests {
     private struct Run {
         let refined: [Float], bilinear: [Float], matte: [Float], width: Int, height: Int
     }
 
-    /// Tier 2's coverage of a phantom frame from `raster` (sky constants), and the seed sampled bilinearly as the unrefined slice would.
     private func run(_ gpu: GPU, width: Int, height: Int, raster: MaskRaster, pixels: [SIMD3<Float>], matte: [Float],
                      parameters: MaskRefineParameters = .sky) throws -> Run {
         let frame = try MaskRender.frame(gpu, pixels, width: width)
         let built = try gpu.maskRefiner.build(seed: try gpu.maskRefiner.upload(raster), guideFrame: frame.texture, parameters: parameters)
         let k = Refine.coefficients(built.texture), cw = built.texture.width, ch = built.texture.height
         var refined = [Float](repeating: 0, count: width * height), bilinear = refined
-        let seed = (0..<raster.plane.count).map { i -> SIMD4<Float> in   // the seed as constant coefficients, rows flipped to a texture's
+        let seed = (0..<raster.plane.count).map { i -> SIMD4<Float> in
             let x = i % raster.width, y = i / raster.width
             return SIMD4(0, 0, 0, Float(raster.plane[(raster.height - 1 - y) * raster.width + x]) / 255)
         }
@@ -309,7 +276,6 @@ enum Refine {
         return Run(refined: refined, bilinear: bilinear, matte: matte, width: width, height: height)
     }
 
-    /// Mean |coverage − matte| over pixels within `reach` px of an edge of the matte, left of `columns` of the width.
     private func bandError(_ coverage: [Float], _ run: Run, reach: Int = 12, columns: Float = 1) -> Float {
         var edge = [Bool](repeating: false, count: run.matte.count)
         for y in 0..<run.height {
@@ -329,17 +295,12 @@ enum Refine {
         let gpu = try GPU()
         let (width, height) = (2048, 1365)
         let (pixels, matte) = Refine.scene(width: width, height: height)
-        // DA3's sky seed is 756 px on the long side: 2.7 frame pixels a seed pixel.
         let raster = try Refine.seed(matte: matte, width: width, height: height, seedWidth: 756, seedHeight: 504, binary: true)
         let result = try run(gpu, width: width, height: height, raster: raster, pixels: pixels, matte: matte)
         let refinedError = bandError(result.refined, result), seedError = bandError(result.bilinear, result)
         MaskRender.report("phantom band error: refined \(refinedError), seed bilinear \(seedError)")
-        // R8 5.2 on a binary seed: 0.139 against bilinear's 0.172, a fifth lower.
         #expect(refinedError < 0.8 * seedError)
 
-        // Twigs of 1 to 6 px growing from the labelled trunk: the seed lost the thin ones (coverage near 1 on them); within the window of
-        // the trunk refinement brings them back partly, the thinner the paler, never to 0 (R8 5.8: twigs 0.1 to 0.3, the finest 0.7 to
-        // 0.85). Wires as thin in open sky, with nothing labelled in the window, cannot come back: a wrong label stays (R8 5.8, 4).
         func mean(_ values: [Float], rows: ClosedRange<Int>, columns: Range<Int>) -> Float {
             var sum: Float = 0, count: Float = 0
             for yTop in rows { for x in columns where result.matte[(height - 1 - yTop) * width + x] <= 0.5 {
@@ -364,7 +325,6 @@ enum Refine {
             #expect(near < seed - 0.15, "\(thickness) px twig, near the trunk")
         }
         for (thickness, near, far, _) in twigs where thickness >= 4 { #expect(near < 0.3 && far < 0.3, "\(thickness) px twig") }
-        // The balusters (3 px at 12 px) return as bars: their middles darker than the gaps between them.
         let row = (height - 1 - Int(0.55 * Float(height))) * width
         var bars: Float = 0, gaps: Float = 0, nb: Float = 0, ng: Float = 0
         for x in Int(0.56 * Float(width))..<Int(0.74 * Float(width)) {
@@ -375,8 +335,6 @@ enum Refine {
         #expect(gaps / ng - bars / nb > 0.2)
     }
 
-    /// With nothing in the guide to follow, the filter keeps the seed: `a` is 0 and `b` is the seed boxed twice, which is the seed itself
-    /// wherever the seed is flat across the boxes.
     @Test func aFlatGuideGivesTheSeedBack() throws {
         let gpu = try GPU()
         let (width, height) = (1024, 683)
@@ -403,10 +361,6 @@ enum Refine {
         #expect(checked > 10_000)
     }
 
-    /// A seed misregistered by one frame pixel (a third of a seed pixel, about what S3 measured for Vision's stretch) or by a whole seed
-    /// pixel is absorbed at solid edges, the trunk, its twigs, the wires and the horizon: the refined coverage moves less than the seed
-    /// and keeps most of its gain over it (R8 5.8: up to about the window's radius). The comb and lattice, whose members are as wide as a
-    /// seed pixel, alias in a binary seed that moves, so there a shift changes the labels themselves; that is measured and reported.
     @Test func aOnePixelShiftIsAbsorbed() throws {
         let gpu = try GPU()
         let (width, height) = (2048, 1365)
@@ -424,8 +378,6 @@ enum Refine {
                 MaskRender.report("phantom shift \(shift) px, \(region): seed moves \(seedMove), refined \(refinedMove); error \(shiftedError) "
                                   + "(registered \(registered)) against the seed's \(seedError)")
                 guard columns < 1 else { continue }
-                // Absorbed: the refined edge moves a quarter of the seed's or less, and its error stays within 15 % of the registered
-                // seed's. That error includes the wires no window can recover, so it is not far under the seed's own.
                 #expect(refinedMove < 0.25 * seedMove, "\(shift) px")
                 #expect(shiftedError < 1.15 * registered && shiftedError < seedError, "\(shift) px")
             }
@@ -433,7 +385,6 @@ enum Refine {
     }
 }
 
-/// R8 section 13, row 10: statistics from the shared 2048 frame against the render's own, at 3800 px.
 @Suite struct MaskRefinerStatisticsTests {
     @Test func canonicalAgainstOwnStatisticsAt3800() throws {
         let gpu = try GPU()
@@ -457,14 +408,11 @@ enum Refine {
         let worst = differences.max() ?? 0, p99 = Refine.p99(differences)
         let past = Float(differences.filter { $0 > 0.02 }.count) / Float(differences.count)
         MaskRender.report("canonical against own statistics at 3800: max \(worst), p99 \(p99), share past 0.02 \(past)")
-        // R8's list asks for 0.02 at the max; its own measurement on real twigs was p99 0.018, max 0.085. On this phantom's 2 px
-        // lattice the max is about 0.3 (the report's correction); the bound is held at p99, and to a sliver of pixels past 0.02.
         #expect(p99 < 0.02)
         #expect(past < 0.005)
     }
 }
 
-/// Tier 1 and tier 2 in the render: which mask takes which, and each against the CPU.
 @Suite struct MaskRefinerTierTests {
     private let picture = try! MaskSpace(width: 7008, height: 4672)
 
@@ -473,24 +421,21 @@ enum Refine {
         let sky = try Refine.component(.sky, seed), subject = try Refine.component(.subject, seed)
         let exposure = try ManualAdjustments(exposureEV: -1), tone = try ManualAdjustments(highlights: -40)
         let masks = [
-            Mask(components: [sky], adjustments: exposure),                                    // 0: tier 2
-            Mask(components: [sky], adjustments: tone),                                        // 1: tone only, tier 1
-            Mask(components: [sky, MaskRender.linear(0, 0, 0, 1)], adjustments: exposure),     // 2: composed, tier 2
-            Mask(isEnabled: false, components: [subject], adjustments: exposure),              // 3: off
-            Mask(components: [subject], amount: 0, adjustments: exposure),                     // 4: Amount 0
-            Mask(components: [try Refine.component(.background, seed)], adjustments: exposure), // 5: tier 2, inverted
-            Mask(components: [try Refine.component(.subject, seed, invert: true)], adjustments: exposure), // 6: tier 2, inverted
-            Mask(components: [try Refine.component(.person, seed, invert: true)], adjustments: exposure), // 7: tier 2, inverted
-            Mask(components: [try Refine.component(.person, seed)], adjustments: exposure),     // 8: a fifth: tier 1
+            Mask(components: [sky], adjustments: exposure),
+            Mask(components: [sky], adjustments: tone),
+            Mask(components: [sky, MaskRender.linear(0, 0, 0, 1)], adjustments: exposure),
+            Mask(isEnabled: false, components: [subject], adjustments: exposure),
+            Mask(components: [subject], amount: 0, adjustments: exposure),
+            Mask(components: [try Refine.component(.background, seed)], adjustments: exposure),
+            Mask(components: [try Refine.component(.subject, seed, invert: true)], adjustments: exposure),
+            Mask(components: [try Refine.component(.person, seed, invert: true)], adjustments: exposure),
+            Mask(components: [try Refine.component(.person, seed)], adjustments: exposure),
         ]
-        // Four at most, in list order: the fifth and sixth (7 and 8) read their slices. Mask 2 is composed: its fields at 9 and 10.
         #expect(MaskRefiner.perPixelSlots(masks) == [0, 2, 5, 6])
         #expect(MaskRefiner.perPixelPlan(masks).map(\.composedLow) == [nil, 9, nil, nil])
         #expect(MaskRefiner.perPixelSelection(masks[2])?.alone == false && MaskRefiner.perPixelSelection(masks[0])?.alone == true)
-        // Two selections in one mask are not affine in either: tier 1. A selection subtracted alone is composed, not alone.
         #expect(MaskRefiner.perPixelSelection(Mask(components: [sky, subject], adjustments: exposure)) == nil)
         #expect(MaskRefiner.perPixelSelection(Mask(components: [try Refine.component(.sky, seed, operation: .subtract)], adjustments: exposure))?.alone == false)
-        // Composed fields take slots after the masks': fourteen masks leave two for a composite; fifteen leave one, and it reads its slice.
         let tones = Array(repeating: Mask(components: [MaskRender.everywhere], adjustments: tone), count: 14)
         #expect(MaskRefiner.perPixelPlan(Array(tones.prefix(13)) + [masks[2]]).map(\.composedLow) == [14])
         #expect(MaskRefiner.perPixelPlan(tones + [masks[2]]).isEmpty)
@@ -499,20 +444,17 @@ enum Refine {
         #expect(MaskRefiner.perPixelSelection(masks[0])?.inverted == false)
         let backgroundInverted = Mask(components: [try Refine.component(.background, seed, invert: true)], adjustments: exposure)
         #expect(MaskRefiner.perPixelSelection(backgroundInverted)?.inverted == false)
-        // Another mask's slider does not change a mask's tier; its own Exposure and its place do.
         var moved = masks
         moved[1].adjustments = try ManualAdjustments(highlights: 80)
         #expect(MaskRefiner.perPixelSlots(moved) == [0, 2, 5, 6])
     }
 
-    /// A seed of 255 everywhere refines to coverage exactly 1 (a of 0, b of 1), so a smart mask over it renders as the gradient that
-    /// covers the frame, in either tier; a Background of a seed of 0, the same. Through the whole film, densities and halo.
     @Test func aSeedThatCoversEverythingRendersAsTheWholeFrameMask() throws {
         let gpu = try GPU()
         gpu.maskRefiner.seeds = Refine.Seeds([try Refine.constant(255), try Refine.constant(0)])
         let negative = try MaskRender.Negative(gpu, stock: LightCompilerBaselineTests.toyStock())
         let values = try ManualAdjustments(exposureEV: -1.5, highlights: -30, whites: 20, blacks: -30)
-        for width in [1200, 640] {   // tier 2 and tier 1
+        for width in [1200, 640] {
             let (pixels, _) = Refine.scene(width: width, height: width * 2 / 3)
             let frame = try MaskRender.frame(gpu, pixels, width: width, picture: picture)
             func settings(_ component: MaskComponent) throws -> DevelopSettings {
@@ -528,12 +470,9 @@ enum Refine {
         }
     }
 
-    /// Tier 2 per pixel, as the kernels evaluate it (`local_mask_coverage_probe`), against the CPU: the same coefficients read back to
-    /// within the sampler's rounding, and against the double-precision reference within the half float's. Tier 1's slice against the
-    /// CPU at its texels.
     @Test func tierTwoAndTierOneAgainstTheCPU() throws {
         let gpu = try GPU()
-        let (width, height) = (2400, 1600)   // past the slice, so the guide frame is the decode area-averaged to 2048
+        let (width, height) = (2400, 1600)
         let (pixels, matte) = Refine.scene(width: width, height: height)
         let raster = try Refine.seed(matte: matte, width: width, height: height, seedWidth: 378, seedHeight: 252, binary: true)
         gpu.maskRefiner.seeds = Refine.Seeds([raster])
@@ -550,7 +489,7 @@ enum Refine {
         #expect(masks.refinement.refined == 0b11 && masks.refinement.slot.x == 1 && masks.refinement.slot.y == 2)
         #expect(masks.refinement.invert == 0b10)
         let k = Refine.coefficients(try #require(masks.refinedCoefficients[0])), cw = 378, ch = 252
-        let kb = Refine.coefficients(try #require(masks.refinedCoefficients[1]))   // Background: Subject's constants
+        let kb = Refine.coefficients(try #require(masks.refinedCoefficients[1]))
         let guide = try guidePixels(gpu, frame)
         let size = masks.coverage.slots.size
         #expect(guide.count == size.width * size.height)
@@ -571,11 +510,9 @@ enum Refine {
         #expect(sampled < 0.003)
         #expect(cpu < 0.005)
         #expect(inverse < 0.003)
-        // The gradient is untouched by tier 2: the slice's own bilinear read.
         #expect(slice.contains { $0 > 0.5 })
 
-        // Tier 1: the slice's texels against the refined value at the guide frame's texel, which is the decode area-averaged there.
-        let field = masks.coverage.values(slot: 1)   // top row first
+        let field = masks.coverage.values(slot: 1)
         var tierOne: Float = 0
         for yTop in stride(from: 0, to: size.height, by: 5) {
             for x in stride(from: 0, to: size.width, by: 5) {
@@ -590,11 +527,6 @@ enum Refine {
         #expect(tierOne < 0.003)
     }
 
-    /// A smart selection composes with gradients, brushes and another selection in one mask as any component does. In the slice (tier
-    /// 1) each mask's field is the CPU's composition of the same refined values at its texels. A mask with one selection carrying
-    /// Exposure takes tier 2 composed: its two composed fields are the composition with the selection at 0 and at 1, and per pixel its
-    /// coverage is the composition with the gradient or brush at the pixel and the refined value from the pixel's own light. Sky less a
-    /// radial, Sky less a soft Subtract brush (the plan's repair), and Sky with Background (two selections: tier 1).
     @Test func aComposedSmartMaskBakesItsCompositionAndTakesTierTwo() throws {
         let gpu = try GPU()
         let (width, height) = (2400, 1600)
@@ -616,7 +548,6 @@ enum Refine {
         let scene = try Refine.scene(renderer, frame, DevelopSettings(manual: try MaskRender.manual(masks: masks)))
         let inputs = try #require(scene.masks)
         let slots = inputs.coverage.slots
-        // Masks 0 and 2 take tier 2 composed, their fields in slots 3 and 4, 5 and 6; mask 1, with two selections, its slice.
         #expect(inputs.refinement.refined == 0b11 && inputs.refinement.composed == 0b11 && inputs.refinement.invert == 0)
         #expect(inputs.refinement.slot.x == 0 && inputs.refinement.slot.y == 2)
         #expect(slots.composed == [MaskSlots.Composed(mask: 0, low: 3), MaskSlots.Composed(mask: 2, low: 5)])
@@ -632,7 +563,6 @@ enum Refine {
             MaskRefiner.refined(selection.kind == .background ? backgroundK : skyK, width: 378, height: 252, uv: uv, rgb: rgb)
         }
         let field = BrushField([stroke])
-        /// The CPU's composition of `program` at `q`, each refined raster taking `value`, a brush its CPU field.
         func compose(_ program: MaskProgram, at q: SIMD2<Float>, _ value: (SmartSelection) -> Float) -> Float {
             program.coverage(at: q) { index, at in
                 switch program.rasters[index] {
@@ -660,7 +590,6 @@ enum Refine {
                 }
             }
         }
-        // Tier 2, per pixel: the probe against the composition at the pixel's own point and light.
         var tierTwo: [Float] = [0, 0]
         for (index, slot) in [0, 2].enumerated() {
             let program = try MaskProgram(masks[slot].coverage), probe = try Refine.probe(gpu, frame, scene, slot: slot)
@@ -678,13 +607,11 @@ enum Refine {
         #expect(tierTwo[0] < 0.004 && tierTwo[1] < 0.004)
     }
 
-    /// The guide frame a session makes for `frame`, read back, row 0 the bottom.
     private func guidePixels(_ gpu: GPU, _ frame: LinearFrame) throws -> [SIMD3<Float>] {
         let texture = try gpu.maskRefiner.guideFrame(for: frame, size: MaskFieldSize(picture: try frame.maskPicture))
         return MaskRender.read(texture)
     }
 
-    /// Below `perPixelMinimumLongSide` (the sheet and strip) every mask reads its slice, and nothing is kept of the coefficients.
     @Test func theSheetTakesTierOneAndKeepsNoCoefficients() throws {
         let gpu = try GPU()
         let (pixels, matte) = Refine.scene(width: 960, height: 640)
@@ -697,9 +624,7 @@ enum Refine {
         let scene = try Refine.scene(renderer, frame, settings)
         #expect(scene.masks?.refinement.refined == 0)
         #expect(gpu.maskRefiner.residentBytes == 0 && gpu.maskRefiner.statistics.builds == 1)
-        // The sheet's decode is its own guide frame: no guide frame made.
         #expect(gpu.maskRefiner.statistics.guideFrames == 0)
-        // A slider: the slice is kept, so nothing is built again.
         let slid = DevelopSettings(manual: try MaskRender.manual(masks: [
             Mask(components: [try Refine.component(.sky, raster)], adjustments: try ManualAdjustments(exposureEV: 0.7))]))
         _ = try renderer.render(frame, settings: slid)
@@ -707,7 +632,6 @@ enum Refine {
     }
 }
 
-/// What the cache keeps, and what refuses.
 @Suite struct MaskRefinerCacheTests {
     private let picture = try! MaskSpace(width: 7008, height: 4672)
 
@@ -723,18 +647,14 @@ enum Refine {
             let settings = DevelopSettings(manual: try MaskRender.manual(masks: [Mask(components: [component], adjustments: try ManualAdjustments(exposureEV: ev))]))
             _ = try renderer.render(frame, settings: settings)
         }
-        // A 1200 px frame is smaller than the slice, so it is its own guide frame: none is made.
         #expect(gpu.maskRefiner.statistics.builds == 1 && gpu.maskRefiner.statistics.guideFrames == 0)
         #expect(gpu.maskFields.statistics.bakes == 1)
-        // Its coefficients and its refined field at the slice's size, which the bake read: 6.35 MB, 6.70 as Metal allocates them.
         let kept = 378 * 252 * 8 + 2048 * 1365 * 2
         #expect(gpu.maskRefiner.residentBytes >= kept && gpu.maskRefiner.residentBytes < kept + (512 << 10))
-        // The same pixels in another decode: refined again, its own field.
         let again = try MaskRender.frame(gpu, pixels, width: 1200, picture: picture)
         let settings = DevelopSettings(manual: try MaskRender.manual(masks: [Mask(components: [component], adjustments: try ManualAdjustments(exposureEV: -1))]))
         _ = try renderer.render(again, settings: settings)
         #expect(gpu.maskRefiner.statistics.builds == 2 && gpu.maskFields.statistics.bakes == 2)
-        // A develop's limit keeps nothing between frames.
         gpu.maskRefiner.maximumBytes = 0
         #expect(gpu.maskRefiner.residentBytes == 0)
     }
@@ -753,14 +673,12 @@ enum Refine {
         #expect(throws: MaskRefinerError.seedUnavailable(raster.identity)) { try renderer.render(frame, settings: try settings(smart)) }
         let pending = MaskComponent(shape: .smart(SmartSelection(kind: .person)))
         #expect(throws: MaskRefinerError.selectionPending(.person)) { try renderer.render(frame, settings: try settings(pending)) }
-        // Off, or with no slider, a smart mask is not read.
         let idle = DevelopSettings(manual: try MaskRender.manual(masks: [Mask(components: [smart])]))
         _ = try renderer.render(frame, settings: idle)
         #expect(!gpu.maskRefiner.hasPipelines)
     }
 }
 
-/// What the develop's memory gate counts for a frame's smart masks.
 @Suite struct MaskRefinerDevelopBytesTests {
     @Test func threeSmartMasksCountTheirPeak() throws {
         let picture = try MaskSpace(width: 7008, height: 4672)
@@ -771,10 +689,7 @@ enum Refine {
         let three = try MaskSet(masks: [sky, person, subject].map { Mask(components: [$0], adjustments: exposure) })
         let bytes = MaskRefiner.developBytes(masks: three, picture: picture)
         MaskRender.report("develop bytes for Sky, Person and Subject: \(bytes) (\(bytes >> 20) MiB)")
-        // The guide frame 22.4 MB, coefficients 3.0 + 6.1 + 2.1 MB, three refined fields 16.8 MB, the person matte's working set and
-        // seed 32.5 MB.
         #expect(bytes > 80_000_000 && bytes < 86_000_000)
-        // The same seed twice counts once; a smart mask that is off, or none, nothing.
         let twice = try MaskSet(masks: [Mask(components: [sky], adjustments: exposure), Mask(components: [sky], adjustments: exposure)])
         #expect(MaskRefiner.developBytes(masks: twice, picture: picture) == MaskRefiner.developBytes(masks: try MaskSet(masks: [twice.masks[0]]), picture: picture))
         #expect(MaskRefiner.developBytes(masks: try MaskSet(masks: [Mask(isEnabled: false, components: [sky], adjustments: exposure)]), picture: picture) == 0)
@@ -782,9 +697,6 @@ enum Refine {
     }
 }
 
-/// A frame whose masks are gradients renders through the gradient path without waking the refiner: the bake, the kernels and the
-/// keys of gradients are unchanged. Originally taken at `bceb32a`; re-recorded on `main` at `e5bca7c7` on 2026-11-23 (macOS 27.2
-/// build 26B123), after scene gamut compression, `RenderGraph.version` 2026-11-19-1.
 @Suite struct MaskRefinerPhaseOneTests {
     @Test func aFrameWithoutSmartMasksRendersAsPhaseOne() throws {
         let gpu = try GPU()
@@ -807,8 +719,6 @@ enum Refine {
         #expect(!gpu.maskRefiner.hasPipelines)
     }
 
-    /// Recorded on `main` at `e5bca7c7` on 2026-11-23 (macOS 27.2 build 26B123), after scene gamut compression,
-    /// `RenderGraph.version` 2026-11-19-1.
     static let phaseOne = ["1d5b34b9679812f6f60def0a42bd94bcd972dd82af64f14b47563b1b53ad6812",
                            "52541320f80b2e26abf53a56fcd2827f6bcf0e4aee70f50b8dc5999dafee6fd3"]
 }
@@ -820,7 +730,6 @@ extension MaskRefinerCacheTests {
         let b = ResolvedLensCorrection.identity.geometry
         let raster = try MaskRaster(width: 64, height: 48, plane: (0..<(64 * 48)).map { $0 % 64 < 20 ? 255 : 0 })
         let remap = try #require(LensRemap(from: b, to: a, extent: picture.extent))
-        // Independent bilinear read at each destination texel centre, with the seed's top-left origin.
         func sample(_ p: MaskPoint) -> Float {
             let x = p.x / picture.extent.x * Float(raster.width) - 0.5
             let y = p.y / picture.extent.y * Float(raster.height) - 0.5

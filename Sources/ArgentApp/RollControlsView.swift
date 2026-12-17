@@ -3,14 +3,12 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-/// Which values a line of roll controls sets: the whole roll's, or the open frame's own.
 enum ControlsScope: Equatable, Sendable {
     case roll
     case frame
 
     init(frame: Frame?) { self = frame == nil ? .roll : .frame }
 
-    /// What the line says it sets: "Whole roll" or "This frame".
     var title: String {
         switch self {
         case .roll: "Whole roll"
@@ -19,7 +17,6 @@ enum ControlsScope: Equatable, Sendable {
     }
 }
 
-/// Content for the dock's settings popover. The parent owns presentation and padding.
 struct RollControlsView: View {
     let frame: Frame?
     @Environment(\.dismiss) private var dismiss
@@ -69,7 +66,6 @@ struct RollControlsView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(ControlsScope(frame: frame).title)
-            // One roll, one look: with a frame open, the roll's film look stays the roll's, under its own heading.
             if frame != nil, let stock = filmLookStock {
                 SectionDivider()
                 VStack(alignment: .leading, spacing: 8) {
@@ -86,8 +82,6 @@ struct RollControlsView: View {
         .accessibilityLabel("Film settings")
     }
 
-    /// The roll's own stock, where it offers a film look beyond its own (`RollControls.offersFilmLook`); `nil` while the
-    /// roll's stock is missing, since the fallback it previews through is not the roll's.
     private var filmLookStock: Stock? {
         guard model.missingRollStockID == nil, let stock = model.currentStock, RollControls.offersFilmLook(stock) else { return nil }
         return stock
@@ -150,33 +144,22 @@ struct RollControlsView: View {
         .modifier(FrameOverrideIndicator(isOwn: override != nil))
     }
 
-    /// "800, one stop under", or the position's name when no stock is loaded.
     static func ratedAtItem(_ position: RollControls.RatedAt, boxSpeed: Float) -> String {
         boxSpeed > 0 ? "\(position.iso(boxSpeed: boxSpeed)), \(position.title.lowercased())" : position.title
     }
 
-    /// A pop-up's face: the speed alone ("800"; the stock's box speed says how far it is from
-    /// it, and the help tag says it in words), or the position's name when no stock is loaded.
-    /// ISO speeds read without a grouping separator: 1600, not 1,600.
     static func ratedAtFace(_ position: RollControls.RatedAt, boxSpeed: Float) -> String {
         boxSpeed > 0 ? "\(position.iso(boxSpeed: boxSpeed))" : position.title
     }
 
-    /// The item that makes a frame follow the roll again: "Same as roll, 400, box speed".
     static func sameAsRollItem(_ rollValue: String) -> String { "Same as roll, " + rollValue }
 
-    /// For VoiceOver and the help tags in the frame view: whether the value is the frame's own or
-    /// the roll's.
     static func ownership(_ scope: ControlsScope, isOwn: Bool) -> String {
         guard scope == .frame else { return "" }
         return isOwn ? ", this frame only" : ", same as roll"
     }
 }
 
-/// The roll's film look, each choice only where the roll's stock offers it: its processing, the medium it prints on, the
-/// film format whose gate scales its grain, halation and optics, the light it was shot under, and its emulsion optics. They
-/// are the roll's alone: one roll, one look, and a frame that develops through another stock keeps only what that stock
-/// offers (`RollControls.filmLook(for:)`).
 struct RollFilmLookControls: View {
     let stock: Stock
     @Environment(RollModel.self) private var model
@@ -233,7 +216,6 @@ struct RollFilmLookControls: View {
         }
     }
 
-    /// "35 mm" or "120".
     static func title(of format: FilmFormat) -> String {
         switch format {
         case .mm35: "35 mm"
@@ -241,7 +223,6 @@ struct RollFilmLookControls: View {
         }
     }
 
-    /// What the stock prints on before a print medium is chosen: the print it models, or its medium.
     static func ownPrint(_ stock: Stock) -> String {
         if let print = stock.modelledPrint { return print }
         switch stock.printMedium {
@@ -282,7 +263,6 @@ struct RollFilmLookControls: View {
     }
 }
 
-/// Marks a pop-up when the open frame has its own value.
 struct FrameOverrideIndicator: ViewModifier {
     let isOwn: Bool
 
@@ -308,13 +288,11 @@ struct FrameOverrideIndicator: ViewModifier {
     }
 }
 
-/// Rated at: the roll's, or with a frame its own, with "Same as roll" in the menu.
 struct RatedAtControl: View {
     let frame: Frame?
     @Environment(RollModel.self) private var model
 
     var body: some View {
-        // The speeds follow the stock the frame develops through, its own or the roll's.
         let box = (frame.flatMap(model.stock(for:)) ?? model.currentStock)?.boxSpeed ?? 0
         let own = frame.map { model.frameControls($0) } ?? FrameControls()
         let current = frame.map { model.controls(for: $0) } ?? model.controls
@@ -372,7 +350,6 @@ struct RatedAtControl: View {
     }
 }
 
-/// Lab balance: the roll's, or with a frame its own, with "Same as roll" in the menu.
 struct LabBalanceControl: View {
     let frame: Frame?
     @Environment(RollModel.self) private var model
@@ -431,8 +408,6 @@ struct LabBalanceControl: View {
     }
 }
 
-/// Grain: the roll's, the Develop page's choice, so the previews and the develops keep matching; or with
-/// a frame its own, with "Same as roll" in the menu.
 struct GrainControl: View {
     let frame: Frame?
     @Environment(RollModel.self) private var model
@@ -487,12 +462,6 @@ struct GrainControl: View {
     }
 }
 
-/// Halation: the roll's, kept for every roll as Grain is, or with a frame its own. 0 to 200, where 100 is the stock's own
-/// halation, in a recessed Liquid Glass scrubber bar matching the menus above it. A gesture's steps go to the frame view's
-/// print alone, and the roll or the frame takes the value as it ends (`RollModel.printedHalation`), since each write saves
-/// every frame's choices. With a frame, the bar's default detent and reset are "same as roll", and an inline dock-accent dot,
-/// tint and readout mark a frame override without wrapping the row in a box. Disabled where the stock has no halation, and
-/// while no stock is loaded.
 struct HalationControl: View {
     let frame: Frame?
     @Environment(RollModel.self) private var model
@@ -501,7 +470,6 @@ struct HalationControl: View {
         let roll = model.output.halation
         let value = frame.map(model.halation(for:)) ?? roll
         let own = frame.map { model.frameControls($0).halation != nil } ?? false
-        // The stock the control acts on: the frame's, its own or the roll's, or on the sheet the roll's.
         let stock = if let frame { model.stock(for: frame) } else { model.currentStock }
         let unavailable = stock.map { $0.halation == nil ? "\($0.displayName) has no halation." : nil } ?? "No stock is loaded."
         let defaultValue = frame != nil ? roll : OutputSettings.defaultHalation
@@ -538,15 +506,12 @@ struct HalationControl: View {
         )
     }
 
-    /// The row's menu's way back to the roll's value, off while the frame follows the roll already, and while the row is
-    /// disabled (its stock has no halation), so a frame's own kept for its stock's return is not cleared from a disabled row.
     @MainActor static func sameAsRoll(_ frame: Frame, roll: Int, isOwn: Bool, isAvailable: Bool = true,
                                       model: RollModel) -> MenuEntry {
         .action("film.halationSameAsRoll", RollControlsView.sameAsRollItem(AdjustmentSliderSpec.halation.formatted(Float(roll))),
                 isEnabled: isOwn && isAvailable) { model.setHalation(nil, for: frame) }
     }
 
-    /// The bar's context menu: "Same as roll" for a frame, then "Reset Halation".
     @MainActor static func menuEntries(frame: Frame?, roll: Int, value: Int, isOwn: Bool, isAvailable: Bool,
                                        isDragging: Bool, model: RollModel,
                                        reset: @escaping @MainActor () -> Void) -> [MenuEntry] {
@@ -561,7 +526,6 @@ struct HalationControl: View {
         return MenuEntry.sections([sameAsRoll, resetRow])
     }
 
-    /// Maps a horizontal pointer coordinate along the bar's width to a clamped Halation integer (0...200).
     static func value(at x: CGFloat, width: CGFloat, range: ClosedRange<Int> = OutputSettings.halationRange) -> Int {
         guard width > 0 else { return OutputSettings.defaultHalation }
         let fraction = min(1, max(0, x / width))
@@ -569,13 +533,10 @@ struct HalationControl: View {
         return min(range.upperBound, max(range.lowerBound, range.lowerBound + Int((fraction * span).rounded())))
     }
 
-    /// Scrubs Halation relatively from `start` by `steps` (positive right, negative left), clamped to `spec.range`.
     static func scrubbed(from start: Int, steps: CGFloat, spec: AdjustmentSliderSpec = .halation) -> Int {
         Int(spec.scrubbed(from: Float(start), steps: steps).rounded())
     }
 
-    /// Advances a readout scrub by horizontal drag `delta` (10x when `largeStep` is held), clamping accumulated steps
-    /// to the reachable range around `start` so overshooting 0 or 200 reverses immediately without dead travel.
     static func advanceScrub(steps: CGFloat, delta: CGFloat, from start: Int, largeStep: Bool,
                              spec: AdjustmentSliderSpec = .halation) -> (steps: CGFloat, value: Int) {
         let stepSize = CGFloat(max(spec.step, Float.leastNonzeroMagnitude))
@@ -593,7 +554,6 @@ struct HalationControl: View {
     }
 }
 
-/// Coalesces high-rate pointer drags to `AdjustmentSlider.dragWriteInterval`, flushing the final value on release.
 @MainActor
 private final class HalationDragThrottle {
     private var pending: Int?
@@ -631,13 +591,11 @@ private final class HalationDragThrottle {
     }
 }
 
-/// Identifies the editing target for typed Halation input, so a non-optional value distinguishes roll edits from nil.
 private enum HalationSnapshot: Equatable, Sendable {
     case roll
     case frame(URL)
 }
 
-/// Recessed Liquid Glass horizontal scrubber bar for Film settings' Halation control.
 private struct HalationScrubberBar: View {
     let spec: AdjustmentSliderSpec
     let value: Int
@@ -696,7 +654,6 @@ private struct HalationScrubberBar: View {
 
         VStack(alignment: .leading, spacing: 4) {
             ZStack {
-                // Interactive track layer: well, animated fill, default detent pips, and leading edge needle.
                 Animated(value: CGFloat(current)) { animatedValue in
                     trackSurface(for: animatedValue, shape: shape, showsTint: showsTint)
                         .transaction { $0.animation = nil }
@@ -706,7 +663,6 @@ private struct HalationScrubberBar: View {
                 .pointerStyle(isActive && !numberFocused ? .columnResize : nil)
                 .gesture(barDrag, isEnabled: isActive && !numberFocused)
 
-                // Foreground labels and trailing controls.
                 HStack(spacing: 6) {
                     HStack(spacing: 6) {
                         Text(verbatim: spec.title)
@@ -738,7 +694,6 @@ private struct HalationScrubberBar: View {
                 .padding(.leading, 11)
                 .padding(.trailing, 6)
 
-                // Kept mounted so clicking the value focuses it on the first click without shifting the reset button.
                 inlineNumberField
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, 6)
@@ -843,7 +798,6 @@ private struct HalationScrubberBar: View {
             let needleWidth: CGFloat = (isHovered || isDragging) ? 3 : 2.5
 
             ZStack(alignment: .leading) {
-                // Recessed well + subtle top depth shadow.
                 shape.fill(Graphite.ink(isDark ? 0.055 : 0.045))
                 LinearGradient(
                     colors: [Color.black.opacity(isDark ? 0.22 : 0.06), .clear],
@@ -853,7 +807,6 @@ private struct HalationScrubberBar: View {
                 .frame(height: 4)
                 .frame(maxHeight: .infinity, alignment: .top)
 
-                // Luminous translucent glass fill.
                 if fillWidth > 0.5 {
                     ZStack(alignment: .top) {
                         LinearGradient(
@@ -872,7 +825,6 @@ private struct HalationScrubberBar: View {
                     .frame(width: fillWidth, height: size.height)
                 }
 
-                // Top and bottom edge pips at the default/roll value (e.g. 100).
                 if defaultFraction > 0.02 && defaultFraction < 0.98 {
                     let detentX = defaultFraction * size.width
                     VStack(spacing: 0) {
@@ -885,7 +837,6 @@ private struct HalationScrubberBar: View {
                     .position(x: detentX, y: size.height / 2)
                 }
 
-                // Leading edge needle.
                 if fraction > 0.001 {
                     let needleX = min(size.width - 1 - needleWidth / 2,
                                       max(1 + needleWidth / 2, fillWidth - needleWidth / 2))
@@ -980,8 +931,6 @@ private struct HalationScrubberBar: View {
         .gesture(valueClickOrDrag, isEnabled: isActive)
     }
 
-    // MARK: Gestures & Keyboard
-
     private var barDrag: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.barSpace))
             .onChanged { gesture in
@@ -1005,7 +954,6 @@ private struct HalationScrubberBar: View {
             }
     }
 
-    /// Click on the number edits it inline; dragging past 3 pt scrubs relative to its starting value (Shift in 10x steps).
     private var valueClickOrDrag: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.barSpace))
             .onChanged { gesture in
@@ -1116,8 +1064,6 @@ private struct HalationScrubberBar: View {
     }
 }
 
-/// Clears a frame's own stock, Rated at, Lab balance, grain and halation, so it follows the roll again (Frame >
-/// Same as Roll); disabled while it has none.
 struct SameAsRollButton: View {
     let frame: Frame
     @Environment(RollModel.self) private var model

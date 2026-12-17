@@ -1,9 +1,6 @@
-/// A kernel text the masked kernels are generated from no longer reads as the generator expects. It fails the first render with
-/// masks, in every test that renders one, rather than print a frame through a kernel that lost its masks.
 public enum LocalMaskShaderError: Error, Equatable, CustomStringConvertible {
     case kernelMissing(String)
     case editDidNotApply(kernel: String, text: String, count: Int)
-    /// An edit left the plain scene mapping in a masked kernel, so that read would have ignored the masks.
     case unmaskedRead(kernel: String)
 
     public var description: String {
@@ -17,17 +14,11 @@ public enum LocalMaskShaderError: Error, Equatable, CustomStringConvertible {
 }
 
 extension ShaderSource {
-    /// The kernels a frame with masks takes in place of today's: the Negative LUT pass with and without halation and the tone step, the
-    /// halation source and the halo's mix. Print-stage kernels have no masked copy: a mask's balance reaches the print through the dye amounts
-    /// the Negative LUT pass writes, where its coverage is already the pixel's own.
     static let localMaskKernels = ["apply_lut3d", "apply_lut3d_halation", "apply_lut3d_toned", "apply_lut3d_halation_toned",
                                    "halation_source", "halation_mix"]
 
-    /// `name` with the suffix a masked kernel has.
     static func localMaskName(_ name: String) -> String { name + "_masked" }
 
-    /// The whole second library's source (plan section 4, rule 4): what today's kernels call, then the evaluation, then the masked kernels
-    /// made from today's kernels' own text, so a change to one reaches the other and today's keep their text. Each edit must apply once.
     static func localMaskLibrary() throws -> String {
         let shared = try [toneBase, lut3D, printTone].map(strippingKernels)
         var text = shared.joined(separator: "\n") + "\n" + localMaskEvaluation
@@ -37,10 +28,8 @@ extension ShaderSource {
         return text + localMaskCore
     }
 
-    /// `source` without its kernels: the structs and functions the masked kernels call. Today's kernels are in the first library, and
-    /// compiling them again would add about 90 ms to the first masked frame on a cold compile cache: 0.30 s against 0.39 s (measured).
     static func strippingKernels(_ source: String) throws -> String {
-        var text = source + "\n"   // the last kernel of a source has no line after it
+        var text = source + "\n"
         while let start = text.range(of: "kernel void ") {
             guard let end = text.range(of: "\n}\n", range: start.upperBound..<text.endIndex) else {
                 throw LocalMaskShaderError.kernelMissing(String(text[start.lowerBound...].prefix(60)))
@@ -50,7 +39,6 @@ extension ShaderSource {
         return text
     }
 
-    /// `name`'s kernel from `source` with the edits a masked kernel takes.
     static func localMaskKernel(_ name: String, in source: String) throws -> String {
         let opening = "kernel void \(name)("
         guard let start = source.range(of: opening), let end = source.range(of: "\n}\n", range: start.upperBound..<source.endIndex) else {
@@ -63,13 +51,10 @@ extension ShaderSource {
             guard count == 1 else { throw LocalMaskShaderError.editDidNotApply(kernel: name, text: old, count: count) }
             kernel = kernel.replacingOccurrences(of: old, with: new)
         }
-        // `scene_at(` is in `manual_scene_at(` too, so either plain read left behind fails here.
         guard !kernel.contains("scene_at(") else { throw LocalMaskShaderError.unmaskedRead(kernel: name) }
         return kernel + "\n"
     }
 
-    /// Each kernel's edits. Tier 2 is in the signature and the evaluation from the start (plan section 4, "Edges and the two tiers"), so
-    /// Phase 2 binds textures and sets a flag and cuts no kernel.
     private static func localMaskEdits(_ name: String) -> [(String, String)] {
         let signature = ("device const float *toneTables [[buffer(2)]],", """
         device const float *toneTables [[buffer(2)]], texture2d_array<float, access::sample> maskCoverage [[texture(5)]], \
@@ -82,20 +67,15 @@ extension ShaderSource {
         let masked = sceneArguments + ", maskCoverage, maskTables, masks, " + refinedArguments
         switch name {
         case "halation_source":
-            // The storage scale has a limit (`LocalMaskInputs.storageStopsLimit`), past which only light far beyond the film can clip.
             return [signature,
                     ("scene_at(float3(frame.read(uint2(x, y)).rgb), \(sceneArguments))",
                      "scene_masked_at(float3(frame.read(uint2(x, y)).rgb), " + masked),
                     ("out.write(half4(float4(averaged, 1.0f)), gid);",
                      "out.write(half4(float4(min(averaged, float3(\(halfLargest))), 1.0f)), gid);")]
         case "halation_mix":
-            // Plain `halation_mix` already caps at the largest finite half float, which summed masks need too; keep the line
-            // checked so an edit that drops the cap fails here.
             let capped = "out.write(half4(float4(min(sum.r * p.red, \(halfLargest)), min(sum.g * p.green, \(halfLargest)), 0.0f, 1.0f)), gid);"
             return [(capped, capped)]
         default:
-            // The balance joins the dye amounts the print pass shifts by Lab balance, so it is the same move, in the same units, per pixel. It
-            // is skipped altogether while no mask carries one, so a mask without one keeps its bits.
             return [signature, ("scene_at(float3(pixel.rgb), \(sceneArguments))",
                                 "scene_masked_at(float3(pixel.rgb), " + masked),
                     ("float3 rgb = sample_tetrahedral(lut, encoded, params.lutSize);",
@@ -103,12 +83,8 @@ extension ShaderSource {
         }
     }
 
-    /// The largest finite half float.
     private static let halfLargest = "65504.0f"
 
-    /// A smart mask's refined coverage, in the one text every library that evaluates it compiles: the masked kernels (tier 2, per
-    /// pixel), the coverage bake (tier 1, per slice texel) and the refiner, whose coefficients are made against this guide. The guide is
-    /// log luminance and chroma of the untouched decode, each over 8 (R8, R9); `MaskRefiner.guide` is the same in Swift.
     static let maskRefinedFunctions = """
         // The guide tier 2's coefficients are made against: log luminance and chroma of the untouched decode, each over 8 (R8, R9).
         static inline float3 mask_refined_guide(float3 rgb) {
@@ -125,8 +101,6 @@ extension ShaderSource {
         }
         """
 
-    /// The masked Light mapping of a frame pixel's own light, as the masked library compiles it: one text, so the two-input form
-    /// Presence's Dehaze needs (`manualSceneMaskedOf`) is made from it and not kept beside it.
     static let manualSceneMaskedAt = """
         static inline float3 manual_scene_masked_at(float3 rgb, float2 uv, texture2d<float, access::sample> base,
                                                     device const float *tables, constant ManualCurveParameters &p,
@@ -152,8 +126,6 @@ extension ShaderSource {
         }
         """
 
-    /// One evaluation of summed sliders (plan section 4's E1, T3's section 9), `LocalScene` line for line. Offsets and axes are the tables'
-    /// layout, so they are constants here and the parameter block holds only what an edit changes.
     static let localMaskEvaluation: String = {
         typealias L = LocalScene.Layout
         let levels = L.samples, lastLevel = L.samples - 1, lastKnot = L.knots - 1
@@ -408,8 +380,6 @@ extension ShaderSource {
         """
     }()
 
-    /// The evaluation on numbers from a buffer, for parity with `LocalScene` without the sampler in the way, as `tone_base_map` is for
-    /// the base: per input the guide, the base and sixteen coverages; per output `t` and the summed Exposure.
     private static let localMaskCore = """
 
     // Each pixel's coverage of one slot as the masked kernels see it, tier 2 included, from the same function: for tests, which hold

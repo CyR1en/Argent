@@ -5,11 +5,7 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// Section 4.1's guards in the app, on removals the model made (docs/remove-plan.md): a copy holds none, a paste never moves or
-/// drops one, each reset keeps or deletes them as the plan says, and with several frames selected Remove acts on the lead alone.
-/// A paste of everything pins anew, which needs a stock: `RemoveRollTests` has it.
 @MainActor @Suite(.serialized) struct RemoveGuardStateTests {
-    /// A step of the test's own, grouped by hand as `ManualStateTests` groups them.
     private func step(_ model: RollModel, _ change: () -> Void) {
         model.manualUndoManager?.beginUndoGrouping()
         change()
@@ -32,7 +28,6 @@ import Testing
         #expect(model.adjustmentsClipboard?.adjustments.removals.isEmpty == true)
         model.dismissClipboardNotice()
 
-        // Paste Only > Lens, from a frame with its own lens values: the values come, the removals stay this frame's.
         let other = try #require(model.roll?.frames.last)
         let lens = try LensSettings.default.setting(.vignette, to: 25)
         let copied = AdjustmentsClipboard(source: other.url, sourceName: other.name, origin: .auto,
@@ -60,14 +55,12 @@ import Testing
         let made = fixture.removals
         try #require(made.count == 2)
 
-        // Reset Lens and Reset Light are about their values alone.
         step(model) { model.resetLens(for: frame) }
         #expect(fixture.removals == made && model.manualAdjustments(for: frame).lens.hasDefaultValues)
         step(model) { model.resetLight(for: frame) }
         #expect(fixture.removals == made && model.manualAdjustments(for: frame).exposureEV == 0)
         #expect(model.hasManualAdjustments(frame), "a frame whose only edit is a removal is edited")
 
-        // Reset to Current Auto clears the whole edit, its removals with it, as one step.
         step(model) { model.resetManualAdjustments(for: frame) }
         #expect(model.manualEdits[frame.url] == nil && fixture.removals.isEmpty && fixture.rows.isEmpty)
         fixture.undo.undo()
@@ -76,7 +69,6 @@ import Testing
         #expect(fixture.removals.isEmpty)
         fixture.undo.undo()
 
-        // Reset to Original likewise, the Original staying the starting point.
         let verified = try SourceDigests.shared.digest(of: frame.url)
         let original = AutomaticBaseline.original(sourceSHA256: verified.sha256, stockID: "test", stockDigest: "digest", controls: .init(),
                                                   baseRender: Recipe.Render(settings: DevelopSettings(), grain: .off))
@@ -87,7 +79,6 @@ import Testing
         fixture.undo.undo()
         #expect(fixture.removals == made && model.manualAdjustments(for: frame).exposureEV == 0.5)
 
-        // Reset on the Remove tab deletes them alone.
         model.resetRemovals(for: frame)
         #expect(fixture.removals.isEmpty && model.manualAdjustments(for: frame).exposureEV == 0.5 && model.startingPoint(for: frame) == .original)
         #expect(fixture.steps.runs.count == 2, "no reset runs the model")
@@ -103,7 +94,6 @@ import Testing
         model.changeSelection { $0.selectAll(in: [frame.id, other.id]) }
         try #require(model.selected.count == 2 && model.selection == frame.id && model.canAdjust(other))
 
-        // Nothing of Remove reaches a frame that is selected and not the lead.
         model.removeTabShown(for: other)
         model.paintRemoval([CGPoint(x: 0.3, y: 0.4), CGPoint(x: 0.4, y: 0.4)], on: other)
         #expect(model.remove.frame == nil && model.remove.selection.coverage == nil && model.remove.selection.stroke.isEmpty)
@@ -116,7 +106,6 @@ import Testing
         await model.removalsSettled()
         #expect(model.manualAdjustments(for: other).removals == [theirs] && steps.runs.isEmpty && !fixture.undo.canUndo)
 
-        // A selection painted on the lead is the lead's, and Return on another frame removes nothing.
         model.removeTabShown(for: frame)
         model.paintRemoval([CGPoint(x: 0.3, y: 0.4), CGPoint(x: 0.4, y: 0.4)], on: frame)
         model.commitRemoval(on: other)
@@ -126,7 +115,6 @@ import Testing
         #expect(fixture.removals.count == 1 && steps.crops.map(\.frame) == [frame.url])
         #expect(model.manualAdjustments(for: other).removals == [theirs] && model.selected.count == 2)
 
-        // The lead moves: the selection made on the frame before is dropped, never carried.
         model.paintRemoval([CGPoint(x: 0.6, y: 0.4), CGPoint(x: 0.7, y: 0.4)], on: frame)
         #expect(model.remove.selection.canRemove)
         model.selection = other.id

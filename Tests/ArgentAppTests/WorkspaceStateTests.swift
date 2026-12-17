@@ -5,11 +5,7 @@ import SwiftUI
 import Testing
 @testable import ArgentApp
 
-/// The Graphite shell read from the model: the rail's pages, views and tools, and what the title
-/// strip says about the roll and the open frame.
 @MainActor @Suite(.serialized) struct WorkspaceStateTests {
-    /// A model without stocks over a roll of `raws` header-only raws, its bookmarks, recipes and
-    /// flags in a folder of the run's own.
     private static func withRoll(raws: Int = 3, _ body: @MainActor (RollModel) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-workspace-\(UUID().uuidString)")
         let roll = folder.appendingPathComponent("Workspace roll"), library = folder.appendingPathComponent("Library")
@@ -25,7 +21,6 @@ import Testing
         await model.flagSave?.value
     }
 
-    /// A raw's header alone, of a unique size so no two runs share a digest: enough for the scan.
     private static func writeHeader(_ url: URL) throws {
         func u16(_ value: Int) -> [UInt8] { [UInt8(value & 255), UInt8(value >> 8 & 255)] }
         func u32(_ value: Int) -> [UInt8] { (0..<4).map { UInt8(value >> (8 * $0) & 255) } }
@@ -36,11 +31,6 @@ import Testing
         try (Data(bytes) + Data(UUID().uuidString.utf8)).write(to: url, options: .atomic)
     }
 
-    /// The inspector's scroll view ran up under the window's title bar, where its clip hid it but
-    /// did not stop it taking clicks: with Adjust open, Compare and Develop did nothing (2026-11-05),
-    /// as with the zoomed photograph before it (2026-11-04). The title strip comes first. Since 2026-11-17 the panel's
-    /// head, its heading, histogram and tabs, stands over the scroll view, which begins under them and no longer reaches
-    /// the strip; the strip's clicks are asked for all the same, across the inspector's column.
     @Test func withAdjustOpenTheTitleStripKeepsItsClicks() async throws {
         try await Self.withRoll { model in
             let wasShown = model.isAdjustmentsShown
@@ -69,7 +59,6 @@ import Testing
                 panel = scrollViews(in: root).first(where: isInTheInspectorsColumn)
                 try await Task.sleep(for: .milliseconds(10))
             }
-            // What makes this a test of anything: the panel is up, and its scroll view is in its column.
             let scroller = try #require(panel, "no scroll view in the inspector's column")
             let column = scroller.convert(scroller.bounds, to: nil)
             #expect(column.maxY <= window.frame.height - Graphite.Metric.titleStripHeight, "the panel's scroll view runs under the title strip")
@@ -95,16 +84,12 @@ import Testing
         #expect(model.workspacePage == .rolls)
         model.showWorkspacePage(.settings)
         #expect(model.workspacePage == .settings)
-        // Roll in the rail without a roll still shows Rolls.
         model.showRoll()
         #expect(model.workspacePage == .rolls)
-        // And so does its Develop page.
         model.showDevelopPage()
         #expect(model.workspacePage == .rolls)
     }
 
-    /// Develop in the rail: the roll's Develop page, from the sheet or the frame view, which closing it goes back
-    /// to; a frame opened from its grid opens on the roll.
     @Test func theDevelopPageOpensFromTheRollAndGoesBackToWhereItWasLeft() async throws {
         try await Self.withRoll { model in
             let frames = try #require(model.roll?.frames)
@@ -113,35 +98,28 @@ import Testing
             model.toggleDevelopPage()
             #expect(model.workspacePage == .roll && !model.isFrameOpen)
 
-            // From the frame view the frame closes under the page's grid, and the page's close goes back to the
-            // frame view, on the frame selected in the grid by then.
             model.selection = frames[0].id
             model.showFrame()
             model.showDevelopPage()
             #expect(model.workspacePage == .develop && !model.isFrameOpen && model.selection == frames[0].id)
-            // The title names the roll and the frames the page shows, never the frame that was open.
             let title = WorkspaceTopBar.context(model)
             #expect(title.title == "Workspace roll" && title.subtitle == "3 frames")
             model.selection = frames[2].id
-            // Settings over the page, then the rail's Develop: the page again, with the same way back.
             model.showWorkspacePage(.settings)
             model.toggleDevelopPage()
             #expect(model.workspacePage == .develop)
             model.closeDevelopPage()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[2].id)
 
-            // A frame opened from the grid opens on the roll.
             model.showRoll()
             model.showDevelopPage()
             model.selection = frames[1].id
             model.openFrame()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
-            // The rail's Roll from the page is the sheet, whatever the page was opened from.
             model.showDevelopPage()
             model.showRoll()
             #expect(model.workspacePage == .roll && !model.isFrameOpen)
 
-            // The Details popover goes with its page.
             model.showDevelopPage()
             model.isIssueDetailsShown = true
             model.closeDevelopPage()
@@ -159,19 +137,16 @@ import Testing
             model.showRoll()
             #expect(!model.isFrameOpen)
 
-            // Adjust from the sheet opens the selected frame with its inspector.
             model.isAdjustmentsShown = false
             model.toggleAdjust()
             #expect(model.isFrameOpen && model.isAdjustmentsShown)
             model.toggleAdjust()
             #expect(model.isFrameOpen && !model.isAdjustmentsShown)
 
-            // Settings, then Adjust: back to the roll with the inspector rather than closing it.
             model.showWorkspacePage(.settings)
             model.toggleAdjust()
             #expect(model.workspacePage == .roll && model.isAdjustmentsShown)
 
-            // Stock from another page opens the panel on the roll; again closes it.
             model.isStockPanelShown = false
             model.showWorkspacePage(.rolls)
             model.toggleStockPanel()
@@ -179,7 +154,6 @@ import Testing
             model.toggleStockPanel()
             #expect(!model.isStockPanelShown)
 
-            // The split comparison is the frame view's and ends with it.
             model.isSplitComparing = true
             model.showRoll()
             #expect(!model.isSplitComparing)
@@ -193,7 +167,6 @@ import Testing
             model.showRoll()
             #expect(model.message == nil)
 
-            // A line over the roll itself stays until closed, whatever page the rail shows next.
             model.message = "Drop a folder or a card, not single files"
             model.showWorkspacePage(.settings)
             model.showWorkspacePage(.roll)
@@ -215,7 +188,6 @@ import Testing
             model.openRecent(path: recent.path)
             #expect(model.message == "Gone roll is not available")
 
-            // On the Rolls page the roll is marked, and a click tries again.
             let entry = try #require(model.library.first { $0.name == "Gone roll" })
             model.message = nil
             model.openLibraryRoll(id: entry.id)
@@ -242,7 +214,6 @@ import Testing
             #expect(sheet.title == "Workspace roll")
             #expect(sheet.subtitle == "3 frames")
             #expect(sheet.badge == nil)
-            // Its detail is the whole line the heading gave.
             #expect(sheet.detail == RollHeading.subtitle(model))
         }
     }
@@ -280,11 +251,9 @@ import Testing
             model.clearOverrides(for: frame)
             #expect(WorkspaceTopBar.context(model).subtitle == "2 of 3 · \(frame.name)")
 
-            // A flagged frame says so on its own line; no badge sits by the roll's name.
             model.setFlag(true, for: frame)
             #expect(model.isFlagged(frame))
             #expect(WorkspaceTopBar.context(model).subtitle == "2 of 3 · \(frame.name) · Flagged")
-            // A narrow title keeps the name and the flag before the place in the roll.
             #expect(WorkspaceTopBar.context(model).shortSubtitle == "\(frame.name) · Flagged")
             #expect(WorkspaceTopBar.context(model).badge == nil)
         }
@@ -297,20 +266,17 @@ import Testing
             model.toggleAdjust()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.isAdjustmentsShown)
 
-            // Develop -> Roll restores the open frame and keeps Adjust open.
             model.showDevelopPage()
             #expect(model.workspacePage == .develop && !model.isFrameOpen)
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.isAdjustmentsShown)
             #expect(model.shownFrame?.id == frames[1].id)
 
-            // Develop -> Settings -> Roll also restores the open frame.
             model.showDevelopPage()
             model.showWorkspacePage(.settings)
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
 
-            // Frame -> Settings -> Develop -> Roll saves the open frame before Develop closes it.
             model.showWorkspacePage(.settings)
             model.showDevelopPage()
             #expect(model.workspacePage == .develop && !model.isFrameOpen)
@@ -318,7 +284,6 @@ import Testing
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.isAdjustmentsShown)
             #expect(model.shownFrame?.id == frames[1].id)
 
-            // Frame -> Rolls -> Develop -> Roll also saves the open frame before Develop closes it.
             model.showWorkspacePage(.rolls)
             model.showDevelopPage()
             #expect(model.workspacePage == .develop && !model.isFrameOpen)
@@ -326,15 +291,12 @@ import Testing
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.isAdjustmentsShown)
             #expect(model.shownFrame?.id == frames[1].id)
 
-            // Frame -> Develop -> Settings -> Develop -> Roll preserves the saved return flag.
             model.showDevelopPage()
             model.showWorkspacePage(.settings)
             model.showDevelopPage()
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
 
-            // Frame -> Settings -> Develop -> Stock Panel clears the Develop return flag when returning to the sheet,
-            // so a subsequent Settings -> Roll stays on the contact sheet instead of reopening a frame.
             model.showWorkspacePage(.settings)
             model.showDevelopPage()
             model.toggleStockPanel()
@@ -343,31 +305,25 @@ import Testing
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && !model.isFrameOpen)
 
-            // Reopen the frame for the remaining room-memory assertions.
             model.showFrame()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
 
-            // Rolls -> Roll preserves the open frame.
             model.showWorkspacePage(.rolls)
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
 
-            // Settings -> Roll preserves the open frame.
             model.showWorkspacePage(.settings)
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[1].id)
 
-            // Clicking active Roll while inside a frame pops back to the contact sheet.
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && !model.isFrameOpen)
 
-            // Sheet -> Settings -> Develop -> Roll stays on the contact sheet.
             model.showWorkspacePage(.settings)
             model.showDevelopPage()
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && !model.isFrameOpen)
 
-            // Clicking active Roll again on the contact sheet stays on the contact sheet.
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && !model.isFrameOpen)
         }
@@ -379,13 +335,11 @@ import Testing
             model.selection = frames[2].id
             model.showFrame()
 
-            // Opened over a single frame: toggling or closing Settings returns to that frame.
             model.toggleSettingsPage()
             #expect(model.workspacePage == .settings)
             model.toggleSettingsPage()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[2].id)
 
-            // Opened over Develop: closing Settings returns to Develop, and Roll still restores the frame.
             model.showDevelopPage()
             model.showWorkspacePage(.settings)
             #expect(model.workspacePage == .settings)
@@ -394,7 +348,6 @@ import Testing
             model.selectRailRoll()
             #expect(model.workspacePage == .roll && model.isFrameOpen && model.shownFrame?.id == frames[2].id)
 
-            // Opened over Rolls: closing Settings returns to Rolls.
             model.showWorkspacePage(.rolls)
             model.toggleSettingsPage()
             #expect(model.workspacePage == .settings)
@@ -411,18 +364,15 @@ import Testing
             #expect(RailTooltip.content(for: .develop, model: model) == RailTooltip(title: "Develop", shortcut: "⌘D", status: nil))
             #expect(RailTooltip.content(for: .settings, model: model) == RailTooltip(title: "Settings", shortcut: "⌘,", status: nil))
 
-            // While Develop runs away from its page, Develop's tooltip adds the live frame count.
             var progress = DevelopProgress(total: 12)
             let frames = try #require(model.roll?.frames)
             progress.record(.developed(frames[0].url))
             progress.record(.developed(frames[1].url))
             model.developPhase = .developing(progress)
             #expect(RailTooltip.content(for: .develop, model: model).status == "Developing 2 of 12")
-            // On Develop itself, the rail stays quiet.
             model.showDevelopPage()
             #expect(RailTooltip.content(for: .develop, model: model).status == nil)
 
-            // Stopped develop away from Develop reports remaining count.
             model.developPhase = .idle
             model.lastDevelop = DevelopReport(frames: frames, outcomes: [.developed(frames[0].url), .stopped, .stopped],
                                               destination: FileManager.default.temporaryDirectory)
@@ -452,7 +402,6 @@ import Testing
             }
 
             model.maskModels.start()
-            // Uses actual download fraction (50%, 100%), not the scaled 0.92 ring fraction.
             continuation.yield(.downloading(0.5))
             try await waitFor { RailTooltip.content(for: .settings, model: model).status == "Downloading · 50%" }
             continuation.yield(.downloading(1.0))
@@ -465,7 +414,6 @@ import Testing
             try await waitFor { model.maskModels.phase == .running(.done) }
             #expect(RailTooltip.content(for: .settings, model: model).status == "Installing…")
 
-            // On Settings itself, the rail tooltip stays single-line.
             model.showWorkspacePage(.settings)
             #expect(RailTooltip.content(for: .settings, model: model).status == nil)
 

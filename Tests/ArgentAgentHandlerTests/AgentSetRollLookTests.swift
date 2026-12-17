@@ -250,9 +250,6 @@ struct AgentSetRollLookTests {
         #expect(fixture.state.changes.isEmpty && !fixture.undo.canUndo)
     }
 
-    /// The native capture light renders as no light on a stock whose native entry is its exposure transform, yet the roll
-    /// keeps the light the call names by id, since a frame on a stock of its own renders the roll's light through that
-    /// stock. On the roll's stock the frame's render is the stock's own.
     @Test func theNativeCaptureLightIsKeptByIDAndRendersAsNoLight() async throws {
         let fixture = try await RollLookFixture.open()
         defer { fixture.remove() }
@@ -275,9 +272,6 @@ struct AgentSetRollLookTests {
         #expect(unknown.code == .invalidArguments && unknown.fields["field"] == .string("capture_illuminant_id"))
     }
 
-    /// The roll's capture light is every frame's. Switching the roll to a stock whose native light it is keeps it by id,
-    /// so a frame on a stock of its own, where that light is not native, still renders under it rather than under its own
-    /// native light; on the roll's stock it renders as no light.
     @Test func aStockSwitchKeepsTheRollsLightForAFrameOnAStockOfItsOwn() async throws {
         let fixture = try await RollLookFixture.open()
         defer { fixture.remove() }
@@ -299,7 +293,6 @@ struct AgentSetRollLookTests {
         #expect(model.controls(for: frame).settings(for: own).captureIlluminantID == "daylight")
         #expect(model.controls.settings(for: roll).captureIlluminantID == nil)
 
-        // The agent names the roll stock's native light the same way.
         let cleared = try await fixture.call(["capture_illuminant_id": .null])
         #expect(cleared.code == nil && model.controls(for: frame).settings(for: own).captureIlluminantID == nil)
         let named = try await fixture.call(["capture_illuminant_id": .string("daylight")])
@@ -691,8 +684,6 @@ private struct RollLookFixture {
         return id
     }
 
-    /// A schema 3 layer-log stock whose native light's entry is its exposure transform, as every stock is baked since
-    /// 2026-12-08, with the other of daylight and tungsten 3200 K besides, as a transform of its own.
     func installLayerLogStock(id: String = "fixture-layer-log", name: String = "Fixture Layer Log",
                               native: String = "daylight") throws -> String {
         let folder = files.stocks.appendingPathComponent(id)

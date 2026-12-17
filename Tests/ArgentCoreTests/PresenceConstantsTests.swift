@@ -2,13 +2,9 @@ import Foundation
 import Testing
 @testable import ArgentCore
 
-/// The constants are data with a version: written by `scripts/presence/emit_constants.py` from the inputs in Git, read as the fit
-/// scripts read them.
 @Suite struct PresenceConstantsTests {
     private static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-    /// The generator's output for `version`, from the repository's `.venv` where there is one and the system's python3 otherwise: it
-    /// needs no package, and both give the same bytes.
     private static func generated(_ version: String) throws -> String {
         let venv = root.appendingPathComponent(".venv/bin/python")
         let process = Process()
@@ -59,13 +55,11 @@ import Testing
                 let back = v.fromProPhoto.applied(to: v.toProPhoto.applied(to: x))
                 #expect(Self.distance(back, x) < 1e-6)
             }
-            // Oklab's M1 is scaled so a grey has no hue: ProPhoto's white reaches LMS (1, 1, 1).
             #expect(Self.distance(v.proPhotoToLMS.applied(to: SIMD3(1, 1, 1)), SIMD3(1, 1, 1)) < 1e-6)
             #expect(v.strength(for: "kodak-portra-400") == v.strengths["kodak-portra-400"] ?? v.defaultStrength)
         }
     }
 
-    /// `np.interp` on `|v|`: the knots themselves, a straight line between, the ends held.
     @Test func lawsReadAsTheFitScriptsInterpolate() throws {
         let c = try #require(PresenceConstants.named("2026-11-11-1"))
         let positive = c.clarity.positive.strength, negative = c.clarity.negative.strength
@@ -81,13 +75,6 @@ import Testing
         #expect(abs(weight.at(lightness: 45) - (weight.values[4] + weight.values[5]) / 2) < 1e-6)
     }
 
-    /// V3's six fitted strengths stay in `2026-11-11-1` and `2026-11-23-1` (validate/colour/report.md, section 3.1); `2026-11-23-1`
-    /// adds the eight newer stocks' rule-derived strengths (test-baselines-20261123.noindex/vibrance/current-bake-chroma-ratios.json),
-    /// while `2026-11-11-1` leaves them at the default 1 and 1 so recipes saved on it render the same. Seven of the eight lie below
-    /// the chroma ratios the rule was fitted on, and where its value did not cut the chroma-ratio error on the 20 held-out frames the
-    /// stock keeps 1 for that sign: the negative strength of the three tungsten stocks, whose rule values (1.40, 1.33 and 1.22) raised
-    /// the error at -100 from 93.1 to 99.2, 70.1 to 81.9 and 62.9 to 67.7 percent, and Cinema 500's positive, whose 0.99 changed nothing
-    /// (measured 2026-11-23, `method.json`'s `heldOut`).
     @Test func novemberStrengthsStayAtTheirRecordedValues() throws {
         let current = try #require(PresenceConstants.named("2026-11-23-1")).vibrance
         let expected: [String: PresenceConstants.Vibrance.Strength] = [
@@ -238,8 +225,6 @@ import Testing
             let rule = try #require(strength["rule"] as? [String: Any]), ratios = try #require(rule["chromaRatio"] as? [String: Double])
             let vibrance = constants.vibrance
             #expect(Set(ratios.keys) == Set(vibrance.strengths.keys), "\(constants.version)")
-            // The held-out check on the stocks added since V3: a sign is kept at 1 exactly where the rule's strength did not cut the
-            // chroma-ratio error, at -100 for the negative sign and at both +50 and +100 for the positive.
             let heldOut = strength["heldOut"] as? [String: Any] ?? [:]
             let keptAtOne = heldOut["keptAtOne"] as? [String: Any] ?? [:]
             for (stock, values) in heldOut["ratioErrorPercent"] as? [String: [String: [String: Double]]] ?? [:] {
@@ -253,7 +238,6 @@ import Testing
                 let slope = try #require(fit["slope"]), intercept = try #require(fit["intercept"]), worst = try #require(fit["leaveOneOutMax"])
                 for (stock, c) in ratios {
                     let listed = Double(try #require(vibrance.strengths[stock])[keyPath: read])
-                    // A sign the held-out check turned down keeps 1, and the file still says what the rule gave it.
                     if let kept = (keptAtOne[stock] as? [String: Any])?[sign] as? [String: Double] {
                         #expect(listed == Double(vibrance.defaultStrength[keyPath: read]), "\(constants.version) \(stock) \(sign) keeps the default")
                         #expect(abs(slope * c + intercept - (try #require(kept["rule"]))) <= twoDecimals, "\(constants.version) \(stock) \(sign)'s rule value")
@@ -266,8 +250,6 @@ import Testing
         }
     }
 
-    /// A frame saved under `2026-11-11-1` renders Vibrance on a newer stock with default strength 1 and 1, while a frame under
-    /// `2026-11-23-1` renders it with that stock's measured strength.
     @Test func printParametersKeepLegacyDefaultStrengthOnNewerStocks() throws {
         let legacy = try #require(PresenceConstants.named("2026-11-11-1"))
         let current = try #require(PresenceConstants.named("2026-11-23-1"))
@@ -289,8 +271,6 @@ import Testing
         }
     }
 
-    /// The band's field follows the fit's `texture_band`: half the full-size frame, capped at the decode, the radius in full-size
-    /// pixels.
     @Test func texturesFieldFollowsTheDecode() throws {
         let texture = try #require(PresenceConstants.named("2026-11-11-1")).texture
         let cases: [(decode: Int, field: Int, radius: Int)] = [(7008, 3504, 10), (4912, 3504, 10), (2190, 2190, 6), (960, 960, 3)]

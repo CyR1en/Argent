@@ -1,9 +1,6 @@
 import ArgentRoll
 import SwiftUI
 
-/// Import roll's sheet over the Rolls page: where a roll's frames come from. A card is chosen and Continue reads it; a
-/// removable drive, or Import from a folder…, opens the panel to choose a folder of raws, which is read as a card is;
-/// Add an existing folder… opens a folder where it is, nothing copied. Escape, Cancel or a click beside it closes it.
 struct ImportSourceSheet: View {
     @Environment(RollModel.self) private var model
     @State private var chosen: Card.ID?
@@ -99,7 +96,6 @@ private struct SourceSection: View {
     }
 }
 
-/// One source: its symbol, name and what choosing it does, and at its end a choice, a way on, or its key.
 struct ImportSourceRow: View {
     enum Trailing: Equatable {
         case choice

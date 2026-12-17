@@ -6,14 +6,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// Gate G1 of docs/bracket-merge-plan.md section 6, measured before the merge is built on it: is the
-/// app's default decode (Apple's RAW 9 for the a7 IV's Bayer modes) linear across exposures, where does
-/// each raw mode clip in decode units, and what does highlight recovery put above the clip. On
-/// `BracketSynth`'s brackets of the CC0 uncompressed sample and on flat patches written into a copy of
-/// it, the only raw that can be rewritten; the other modes' clips are derived from their own samples and
-/// levels. Gated like the other measurement suites:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --filter BracketMeasureTests/<test>
 @Suite(.serialized, .syntheticRaws) struct BracketMeasureTests {
     static var enabled: Bool { ProcessInfo.processInfo.environment["ARGENT_MEASURE"] != nil }
     static let samples = InHouseDecoderMeasureTests.root.appendingPathComponent("samples")
@@ -29,12 +21,10 @@ import Testing
         options.maxLongSide = longSide
         options.lensCorrection = false
         options.appleDecoder = version
-        // The develop's own tiles at full size, as a develop decodes a member.
         if longSide == nil { options.tileSize = RollDeveloper.decodeTile; options.learnedTileSize = RollDeveloper.learnedDecodeTile }
         return options
     }
 
-    /// A frame's pixels as RGB, or the means of `side` by `side` blocks of them.
     static func rgb(_ frame: LinearFrame, side: Int = 1) -> (values: [SIMD3<Float>], width: Int, height: Int) {
         let pixels = ExposureAnalyzer.pixels(of: frame.texture)
         let w = frame.width / side, h = frame.height / side
@@ -56,8 +46,6 @@ import Testing
 
     static func luminance(_ v: SIMD3<Float>) -> Float { simd_dot(v, Rec2020.luma) }
 
-    /// A histogram of values in thousandths of a stop over ±2 stops, for medians and spreads of many
-    /// millions of pixels without holding them.
     struct Histogram {
         var bins = [Int](repeating: 0, count: 4001)
         var count = 0
@@ -79,8 +67,6 @@ import Testing
         var median: Float { quantile(0.5) }
     }
 
-    /// The light of a pair's pixels in one band: their luminance ratio and their chromaticity's
-    /// difference, red and blue against green, in stops.
     struct Band {
         var light = Histogram()
         var red = Histogram()
@@ -98,7 +84,6 @@ import Testing
         }
     }
 
-    /// Chessboard distance from every cell to the nearest set one, capped at `cap`.
     static func distances(_ set: [Bool], width: Int, height: Int, cap: Int) -> [UInt8] {
         var d = set.map { $0 ? UInt8(0) : UInt8(cap) }
         for y in 0..<height {
@@ -130,12 +115,8 @@ import Testing
         return d
     }
 
-    // MARK: Linearity
-
-    /// The uncompressed mode's clip, which every member here shares.
     static let clip = BodyProfile.a7IV.modes[0].clip!
 
-    /// The least of `values` over a square `radius` around each cell.
     static func eroded(_ values: [Float], width: Int, height: Int, radius: Int) -> [Float] {
         var rows = values
         for y in 0..<height {
@@ -161,14 +142,6 @@ import Testing
         return 1 - t * t * (3 - 2 * t)
     }
 
-    /// Members from -3 to +3 stops, each against the middle one after gain, by the middle one's luminance band,
-    /// where both hold the light well: each under 0.8 of its clip by its own light and by the other's, and over
-    /// 2^-7 of mid-gray in its own light. Then the brighter of each pair as it nears its clip and past it, where
-    /// the darker holds the light at under half its clip; the same by distance from the brighter's nearest
-    /// clipped pixel; and the same by the trust `BracketMerge` gives the brighter: its ramp, the darker's light's
-    /// ramp, and the least of both over the clip's reach. The sample's own noise scaled, which leaves the decoder
-    /// the only difference, and modelled noise, as a camera's frames are. The pins hold what was measured on
-    /// 2026-12-04 (macOS 27.2), with room for a few thousandths.
     @Test(.enabled(if: enabled))
     func linearity() throws {
         let gpu = try GPU()
@@ -186,7 +159,6 @@ import Testing
                 let side = longSide == nil ? 2 : 1
                 let referenceFrame = try decoder.decode(urls[3], options: Self.options(longSide: longSide))
                 let reference = Self.rgb(referenceFrame, side: side)
-                // The merge's reach at this decode, in this measurement's cells.
                 let reach = max(1, Int((BracketMerge.Law.clipReach * referenceFrame.scale / Float(side)).rounded(.up)))
                 print("G1 \(noise) at \(size)\(side > 1 ? ", 2 by 2 blocks" : ""), clip \(clip), reach \(reach)")
                 for k in [0, 1, 2, 4, 5, 6] {
@@ -196,7 +168,6 @@ import Testing
                     let gain = exp2(-stops)
                     var bands: [Int: Band] = [:], near: [Int: Band] = [:], byDistance: [Int: Band] = [:], trusted: [Int: Band] = [:]
                     var hidden = 0
-                    // Which of the two is brighter, and its clipped pixels for the distances.
                     let brighterIsOther = stops > 0
                     let ratio = exp2(abs(stops))
                     let count = reference.values.count
@@ -218,7 +189,6 @@ import Testing
                         let dim: Float = 0.18 * exp2(-7)
                         let ya = Self.luminance(a), yb = Self.luminance(raw)
                         guard ya > 0, yb > 0 else { continue }
-                        // Each one's light as the other reads it.
                         let aSays = levelA / gain, bSays = levelB * gain
                         if levelA < 0.8, levelB < 0.8, ya > dim, yb > dim {
                             if aSays < 0.8, bSays < 0.8 {
@@ -231,7 +201,6 @@ import Testing
                         let (brightLevel, darkLevel, darkFloor) = brighterIsOther ? (levelB, levelA, ya) : (levelA, levelB, yb)
                         if brightLevel >= 0.5, darkLevel < 0.5, darkFloor > dim {
                             let bucket = fractions.firstIndex { brightLevel < $0 } ?? fractions.count - 1
-                            // The darker is the truth: a's place goes to it.
                             let (truth, test) = brighterIsOther ? (a, b) : (b, a)
                             near[bucket, default: Band()].add(truth, test)
                             if trust[i] > 0 { trusted[trust[i] >= 1 ? 2 : trust[i] >= 0.5 ? 1 : 0, default: Band()].add(truth, test) }
@@ -241,11 +210,6 @@ import Testing
                     for band in bands.keys.sorted() where bands[band]!.light.count >= 500 {
                         let line = bands[band]!
                         print(String(format: "    band %+3d stops   ", band) + line.line)
-                        // Pinned: light and hue within 0.03 stop from 3 stops under mid-gray to 2 over, 0.04 in the
-                        // bands at either end, which the cuts choose on each frame's own noisy light: the darkest by
-                        // the floor, the brightest by 0.8 of the clip, where the merge's trust already falls.
-                        // Measured on 2026-12-04: at most 0.024 between, 0.036 and 0.033 at the ends (the -3
-                        // member at full size).
                         let bound: Float = (-3...2).contains(band) ? 0.03 : 0.04
                         if band >= -4 {
                             #expect(abs(line.light.median) <= bound && abs(line.red.median) <= bound && abs(line.blue.median) <= bound,
@@ -262,8 +226,6 @@ import Testing
                     for bucket in trusted.keys.sorted() where trusted[bucket]!.light.count >= 100 {
                         let line = trusted[bucket]!
                         print("    trust " + ["under 0.5 ", "0.5 to 1  ", "1         "][bucket] + "  " + line.line)
-                        // Pinned: what the merge trusts agrees within 0.015 stop, light and hue, at the median
-                        // (measured: at most 0.010).
                         #expect(abs(line.light.median) <= 0.015 && abs(line.red.median) <= 0.015 && abs(line.blue.median) <= 0.015,
                                 "\(noise) \(size) member \(stops) trust bucket \(bucket)")
                     }
@@ -277,13 +239,6 @@ import Testing
         }
     }
 
-    // MARK: Clip
-
-    /// Flat patches, noise-free, of a D55 neutral and of a red and a blue that clip their own channel
-    /// first, from 0.1 to 3 times green's clip: the decoded light against the line through the patches
-    /// that clip nothing, and `BracketMerge.clipLevel` against the raw's own nearest channel to clip.
-    /// RAW 9 at full size and 2048 pixels, RAW 8 and the in-house decoder at full size, and RAW 9 with
-    /// highlight recovery off.
     @Test(.enabled(if: enabled))
     func clipPatches() throws {
         let levels: [Double] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.2, 1.4, 1.7, 2.0, 2.5, 3.0]
@@ -343,7 +298,6 @@ import Testing
             for (t, tint) in tints.enumerated() {
                 let row = patches.filter { $0.tint == t }
                 let decoded = row.map(patchRGB)
-                // The line through the patches whose raw clips nowhere and stands clear of black.
                 let clear = row.indices.filter { row[$0].raw.max() < 0.8 && row[$0].level >= 0.2 }
                 let slope = clear.reduce(SIMD3<Float>.zero) { $0 + decoded[$1] / Float(row[$1].level) } / Float(clear.count)
                 print("  \(tint.0): decoded at 1.0 of green's clip \(slope)")
@@ -353,9 +307,6 @@ import Testing
                     let redShift = log2(decoded[i].x / decoded[i].y) - log2(expected.x / expected.y)
                     let blueShift = log2(decoded[i].z / decoded[i].y) - log2(expected.z / expected.y)
                     let estimate = BracketMerge.clipLevel(decoded[i]) / BracketMerge.neutralClip
-                    // Pinned for RAW 9, at either size: the estimate follows the raw's nearest channel to clip
-                    // within 0.01, a neutral's light is linear within 0.01 stop to 0.8 of the clip, and a neutral
-                    // at green's clip reads the profile's clip within 0.01.
                     if name.hasPrefix("RAW 9"), !name.contains("recovery off") {
                         if p.raw.max() < 1 { #expect(abs(estimate - Float(p.raw.max())) <= 0.01, "\(name) \(tint.0) \(p.level)") }
                         if t == 0, p.level <= 0.8 { #expect(abs(light) <= 0.01, "\(name) \(p.level)") }
@@ -368,8 +319,6 @@ import Testing
         }
     }
 
-    /// The patch file through RAW 9 under Argent's pins with highlight recovery off, whole, in the
-    /// working space: whether the decode can be told not to rebuild what clipped.
     static func decodeWithoutRecovery(_ url: URL, gpu: GPU) throws -> MTLTexture {
         let filter = try #require(CIRAWFilter(imageURL: url))
         var options = DecodeOptions()
@@ -387,12 +336,6 @@ import Testing
         return texture
     }
 
-    // MARK: The modes
-
-    /// Each CC0 sample through the app's route at full size: its black and white levels, and where its
-    /// brightest light decodes, by `BracketMerge.clipLevel` and by channel. The Bayer modes share the
-    /// sensor's levels, so their clip is the uncompressed one's; lossless M and S go to RAW 8, which
-    /// clips them at a hard ceiling (docs/decoder.md, section 8).
     @Test(.enabled(if: enabled))
     func modes() throws {
         let gpu = try GPU()
@@ -424,8 +367,6 @@ import Testing
             func q(_ f: Double) -> Float { clipLevels[min(clipLevels.count - 1, Int(Double(clipLevels.count) * f))] }
             let mode = BodyProfile.a7IV.mode(for: layout)
             print("G1 mode \(url.lastPathComponent): \(mode?.name ?? "?"), decoder \(frame.decoderVersion), \(levels)")
-            // Pinned: the Bayer modes share the uncompressed sample's levels, so its measured clip; RAW 8 stops
-            // lossless M and S at the profile's clip.
             if mode?.learned == true { #expect(levels == "black [512, 512, 512, 512] white [16383]", "\(url.lastPathComponent)") }
             if layout.encoding == .losslessYCbCr, let clip = mode?.clip {
                 #expect(abs((clipLevels.last ?? 0) - clip) <= 0.005, "\(url.lastPathComponent)")

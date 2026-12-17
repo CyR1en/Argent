@@ -1,18 +1,3 @@
-// Argent spike, decoder-costs. Measurement prototype, not shipped code.
-//
-// costs times, on the GPU, the stages the in-house decoder path still needs after the
-// tile decoder has filled a uint16 Bayer mosaic: normalization, demosaic, noise reduction
-// and lens correction. Each stage is a representative Metal kernel, not a tuned or final
-// one, and its cost is the median GPU time (command buffer gpuStartTime to gpuEndTime)
-// of the timed runs after three warm-ups, one stage per command buffer. The full chain is
-// also timed in one command buffer.
-//
-// Build: swiftc -O -framework Metal costs.swift -o costs
-// Run:   ./costs out/L [--iters 15] [--dump out/L]
-//
-// --dump writes the demosaiced frame (HA + colour difference, camera matrix applied) and
-// the lens-corrected frame as raw half-float RGBA files beside the prefix, for compare.py.
-
 import Foundation
 import Metal
 
@@ -300,8 +285,6 @@ kernel void lensBicubic(texture2d<half, access::read> src [[texture(0)]], textur
 }
 """
 
-// MARK: Host
-
 struct Meta: Decodable {
     var width: Int
     var height: Int
@@ -338,8 +321,6 @@ func pipeline(_ name: String) -> MTLComputePipelineState {
     try! device.makeComputePipelineState(function: library.makeFunction(name: name)!)
 }
 
-// Camera to linear Rec. 2020, the dcraw way: rows of camera-from-Rec.2020 normalized to sum 1,
-// then inverted, so white-balanced camera white maps to equal RGB.
 let xyzFromRec2020: [[Double]] = [[0.636958, 0.144617, 0.168881], [0.262700, 0.677998, 0.059302], [0.0, 0.028073, 1.060985]]
 func multiply(_ a: [[Double]], _ b: [[Double]]) -> [[Double]] {
     (0..<3).map { i in (0..<3).map { j in (0..<3).reduce(0) { $0 + a[i][$1] * b[$1][j] } } }
@@ -362,16 +343,12 @@ params[2] = 1 / Float(meta.white - meta.black[0]); params[3] = Float(meta.black[
 params[4] = Float(meta.camMul[0] / green); params[5] = 1; params[6] = Float(meta.camMul[2] / green)
 for (k, c) in [meta.pattern[0][0], meta.pattern[0][1], meta.pattern[1][0], meta.pattern[1][1]].enumerated() { params[7 + k] = Float(c) }
 for r in 0..<3 { for c in 0..<3 { params[11 + r * 3 + c] = Float(rec2020FromCamera[r][c]) } }
-// A plausible 50 mm prime: mild barrel distortion, lateral CA of a few pixels at the corner,
-// two thirds of a stop of vignetting. Only the arithmetic matters for the timing.
 params[20] = -0.02; params[21] = 0.004; params[22] = 0
 params[23] = 0.35; params[24] = 0.1; params[25] = 0
 params[26] = 1.0003; params[27] = 0.9997
 params[28] = 0.01; params[29] = 0.02
 let paramBuffer = device.makeBuffer(bytes: params, length: params.count * 4, options: .storageModeShared)!
 
-// The tile decoder writes straight into a shared buffer; here the mosaic is copied in, and
-// the copy is timed on the CPU only to show what a decoder without that buffer would pay.
 let mosaic = device.makeBuffer(length: mosaicData.count, options: .storageModeShared)!
 var copyTimes: [Double] = []
 for _ in 0..<5 {
@@ -410,7 +387,6 @@ func dispatch(_ e: MTLComputeCommandEncoder, _ name: String, textures: [MTLTextu
     e.dispatchThreads(size, threadsPerThreadgroup: MTLSize(width: w, height: h, depth: 1))
 }
 
-// The stages, each an encoding closure, so they can be timed alone and chained.
 let prepStage: (MTLComputeCommandEncoder) -> Void = { dispatch($0, "prep", textures: [cfa]) }
 let haStage: (MTLComputeCommandEncoder) -> Void = {
     dispatch($0, "greenHA", textures: [cfa, greenPlane])
@@ -438,7 +414,6 @@ let separableStage: (MTLComputeCommandEncoder) -> Void = { e in
     }
     dispatch(e, "recombine", textures: [src, acc, denoised], buffers: [])
 }
-// Pyramid levels: originals at full, 1/2, 1/4 ... and their reconstructions.
 func levelTexture(_ level: Int) -> MTLTexture {
     let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: max(1, (width + (1 << level) - 1) >> level),
                                                      height: max(1, (height + (1 << level) - 1) >> level), mipmapped: false)
@@ -479,7 +454,6 @@ func time(_ encode: (MTLComputeCommandEncoder) -> Void) -> (median: Double, min:
 
 print("frame    \(width)x\(height), \(String(format: "%.1f", Double(width * height) / 1e6)) MP, \(device.name), \(iterations) timed runs per stage")
 print(String(format: "copy     mosaic into a shared buffer, CPU: median %.1f ms (a tile decoder writing in place pays none)", median(copyTimes)))
-// Run prep and the HA demosaic once so the downstream stages read a real image.
 _ = time { prepStage($0); haStage($0) }
 
 let stages: [(String, (MTLComputeCommandEncoder) -> Void)] = [

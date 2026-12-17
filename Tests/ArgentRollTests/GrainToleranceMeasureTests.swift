@@ -5,17 +5,8 @@ import Metal
 import Testing
 @testable import ArgentRoll
 
-/// "Grain tolerance, 2026-10-16" (docs/manual-development-validation.md), declared before measuring.
-/// C1 to C3 find where the frame view's excess grain comes from, on flat frames through Portra 400, so
-/// that neither a decoder nor a scene enters; V1 is C1 and C2 again with the change. Runs only with
-/// ARGENT_MEASURE=1 where scripts/build-app.sh has baked the stocks:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --filter GrainToleranceMeasureTests
-///
 /// The expectations are V1's declared rule, the frame view's grain within one just-noticeable difference
-/// of the develop's (Kodak's four Print Grain Index units, a ratio of 10^(4/100.8) in RMS), on the grain's
-/// standard deviation about its mean as amended before V1 ran; and K1 and K2, the cost of a smaller
-/// picture's tiles. Before the change the grain rule fails, as the recorded pictures did.
+/// of the develop's (Kodak's four Print Grain Index units, a ratio of 10^(4/100.8) in RMS)
 @Suite(.serialized) struct GrainToleranceMeasureTests {
     typealias M = FrameViewMeasureTests
     typealias P = PreviewOutputMeasureTests
@@ -24,40 +15,31 @@ import Testing
     static let stockURL = M.root.appendingPathComponent("build/stocks/kodak-portra-400")
     static var enabled: Bool { M.enabled && FileManager.default.fileExists(atPath: stockURL.appendingPathComponent("stock.json").path) }
 
-    /// The develop sizes measured on 2026-10-16: the CC0 scene at 7008, the a7C, lossless M and lossless S.
     static let develops = [(width: 7008, height: 4672), (width: 6000, height: 4000), (width: 4608, height: 3072),
                            (width: 3480, height: 2320)]
-    /// The frame view's pictures on 2026-10-16: 893 and 800 points wide.
     static let windows = [1690, 1504]
     static let seed: UInt32 = 0x6a1d_2016
-    /// One just-noticeable difference in graininess as an RMS ratio.
     static let jnd = pow(10, 4.0 / 100.8)
 
-    /// The model's frame view over develop, computed before measuring: RMS, then the three grain bands.
     static let model: [Int: [Int: (rms: Double, bands: [Double])]] = [
         1690: [7008: (1.164, [1.178, 1.000, 0.945]), 6000: (1.230, [1.246, 1.051, 0.992]),
                4608: (1.297, [1.316, 1.095, 1.028]), 3480: (1.311, [1.334, 1.091, 1.018])],
         1504: [7008: (1.152, [1.163, 1.008, 0.959]), 6000: (1.217, [1.229, 1.060, 1.006]),
                4608: (1.280, [1.295, 1.103, 1.043]), 3480: (1.291, [1.308, 1.098, 1.033])],
     ]
-    /// The ratios recorded on the app's pictures: (b) at 1690 pixels, (b′) at 1504.
     static let recorded: [Int: [Int: ClosedRange<Double>]] = [
         1690: [7008: 1.160...1.174, 6000: 1.228...1.250, 4608: 1.309...1.309, 3480: 1.333...1.333],
         1504: [7008: 1.146...1.161, 6000: 1.212...1.238, 4608: 1.292...1.292, 3480: 1.313...1.313],
     ]
-    /// The model's develop tile and its own field integrated over pixels, at unit variance: neighbour
-    /// correlation, and the RMS of 32-pixel block means times 32.
     static let tileModel: [Int: (tile: (lag1: Double, block: Double), field: (lag1: Double, block: Double))] = [
         7008: ((0.341, 1.946), (0.458, 2.194)), 6000: ((0.259, 1.709), (0.397, 1.986)),
         4608: ((0.160, 1.435), (0.311, 1.715)), 3480: ((0.099, 1.250), (0.237, 1.509)),
     ]
-    /// White noise area-resized, its RMS times the ratio, by window and develop size.
     static let whiteModel: [Int: [Int: Double]] = [
         1690: [7008: 0.920, 6000: 0.906, 4608: 0.878, 3480: 0.838],
         1504: [7008: 0.929, 6000: 0.917, 4608: 0.891, 3480: 0.856],
     ]
 
-    /// A flat frame of `value` in every channel, scene-linear, standing for a decode at `scale`.
     static func flat(_ gpu: GPU, width: Int, height: Int, value: Float, scale: Float) throws -> LinearFrame {
         let texture = try gpu.texturePool.acquire(width: width, height: height)
         let v = Float16(value)
@@ -72,7 +54,6 @@ import Testing
         return LinearFrame(image: texture, decoderVersion: "test", scale: scale)
     }
 
-    /// L* of a texture's pixels, from Rec. 2020 luminance with white at 1, as `normalSize` reads them.
     static func lightness(_ texture: MTLTexture) -> [Float] {
         P.Picture(texture, width: texture.width, height: texture.height).lightness
     }
@@ -80,7 +61,6 @@ import Testing
     struct Grain {
         var rms: Double
         var bands: [Double]
-        /// Diagnostic, added after C1's first run: the mean of the grain picture and its standard deviation.
         var mean = 0.0, sd = 0.0
         func over(_ other: Grain) -> Grain {
             Grain(rms: rms / other.rms, bands: zip(bands, other.bands).map { $0 / $1 }, mean: mean - other.mean, sd: sd / other.sd)
@@ -88,7 +68,6 @@ import Testing
         var text: String { String(format: "RMS %.3f; bands ", rms) + bands.map { String(format: "%.3f", $0) }.joined(separator: ", ") }
     }
 
-    /// The grain alone, L* with grain minus L* without, as `normalSize` takes it.
     static func grain(on: [Float], off: [Float], width: Int, height: Int) -> Grain {
         let rms = P.rms(on, off, width: width, height: height, border: 8)
         let bands = A.bands(zip(on, off).map(-), width: width).map(Double.init)
@@ -98,9 +77,6 @@ import Testing
         return Grain(rms: rms, bands: bands, mean: mean, sd: max(rms * rms - mean * mean, 0).squareRoot())
     }
 
-    /// The grain field a render `width` by `height` adds to its dye amounts, in units of the stock's σ48:
-    /// the two tiles at the seed's offsets, as the print pass reads them, summed over the square root of
-    /// two, times `scale`, in each layer.
     static func field(_ tiles: (MTLTexture, MTLTexture), scale: Float, width: Int, height: Int, gpu: GPU) throws -> PooledTexture {
         let a = ExposureAnalyzer.pixels(of: tiles.0), b = ExposureAnalyzer.pixels(of: tiles.1)
         let wa = tiles.0.width, wb = tiles.1.width
@@ -123,7 +99,6 @@ import Testing
         return texture
     }
 
-    /// A field's grain in each layer, RMS and bands pooled over the three as root mean squares.
     static func layers(_ texture: MTLTexture) -> Grain {
         let pixels = ExposureAnalyzer.pixels(of: texture), (w, h) = (texture.width, texture.height)
         var rms = 0.0, bands = [0.0, 0.0, 0.0]
@@ -136,9 +111,6 @@ import Testing
         return Grain(rms: rms.squareRoot(), bands: bands.map { $0.squareRoot() })
     }
 
-    /// The frame view's grain for a picture `longSide` pixels long standing for a develop
-    /// `developLongSide` long: its tiles and its scale on σ48. Before the change (C2) it was the develop's
-    /// tiles at the picture's own pitch, `(tiles(longSide:), GrainModel.pixelRatio(longSide:))`.
     static func frameViewGrain(_ gpu: GPU, longSide: Int, developLongSide: Int) throws -> (tiles: (MTLTexture, MTLTexture), scale: Float) {
         let made = try gpu.grainField.tiles(longSide: longSide, developLongSide: developLongSide)
         return ((made.a, made.b), made.scale)
@@ -148,8 +120,6 @@ import Testing
         ratio >= band.lowerBound - margin && ratio <= band.upperBound + margin
     }
 
-    /// C1 (and V1): flat frames through Portra 400 with grain Natural and Off, at the develop's size
-    /// area-resized to the window's, against the frame view's render at the window's size.
     @Test(.enabled(if: enabled))
     func grainPathEndToEnd() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -161,7 +131,6 @@ import Testing
         for develop in Self.develops {
             for stops: Float in [-2, 0, 2] {
                 let value = 0.18 * exp2(stops)
-                // The develop's grain, resized to each window.
                 var developGrain: [Int: Grain] = [:]
                 var pictures: [Int: [Float]] = [:]
                 for grain: Float in [1, 0] {
@@ -197,14 +166,12 @@ import Testing
                           + "\(zip(ratio.bands, model.bands).allSatisfy { abs($0 - $1) <= 0.03 }), recorded \(Self.within(ratio.rms, recorded, by: 0.03))")
                     print(String(format: "MEASURE C1   diagnostic: mean L* frame view %+.3f develop %+.3f; SD frame view %.3f develop %.3f, ratio %.3f",
                                  preview.mean, develop0.mean, preview.sd, develop0.sd, ratio.sd))
-                    // The amended statistic: on a flat frame, the standard deviation about the mean.
                     #expect(ratio.sd >= 1 / Self.jnd && ratio.sd <= Self.jnd, "V1: \(develop.width) -> \(window) px at \(stops) stops")
                 }
             }
         }
     }
 
-    /// C2 (and V1): the grain tiles alone, in dye amounts before the print.
     @Test(.enabled(if: enabled))
     func tilesAlone() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -228,8 +195,6 @@ import Testing
         }
     }
 
-    /// Neighbour correlation, across and down, and the RMS of 32-pixel block means times 32, of a
-    /// unit-variance tile, pooled over its three layers.
     static func tileStatistics(_ texture: MTLTexture) -> (lag1: Double, block: Double, sd: Double) {
         let v = ExposureAnalyzer.pixels(of: texture), side = texture.width, blocks = side / 32
         var lag = 0.0, block = 0.0, sd = 0.0
@@ -259,8 +224,6 @@ import Testing
         return (lag, block, sd)
     }
 
-    /// C3: the develop's tile against the model's field integrated over pixels, and white noise through
-    /// the area resize. Also prints a digest of each develop size's tiles, so the change can be held to them.
     @Test(.enabled(if: enabled))
     func theTwoParts() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -297,9 +260,6 @@ import Testing
         }
     }
 
-    /// K1: the time to work out a smaller picture's grain and make its two tiles, for the four develop
-    /// sizes at both window sizes in turn, ten rounds. Eight pairs come round and four are kept, so every
-    /// request makes its tiles. Declared pass: p95 at most 20 ms. K2: at most four pairs kept.
     @Test(.enabled(if: enabled))
     func makingTiles() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)

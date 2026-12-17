@@ -1,19 +1,3 @@
-// Argent spike, decoder-probes. Measurement probe, not shipped code.
-//
-// badpixels_probe finds where a decode goes out of range. For each file, at scale 1.0
-// and at moireReductionAmount 0 and 1, it counts pixels with any channel above 4.0 or
-// below -0.5, reports their bounding box, how many lie in the outer 32 px border, the
-// counts per 8-column band over the last 64 columns and per 8-row band over the first
-// 64 rows, and the interior and border minimum and maximum. It found the garbage
-// columns at the right edge of the full-frame Lossless S sample and the negative
-// demosaic overshoots that moire reduction removes.
-//
-// Build: swiftc -O -framework CoreImage -framework CoreGraphics -framework Metal -framework ImageIO badpixels_probe.swift -o badpixels_probe
-// Run:   ./badpixels_probe [--levels 0,1] [--scale 1.0] FILE...
-
-// badpixels_probe: where are the bad pixels? For each file, scale 1.0, moire 0 and 1:
-// count pixels with any channel > 4.0 or < -0.5, their bounding box, how many lie in the
-// outer 32 px border, per-column-band counts for the last 64 columns, and interior min/max.
 import CoreGraphics
 import CoreImage
 import Foundation
@@ -57,8 +41,8 @@ for path in files {
         buf.withUnsafeMutableBytes { p in ctx.render(img, toBitmap: p.baseAddress!, rowBytes: w * 16, bounds: ext, format: .RGBAf, colorSpace: linear) }
         var bad = 0, badBorder = 0
         var x0 = w, y0 = h, x1 = -1, y1 = -1
-        var colBand = [Int](repeating: 0, count: 8) // last 64 columns in bands of 8
-        var rowBand = [Int](repeating: 0, count: 8) // first 64 rows in bands of 8
+        var colBand = [Int](repeating: 0, count: 8)
+        var rowBand = [Int](repeating: 0, count: 8)
         var imin = Float.infinity, imax = -Float.infinity
         var bmin = Float.infinity, bmax = -Float.infinity
         for y in 0..<h { for x in 0..<w {

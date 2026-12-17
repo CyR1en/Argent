@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-# Argent spike, lossless-decode. Measurement prototype, not shipped code.
-#
-# parallel.py launches N lrbench processes on one file at once and reports the
-# aggregate frames per second, to see how LibRaw's unpack scales across processes.
-# step3.sh drives it. It needs only the standard library.
 """Run N concurrent lrbench processes on one file and report aggregate throughput.
 
 usage: parallel.py <lrbench> <file> <N> [lrbench args...]

@@ -11,8 +11,6 @@ import simd
         min(bounds.shadows.slope * high + bounds.shadows.offset, bounds.lights.slope * high + bounds.lights.offset)
     }
 
-    /// Each interval uses the floor at its left edge and the ceiling at its right, widened for float rounding.
-    /// Thus [lo, hi] holds all three output channels and all three LMS values throughout the interval.
     private static var intervals: [(Double, Double)] {
         (0..<1024).compactMap { i in
             let start = Double(i) / 1024
@@ -22,8 +20,6 @@ import simd
         }
     }
 
-    /// Bound the point at reach for every colour admitted by output_gamut_linear_inside and every focal gray.
-    /// In linear LMS the point is g(x) / threshold^3 where g(x) = (cbrt(x) - z)^3, z = (1 - threshold) * focal.
     @Test func theWholeInteriorHasRoomAtReach() throws {
         for line in [Self.bounds.shadows, Self.bounds.lights] {
             #expect(line.slope >= 0 && line.slope < 1 && line.offset > 0)
@@ -35,8 +31,6 @@ import simd
                 #expect(p.rootsFromLab[0] == SIMD3<Float>(repeating: 1))
                 let roundTrip = p.rootsFromLab * p.labFromRoots
                 for i in 0..<3 {
-                    // Each LMS value is an average of the three output channels. In the reverse direction an affine
-                    // function commutes with the matrix, and a one-sided error grows by at most the positive row sum.
                     let row = p.spaceFromLMS.transpose[i], inverse = p.spaceFromLMS.inverse.transpose[i]
                     #expect(inverse.min() > 0 && abs(inverse.sum() - 1) < 1e-6)
                     #expect(abs(row.sum() - 1) < 1e-6 && simd_max(row, .zero).sum() < 4.32)
@@ -52,34 +46,25 @@ import simd
         var lower = 1.0, upper = 0.0
         for (lo, hi) in intervals {
             let u = cbrt(lo), v = cbrt(hi)
-            // g is increasing and convex here (u > z). Its secant exceeds g by at most 3z times the gap
-            // between x^(2/3) and its chord a*x+b. The concave +3z^2*cbrt(x) term only shrinks that error.
-            // The gap peaks where (2/3)/cbrt(x) = a.
             let denominator = u * u + u * v + v * v
             let a = (u + v) / denominator, b = u * u * v * v / denominator
             let gap = 4 / (27 * a * a) - b
             lower = min(lower, pow(u - z, 3) - 4.32 * 3 * z * gap)
-            // g(hi) = hi - 3z*(v^2 - z*v + z^2/3). Bound the possible excess for every z, including zero.
             upper = max(upper, hi + 3 * z * max(0, 4.32 * gap - v * (v - z)))
         }
         #expect(lower > 4e-4)
         #expect(upper < pow(0.95, 3) - 0.006)
     }
 
-    /// The newer sRGB mapping also tests L + normal.x*a + normal.y*b against (1 - threshold) * focal.
     @Test func theInteriorAlsoClearsTheBlueTangent() throws {
         let p = try #require(OutputGamut.v2026_12_12_1.parameters(for: .sRGB))
         let start = Double(OutputGamut.blueStart), normal = SIMD2<Double>(OutputGamut.blueNormal)
-        // On the active arc b < 0 and a/b is largest at the start. Thus L + k*b is a lower bound on the plane.
         #expect(normal.x > 0 && abs(start) < 1)
         let k = normal.y - normal.x * start / sqrt(1 - start * start) + 1e-4
         let lab = p.labFromRoots.transpose
         let weights = SIMD3<Double>(lab[0]) + k * SIMD3<Double>(lab[2])
         #expect(weights.x > 0 && weights.y > 0 && weights.z < 0)
 
-        // With S the third LMS value, each of the first two is at least lo + ratio*(S-lo) by the row ratios.
-        // The cube root of that expression has derivative at most cbrt(ratio) with respect to cbrt(S).
-        // The weighted sum therefore decreases and takes its lower bound at S = hi.
         let rows = p.spaceFromLMS.inverse.transpose
         let l = Double((rows[0] / rows[2]).min()) - 1e-6, m = Double((rows[1] / rows[2]).min()) - 1e-6
         #expect(l > 0 && m > 0 && weights.x * cbrt(l) + weights.y * cbrt(m) + weights.z < 0)
@@ -122,8 +107,6 @@ import simd
         #expect(unchanged > 0 && moved > 0)
     }
 
-    /// A 16-wide group spans two rows per SIMD group. Walk from zero to 32 saturated
-    /// pixels in it and back, including enough sparse groups to overflow the list.
     @Test func sparseAndDenseRunsKeepTheSamePixels() throws {
         let gpu = try GPU()
         var samples: [SIMD3<Float>] = []
@@ -156,8 +139,6 @@ import simd
         }
     }
 
-    /// Straddle both lower bounds and the bright cutoff in all channel orders. Compare the actual shader with the
-    /// frozen mapper so this also exercises its floating-point round trip through Oklab and the slower path.
     @Test func theEdgesKeepTheOriginalBits() throws {
         let gpu = try GPU()
         let reference = try MainOutputStages.Kernels(gpu: gpu)

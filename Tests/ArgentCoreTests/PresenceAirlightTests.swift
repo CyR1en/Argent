@@ -1,8 +1,6 @@
 import Testing
 @testable import ArgentCore
 
-/// Dehaze's airlight, selected in place, against `fit_dehaze.py`'s `Field` written plainly: the colours of the pixels at or above the
-/// quantile in an array, sorted, and their middle.
 struct PresenceAirlightTests {
     static func numpyQuantile(_ values: [Double], _ q: Double) -> Double {
         let sorted = values.sorted(), h = q * Double(values.count - 1), below = Int(h.rounded(.down)), t = h - Double(below)
@@ -25,9 +23,6 @@ struct PresenceAirlightTests {
         return pointwiseMax(SIMD3(median(0), median(1), median(2)), SIMD3(repeating: PresenceAnalysisBuilder.airlightFloor))
     }
 
-    /// Every kind of tie the airlight meets, to the bit: the eroded least channel at one level, so the quantile takes every pixel, at
-    /// three, or continuous; colours at one level, at four, so a median falls inside a run, or continuous and some below 0; odd and even
-    /// counts; the version's quantile and others, with and without a bright share.
     @Test func theSelectionIsTheSortToTheBit() {
         var cases = 0
         for count in [1, 2, 7, 1000, 4096, 4097] {

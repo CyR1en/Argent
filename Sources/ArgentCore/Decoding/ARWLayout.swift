@@ -1,14 +1,11 @@
 import Darwin
 import Foundation
 
-/// What a Sony ARW's raw IFD says about how the frame was recorded.
-///
 /// Core Image does not expose the raw IFD, so this reads the TIFF structure directly: the
 /// header, IFD0 for the model, and the full-resolution SubIFD for its encoding, the
 /// camera's crop and, on the lossless modes, the area of valid data. A few small reads,
 /// 0.13 to 0.33 ms per file.
 public struct ARWLayout: Sendable, Equatable {
-    /// How the raw data is stored, from the SubIFD's Compression and PhotometricInterpretation.
     public enum Encoding: String, Sendable, Codable {
         /// Compression 1, CFA.
         case uncompressed
@@ -76,8 +73,6 @@ public struct ARWLayout: Sendable, Equatable {
         }
     }
 
-    /// Reads the layout of the ARW at `url`. Throws for a file that is not TIFF-structured,
-    /// has no recognizable raw IFD, or describes invalid stored or crop dimensions.
     public static func read(from url: URL) throws -> ARWLayout {
         let reader = try TIFFReader(url: url)
         return try parse(reader)
@@ -143,15 +138,11 @@ public struct ARWLayout: Sendable, Equatable {
     }
 }
 
-/// Just enough TIFF to walk IFDs and read short integer, rational and ASCII values,
-/// backed by POSIX `pread` with a 2-slot demand window cache so walking IFDs takes 2-3 syscalls.
 final class TIFFReader {
     struct Entry {
         var type: UInt16
         var count: UInt32
-        /// The four value bytes as stored: the value itself when it fits, else an offset.
         var valueField: UInt32
-        /// The raw four value bytes in file byte order, inline with no heap allocation.
         var b0: UInt8
         var b1: UInt8
         var b2: UInt8
@@ -189,8 +180,6 @@ final class TIFFReader {
     let firstIFDOffset: Int
 
     convenience init(url: URL) throws {
-        // Only a file URL names a file: `path` of another scheme's URL would be opened as a local path, as
-        // `FileHandle(forReadingFrom:)` opened it too. The app never passes one.
         guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
         var code = EINVAL
         let fd: Int32 = url.withUnsafeFileSystemRepresentation { path in
@@ -223,7 +212,6 @@ final class TIFFReader {
         self.fileSize = size
         guard size >= 8 else { throw ARWLayout.ReadError.notTIFF }
 
-        // Prefetch the first 4 KB (header + IFD0 + small files in one pread).
         let initialLen = Int(min(size, 4096))
         var buf = try Self.preadExact(fd: descriptor, offset: 0, count: initialLen)
         switch (buf[0], buf[1]) {
@@ -264,8 +252,6 @@ final class TIFFReader {
     }
 
     private func fillWindow(for offset: Int, count: Int) throws -> Int {
-        // Align window start down to 4 KB so nearby IFDs (e.g. IFD2 @ 138170 and SubIFD @ 138478)
-        // share one single 16-48 KB read.
         let aligned = offset & ~4095
         let desiredEnd: Int
         if aligned >= 4096 && aligned < 65536 {
@@ -289,8 +275,6 @@ final class TIFFReader {
         }
     }
 
-    /// Calls `body` with the `count` bytes at `offset`. No bytes at all is a truncated file, as a
-    /// read of none always was: an IFD of no entries, a rational array of none.
     @inline(__always)
     private func withSpan<R>(at offset: Int, count: Int, _ body: (UnsafePointer<UInt8>) throws -> R) throws -> R {
         guard offset >= 0, count > 0, UInt64(offset) + UInt64(count) <= fileSize else {
@@ -324,8 +308,6 @@ final class TIFFReader {
         try readIFDWithNext(at: offset).entries
     }
 
-    /// The IFD at `offset` and the offset of the one after it, 0 at the end of the chain, read at once; `nil` for the
-    /// next when the file ends before it, where `nextIFDOffset` throws.
     func readIFDWithNext(at offset: Int) throws -> (entries: [UInt16: Entry], nextOffset: Int?) {
         let le = littleEndian
         let count = try withSpan(at: offset, count: 2) { p in
@@ -350,16 +332,12 @@ final class TIFFReader {
         }
     }
 
-    /// The offset of the IFD after the one at `offset`, or 0 at the end of the chain.
     func nextIFDOffset(after offset: Int) throws -> Int {
         let le = littleEndian
         let count = try withSpan(at: offset, count: 2) { Int(Self.uint16($0, 0, littleEndian: le)) }
         return try withSpan(at: offset + 2 + count * 12, count: 4) { Int(Self.uint32($0, 0, littleEndian: le)) }
     }
 
-    /// Single RATIONAL/SRATIONAL or integer value as Double without allocating an array.
-    /// As `doubles(entry).first`: the whole array must lie in the file, and an array of no rationals
-    /// is a truncated file.
     func firstDouble(_ entry: Entry) throws -> Double? {
         guard entry.type == 5 || entry.type == 10 else { return try firstInteger(entry).map(Double.init) }
         guard entry.count > 0 else { throw ARWLayout.ReadError.truncated }
@@ -376,7 +354,6 @@ final class TIFFReader {
         }
     }
 
-    /// RATIONAL and SRATIONAL values as doubles; integers pass through.
     func doubles(_ entry: Entry) throws -> [Double] {
         guard entry.type == 5 || entry.type == 10 else { return try integers(entry).map(Double.init) }
         let count = Int(entry.count)
@@ -397,7 +374,6 @@ final class TIFFReader {
         }
     }
 
-    /// Single BYTE, SHORT, LONG, IFD or RATIONAL value as an Int without allocating an array.
     func firstInteger(_ entry: Entry) throws -> Int? {
         guard entry.count > 0 else { return nil }
         let size: Int
@@ -424,14 +400,12 @@ final class TIFFReader {
             default: return nil
             }
         }
-        // As `integers(entry).first`: the whole array must lie in the file.
         guard UInt64(entry.valueField) + UInt64(total) <= fileSize else { throw ARWLayout.ReadError.truncated }
         return try withSpan(at: Int(entry.valueField), count: size) { p in
             Self.decodeInt(p, 0, type: entry.type, littleEndian: le)
         }
     }
 
-    /// BYTE, SHORT, LONG, IFD and RATIONAL values as integers; a rational is rounded.
     func integers(_ entry: Entry) throws -> [Int] {
         let size: Int
         switch entry.type {
@@ -443,7 +417,7 @@ final class TIFFReader {
         }
         let count = Int(entry.count)
         let total = size * count
-        guard total <= 1 << 16 else { return [] }  // tile and strip tables, never needed here
+        guard total <= 1 << 16 else { return [] }
         let le = littleEndian
         if total <= 4 {
             var inline = (entry.b0, entry.b1, entry.b2, entry.b3)
@@ -482,7 +456,6 @@ final class TIFFReader {
     func string(_ entry: Entry) throws -> String {
         guard entry.type == 2 else { return "" }
         let count = Int(entry.count)
-        // Use the numeric metadata limit so a string cannot force a large read before its NUL.
         guard count <= 1 << 16 else { return "" }
         func decodeASCII(_ p: UnsafePointer<UInt8>, _ n: Int) -> String {
             var len = 0

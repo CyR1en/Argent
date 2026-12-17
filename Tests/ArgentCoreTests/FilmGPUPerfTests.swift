@@ -59,8 +59,6 @@ import simd
 
         let standard = DevelopSettings(grain: 1, grainSeed: 42, halation: true, sharpen: true)
 
-        // Each size as a preview renders it, structural grain from strips held from the pool (`mayHoldGrainStrips`), once the strip
-        // kernels have compiled; until then a preview takes the per-tile kernels, which the second label measures.
         _ = try gpu.filmPipelines().cloudStrips.kernels()
         for target in [960, 1440, 2190, 3500, 5000, 7008] {
             gpu.texturePool.trim()
@@ -125,8 +123,6 @@ import simd
             return try renderer.render(full, settings: heavySettings, mayHoldGrainStrips: true).gpuSeconds
         }
 
-        // Time the last colour conversion on a real print. Each pass reads the
-        // same source, so an earlier profile cannot hide work for the next one.
         let printImage = try renderer.render(full, settings: standard, mayHoldGrainStrips: true).image
         let gamut = try gpu.outputGamutStage()
         for space in OutputSpace.allCases {
@@ -231,7 +227,6 @@ import simd
         let gpu = try GPU()
         let portra = try Stock.load(from: Self.portraURL)
         let renderer = try FilmRenderer(gpu: gpu, stock: portra)
-        // Wider than 1,024 fine columns, on native and reduced sizes.
         let fw = 1280, fh = 320
         func flatFrame(_ w: Int, _ h: Int, scale: Float) throws -> LinearFrame {
             let t = try gpu.makeTexture(width: w, height: h)
@@ -241,13 +236,11 @@ import simd
             return LinearFrame(image: PooledTexture(unpooled: t), decoderVersion: "strip-test", scale: scale)
         }
         let settings = DevelopSettings(grain: 1, grainSeed: 12345, halation: true, sharpen: true)
-        // The whole frame from strips, as a preview prints it once the strip kernels have compiled.
         _ = try gpu.filmPipelines().cloudStrips.kernels()
         let fullStrips = DyeCloudPrint.Strips()
         let full = try renderer.render(try flatFrame(fw, fh, scale: 1), settings: settings, presence: nil, grainStrips: fullStrips)
         #expect(fullStrips.route == .native)
         let fullPx = ExposureAnalyzer.pixels(of: full.image.texture)
-        // A crop, which a grain window prints by the per-tile kernels, must be bit-identical to the whole frame's strips.
         let cropW = 192, cropH = 64, cx = 317, cy = 141
         let roi = try FilmGrainWindow(x: cx, y: cy, width: cropW, height: cropH, fullLongSide: fw)
         let crop = try renderer.render(try flatFrame(cropW, cropH, scale: 1), settings: settings, grainWindow: roi)
@@ -264,8 +257,6 @@ import simd
         }
         #expect(mismatches == 0, "crop mismatches: \(mismatches)")
 
-        // Reduced pictures across three scale ratios match the area-resized native RMS: from strips (the output tile at 0.7 and 0.5, the
-        // 2-pixel fine reduce at 0.2), and by the per-tile kernels a full-frame grain window takes.
         let resize = try AreaResize(gpu: gpu)
         func lumaRMS(_ tex: MTLTexture) -> Double {
             let p = ExposureAnalyzer.pixels(of: tex)

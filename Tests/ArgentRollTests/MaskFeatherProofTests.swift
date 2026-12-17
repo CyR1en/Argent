@@ -4,14 +4,6 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// A smart selection's Feather on real frames and real seeds through the film (decision 19; task K's proof). The frames and seeds are
-/// private: read where they lie, and nothing of them enters Git. It runs only when asked:
-///
-///     ARGENT_MEASURE=1 ARGENT_FEATHER_FRAMES=<manifest.json> ARGENT_FEATHER_OUT=<folder> [ARGENT_FEATHER_VALUES=0,25,50,100] \
-///       swift test -c release -Xswiftc -enable-testing --filter MaskFeatherProofTests
-///
-/// The manifest is `MaskRefinerSurfaceTests`'s; the frames marked `proof` are rendered. Sky takes Exposure −1.5 EV, Person and Subject
-/// +0.7 EV, through Portra 400 with Auto's settings, halation, sharpening and grain, at each Feather.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] != nil
                              && ProcessInfo.processInfo.environment["ARGENT_FEATHER_FRAMES"] != nil))
 struct MaskFeatherProofTests {
@@ -44,9 +36,6 @@ struct MaskFeatherProofTests {
         return try c.decoder.decode(url, options: options)
     }
 
-    /// Each frame at each Feather: the whole frame at fit (1800 px on the long side), 640 × 480 windows at 100 % where the edge is
-    /// densest (for a person, the top of the head first), the coverage there, and the unmasked frame for reference. Which tier each
-    /// render took goes in `look.txt`.
     @Test func theLook() throws {
         let c = try Surface.context()
         let folder = Self.out.appendingPathComponent("look")
@@ -62,7 +51,6 @@ struct MaskFeatherProofTests {
             let exposure = Self.exposure(entry.kind)
             let long = max(frame.width, frame.height), fit = 1800
             let (fitWidth, fitHeight) = (frame.width * fit / long, frame.height * fit / long)
-            // The windows from Feather 0's coverage, so every Feather is seen at the same places.
             let zero = try Surface.render(c.gpu, c.renderer, frame, try Surface.masked(base, selection, exposure: exposure), coverage: true)
             let coverageZero = try #require(zero.coverage)
             var chosen = Surface.windows(coverageZero, width: frame.width, height: frame.height, count: 2)
@@ -105,17 +93,14 @@ struct MaskFeatherProofTests {
     struct Row: Codable {
         var stem: String
         var kind: String
-        /// "feather N", or "gradient": a linear gradient of the same adjustment down the frame, the plan's reference for 0.1 L*.
         var mask: String
         var feather: Float
         var surface: String
         var size: Int
         var tier: Int
-        /// Band p99 |ΔL*|, preview against the develop resized, with the mask and without; `excess` the first less the second.
         var maskP99: Float
         var filmP99: Float
         var excess: Float
-        /// The same over every pixel.
         var allMaskP99: Float
         var allFilmP99: Float
         var allExcess: Float
@@ -123,10 +108,6 @@ struct MaskFeatherProofTests {
         var bandPixels: Int
     }
 
-    /// Preview against develop for a feathered selection (deliverable 4), by `MaskRefinerSurfaceTests`' method, grain off: the frame
-    /// view's refined and scaled decodes at 4912 and 2190 and the sheet's 960, each refined on its own decode, against the full-size
-    /// develop area-resized. The band is the develop's coverage between 0.02 and 0.98, dilated 6 px; the excess is the mask's band
-    /// p99 less the film's alone. Written to `preview.json`; nothing is asserted here (the core suite holds the gate on a phantom).
     @Test func thePreviewAgainstTheDevelop() throws {
         let c = try Surface.context()
         try FileManager.default.createDirectory(at: Self.out, withIntermediateDirectories: true)

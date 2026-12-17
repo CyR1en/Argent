@@ -7,21 +7,9 @@ import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
 
-/// What each stage of a develop holds, measured one frame at a time with the develop's own
-/// setup, behind the develop's memory budget (docs/M2-shell.md section 10). Like the other
-/// measurements they need the samples and build/stocks and run only with ARGENT_MEASURE=1, in a
-/// release build with testing on, one process a test:
-///
-///     ARGENT_MEASURE=1 swift test -c release -Xswiftc -enable-testing --skip-build --filter DevelopBudgetMeasureTests/stages
 @Suite(.serialized) struct DevelopBudgetMeasureTests {
     static var enabled: Bool { FrameViewMeasureTests.enabled }
 
-    /// The CC0 lossless L sample through each decoder, and the CC0 uncompressed sample through
-    /// Apple's, each through every format: the kernel's peak footprint during each stage and what
-    /// is still held after it, in MB above the footprint with nothing held, and how soon the decode's
-    /// rise shows in the footprint, sampled every 2 ms (when it first reaches half and nine tenths of
-    /// its highest). ARGENT_DECODE_TILE sets the decode's tile (0 for a decode rendered whole) and
-    /// ARGENT_CASES keeps the cases whose names contain one of its comma-separated words.
     @Test(.enabled(if: enabled))
     func stages() async throws {
         let stocks = DecoderSwitchMeasureTests.stocks
@@ -46,7 +34,6 @@ import Testing
             options.tileSize = tile
             let settings = DevelopSettings(grain: 1, grainSeed: 7, halation: true, sharpen: true)
             for format in [OutputFormat.jpeg(quality: 0.92), .heic(quality: 0.9), .tiff16] {
-                // Once to compile and warm everything, then measured from a trimmed start.
                 for pass in 0..<2 {
                     gpu.texturePool.trim()
                     decoder.trim()
@@ -90,7 +77,6 @@ import Testing
     }
 }
 
-/// The process's footprint by category, the largest first, as `footprint` reports it.
 func footprintCategories(over minimum: Int = 8) -> String {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/footprint")
@@ -109,9 +95,6 @@ func footprintCategories(over minimum: Int = 8) -> String {
 }
 
 extension DevelopBudgetMeasureTests {
-    /// Apple's full-size decode of the CC0 lossless L and uncompressed samples at each tile size,
-    /// with the frame's texture already in the pool: the time, and the kernel's peak footprint above
-    /// the start, which is what the decode needs besides its frame. Five decodes each after one to warm.
     @Test(.enabled(if: enabled))
     func appleDecodeTiles() async throws {
         let root = FrameViewMeasureTests.root.appendingPathComponent("samples")
@@ -142,9 +125,6 @@ extension DevelopBudgetMeasureTests {
 }
 
 extension DevelopBudgetMeasureTests {
-    /// A full-size HEIC of the CC0 lossless L sample through Portra 400, from a picture in memory
-    /// and from one in an IOSurface: the time to make and encode each (median of five), the file's
-    /// bytes, and its pixels decoded against the exact 8-bit picture.
     @Test(.enabled(if: enabled))
     func heicPaths() async throws {
         let stock = try Stock.load(from: DecoderSwitchMeasureTests.stocks.appendingPathComponent("kodak-portra-400"))
@@ -201,10 +181,6 @@ extension DevelopBudgetMeasureTests {
 }
 
 extension DevelopBudgetMeasureTests {
-    /// How long what a stage lets go stays in the footprint: after a full-size Apple decode, after the
-    /// film passes and the JPEG picture with the frame let go, and after the picture is written and
-    /// let go, the footprint every 10 ms for 0.6 s. ARGENT_CLEAR clears the shared Core Image
-    /// context's caches after each stage.
     @Test(.enabled(if: enabled))
     func releaseLag() async throws {
         let stock = try Stock.load(from: DecoderSwitchMeasureTests.stocks.appendingPathComponent("kodak-portra-400"))
@@ -245,8 +221,6 @@ extension DevelopBudgetMeasureTests {
 }
 
 extension DevelopBudgetMeasureTests {
-    /// The frame let go after its decode alone, after the film passes, and after the JPEG picture:
-    /// the footprint every 10 ms for 0.4 s, to find what keeps a frame after it is let go.
     @Test(.enabled(if: enabled))
     func releaseLagByStage() async throws {
         let stock = try Stock.load(from: DecoderSwitchMeasureTests.stocks.appendingPathComponent("kodak-portra-400"))
@@ -286,9 +260,6 @@ extension DevelopBudgetMeasureTests {
 }
 
 extension DevelopBudgetMeasureTests {
-    /// A full-size 16-bit TIFF written from the picture as the encoder makes it, and from the same
-    /// pixels in other layouts: the time and what the write adds to the footprint, sampled every 2 ms
-    /// by kind, with the file's bytes.
     @Test(.enabled(if: enabled))
     func tiffEncode() async throws {
         let stock = try Stock.load(from: DecoderSwitchMeasureTests.stocks.appendingPathComponent("kodak-portra-400"))
@@ -349,9 +320,6 @@ extension DevelopBudgetMeasureTests {
 }
 
 extension DevelopBudgetMeasureTests {
-    /// Apple's full-size decode of each CC0 sample in 768-pixel tiles against 1024-pixel tiles and
-    /// against the whole frame: the share of samples that differ, the largest difference relative to
-    /// the sample, and the mean absolute difference.
     @Test(.enabled(if: enabled))
     func tileDifferences() throws {
         let root = FrameViewMeasureTests.root.appendingPathComponent("samples")
@@ -393,8 +361,6 @@ extension DevelopBudgetMeasureTests {
     }
 }
 
-/// The footprint sampled every 2 ms from `start` to `stop`: how long it took to first reach half and nine
-/// tenths of its highest rise over the first sample, for how soon a decode's memory shows.
 final class FootprintRamp: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [(at: Double, bytes: Int)] = []
@@ -428,11 +394,6 @@ final class FootprintRamp: @unchecked Sendable {
 }
 
 extension DevelopBudgetMeasureTests {
-    /// What a frame's masks add to its film passes as a develop runs them (the develop's GPU, which keeps no coverage between frames):
-    /// the CC0 lossless L sample decoded once by RAW 9, then rendered in place with no masks, with 4 and with 16, Exposure on each and
-    /// Highlights or Shadows on every other, so the local base field is made too. The kernel's peak footprint during the film passes
-    /// above the footprint before them, and what is held after, against `DevelopBudget.maskCost`. The first masked render of the
-    /// process also compiles the masks' library, so each count runs twice and the second is the one printed.
     @Test(.enabled(if: enabled))
     func maskedFilmPasses() async throws {
         let stocks = DecoderSwitchMeasureTests.stocks

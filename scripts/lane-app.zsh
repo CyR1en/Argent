@@ -1,11 +1,5 @@
 #!/bin/zsh
 # shellcheck disable=SC2076,SC2086,SC2231
-# Builds a lane's copy of the app with the drive hook (Sources/ArgentApp/Automation.swift), and Remove's helper beside it: the optimized build of
-# scripts/build-app.sh release with -DDEBUG added, under the bundle identifier camera.argent.Argent.LANE, so it has its
-# own container and answers only camera.argent.Argent.LANE.drive. Also builds argent-drive
-# (scripts/measure/develop-memory/drive.swift), which posts a command to it.
-#
-#   scripts/lane-app.zsh LANE      for example ac1-3; prints the app, its bundle identifier and argent-drive
 set -euo pipefail
 setopt null_glob
 cd "$(dirname "$0")/.."
@@ -47,7 +41,6 @@ rm -rf $app
 mkdir -p $app:h
 cp -c -R $base $app
 cp $bin/Argent $app/Contents/MacOS/Argent
-# Remove's helper from the same sources, not the base app's, which is built again only when its resources change.
 cp $bin/argent-remove $app/Contents/MacOS/argent-remove
 scripts/embed-sparkle.sh $app $bin
 cp App/Info.plist $app/Contents/Info.plist

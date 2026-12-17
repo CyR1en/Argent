@@ -4,7 +4,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// The header arithmetic, on no file.
 @Suite struct BracketSynthHeaderTests {
     typealias Header = BracketSynth.Header
 
@@ -38,9 +37,6 @@ import Testing
     }
 }
 
-/// Brackets written from the CC0 uncompressed sample, where `scripts/fetch-samples.sh` has fetched it:
-/// the headers read back as a bracket, the mosaic is the sample's scaled and shifted, and both the app's
-/// default decoder and the in-house one open the members (gate G0, docs/bracket-merge-plan.md section 6).
 @Suite(.serialized) struct BracketSynthTests {
     static let sample = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -81,7 +77,6 @@ import Testing
             let date = try #require(info.captureDate)
             #expect(abs(date.timeIntervalSince(start) - member.secondsAfterFirst) < 0.0011)
         }
-        // Each embedded picture was given the member's light: the darker member's preview is darker.
         let previews = try urls.map { url -> Double in
             let info = try ARWFrameInfo.read(from: url)
             let range = try #require(info.preview)
@@ -95,7 +90,6 @@ import Testing
         }
         #expect(previews[0] < previews[1] && previews[1] < previews[2])
 
-        // The mosaic: scaled about black, clipped at white, and the middle member moved one period right.
         let source = try Self.mosaic(Self.sample), darker = try Self.mosaic(urls[0]), shifted = try Self.mosaic(urls[1])
         let width = source.raw.width, black = Double(source.raw.blackLevels[0])
         var largest = 0.0
@@ -107,9 +101,6 @@ import Testing
         }
         #expect(largest <= 0.5)
 
-        // Both decoders open every member, and a stop more exposure decodes a stop brighter, pixel for
-        // pixel over the mid-tones. The default decoder is the app's route, RAW 9 for this mode. The middle
-        // member's shift is 0.1 pixel at this size.
         let gpu = try GPU()
         let decoders: [(String, RawDecoder)] = [
             ("default", ChosenDecoder(gpu: gpu, choices: DecoderChoices(route: .raw9))),
@@ -134,8 +125,6 @@ import Testing
         }
     }
 
-    /// Modelled noise comes from its seed alone, and has the variance the model gives: on a flat
-    /// mosaic of a few hundred samples, no file.
     @Test func modelledNoiseRepeatsItsSeed() throws {
         let width = 64, height = 48, level: UInt16 = 2512
         let raw = SonyUncompressedRaw(width: width, height: height, stripOffsets: [0], stripByteCounts: [width * height * 2],
@@ -153,10 +142,8 @@ import Testing
         let values = a.map { Double($0) - 512 }
         let mean = values.reduce(0, +) / Double(values.count)
         let variance = values.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(values.count - 1)
-        // 1000 DN, half the flat's 2000: the model's variance there, within the spread of 3072 samples.
         #expect(abs(mean - 1000) < 2)
         #expect(abs(variance / sensor.variance(at: 1000) - 1) < 0.1, "variance \(variance) against \(sensor.variance(at: 1000))")
-        // The scaled noise is the sample's, exactly halved.
         let scaled = BracketSynth.expose(flat, raw: raw, member: .init(stops: -1), noise: .scaled, index: 0, sensor: sensor)
         #expect(scaled.allSatisfy { $0 == 1512 })
     }

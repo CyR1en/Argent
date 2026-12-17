@@ -15,8 +15,6 @@ import Testing
         try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value))
     }
 
-    // MARK: Values
-
     @Test func cropRectValidatesAndCanonicalizes() throws {
         #expect(throws: ManualDevelopmentError.self) { try G.CropRect(x: .nan) }
         #expect(throws: ManualDevelopmentError.self) { try G.CropRect(width: .infinity) }
@@ -25,7 +23,6 @@ import Testing
         #expect(throws: ManualDevelopmentError.self) { try G.CropRect(x: -0.01, width: 0.5) }
         #expect(throws: ManualDevelopmentError.self) { try G.CropRect(x: 0.6, width: 0.5) }
         #expect(throws: ManualDevelopmentError.self) { try G.CropRect(y: 0.6, height: 0.5) }
-        // Rounding within the tolerance lands on the edge.
         let rounded = try G.CropRect(x: 0.5, y: -0.000_001, width: 0.500_004, height: 1)
         #expect(rounded.x + rounded.width <= 1)
         #expect(rounded.y == 0)
@@ -34,7 +31,6 @@ import Testing
         #expect(negativeZero.x.sign == .plus && negativeZero.y.sign == .plus)
         #expect(G.CropRect.full.isFull)
         #expect(try G.CropRect(x: 0.1, y: 0.2, width: 0.5, height: 0.6).midX == 0.35)
-        // Tolerance clamping at the upper edge must never shrink extent below minimumExtent or fail JSON round-trip.
         let rightEdge = try G.CropRect(x: 0.950_005, y: 0, width: 0.05, height: 1)
         #expect(rightEdge.width >= G.CropRect.minimumExtent)
         #expect(rightEdge.x + rightEdge.width <= 1)
@@ -70,9 +66,7 @@ import Testing
         #expect(o.flippedHorizontally().flippedVertically() == G.Orientation(quarterTurns: 2))
         #expect(G.Orientation(quarterTurns: 2, flipHorizontal: true, flipVertical: true) == .identity)
         #expect(G.Orientation(quarterTurns: -1) == G.Orientation(quarterTurns: 3))
-        // A mirror turned a quarter is a mirror the other way.
         #expect(o.flippedHorizontally().rotatedClockwise() == G.Orientation(quarterTurns: 1, flipVertical: true))
-        // Every orientation's map is the composite of its parts, and rotation four times returns to it.
         for turns in 0..<4 {
             for flip in [false, true] {
                 let start = G.Orientation(quarterTurns: turns, flipHorizontal: flip)
@@ -113,7 +107,6 @@ import Testing
         let square = try G.CornerQuad(topLeft: MaskPoint(x: 0, y: 0), topRight: MaskPoint(x: 1, y: 0),
                                       bottomRight: MaskPoint(x: 1, y: 1), bottomLeft: MaskPoint(x: 0, y: 1))
         #expect(try roundTrip(square) == square)
-        // Labels that mirror the picture, a bow tie, a sliver and a non-convex shape are refused.
         #expect(throws: ManualDevelopmentError.self) {
             try G.CornerQuad(topLeft: MaskPoint(x: 1, y: 0), topRight: MaskPoint(x: 0, y: 0),
                              bottomRight: MaskPoint(x: 0, y: 1), bottomLeft: MaskPoint(x: 1, y: 1))
@@ -130,7 +123,6 @@ import Testing
             try G.CornerQuad(topLeft: MaskPoint(x: 0, y: 0), topRight: MaskPoint(x: 1, y: 0),
                              bottomRight: MaskPoint(x: 0.3, y: 0.3), bottomLeft: MaskPoint(x: 0, y: 1))
         }
-        // Two to four guides.
         #expect(throws: ManualDevelopmentError.self) { try G(warpMode: .guided([guide])) }
         #expect(throws: ManualDevelopmentError.self) { try G.identity.settingWarpMode(.guided(Array(repeating: guide, count: 5))) }
         let guided = try G(warpMode: .guided([guide, guide]))
@@ -197,12 +189,10 @@ import Testing
                                     bottomRight: MaskPoint(x: 0.95, y: 0.9), bottomLeft: MaskPoint(x: 0.05, y: 0.95))
         let g = try G(crop: crop, straighten: 3, warpMode: .quad(quad))
         let turned = g.settingOrientation(g.orientation.rotatedClockwise())
-        // A clockwise quarter turn takes (x, y) to (1 - y, x).
         #expect(abs(turned.crop.x - 0.4) < 1e-6 && abs(turned.crop.y - 0.1) < 1e-6)
         #expect(abs(turned.crop.width - 0.4) < 1e-6 && abs(turned.crop.height - 0.3) < 1e-6)
         #expect(turned.straighten == 3)
         guard case .quad(let moved) = turned.warpMode else { Issue.record("the quad is kept"); return }
-        // The old bottom left, turned, is the new top left.
         #expect(abs(moved.topLeft.x - 0.05) < 1e-6 && abs(moved.topLeft.y - 0.05) < 1e-6)
         let back = turned.settingOrientation(turned.orientation.rotatedCounterClockwise())
         #expect(back.orientation == .identity)
@@ -210,7 +200,6 @@ import Testing
         let mirrored = g.settingOrientation(g.orientation.flippedHorizontally())
         #expect(mirrored.straighten == -3)
         #expect(abs(mirrored.crop.x - 0.6) < 1e-6)
-        // Quarter turns swap aspectLock and preserve minimum-width crops without silent fallback across float rounding.
         let locked = try G(crop: G.CropRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4), aspectLock: .fourByFive)
         let turnedLock = locked.settingOrientation(locked.orientation.rotatedClockwise())
         #expect(turnedLock.aspectLock == .custom(width: 5, height: 4))
@@ -300,8 +289,6 @@ import Testing
         #expect(shifted.containsCrop(inside))
         #expect(!shifted.containsCrop(overLeftEdge))
 
-        // A resampled crop sitting flush on the geometric warped boundary (where supersampled taps lose coverage)
-        // is rejected, while the solver's constrained crop and a fully covered full-height horizontal shift are accepted.
         let scaled = try G(orientation: .init(flipHorizontal: true), perspective: .init(scale: 62.5, offsetX: 25))
         let resolvedScaled = try ResolvedGeometry(scaled, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
         let flushAtEdge = try G.CropRect(x: 0.3125, y: 0.375, width: 0.1875, height: 0.25)
@@ -314,8 +301,6 @@ import Testing
         let fullHeight = try G.CropRect(x: 0.2, y: 0, width: 0.6, height: 1)
         #expect(resolvedShift.containsCrop(fullHeight))
 
-        // A perspective warp that crosses the supersampling threshold partway along an edge must validate the expanded tap
-        // footprint so intermediate supersampled edge pixels cannot lose coverage, even when all four corners are inside [0, 1].
         let switchingQuad = try G.CornerQuad(
             topLeft: MaskPoint(x: -0.00003, y: 0.3125), topRight: MaskPoint(x: 0.845, y: 0.375),
             bottomRight: MaskPoint(x: 0.947, y: 0.5525), bottomLeft: MaskPoint(x: 0.00016, y: 0.638)
@@ -335,8 +320,6 @@ import Testing
         #expect(!insideSwitchCoverage.sampling.isCovered)
         #expect(!resolvedInsideSwitch.containsCrop(.full))
 
-        // Devin R6: a tapered quad whose crop-wide Jacobian bound exceeds 1.5 but whose local scale stays below 1.5 everywhere
-        // never triggers supersampling in geometry_warp and must be accepted.
         let taperedQuad = try G.CornerQuad(
             topLeft: MaskPoint(x: 0.2, y: 0), topRight: MaskPoint(x: 0.8, y: 0.2),
             bottomRight: MaskPoint(x: 0.8, y: 0.8), bottomLeft: MaskPoint(x: 0.2, y: 1)
@@ -345,13 +328,10 @@ import Testing
                                                    sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
         #expect(resolvedTapered.containsCrop(.full))
 
-        // Devin R7: Float origin + extent rounding slightly above 1.0 (e.g., 0.15 + 0.85) must not fail geometric bounds.
         let nativeIdentity = try ResolvedGeometry(.identity, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
         #expect(nativeIdentity.containsCrop(try G.CropRect(x: 0.15, y: 0, width: 0.85, height: 1)))
         #expect(nativeIdentity.containsCrop(try G.CropRect(x: 0, y: 0.15, width: 1, height: 0.85)))
 
-        // Devin R5/R7: a crop outside the geometric warped edge must be rejected even if native rounding pulls it inward;
-        // reduced preview renders use clampConstrainedEdges to keep full coverage without shifting crop origin or tool geometry.
         let shiftedHalf = try G(perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: true)
         let native7008 = try ResolvedGeometry(shiftedHalf, sourceWidth: 7008, sourceHeight: 4672, applyCrop: false)
         let pastGeometric = try G.CropRect(x: 0.240939, y: 0.4, width: 0.2, height: 0.2)
@@ -366,7 +346,6 @@ import Testing
             #expect(preview.outputWidth == unsnapped.outputWidth && preview.outputHeight == unsnapped.outputHeight)
             #expect(preview.inverseHomography == unsnapped.inverseHomography && preview.clampEdgeCoverage)
         }
-        // Uncropped previews, unconstrained crops, and genuinely overhanging crops never clamp edge coverage.
         #expect(!(try ResolvedGeometry(shiftedHalf.settingCrop(atGeometric), sourceWidth: 1400, sourceHeight: 933,
                                        applyCrop: false, clampConstrainedEdges: true)).clampEdgeCoverage)
         let unconstrained = try G(crop: atGeometric, perspective: .init(scale: 50, offsetX: -1.8), constrainToImage: false)
@@ -376,15 +355,12 @@ import Testing
         #expect(!(try ResolvedGeometry(overhanging, sourceWidth: 1400, sourceHeight: 933,
                                        applyCrop: true, clampConstrainedEdges: true)).clampEdgeCoverage)
 
-        // Minimum-extent clamping in constrainedCrop re-centers inside the warped polygon when feasible.
         let skinny = try G(crop: .init(x: 0.24, y: 0.1, width: 0.05, height: 0.8), aspectLock: .free,
                            perspective: .init(scale: 50), constrainToImage: true)
         let constrainedSkinny = skinny.constrained(sourceWidth: 6000, sourceHeight: 4000)
         let halfScale = try ResolvedGeometry(skinny, sourceWidth: 6000, sourceHeight: 4000, applyCrop: false)
         #expect(halfScale.containsCrop(constrainedSkinny.crop))
     }
-
-    // MARK: In the edit
 
     @Test func manualAdjustmentsWriteNoGeometryWhenThereIsNone() throws {
         let before = #"{"blacks":0,"contrast":12,"exposureEV":0.5,"highlights":0,"shadows":0,"whites":0}"#
@@ -398,7 +374,6 @@ import Testing
         #expect(try json(edited).contains(#""geometry":{"orientation":{"quarterTurns":3},"straighten":-2}"#))
         #expect(try roundTrip(edited) == edited)
         #expect(try ManualAdjustments(contrast: 12, geometry: geometry).geometry == geometry)
-        // The aspect lock alone is kept intent.
         let lockOnly = ManualAdjustments.identity.settingGeometry(try G(aspectLock: .square))
         #expect(!lockOnly.isIdentity)
         #expect(try roundTrip(lockOnly) == lockOnly)
@@ -434,7 +409,6 @@ import Testing
         #expect(manual.isFilmIdentity)
         var settings = DevelopSettings(manual: manual)
         #expect(settings.geometry == cropped.geometry)
-        // A frame that is only cropped keeps Auto's film version and adds the stage's.
         #expect(RenderGraph.version(for: settings) == RenderGraph.version + "+geometry-" + GeometryStage.version)
         settings.manual = .identity
         #expect(!RenderGraph.version(for: settings).contains("+geometry-"))
@@ -458,7 +432,6 @@ import Testing
         #expect(throws: MaskError.invalid("a mask's own adjustments hold no masks, no curves, no Presence, no Lens and no Geometry settings")) {
             try MaskSet(masks: [mask])
         }
-        // JSON decode refuses a mask with geometry as well.
         let clean = try MaskSet(masks: [Mask(components: [gradient], adjustments: try ManualAdjustments(exposureEV: 0.5))])
         let text = try json(clean)
         let geomJSON = try json(G(straighten: 2))

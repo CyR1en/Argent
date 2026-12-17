@@ -1,7 +1,4 @@
-"""Acceptance checks for the print stage, written before any candidate was measured (work package E,
-docs/research/film-sim/print.md section 3). Every threshold is a published number or first principles:
-
-Per stock and print setup (a paper, optionally a lab's tone stage):
+"""
 - tone: after the best uniform shift of scene density, the print's perceived density stays within 0.10 D of
   the reference figure over US5300381's mid-tone range, scene density 0.60 to 1.45 (col. 2). The reference
   is FIG. 2, "a typical professional film/paper system", for the KODAK PROFESSIONAL stocks Kodak places
@@ -23,10 +20,6 @@ Per stock and print setup (a paper, optionally a lab's tone stage):
   reported against the highest aim.
 - the neutral axis: every gray-scale step whose L* is at least 20 within C*ab 2 of neutral (CIELAB against
   paper white, D65): two just-noticeable differences; E-4070 claims a "Neutral tone scale".
-- highlights: the ColorChecker's white, neutral 8 and neutral 6.5 at 4, 5 and 6 stops over, the printer
-  re-balanced on the frame's mid-gray, at least 1 L* apart (work package A1's separation kept).
-- the negative's gates (gray card, white step) still pass: they do not depend on the print, so this
-  confirms nothing moved there.
 Across the six stocks with their setups: Kodak's saturation order 160 < 400 < 800 < Ektar 100 (Portra 800
 0.015 above 400), the six-stock order of film.md 4.2, the contrast order (the Portras within 5 percent of
 each other, Ektar at least 5 percent above the steepest), the granularity order (the print does not touch it).
@@ -50,7 +43,6 @@ NEUTRAL_CHROMA = 2.0
 NEUTRAL_FROM_LSTAR = 20.0
 HIGHLIGHT_LSTAR = 1.0
 
-# The figure each stock's tone is held to, and how (print.md section 3).
 REFERENCE = {
     "kodak-portra-160-natural": ("FIG. 2", "match"),
     "fujifilm-pro-400h": ("FIG. 2", "match"),
@@ -76,13 +68,13 @@ DMAX_AIMS = {
     "kodak-supra-endura-vc-digital": ((2.25, 2.20, 2.15), (2.50, 2.50, 2.40)),  # CIS-283, 2008-07
 }
 
-PATCHES = (18, 19, 20)  # the ColorChecker's white, neutral 8, neutral 6.5
+PATCHES = (18, 19, 20)
 
 
 @dataclass(frozen=True)
 class Check:
     name: str
-    passed: bool | None  # None: reported, not a pass or fail for this setup
+    passed: bool | None
     detail: str
 
 
@@ -97,13 +89,11 @@ class Setup:
 
 
 def figure_stage(profile, paper, figure: str | None = None):
-    """The tone stage for a stock: built from the figure its tone is held to (print_stage.py)."""
     from .print_stage import figure_stage as build
     return build(profile, paper, figure or REFERENCE[profile.id][0])
 
 
 def setup_for(profile) -> Setup:
-    """The print setup a profile names: its paper and, if it names one, its tone stage."""
     from .print_stage import stage_for
     return Setup(profile.paper, stage_for(profile, paper_named(profile.paper)))
 
@@ -113,7 +103,6 @@ def _printer(profile, setup: Setup):
 
 
 def render(profile, setup: Setup, rgb: np.ndarray, rebalance: np.ndarray | None = None) -> np.ndarray:
-    """CIELAB under D65 of the print, paper white at L* 100 (checker.render with a chosen setup)."""
     printer = _printer(profile, setup)
     gray = np.full(3, MID_GRAY) if rebalance is None else rebalance
     offsets = calibrate(printer, dye_amounts(profile, gray * profile.native_reference_gray))
@@ -122,7 +111,6 @@ def render(profile, setup: Setup, rgb: np.ndarray, rebalance: np.ndarray | None 
 
 
 def chroma_ratio(profile, setup: Setup) -> float:
-    """The saturation tests' measure: mean over the 18 coloured patches of print C* over scene C*."""
     rgb, scene_lab = scene()
     lab = render(profile, setup, rgb)
     return float(np.mean(np.hypot(lab[COLOURED, 1], lab[COLOURED, 2]) / np.hypot(scene_lab[COLOURED, 1],
@@ -130,7 +118,6 @@ def chroma_ratio(profile, setup: Setup) -> float:
 
 
 def lstar_per_stop(profile, setup: Setup) -> float:
-    """The contrast test's measure: print L* per stop at mid-gray, half a stop either side."""
     lab = render(profile, setup, np.array([np.full(3, MID_GRAY * 2.0 ** e) for e in (-0.5, 0.5)]))
     return float(lab[1, 0] - lab[0, 0])
 
@@ -180,7 +167,6 @@ def check_stock(profile, setup: Setup) -> list:
                             f"{'/'.join(f'{a:.2f}' for a in aims[0])} to {'/'.join(f'{a:.2f}' for a in aims[1])}, "
                             f"at least {'/'.join(f'{v:.2f}' for v in floor)}"))
 
-    # Include the standard patches and the colors between them in the acceptance decision.
     scale = np.unique(np.r_[GRAY_SCALE, np.linspace(GRAY_SCALE[0], GRAY_SCALE[-1], 801)])
     rgb = np.repeat((10.0 ** -scale)[:, None], 3, axis=1)
     lab = render(profile, setup, rgb)
@@ -206,7 +192,6 @@ def check_stock(profile, setup: Setup) -> list:
 
 
 def check_orders(stocks: dict, setups: dict) -> list:
-    """Kodak's orders across the stocks, keyed by the bake's stock names (portra400, ...)."""
     chroma = {name: chroma_ratio(stocks[name], setups[name]) for name in stocks}
     slope = {name: lstar_per_stop(stocks[name], setups[name]) for name in stocks}
     checks = [Check("saturation, Kodak's catalogue and brochure",

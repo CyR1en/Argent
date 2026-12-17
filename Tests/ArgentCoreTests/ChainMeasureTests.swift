@@ -4,21 +4,6 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// The app's chain stage by stage on a chart, for comparing with the bake's Python model
-/// (docs/M3-auto.md section 19). Runs only with ARGENT_MEASURE=1:
-///
-///     ARGENT_MEASURE=1 ARGENT_CHART_RAW=FILE.ARW ARGENT_CHART_CORNERS=x0,y0,x1,y1,x2,y2,x3,y3 \
-///     ARGENT_STOCK=build/stocks/kodak-portra-400 ARGENT_OUT=chart.json \
-///         swift test --skip-build --filter ChainMeasureTests/chart
-///     ARGENT_MEASURE=1 ARGENT_PATCHES=in.json ARGENT_STOCK=... ARGENT_OUT=out.json \
-///         swift test --skip-build --filter ChainMeasureTests/patches
-///
-/// `chart` decodes a raw with Apple's RAW 8 in one piece (`DecodeOptions()`; a develop takes RAW 9
-/// in tiles), or with the in-house decoder with ARGENT_DECODER=inhouse, samples the 24 patches (corners: the centres of dark skin, bluish
-/// green, white and black, boxes of 80 by 80) in the decoded linear Rec. 2020 frame and in the
-/// film render's display-linear Rec. 2020, and writes both. `patches` takes linear Rec. 2020
-/// values (`{"rgb": [[r, g, b], ...]}`, optional `"exposureStops"`) through the film render
-/// alone and through the sRGB encode, and writes the display-linear and the 8-bit sRGB values.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1"))
 struct ChainMeasureTests {
     private static let environment = ProcessInfo.processInfo.environment
@@ -37,7 +22,6 @@ struct ChainMeasureTests {
         }
     }
 
-    /// Patch centres in reading order from the four corner centres, as `sample_one.py` places them.
     private static func centres(_ c: [Double]) -> [(Double, Double)] {
         var out: [(Double, Double)] = []
         for r in 0..<4 {
@@ -85,7 +69,6 @@ struct ChainMeasureTests {
         let input = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: try #require(Self.environment["ARGENT_PATCHES"])))) as! [String: Any]
         let rgb = (input["rgb"] as! [[Double]])
         let stock = try Stock.load(from: URL(fileURLWithPath: try #require(Self.environment["ARGENT_STOCK"])))
-        // One 4 by 4 block per patch, so the encode's chroma handling cannot mix neighbours.
         let block = 4, columns = 16
         let rows = (rgb.count + columns - 1) / columns
         let width = columns * block, height = rows * block
@@ -107,7 +90,6 @@ struct ChainMeasureTests {
         let rendered = try FilmRenderer(gpu: gpu, stock: stock).render(frame, settings: settings)
         let centres = rgb.indices.map { i in (Double((i % columns) * block + block / 2), Double((i / columns) * block + block / 2)) }
         let print = Self.means(rendered.image.texture, at: centres, half: 1)
-        // The 8-bit sRGB values a JPEG develop encodes, through the app's own encoder.
         let encoder = try ImageEncoder(gpu: gpu)
         let picture = try encoder.picture(rendered.image.texture, colorSpace: gpu.workingColorSpace, format: .jpeg(quality: 1))
         let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,

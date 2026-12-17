@@ -7,13 +7,10 @@ import Testing
 /// and `ContextMenuArea` over a SwiftUI view). No menu is shown: one shown under the test runner can end its whole run,
 /// so AppKit's pop-up is given to `ShownMenus`, which keeps each menu and tells its view it opened and closed.
 @MainActor @Suite(.serialized) struct ContextMenuTests {
-    /// What the rows chosen ran, in order.
     @MainActor final class Ran {
         var rows: [String] = []
     }
 
-    /// Each menu a click asked AppKit to show, in place of showing it: its rows, with their keys, and what `noting` said
-    /// as it was asked for. The view is told it opened and closed, as AppKit's pop-up tells it.
     @MainActor final class ShownMenus {
         private(set) var menus: [NSMenu] = []
         private(set) var noted: [String] = []
@@ -46,7 +43,6 @@ import Testing
 
         var rows: [[String]] { menus.map { $0.items.map(ShownMenus.row) } }
 
-        /// "Copy Adjustments ⌥⌘C", "—" for a divider.
         static func row(_ item: NSMenuItem) -> String {
             guard !item.isSeparatorItem else { return "—" }
             guard !item.keyEquivalent.isEmpty else { return item.title }
@@ -109,7 +105,6 @@ import Testing
         #expect(!menu.autoenablesItems)
         #expect(menu.items.map(ShownMenus.row) == ["For DSC1", "Alpha ⌥⌘C", "—", "Beta", "Toggle", "Off", "Sub", "—", "Gamma ⌘\u{F701}"])
         #expect(menu.items[0].isSectionHeader)
-        // A heading is never chosen, whatever AppKit says of it; a divider is never enabled.
         #expect(menu.items.filter { !$0.isSectionHeader && !$0.isSeparatorItem }.map(\.isEnabled) == [true, false, true, true, true, true])
         #expect(menu.items[4].state == .on && menu.items[5].state == .off && menu.items[1].state == .off)
         #expect(menu.items[1].keyEquivalentModifierMask == [.option, .command])
@@ -161,7 +156,6 @@ import Testing
         #expect(ran.rows == ["enabled"])
     }
 
-    /// A window with `view`, laid out and drawn, in front for the events sent to it.
     static func window(_ view: some View, size: NSSize = NSSize(width: 300, height: 200)) -> (NSWindow, NSView) {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
@@ -203,9 +197,6 @@ import Testing
         }
     }
 
-    /// The menu bar binds a key once; a row of SwiftUI's context menu shows it (`MenuEntries`). Measured here through the
-    /// window's key equivalents, the way a pressed key goes: the same key on a button in the view is taken, the menu's
-    /// is not. Nor is the menu made, by the view's layout, its drawing or the keys: only when it opens.
     @Test func aKeyShownInSwiftUIsMenuBindsNothingWhileItIsClosed() throws {
         @MainActor final class Counts {
             var inView = 0, inMenu = 0, made = 0
@@ -242,9 +233,6 @@ import Testing
         #expect(try !event(.mouseMoved).asksForContextMenu)
     }
 
-    /// `ContextMenuArea` over a SwiftUI button, which takes a right-click as a click of its own: a click reaches the
-    /// button and makes no menu; a right-click and a Control-click make the menu then, are told it open and closed,
-    /// and never reach the button.
     @Test func anAreaOverAViewOpensItsMenuOnARightClickAndLetsAClickThrough() throws {
         @MainActor final class Counts {
             var pressed = 0, made = 0

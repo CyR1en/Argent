@@ -431,7 +431,6 @@ struct AgentServiceTests {
         let elapsed = started.duration(to: .now)
         #expect(elapsed < .milliseconds(1500))
         await #expect(throws: ChannelSocketError.self) { try await write.value }
-        // The client drains the bytes already in its socket and sees EOF inside the unfinished frame.
         await #expect(throws: ChannelFramingError.truncated) { try await client.receive() }
         #expect(try await client.receive() == nil)
     }
@@ -459,7 +458,6 @@ struct AgentServiceTests {
         try #require(try await client.receive() != nil)
         let started = ContinuousClock.now
         try service.setEnabled(false)
-        // The ordinary ending still has its full deadline outside quit.
         #expect(try await client.receive() == nil)
         #expect(started.duration(to: .now) >= .seconds(4))
         await service.stop()
@@ -504,7 +502,6 @@ struct AgentServiceTests {
         } else {
             service.disconnect(id)
         }
-        // Force the reader through its post-bootstrap cleanup before the terminal write runs.
         resumeReader.continuation.finish()
         await reader.value
         resumeSender.continuation.finish()

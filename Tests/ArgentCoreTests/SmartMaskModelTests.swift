@@ -8,12 +8,10 @@ import Metal
 import Testing
 @testable import ArgentCore
 
-/// The repository's root, its CC0 sample, the canary picture and the models `scripts/convert-*.zsh` build.
 enum SmartMaskFixtures {
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     static let canaryPicture = root.appendingPathComponent("scripts/models/canary-DSC06673.png")
     static let sample = root.appendingPathComponent("samples/ILCE-7M4_DSC06673_FullFrame-Raw-Uncompressed.ARW")
-    /// `ARGENT_MASK_MODELS`, or `build/models`.
     static var models: URL {
         ProcessInfo.processInfo.environment["ARGENT_MASK_MODELS"].map { URL(fileURLWithPath: $0) }
             ?? root.appendingPathComponent("build/models")
@@ -32,7 +30,6 @@ enum SmartMaskFixtures {
         return url
     }
 
-    /// The canary picture's 768 × 512 RGB bytes, as stored.
     static func canaryRGB() throws -> [UInt8] {
         let source = try #require(CGImageSourceCreateWithURL(canaryPicture as CFURL, nil))
         let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
@@ -44,7 +41,6 @@ enum SmartMaskFixtures {
         return rgb
     }
 
-    /// The canary squares `canary_check.py` makes: EoMT's the whole picture at row 128 of 768, DA3's its centre 756 × 504 at row 126.
     static func canarySquares() throws -> (sky: ModelSquare, water: ModelSquare) {
         let rgb = try canaryRGB()
         var centre = [UInt8](repeating: 0, count: 756 * 504 * 3)
@@ -53,13 +49,10 @@ enum SmartMaskFixtures {
                 ModelSquare(contentRGB8: rgb, layout: ModelSquareLayout(side: 768, contentWidth: 768, contentHeight: 512, originX: 0, originY: 128)))
     }
 
-    /// S3OD's canary square (`canary_s3od.py`): the 768 × 512 picture centred in the 1024 square, black all round.
     static func canaryS3odSquare() throws -> ModelSquare {
         ModelSquare(contentRGB8: try canaryRGB(), layout: ModelSquareLayout(side: 1024, contentWidth: 768, contentHeight: 512, originX: 128, originY: 256), padding: .black)
     }
 
-    /// ViTMatte's canary tile (`canary_vitmatte.py`): the picture centred in the 1024 square on black, normalised (x / 255 − 0.5) / 0.5, the trimap a rectangle: 255 in its interior,
-    /// 128 in the 32 pixel band along its inside edge, 0 outside it.
     static func canaryMatteTile() throws -> [Float16] {
         let rgb = try canaryRGB(), side = 1024, plane = side * side, top = (side - 512) / 2, left = (side - 768) / 2
         let (y0, y1, x0, x1) = (top + 64, top + 512 - 64, left + 64, left + 768 - 64)
@@ -85,7 +78,6 @@ enum SmartMaskFixtures {
         values.withUnsafeBytes { SHA256.hash(data: $0) }.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The process's physical footprint now and at its peak, in MB, as S1b and S5 measured.
     static func footprintMB() -> (now: Double, peak: Double) {
         var info = rusage_info_v4()
         let rc = withUnsafeMutablePointer(to: &info) {
@@ -95,7 +87,6 @@ enum SmartMaskFixtures {
         return (Double(info.ri_phys_footprint) / 1e6, Double(info.ri_lifetime_max_phys_footprint) / 1e6)
     }
 
-    /// The CC0 sample decoded as the frame view decodes it at `longSide` (RAW 9, filling the long side).
     static func decodeSample(gpu: GPU, longSide: Int = 4912) throws -> LinearFrame {
         var options = DecodeOptions()
         options.maxLongSide = longSide
@@ -107,14 +98,12 @@ enum SmartMaskFixtures {
 
 @Suite struct ModelSquareTests {
     @Test func aThreeTwoFrameSitsWherePhaseZerosSquaresPutIt() {
-        // S1b's DA3 square: 756 × 504 at row 126, portrait 504 × 756 at column 126; S5's EoMT square: 768 × 512 at row 128.
         #expect(ModelSquareLayout(side: 756, width: 2560, height: 1707)
                 == ModelSquareLayout(side: 756, contentWidth: 756, contentHeight: 504, originX: 0, originY: 126))
         #expect(ModelSquareLayout(side: 756, width: 1707, height: 2560)
                 == ModelSquareLayout(side: 756, contentWidth: 504, contentHeight: 756, originX: 126, originY: 0))
         #expect(ModelSquareLayout(side: 768, width: 2560, height: 1707)
                 == ModelSquareLayout(side: 768, contentWidth: 768, contentHeight: 512, originX: 0, originY: 128))
-        // A 4:3 frame keeps its shape, where S1b's prototype stretched it to 756 × 504.
         #expect(ModelSquareLayout(side: 756, width: 2560, height: 1920)
                 == ModelSquareLayout(side: 756, contentWidth: 756, contentHeight: 567, originX: 0, originY: 94))
     }
@@ -129,17 +118,14 @@ enum SmartMaskFixtures {
         }
         for c in 0..<3 {
             for x in 0..<4 {
-                #expect(value(c, x, 0) == expected(content[x * 3 + c], c))          // row 0 repeats the content's first row
+                #expect(value(c, x, 0) == expected(content[x * 3 + c], c))
                 #expect(value(c, x, 1) == expected(content[x * 3 + c], c))
                 #expect(value(c, x, 2) == expected(content[(4 + x) * 3 + c], c))
-                #expect(value(c, x, 3) == expected(content[(4 + x) * 3 + c], c))    // and row 3 its last
+                #expect(value(c, x, 3) == expected(content[(4 + x) * 3 + c], c))
             }
         }
     }
 
-    /// The Sky model's square mirrors the picture past its edge about the edge pixel for one of DA3's patches, then repeats that
-    /// patch's last line (task H), so the patch at the frame's edge sees the scene go on rather than a smear; the content itself is the
-    /// same either way, and the water model's square still repeats the edge (S5's).
     @Test func theSkySquareMirrorsOnePatchPastTheEdge() {
         let layout = ModelSquareLayout(side: 8, contentWidth: 8, contentHeight: 4, originX: 0, originY: 2)
         let content: [UInt8] = (0..<(8 * 4 * 3)).map { UInt8($0 * 2) }
@@ -151,8 +137,6 @@ enum SmartMaskFixtures {
         func expected(_ row: Int, _ x: Int, _ c: Int) -> Float16 {
             Float16(((Float(content[(row * 8 + x) * 3 + c]) / 255) - ModelSquare.mean[c]) / ModelSquare.std[c])
         }
-        // Square rows 0 to 7 read the content's rows 2, 1, then 0 to 3, then 2, 1 mirrored (OpenCV's BORDER_REFLECT_101); with one
-        // line mirrored, 1, 1, 0 to 3, 2, 2; with none, 0, 0, 0 to 3, 3, 3.
         for (square, rows) in [(mirrored, [2, 1, 0, 1, 2, 3, 2, 1]), (band, [1, 1, 0, 1, 2, 3, 2, 2]), (repeated, [0, 0, 0, 1, 2, 3, 3, 3])] {
             for c in 0..<3 {
                 for x in 0..<8 {
@@ -168,7 +152,6 @@ enum SmartMaskFixtures {
     }
 
     @Test func areaResizeAveragesBlocksAndKeepsAFlatField() {
-        // 4 × 2 to 2 × 1: each output the mean of a 2 × 2 block, rounded half to even.
         let rgb: [UInt8] = [0, 0, 0, 10, 10, 10, 100, 100, 100, 101, 101, 101,
                             20, 20, 20, 31, 31, 31, 200, 200, 200, 201, 201, 201]
         #expect(ModelSquare.areaResize(rgb, width: 4, height: 2, toWidth: 2, height: 1) == [15, 15, 15, 150, 150, 150])
@@ -178,20 +161,16 @@ enum SmartMaskFixtures {
 
     @Test func cropAndResampleReadTheContentOnly() {
         let layout = ModelSquareLayout(side: 8, contentWidth: 8, contentHeight: 4, originX: 0, originY: 2)
-        let plane: [Float] = (0..<64).map { (i: Int) -> Float in Float(i / 8) }    // each row its index
+        let plane: [Float] = (0..<64).map { (i: Int) -> Float in Float(i / 8) }
         let contentRows: [Float] = (0..<32).map { (i: Int) -> Float in Float(2 + i / 8) }
         #expect(ModelSquare.crop(plane, planeSide: 8, layout: layout) == contentRows)
-        // A quarter-size plane whose value is its row: the content's rows 2...5 of 8 are rows 0.5...1.5 of 2 at their centres.
         let quarter: [Float] = [0, 0, 1, 1]
         let rows = ModelSquare.resample(quarter, planeSide: 2, layout: layout, toWidth: 2, height: 2)
-        // y = (2 + (i + 0.5) × 4 / 2) / 4 − 0.5: 0.25 and 0.75.
         #expect(rows == [0.25, 0.25, 0.75, 0.75])
         #expect(Set(ModelSquare.resample([Float](repeating: 0.3, count: 4), planeSide: 2, layout: layout, toWidth: 5, height: 3)) == [0.3])
     }
 }
 
-/// `EomtMaps.resampled` against P0-S5's golden files (`out/golden_sq768_t05`, derived from private frames, so outside Git): the
-/// water map resampled to the seed's grid as its veto read it. `ARGENT_S5_GOLDEN` names the folder.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_S5_GOLDEN"] != nil)) struct EomtResampleGoldenTests {
     @Test func theWaterMapReachesTheSeedGridAsS5sVetoReadIt() throws {
         let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ARGENT_S5_GOLDEN"]!)
@@ -209,7 +188,6 @@ enum SmartMaskFixtures {
             let layout = ModelSquareLayout(side: try #require(geo["H"] as? Int), contentWidth: try #require(geo["w"] as? Int),
                                            contentHeight: try #require(geo["h"] as? Int), originX: try #require(geo["left"] as? Int),
                                            originY: try #require(geo["top"] as? Int))
-            // S5's squares are this layout's for the picture's own size (the seed's grid was S1b's 756 × 504 even for a crop).
             let picture = (Int((Double(layout.contentWidth) / (geo["scale_x"] as? Double ?? 1)).rounded()),
                            Int((Double(layout.contentHeight) / (geo["scale_y"] as? Double ?? 1)).rounded()))
             #expect(layout == ModelSquareLayout(side: 768, width: picture.0, height: picture.1), "\(id)")
@@ -230,20 +208,16 @@ enum SmartMaskFixtures {
         #expect(MaskInputPicture.size(decodeWidth: 4912, decodeHeight: 3275) == (2560, 1707))
         #expect(MaskInputPicture.size(decodeWidth: 3275, decodeHeight: 4912) == (1707, 2560))
         #expect(MaskInputPicture.size(decodeWidth: 2000, decodeHeight: 1333) == (2000, 1333))
-        // A scaled decode shorter than the picture cannot make it; the whole raw can.
         #expect(!MaskInputPicture.canBeMade(fromDecodeLongSide: 2190, scale: 0.31))
         #expect(MaskInputPicture.canBeMade(fromDecodeLongSide: 2000, scale: 1))
         #expect(MaskInputPicture.canBeMade(fromDecodeLongSide: 4912, scale: 0.7))
     }
 
-    /// A linear frame lit 1.0 over its top half and 0.01 under it comes out top row first, 2560 pixels long, in the neutral print's
-    /// codes, tagged sRGB.
     @Test func aDecodeIsPrintedTopRowFirstAtTheFixedSize() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
         let (w, h) = (3000, 2000)
         let texture = try gpu.makeTexture(width: w, height: h)
         var halves = [Float16](repeating: 1, count: w * h * 4)
-        // Argent's textures hold the picture's bottom row first: rows 0..<1000 are the picture's lower half.
         for y in 0..<(h / 2) { for x in 0..<w { for c in 0..<3 { halves[(y * w + x) * 4 + c] = 0.01 } } }
         halves.withUnsafeBytes { texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: w * 8) }
         let frame = LinearFrame(image: PooledTexture(unpooled: texture), decoderVersion: "test", scale: 0.5)
@@ -261,13 +235,10 @@ enum SmartMaskFixtures {
         }
         #expect(picture.provenance(sourceSHA256: "abc") == RasterProvenance.Input(kind: "neutral-print", decoderVersion: "test", width: 2560,
                                                                                     height: 1707, colorSpace: "sRGB", sourceSHA256: "abc"))
-        // A scaled decode too small for it.
         let small = LinearFrame(image: try gpu.texturePool.acquire(width: 2190, height: 1460), decoderVersion: "test", scale: 0.3)
         #expect(throws: MaskInputError.decodeTooSmall(longSide: 2190)) { try MaskInputPictureMaker(gpu: gpu).make(from: small) }
     }
 
-    /// The decode's median luminance, read a strip of rows at a time and counted, is the number the whole decode read back and
-    /// selected gives, to the bit: on a decode several strips tall whose last strip is short, even and odd in its count.
     @Test(arguments: [(1500, 1101), (1501, 1101), (700, 300)])
     func theMedianLuminanceIsTheWholeDecodes(w: Int, h: Int) throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -278,7 +249,6 @@ enum SmartMaskFixtures {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             return Float(state >> 40) / Float(1 << 24)
         }
-        // A scene's spread: most of it dark, some of it near and past 1, a little of it just under 0, as a decode's blacks are.
         for i in 0..<(w * h) {
             let v = next(), level = v * v * 1.4 - 0.002
             halves[i * 4] = Float16(level * 1.1); halves[i * 4 + 1] = Float16(level); halves[i * 4 + 2] = Float16(level * 0.7)
@@ -293,9 +263,6 @@ enum SmartMaskFixtures {
         #expect(whole > 0.05 && whole < 0.6)
     }
 
-    /// The CC0 sample through the frame view's decode (RAW 9 at 4912 pixels), the picture, and the canary's resize, against the
-    /// canary picture, which came from `argent-spike`'s 2560-pixel JPEG of a full-size decode (P0-S5): the same picture within the
-    /// JPEG's noise and the two decodes' difference, and the right way up.
     @Test(.enabled(if: SmartMaskFixtures.hasSample))
     func theSamplesPictureIsPhaseZerosPrint() throws {
         let gpu = try GPU()
@@ -306,7 +273,6 @@ enum SmartMaskFixtures {
             ModelSquare.areaResize(bytes, width: picture.width, height: picture.height, bytesPerPixel: 4, bytesPerRow: rowBytes, toWidth: 768, height: 512)
         }
         let canary = try SmartMaskFixtures.canaryRGB()
-        // The 2560 picture resized again on the CPU, and the content the models get, resized from the print on the GPU (route B).
         for (name, content) in [("picture, then the CPU", small), ("print to 768 on the GPU", try #require(picture.modelContents[768]))] {
             let differences = zip(content, canary).map { abs(Int($0) - Int($1)) }.sorted()
             let mean = Double(differences.reduce(0, +)) / Double(differences.count)
@@ -320,7 +286,6 @@ enum SmartMaskFixtures {
 }
 
 @Suite struct MaskModelsTests {
-    /// A folder that looks like `build/models` to `MaskModels`, without the weights: `main.hash` and the manifest.
     static func fakeModels(canary: (BundledMaskModel) -> String = { $0.canarySHA256 }) throws -> URL {
         let folder = try SmartMaskFixtures.temporaryFolder()
         for model in BundledMaskModel.allCases {
@@ -345,7 +310,6 @@ enum SmartMaskFixtures {
         }
     }
 
-    /// Sky needs DA3 and EoMT and nothing else: a lost Subject model must not take Sky with it, and Subject says which model it lost.
     @Test func skyAndSubjectEachNeedOnlyTheirOwnModels() throws {
         for lost in [BundledMaskModel.subject, .matte] {
             let folder = try Self.fakeModels()
@@ -360,7 +324,6 @@ enum SmartMaskFixtures {
         try FileManager.default.removeItem(at: folder.appendingPathComponent(BundledMaskModel.sky.fileName, isDirectory: true))
         let models = MaskModels(directory: folder, ledgerFile: folder.appendingPathComponent("ledger.json"))
         #expect(!models.isSkyAvailable && models.isSubjectAvailable, "EoMT is Subject's gate, DA3 is Sky's alone")
-        // Sky says which model it lost, as Subject does: what a download that held Subject's three alone left a Mac with.
         #expect(models.skyMissing?.description.contains(BundledMaskModel.sky.rawValue) == true && models.skyMissing?.description.contains(BundledMaskModel.sky.script) == true)
         #expect(models.subjectMissing == nil)
     }
@@ -374,7 +337,6 @@ enum SmartMaskFixtures {
                                                                    weightsSHA256: BundledMaskModel.sky.weightsSHA256,
                                                                    canarySHA256: BundledMaskModel.sky.canarySHA256,
                                                                    fileSHA256: String(repeating: "ab", count: 32), options: "default"))
-        // A file another recipe made computes something else: refused, so no seed names the wrong model.
         let other = try Self.fakeModels(canary: { $0 == .water ? String(repeating: "0", count: 64) : $0.canarySHA256 })
         defer { try? FileManager.default.removeItem(at: other) }
         let refused = MaskModels(directory: other, ledgerFile: other.appendingPathComponent("ledger.json"))
@@ -407,7 +369,6 @@ enum SmartMaskFixtures {
         #expect(MaskModels.osBuild.count >= 5 && MaskModels.osBuild != "unknown")
     }
 
-    /// The pins here are the recipes' own.
     @Test func thePinsAreTheRecipes() throws {
         for model in BundledMaskModel.allCases {
             let script = try String(contentsOf: SmartMaskFixtures.root.appendingPathComponent(
@@ -423,7 +384,6 @@ enum SmartMaskFixtures {
         }
     }
 
-    /// Multi-directory lookup takes each model from the first folder that holds its file, and falls through to later folders for the rest.
     @Test func multiDirectoryPrecedenceTakesTheFirstFolderHoldingAModel() throws {
         let root = try SmartMaskFixtures.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -440,7 +400,6 @@ enum SmartMaskFixtures {
             try JSONSerialization.data(withJSONObject: manifest).write(to: folder.appendingPathComponent(model.manifestName))
         }
 
-        // Bundled holds Sky and EoMT (0x11); Downloaded holds EoMT (0x22), S3OD and ViTMatte.
         try write(.sky, in: bundled, hashByte: 0x11)
         try write(.water, in: bundled, hashByte: 0x11)
         try write(.water, in: downloaded, hashByte: 0x22)
@@ -458,15 +417,12 @@ enum SmartMaskFixtures {
         #expect(try models.url(of: .subject) == downloaded.appendingPathComponent(BundledMaskModel.subject.fileName, isDirectory: true))
         #expect(try models.identity(of: .subject).fileSHA256 == String(repeating: "22", count: 32))
 
-        // A bad manifest in the earlier folder does not fall through silently.
         try write(.subject, in: bundled, hashByte: 0x33, canary: String(repeating: "0", count: 64))
         #expect(models.folder(of: .subject) == bundled)
         #expect(!models.isSubjectAvailable)
         #expect(throws: MaskModelError.self) { try models.url(of: .subject) }
     }
 
-    /// An invalid copy in a non-downloadable folder (the app bundle) shadows the downloadable folder and cannot be fixed by downloading,
-    /// even when another dependency is genuinely missing; an invalid copy only in the downloadable folder can be replaced by downloading.
     @Test func statusDistinguishesMissingModelsFromInvalidBundledCopies() throws {
         let root = try SmartMaskFixtures.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -484,16 +440,13 @@ enum SmartMaskFixtures {
         }
 
         let models = MaskModels(directories: [bundled, downloaded], downloadableDirectory: downloaded, ledgerFile: root.appendingPathComponent("ledger.json"))
-        // Neither folder has models: downloading satisfies both Sky and Subject.
         guard case .needsDownload = models.status(of: MaskModels.skyModels) else { Issue.record("expected needsDownload for empty Sky"); return }
         guard case .needsDownload = models.status(of: MaskModels.subjectModels) else { Issue.record("expected needsDownload for empty Subject"); return }
 
-        // A corrupt/mismatched copy only in the downloadable folder can be replaced by downloading.
         try write(.sky, in: downloaded, canary: String(repeating: "0", count: 64))
         try write(.water, in: downloaded)
         guard case .needsDownload = models.status(of: MaskModels.skyModels) else { Issue.record("expected needsDownload for invalid downloaded DA3"); return }
 
-        // Put valid copies in downloaded, then shadow DA3 with an invalid bundled copy: downloading cannot repair it.
         try write(.sky, in: downloaded)
         try write(.sky, in: bundled, canary: String(repeating: "0", count: 64))
         if case .invalid(let error) = models.status(of: MaskModels.skyModels) {
@@ -503,8 +456,6 @@ enum SmartMaskFixtures {
             Issue.record("expected invalid for bad bundled DA3, got \(models.status(of: MaskModels.skyModels))")
         }
 
-        // Remove bundled DA3 (and downloaded DA3) so DA3 is genuinely missing, while bundled EoMT has a corrupt main.hash:
-        // missing DA3 must not hide the invalid bundled EoMT.
         try FileManager.default.removeItem(at: bundled.appendingPathComponent(BundledMaskModel.sky.fileName))
         try FileManager.default.removeItem(at: downloaded.appendingPathComponent(BundledMaskModel.sky.fileName))
         try write(.water, in: bundled, hashBytes: Data([0x01, 0x02]))
@@ -522,9 +473,6 @@ enum SmartMaskFixtures {
     }
 }
 
-/// The models' canary (docs/masking-plan.md section 8): their outputs' hashes on the CC0 sample's canary squares, which a macOS
-/// update that changes what they compute changes. Runs when `build/models` holds all four models (`scripts/convert-*.zsh`), or
-/// `ARGENT_MASK_MODELS` names a folder that does; it leaves no compiled copy behind.
 @Suite(.serialized, .enabled(if: SmartMaskFixtures.modelsPresent))
 struct MaskModelCanaryTests {
     @Test func theCanaryHashesAreThePinnedOnes() async throws {
@@ -566,13 +514,11 @@ struct MaskModelCanaryTests {
         #expect(!stillLoaded)
         print("MEASURE EoMT canary \(maps.digest), \(String(format: "%.3f", mapsAgain.seconds)) s warm")
         #expect(maps.digest == BundledMaskModel.water.canarySHA256 && mapsAgain.digest == maps.digest)
-        // S5's reading of the canary: tree, plant, wall, building, door; no water.
         #expect(maps.water.allSatisfy { $0 < 0.5 })
     }
 }
 
 extension MaskModels {
-    /// `water(for:)` on a square already made, for the canary.
     func water(for square: ModelSquare, keepLoaded: Bool = false) async throws -> EomtMaps {
         if await !waterRunner.isLoaded { try await waterRunner.load(from: try url(of: .water)) }
         let maps = try await waterRunner.run(square)
@@ -581,10 +527,6 @@ extension MaskModels {
     }
 }
 
-/// What the models cost, as P0-S1b and P0-S5 measured it: "Preparing masks" from cold Core AI caches, loads, warm calls on the CC0
-/// sample's picture, the footprint after unloading, and the stale-copy rule. `ARGENT_MEASURE=1`, with the models built and the sample
-/// fetched; `ARGENT_STALE_MODEL` may name a second conversion of DA3 (another `main.hash`) to show a stale copy deleted by bookmark
-/// after its file is gone. Everything it compiles it deletes. Timings mean little while another job holds the GPU.
 @Suite(.serialized, .enabled(if: SmartMaskFixtures.measuring && SmartMaskFixtures.modelsPresent && SmartMaskFixtures.hasSample))
 struct MaskModelMeasureTests {
     @Test func preparationRunsAndUnloads() async throws {
@@ -658,8 +600,6 @@ struct MaskModelMeasureTests {
                      firstWater, median(clickTimes), waterTimes.min()!, median(waterTimes), waterRunning.now, afterWater.now, afterWater.peak))
     }
 
-    /// S5's lifecycle, in a process that holds nothing else (run it alone): the footprint at each step, two seconds after each
-    /// unload, one model after the other and both resident.
     @Test func footprintThroughLoadRunAndUnload() async throws {
         let support = try SmartMaskFixtures.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: support) }
@@ -687,8 +627,6 @@ struct MaskModelMeasureTests {
               + String(format: "; lifetime peak %.0f", SmartMaskFixtures.footprintMB().peak))
     }
 
-    /// S5's stale-copy rule: a compiled copy whose model file is gone (an update replaced the bundle) is deleted by the bookmark
-    /// "Preparing masks" stored when it made it.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ARGENT_STALE_MODEL"] != nil))
     func aStaleCopyIsDeletedByItsBookmark() async throws {
         let support = try SmartMaskFixtures.temporaryFolder()
@@ -705,14 +643,12 @@ struct MaskModelMeasureTests {
             return folder
         }
         let cache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/coreai-cache/\(MaskModels.osBuild)")
-        // The first build of the app: one conversion of DA3, prepared, then its file replaced by an update.
         let old = try folder("old", sky: SmartMaskFixtures.models)
         let oldModels = MaskModels(directory: old, ledgerFile: ledger)
         try await oldModels.prepare()
         let oldHash = try oldModels.identity(of: .sky).fileSHA256
         let withOld = Self.bytes(cache)
         try FileManager.default.removeItem(at: old)
-        // The update: another conversion of DA3, the same model by its canary, another file and so another compiled copy.
         let new = try folder("new", sky: URL(fileURLWithPath: ProcessInfo.processInfo.environment["ARGENT_STALE_MODEL"]!))
         let newModels = MaskModels(directory: new, ledgerFile: ledger)
         #expect(try newModels.identity(of: .sky).fileSHA256 != oldHash)

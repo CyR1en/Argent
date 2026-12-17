@@ -5,12 +5,6 @@ import QuartzCore
 import Testing
 @testable import ArgentCore
 
-/// What preparing every stock's renderer costs, and the bytes each renders, for comparing builds. Runs only with ARGENT_MEASURE=1:
-///
-///     ARGENT_MEASURE=1 ARGENT_STOCKS=build/stocks swift test -c release --filter FilmRendererPrepareMeasureTests
-///
-/// `prepare` times making a `FilmRenderer` for every stock in ARGENT_STOCKS (cold, then the median of 20 more on the same GPU, as
-/// after a develop). `digests` renders one synthetic frame with each stock under five settings and prints each result's SHA-256.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["ARGENT_MEASURE"] == "1"))
 struct FilmRendererPrepareMeasureTests {
     private static func stocks(defaultCount: Int = 6) throws -> [Stock] {

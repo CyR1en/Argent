@@ -82,11 +82,8 @@ struct AgentReadTests {
         }
     }
 
-    /// A merged frame is one frame to an agent, and `get_frame` names the frames it takes in (docs/bracket-merge-plan.md,
-    /// section 9): not a member left out, and nothing for any other frame.
     @Test func getFrameNamesTheFramesAMergedFrameWasMadeFrom() async throws {
         try await withSession { fixture, model, service in
-            // The roll's last three frames in the order they were taken, the second the base and the third left out.
             let raws = ["DSC00003.ARW", "DSC00002.ARW", "DSC00001.ARW"].map(fixture.roll.appendingPathComponent)
             let members = try raws.enumerated().map { index, raw in
                 MergeDocument.Member(fileName: raw.lastPathComponent, byteCount: Int64(RecipeStore.byteCount(of: raw)),
@@ -108,8 +105,6 @@ struct AgentReadTests {
                 #expect(get["merged_from"] == .array(merged ? [.string("DSC00003"), .string("DSC00002")] : []))
             }
 
-            // The merged frame made again in place, as Edit Merge does: the roll has as many frames as it had, and the
-            // references are made again all the same, so one from before says the roll changed.
             let merged = try #require(model.roll?.frames.first { $0.isMerged })
             let before = try #require(frames.last?["reference"])
             let arrived = await model.replaceFrames([merged.url], with: [merged], selecting: nil)
@@ -367,7 +362,6 @@ struct AgentReadTests {
             let preset = UserPreset(name: "Fixture light", includedParts: [.light])
             try model.presetStore.save(preset)
 
-            // Hold restoration before loading the saved recipes so the fixture cannot finish between calls.
             model.clearManualSession()
             model.isRestoringManual = true
             let release = AsyncStream<Void>.makeStream()

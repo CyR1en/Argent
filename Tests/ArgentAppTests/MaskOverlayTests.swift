@@ -5,7 +5,6 @@ import Foundation
 import Testing
 @testable import ArgentApp
 
-/// A field that counts how often it is asked, and can hold a raster back.
 private final class CountingField: MaskCoverageField, @unchecked Sendable {
     private let lock = NSLock()
     private var calls: [[MaskComponent]] = []
@@ -18,7 +17,6 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
     }
 }
 
-/// The overlay: when it shows by the plan's rule, what fills it, and that a slider never asks for a new raster.
 @MainActor @Suite(.serialized) struct MaskOverlayTests {
     private static func linear(_ zero: Float = 0.4) -> [MaskComponent] {
         [MaskComponent(shape: .linear(.init(full: MaskPoint(x: 0.5, y: 0), zero: MaskPoint(x: 0.5, y: zero))))]
@@ -30,10 +28,6 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         MaskOverlayRequest(components: components, picture: CGSize(width: 1134, height: 756), longSide: long)
     }
 
-    // MARK: The rule
-
-    /// Plan section 5, row by row: red on creating and handle-dragging, hidden while a slider moves, shown while
-    /// hovering a row, toggled with O; and nothing at all under what stands down.
     @Test func theVisibilityTable() {
         typealias I = MaskOverlayVisibility.Inputs
         let table: [(String, I, MaskOverlayVisibility.Shown)] = [
@@ -68,12 +62,10 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         #expect(editor.isOverlayOn)
         editor.toggleOverlay()
         #expect(!editor.isOverlayOn)
-        // Just drawn, O hides it, and does not turn it on.
         editor.didPlace(MaskEditor.Selection(mask: UUID(), component: nil))
         #expect(editor.justPlaced)
         editor.toggleOverlay()
         #expect(!editor.justPlaced && !editor.isOverlayOn)
-        // The checkbox: on stays on through a slider; off hides what is up.
         editor.didPlace(MaskEditor.Selection(mask: UUID(), component: nil))
         editor.setOverlay(on: true)
         editor.sliderBegan()
@@ -84,8 +76,6 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         #expect(!editor.isOverlayOn)
     }
 
-    /// What a gradient's drawing left up does not come back once a slider has moved: its effect is what is
-    /// being judged. Only the checkbox brings the red back after a slider.
     @Test func aSliderTakesAwayTheRedForGoodUnlessTheCheckboxHoldsIt() {
         let editor = MaskEditor(defaults: privateDefaults())
         editor.didPlace(MaskEditor.Selection(mask: UUID(), component: nil))
@@ -115,13 +105,9 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         defaults.set("mauve", forKey: MaskOverlayColour.storageKey)
         #expect(MaskEditor(defaults: defaults).overlayColour == .red)
         #expect(MaskOverlayColour.opacity == 0.5)
-        // Increase Contrast and Reduce Transparency: firmer, and the picture still reads through it.
         #expect(MaskOverlayColour.firmOpacity > MaskOverlayColour.opacity && MaskOverlayColour.firmOpacity < 0.8)
     }
 
-    // MARK: Filling it
-
-    /// What the red shows is the engine's reference, pixel centre by pixel centre, top row first in `MaskSpace`.
     @Test func theRasterIsTheCoverageEnginesReference() throws {
         let inverted = MaskComponent(shape: Self.radial.shape, invert: true)
         let subtract = MaskComponent(operation: .subtract, shape: .linear(.init(full: MaskPoint(x: 0, y: 0), zero: MaskPoint(x: 1, y: 0))))
@@ -138,15 +124,12 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         }
     }
 
-    /// A portrait picture's raster runs down its long side.
     @Test func aPortraitRasterIsLongSidesToo() throws {
         let bytes = MaskCoverageReference().raster(of: Self.linear(1), width: 32, height: 48)
         #expect(bytes.count == 32 * 48)
-        // Falling down the picture, and flat across it.
         #expect(bytes[16] > bytes[47 * 32 + 16] && bytes[0] == bytes[31])
     }
 
-    /// Phase 2's shapes select nothing on the overlay until they can be read, and do not stop what can.
     @Test func whatCannotBeReadYetSelectsNothing() {
         let smart = MaskComponent(shape: .smart(SmartSelection(kind: .sky)))
         #expect(MaskCoverageReference().raster(of: [smart], width: 8, height: 8).allSatisfy { $0 == 0 })
@@ -171,12 +154,9 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         #expect(wide.width == 512 && wide.height == 341)
         let tall = MaskOverlayRequest(components: Self.linear(), picture: CGSize(width: 756, height: 1134), longSide: 512)
         #expect(tall.width == 341 && tall.height == 512)
-        // A zoom's rectangle is a point off 3:2, and asks for the same raster.
         let zoomed = MaskOverlayRequest(components: Self.linear(), picture: CGSize(width: 3504, height: 2337), longSide: 512)
         #expect(zoomed == wide)
     }
-
-    // MARK: The store
 
     @Test func theCadenceIsEverySecondRefresh() {
         #expect(MaskOverlayStore.publishInterval(refreshesPerSecond: 120) == 2.0 / 120)
@@ -184,8 +164,6 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         #expect(MaskOverlayStore.publishInterval(refreshesPerSecond: 0) == 2)
     }
 
-    /// A moving gradient asks far faster than rasters are made: only the newest goes on, and the last asked is
-    /// what ends up shown.
     @Test func newRequestsReplaceOldOnesAndTheLastOneWins() async throws {
         let field = CountingField(), store = MaskOverlayStore(field: field)
         for step in 1...200 { store.want(Self.request(Self.linear(0.1 + Float(step) / 1000))) }
@@ -196,11 +174,10 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         #expect(store.publishCount <= field.count)
     }
 
-    /// Published at most every second refresh, however quickly rasters come.
     @Test func thePublishingKeepsToTheCadence() async throws {
         let field = CountingField()
         let store = MaskOverlayStore(field: field)
-        store.refreshesPerSecond = 20 // 100 ms apart, measurable under any load
+        store.refreshesPerSecond = 20
         store.want(Self.request(Self.linear(0.1)))
         await store.settle()
         let first = ContinuousClock.now
@@ -217,14 +194,12 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         #expect(store.image != nil)
         store.want(nil)
         #expect(store.image == nil)
-        // A raster in hand when the overlay goes must not bring it back.
         store.want(Self.request(Self.linear(0.5)))
         store.want(nil)
         await store.settle()
         #expect(store.image == nil)
     }
 
-    /// Hovering back to a settled mask makes no new raster.
     @Test func aSettledRasterIsKeptForTheNextHover() async throws {
         let field = CountingField(), store = MaskOverlayStore(field: field)
         let one = Self.request(Self.linear(0.2), long: MaskOverlayRequest.settledLongSide)
@@ -236,7 +211,6 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         #expect(field.count == 2)
         store.want(one)
         #expect(store.image != nil && field.count == 2)
-        // A draft is not kept: it would push out what hovering comes back to.
         store.want(Self.request(Self.linear(0.2), long: MaskOverlayRequest.draftLongSide))
         await store.settle()
         store.want(one)
@@ -255,8 +229,6 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         #expect(tall.width == 48 && tall.height == 72)
     }
 
-    /// The same shapes on a landscape and a portrait frame (masks copied across, a raw replaced by one turned the other way) are two
-    /// pictures, each of its own shape and each kept.
     @Test func aThumbnailIsOfItsPicturesShape() throws {
         let field = CountingField(), store = MaskOverlayStore(field: field)
         let wide = try #require(store.thumbnail(of: Self.linear(), portrait: false))
@@ -266,8 +238,6 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         #expect(field.count == 2)
     }
 
-    /// A thumbnail that reads the library (a seed, a stroke's measured shape) is made off the main actor, since a row's body asks:
-    /// nothing at the first ask, made once however often it is asked meanwhile, and the picture once it lands.
     @Test func aThumbnailThatReadsTheLibraryArrives() async throws {
         let field = CountingField(), store = MaskOverlayStore(field: field)
         let seed = try MaskRaster(width: 32, height: 32, plane: [UInt8](repeating: 200, count: 32 * 32))
@@ -282,9 +252,6 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         #expect(made.width == 72 && made.height == 48 && field.count == 1 && store.thumbnailsArrived == 1)
     }
 
-    // MARK: A slider never rebuilds coverage
-
-    /// The request holds nothing but shapes, so moving a slider, Amount or the switch asks for the same raster.
     @Test func aSlidersMoveAsksForTheSameRaster() throws {
         let plain = Mask(components: Self.linear())
         var moved = plain
@@ -296,9 +263,6 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
     }
 }
 
-
-/// The overlay's sharp raster at a settled zoom (`MaskOverlayStore`'s sharp path): read only once the picture has held still, the last request
-/// wins, and it is only ever shown for the request it was read for.
 @MainActor @Suite(.serialized) struct MaskOverlaySharpTests {
     private final class RegionField: MaskCoverageField, @unchecked Sendable {
         private let lock = NSLock()
@@ -361,13 +325,11 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
         store.wantSharp(Self.request(at: 0.4))
         await store.settle()
         let asked = field.count
-        // Asking again with the same request and no change reads nothing: a decode's arrival makes a new request.
         store.wantSharp(Self.request(at: 0.4))
         await store.settle()
         #expect(field.count == asked && store.sharp == nil)
     }
 
-    /// A scaled decode refining changes the request and not the place: what is up stays until the new decode's read lands, so the red does not blink.
     @Test func aNewDecodeReplacesTheRasterWithoutTakingItDown() async throws {
         let field = RegionField(), store = MaskOverlayStore(field: field)
         store.sharpSettleInterval = 0
@@ -396,7 +358,6 @@ private final class CountingField: MaskCoverageField, @unchecked Sendable {
 
     @Test func nothingIsSharpOverAFitOrAMovingPicture() {
         let geometry = FrameGeometry(area: CGSize(width: 1188, height: 756), picture: CGRect(x: 27, y: 0, width: 1134, height: 756), displayScale: 2)
-        // What a settled zoom shows: the whole picture at fit, a part of it zoomed.
         #expect(geometry.visibleFractions == CGRect(x: 0, y: 0, width: 1, height: 1))
         var zoomed = geometry
         zoomed.picture = CGRect(x: -100, y: -50, width: 2268, height: 1512)
@@ -433,7 +394,6 @@ extension MaskOverlayTests {
         let off = try LensSettings(arguments: "distortion=off")
         after.lens = MaskEditor.PictureLens(frame: frame.url, lens: MaskLens(try #require(films.lensCorrection(for: frame, settings: off)),
                                                                            extent: .init(x: 1, y: 2.0 / 3)), settings: off)
-        // Resolving another setting after the request must not change what it rasters.
         _ = films.lensCorrection(for: frame, settings: .default)
         #expect(after != before && Set([before, after]).count == 2)
         store.want(after)

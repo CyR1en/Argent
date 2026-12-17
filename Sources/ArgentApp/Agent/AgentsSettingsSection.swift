@@ -2,7 +2,6 @@ import AppKit
 import DiskArbitration
 import SwiftUI
 
-/// Settings' Agents pane, under its title: the switch, the command to give an app that runs agents, and who is connected.
 struct AgentsSettingsSection: View {
     @Environment(AgentState.self) private var state: AgentState?
     @Environment(RollModel.self) private var model

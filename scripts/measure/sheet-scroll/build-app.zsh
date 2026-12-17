@@ -1,11 +1,4 @@
 #!/bin/zsh
-# Builds the contact sheet's scroll measuring app (docs/M2-shell.md, The contact sheet's scrolling):
-# scripts/build-app.sh release's -O code with the drive hook added (-DDEBUG). Under its own bundle identifier,
-# camera.argent.Argent.scroll, with its own container and caches, it runs beside the app in use.
-# get-task-allow is added so xctrace can attach. Goes into OUT, which a second build under another
-# name can share, to compare a change with what came before.
-#
-#   scripts/measure/sheet-scroll/build-app.zsh OUT [NAME]    (NAME: Argent-scroll)
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 

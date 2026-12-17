@@ -1,26 +1,3 @@
-"""Unmix a datasheet's midscale neutral spectrum into three dyes.
-
-A colour negative sheet publishes two spectral density curves, Midscale Neutral and
-Minimum Density, and never the dyes themselves. Their difference is the density the three
-dyes add at a neutral exposure. This module fits it with three unimodal lobes, one per dye:
-an asymmetric power-exponential exp(-0.5 |(l - mu) / s|^p) with its own width s on each
-side of the peak and one exponent p per lobe, bounded to [1.5, 2.5] (2 is a Gaussian, 1.5
-has heavier tails). There are no secondary lobes: the effective dyes of a masked colour
-negative have small unwanted absorptions by design, because the mask cancels them. The
-cyan lobe is symmetric: the sheets stop at 700 nm, a few nanometres past the cyan peak, so
-its long-wavelength side is unseen and a free width there ran to a bound.
-
-The fit cannot see how much of the density near 500 nm belongs to magenta rather than
-yellow, or near 600 nm to cyan rather than magenta; several dye sets reproduce the sheet
-within a few thousandths of a density. The cross-talk the fit lands on is therefore a
-modelling prior, reported in the result so the scan fit of M4 can tune it, not a measured
-property of the film.
-
-Parameters are bounded through a sigmoid map and fitted by Levenberg-Marquardt with a
-central-difference Jacobian from 24 starts drawn with a fixed seed; the best is kept, so
-the result is deterministic. numpy only.
-"""
-
 from dataclasses import dataclass
 
 import numpy as np
@@ -29,36 +6,33 @@ from .densitometry import status_density, status_weights
 from .spectral import WAVELENGTHS
 
 DYES = ("cyan", "magenta", "yellow")
-PEAK_BOUNDS = ((630.0, 725.0), (530.0, 560.0), (430.0, 460.0))  # nm, per dye
-WIDTH_BOUNDS = (12.0, 120.0)  # nm, each side
+PEAK_BOUNDS = ((630.0, 725.0), (530.0, 560.0), (430.0, 460.0))
+WIDTH_BOUNDS = (12.0, 120.0)
 EXPONENT_BOUNDS = (1.5, 2.5)
 AMOUNT_BOUNDS = (0.3, 2.0)
 STARTS = 24
 SEED = 7
-START_SPREAD = 0.6  # standard deviation of the random starts in the unbounded coordinates
-# The fitted vector: cyan (peak, width, exponent, amount), then magenta and yellow
-# (peak, width below, width above, exponent, amount). The cyan width serves both sides.
+START_SPREAD = 0.6
 FIRST_GUESS = (690.0, 60.0, 2.0, 1.0,
                545.0, 35.0, 30.0, 2.0, 1.0,
                448.0, 40.0, 35.0, 2.0, 1.0)
-LAYOUT = (0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)  # fitted index of each (dye, lobe parameter)
-PARAMETERS_PER_DYE = 5  # peak, width below, width above, exponent, amount, after expansion
+LAYOUT = (0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
+PARAMETERS_PER_DYE = 5
 METHOD = ("three power-exponential lobes, one exponent per lobe in [1.5, 2.5], widths 12 to 120 nm "
           "on each side (the cyan lobe symmetric), no secondary lobes; Levenberg-Marquardt from 24 seeded starts")
 
 
 @dataclass(frozen=True)
 class Unmixing:
-    dyes: np.ndarray  # (n, 3) unit-peak spectral density of cyan, magenta, yellow on WAVELENGTHS
-    amounts: np.ndarray  # (3,) amounts at the midscale neutral
-    parameters: dict  # per dye: peak, widthBelow, widthAbove, exponent
-    rms: float  # density, over the sheet's wavelengths
-    max_error: float  # density
-    max_error_wavelength: float  # nm
-    cross_talk: np.ndarray  # (3, 3) Status M density per unit of each dye; rows R, G, B; columns C, M, Y
+    dyes: np.ndarray
+    amounts: np.ndarray
+    parameters: dict
+    rms: float
+    max_error: float
+    max_error_wavelength: float
+    cross_talk: np.ndarray
 
     def as_dict(self) -> dict:
-        """The provenance the manifest carries."""
         return {
             "method": METHOD,
             "rms": round(self.rms, 6),
@@ -71,14 +45,12 @@ class Unmixing:
 
 
 def lobe(wl: np.ndarray, peak: float, width_below: float, width_above: float, exponent: float) -> np.ndarray:
-    """One unit-peak dye lobe."""
     x = np.asarray(wl, dtype=float) - peak
     width = np.where(x < 0.0, width_below, width_above)
     return np.exp(-0.5 * np.abs(x / width) ** exponent)
 
 
 def _bounds() -> tuple[np.ndarray, np.ndarray]:
-    """Lower and upper bounds of the fitted vector."""
     low = [PEAK_BOUNDS[0][0], WIDTH_BOUNDS[0], EXPONENT_BOUNDS[0], AMOUNT_BOUNDS[0]]
     high = [PEAK_BOUNDS[0][1], WIDTH_BOUNDS[1], EXPONENT_BOUNDS[1], AMOUNT_BOUNDS[1]]
     for k in (1, 2):
@@ -88,7 +60,6 @@ def _bounds() -> tuple[np.ndarray, np.ndarray]:
 
 
 def _expand(fitted: np.ndarray) -> np.ndarray:
-    """The fitted vector (..., 14) as lobe parameters (..., 3, 5)."""
     return fitted[..., list(LAYOUT)].reshape(fitted.shape[:-1] + (3, PARAMETERS_PER_DYE))
 
 
@@ -106,7 +77,6 @@ def _to_unbounded(p: np.ndarray, low: np.ndarray, high: np.ndarray) -> np.ndarra
 
 
 def _model(fitted: np.ndarray, wl: np.ndarray) -> np.ndarray:
-    """Summed dye density for fitted vectors of shape (..., 14), as (..., n)."""
     p = _expand(fitted)
     peak, below, above, exponent, amount = (p[..., i][..., None] for i in range(PARAMETERS_PER_DYE))
     x = wl - peak
@@ -116,7 +86,6 @@ def _model(fitted: np.ndarray, wl: np.ndarray) -> np.ndarray:
 
 
 def _levenberg_marquardt(residual, q0: np.ndarray, iterations: int = 300, tolerance: float = 1e-14):
-    """Minimize |residual(q)|^2. `residual` must accept a batch of parameter vectors."""
     q = q0.copy()
     r = residual(q[None, :])[0]
     cost = r @ r
@@ -151,10 +120,6 @@ def _levenberg_marquardt(residual, q0: np.ndarray, iterations: int = 300, tolera
 
 
 def unmix(wavelengths: np.ndarray, net_density: np.ndarray, wl: np.ndarray = WAVELENGTHS) -> Unmixing:
-    """Fit three dye lobes to `net_density` (midscale neutral minus minimum density) on `wavelengths`.
-
-    The dyes come back peak-normalized on `wl`, with the peak folded into the amount.
-    """
     wavelengths = np.asarray(wavelengths, dtype=float)
     net_density = np.asarray(net_density, dtype=float)
     low, high = _bounds()

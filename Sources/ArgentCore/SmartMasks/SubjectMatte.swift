@@ -1,29 +1,17 @@
 import Foundation
 
-/// The matting of a Subject seed inside the low-light rule: the frozen tile loop, trimap and blend of research task Y2 (`recipe/matte_coreai.py`, its section 6, frozen in
-/// `lowlight/evidence/Z1/FROZEN.md`), in Swift, reproducing Y2's alpha bit for bit: the seed bilinear to the print and thresholded at 128, an unknown band 16 px either side of
-/// its contour, 1024 px tiles at stride 768 with a 128 px ramp, the band's edge blended over 4 px, then contrast 1.5 about 0.5, stored as an 8-bit raster at the print's size.
-/// Every step here is the Python's: PIL's fixed-point bilinear (Pillow 13, 22 precision bits, horizontal then vertical, clipping to 8 bits between the passes); SciPy's exact
-/// Euclidean distance transform; numpy's float32 accumulation over the tiles; float64 arithmetic for the composite; the same `+1e-6` inside the band's weight that the frozen
-/// script adds, which the frozen report's `clamp((16 - d) / 4, 0, 1)` leaves out and code decides.
 public enum SubjectMatte {
-    /// The band each side of the seed's contour, at 2560 px.
     public static let outBand = 16, inBand = 16
     public static let tile = MatteRunner.side, stride = 768, ramp = 128
     public static let blend = 4.0, gain = 1.5
-    /// What a matte's provenance names as its design; a change of meaning is a new version.
     public static let version = "y2-band16-16-tile1024-768-ramp128-blend4-gain1.5-1"
 
-    /// What the matting came to.
     public struct Result: Sendable {
         public let alpha: MaskRaster
-        /// Tiles the model ran on.
         public let tiles: Int
-        /// The share of the print inside the unknown band.
         public let unknownShare: Double
     }
 
-    /// The trimap, its values 0, 128, 255, and the squared distances to the contour, in or out of the seed, row-major.
     struct Trimap {
         let values: [UInt8]
         let inside: [Bool]
@@ -31,7 +19,6 @@ public enum SubjectMatte {
         let distancesOut: [Int32]
     }
 
-    /// The print's alpha for `seed` on the print `pixels` (`bytesPerPixel` bytes each, of which the first three are R, G and B). `run` is the model on one tile.
     public static func alpha(seed: MaskRaster, picturePixels bytes: UnsafeRawBufferPointer, width: Int, height: Int, rowBytes: Int, bytesPerPixel: Int,
                              run: ([Float16]) async throws -> [Float]) async throws -> Result {
         let inside = bilinearThreshold(seed, toWidth: width, height: height)
@@ -43,8 +30,6 @@ public enum SubjectMatte {
         return Result(alpha: try MaskRaster(width: width, height: height, plane: plane), tiles: tiles, unknownShare: Double(unknown) / Double(width * height))
     }
 
-    // MARK: Pillow's bilinear
-
     /// `Image.resize((toW, toH), Image.BILINEAR) >= 128`: Pillow's fixed-point resampling, which the frozen script's trimap reads.
     static func bilinearThreshold(_ seed: MaskRaster, toWidth: Int, height toHeight: Int) -> [Bool] {
         let resized = pilBilinear(seed.plane, width: seed.width, height: seed.height, toWidth: toWidth, toHeight: toHeight)
@@ -54,7 +39,6 @@ public enum SubjectMatte {
     /// Pillow's `ImagingResample` for an 8-bit single-channel image with a bilinear filter: the horizontal pass to 8 bits, then the vertical pass.
     static func pilBilinear(_ plane: [UInt8], width w: Int, height h: Int, toWidth W: Int, toHeight H: Int) -> [UInt8] {
         if w == W && h == H { return plane }
-        // The vertical pass reads every row the horizontal pass makes.
         var temp = [UInt8](repeating: 0, count: W * h)
         let horizontal = coefficients(inSize: w, outSize: W)
         temp.withUnsafeMutableBufferPointer { out in
@@ -136,13 +120,9 @@ public enum SubjectMatte {
         func span(_ index: Int) -> (Int, Int, Int) { bounds[index] }
     }
 
-    // MARK: The trimap
-
-    /// SciPy's `distance_transform_edt` of `~inside` and of `inside`, and the trimap of the band: exact squared distances (Meijster's algorithm, the distances are exact
-    /// integers).
     static func makeTrimap(inside: [Bool], width w: Int, height h: Int) -> Trimap {
-        let squaredOut = squaredDistances(mask: inside, target: true, width: w, height: h)   // for pixels out of the seed: to the nearest seed pixel
-        let squaredIn = squaredDistances(mask: inside, target: false, width: w, height: h)   // for pixels in the seed: to the nearest pixel out of it
+        let squaredOut = squaredDistances(mask: inside, target: true, width: w, height: h)
+        let squaredIn = squaredDistances(mask: inside, target: false, width: w, height: h)
         let limit = Int32(outBand * outBand), limitIn = Int32(inBand * inBand)
         var values = [UInt8](repeating: 0, count: w * h)
         for i in 0..<(w * h) {
@@ -155,11 +135,9 @@ public enum SubjectMatte {
         return Trimap(values: values, inside: inside, distancesIn: squaredIn, distancesOut: squaredOut)
     }
 
-    /// The squared Euclidean distance of each pixel to the nearest pixel where `mask == target` (0 on those pixels). Exact integers, Meijster's two passes.
     static func squaredDistances(mask: [Bool], target: Bool, width m: Int, height n: Int) -> [Int32] {
         let infinity = Int64(m + n)
         var g = [Int64](repeating: 0, count: m * n)
-        // The columns.
         for x in 0..<m {
             g[x] = mask[x] == target ? 0 : infinity
             var y = 1
@@ -175,7 +153,6 @@ public enum SubjectMatte {
                 y -= 1
             }
         }
-        // The rows.
         var out = [Int32](repeating: 0, count: m * n)
         var s = [Int](repeating: 0, count: m), t = [Int](repeating: 0, count: m)
         g.withUnsafeBufferPointer { g in
@@ -188,7 +165,6 @@ public enum SubjectMatte {
                     }
                     func sep(_ i: Int, _ u: Int) -> Int {
                         let gu = g[row + u], gi = g[row + i], numerator = Int64(u * u - i * i) + gu * gu - gi * gi, denominator = Int64(2 * (u - i))
-                        // Integer floor division.
                         var q = numerator / denominator
                         if numerator % denominator != 0 && (numerator < 0) != (denominator < 0) { q -= 1 }
                         return Int(q)
@@ -221,8 +197,6 @@ public enum SubjectMatte {
         return out
     }
 
-    // MARK: The tiles
-
     static func axis(_ n: Int) -> [Int] {
         if n <= tile { return [0] }
         var positions = Array(Swift.stride(from: 0, to: n - tile, by: stride))
@@ -241,7 +215,6 @@ public enum SubjectMatte {
         return a
     }
 
-    /// The accumulation of the model's alpha over every tile with an unknown pixel: float32, as numpy accumulates. `run` is called with the planar normalised tile.
     static func tileLoop(trimap: [UInt8], picturePixels bytes: UnsafeRawBufferPointer, width w: Int, height h: Int, rowBytes: Int, bytesPerPixel: Int,
                          run: ([Float16]) async throws -> [Float]) async throws -> (alpha: [Float], tiles: Int) {
         var acc = [Float](repeating: 0, count: w * h), weight = [Float](repeating: 0, count: w * h)
@@ -309,10 +282,6 @@ public enum SubjectMatte {
         return r <= n - 1 ? n - 1 - r : r - (n - 1)
     }
 
-    // MARK: The composite
-
-    /// The alpha where the trimap is unknown, blended into the seed's 0 or 1 at the band's edge; contrast 1.5 about 0.5; 8 bits by truncation of `v × 255 + 0.5`. Float64 throughout,
-    /// as the script is.
     static func composite(alpha: [Float], trimap t: Trimap, width w: Int, height h: Int) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: w * h)
         for i in 0..<(w * h) {
