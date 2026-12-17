@@ -414,6 +414,8 @@ public enum SequenceEvidence {
         let from = source.levels[level]
         guard from.cells.count >= 12 else { return }
         let sourceSize = SIMD2(Float(source.width), Float(source.height))
+        let targetArea = Float(target.width * target.height)
+        let targetW = Float(target.width), targetH = Float(target.height)
         let columns = from.width, rows = from.height
         var columnOffset = [Int](repeating: 0, count: columns), rowOffset = [Int](repeating: 0, count: rows)
         var columnRuns: [(Int, Int)] = [], rowRuns: [(Int, Int)] = []
@@ -432,58 +434,174 @@ public enum SequenceEvidence {
             from.cellColumn.withUnsafeBufferPointer { cellColumn in
                 from.cellLog.withUnsafeBufferPointer { cellLog in
                     from.cellLogSquared.withUnsafeBufferPointer { cellLogSquared in
-                        for turn in turns {
-                            for k in ks {
-                                let scale = exp2(Float(k) / 8)
-                                let l = Self.level(for: scale, in: target, above: level)
-                                let map = target.levels[l], unit = Float(1 << l)
-                                let turned = turn % 2 == 0 ? sourceSize : SIMD2(sourceSize.y, sourceSize.x)
-                                let swapped = turn & 1 == 1
-                                for x in 0..<columns {
-                                    let p = (Float(x) + 0.5) * from.scale
-                                    let t = turn & 2 == 0 ? p : sourceSize.x - p
-                                    columnOffset[x] = Int(((scale * t) / unit).rounded(.down))
-                                }
-                                for y in 0..<rows {
-                                    let p = (Float(y) + 0.5) * from.scale
-                                    let t = (turn & 3 == 1 || turn & 3 == 2) ? sourceSize.y - p : p
-                                    rowOffset[y] = Int(((scale * t) / unit).rounded(.down))
-                                }
-                                let lowX = Int((-scale * turned.x / unit).rounded(.down)), highX = Int((Float(target.width) / unit).rounded(.up))
-                                let lowY = Int((-scale * turned.y / unit).rounded(.down)), highY = Int((Float(target.height) / unit).rounded(.up))
-                                if swapped {
-                                    runs(columnOffset, from: lowY, through: highY, count: map.height, into: &columnRuns)
-                                    runs(rowOffset, from: lowX, through: highX, count: map.width, into: &rowRuns)
-                                } else {
-                                    runs(columnOffset, from: lowX, through: highX, count: map.width, into: &columnRuns)
-                                    runs(rowOffset, from: lowY, through: highY, count: map.height, into: &rowRuns)
-                                }
-                                let checksValid = map.hasInvalid, mapWidth = map.width, stride = columns + 1
-                                map.log.withUnsafeBufferPointer { log in
-                                    for ty in lowY...highY {
-                                        for tx in lowX...highX {
-                                            let corner = SIMD2(Float(tx), Float(ty)) * unit
-                                            let alignment = Alignment(turns: turn, scale: scale, centre: corner + scale * turned / 2)
-                                            guard alignment.overlap(source: (source.width, source.height), target: (target.width, target.height))
-                                                    >= minimumOverlap else { continue }
-                                            let (firstColumn, lastColumn) = columnRuns[swapped ? ty - lowY : tx - lowX]
-                                            let (firstRow, lastRow) = rowRuns[swapped ? tx - lowX : ty - lowY]
-                                            guard firstColumn <= lastColumn, firstRow <= lastRow else { continue }
-                                            var n = 0.0, sa = 0.0, sb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0
-                                            for y in firstRow...lastRow {
-                                                let begin = Int(firstCell[y * stride + firstColumn]), end = Int(firstCell[y * stride + lastColumn + 1])
-                                                guard begin < end else { continue }
-                                                let along = rowOffset[y] + (swapped ? tx : ty)
-                                                for c in begin..<end {
-                                                    let across = columnOffset[Int(cellColumn[c])] + (swapped ? ty : tx)
-                                                    let b = swapped ? log[across * mapWidth + along] : log[along * mapWidth + across]
-                                                    guard !checksValid || !b.isNaN else { continue }
-                                                    let a = cellLog[c], bb = Double(b)
-                                                    n += 1; sa += a; sb += bb; saa += cellLogSquared[c]; sbb += bb * bb; sab += a * bb
+                        from.prefixLog.withUnsafeBufferPointer { prefixLog in
+                            from.prefixLogSquared.withUnsafeBufferPointer { prefixLogSq in
+                                let aBase = cellLog.baseAddress!
+                                let pLog = prefixLog.baseAddress!
+                                let pLogSq = prefixLogSq.baseAddress!
+                                for turn in turns {
+                                    for k in ks {
+                                        let scale = exp2(Float(k) / 8)
+                                        let l = Self.level(for: scale, in: target, above: level)
+                                        let map = target.levels[l], unit = Float(1 << l)
+                                        let turned = turn % 2 == 0 ? sourceSize : SIMD2(sourceSize.y, sourceSize.x)
+                                        let scaledTurned = scale * turned
+                                        let halfScaledTurned = scaledTurned / 2
+                                        let minArea = min(targetArea, scaledTurned.x * scaledTurned.y)
+                                        let minOverlapArea = minimumOverlap * minArea
+                                        let swapped = turn & 1 == 1
+                                        for x in 0..<columns {
+                                            let p = (Float(x) + 0.5) * from.scale
+                                            let t = turn & 2 == 0 ? p : sourceSize.x - p
+                                            columnOffset[x] = Int(((scale * t) / unit).rounded(.down))
+                                        }
+                                        for y in 0..<rows {
+                                            let p = (Float(y) + 0.5) * from.scale
+                                            let t = (turn & 3 == 1 || turn & 3 == 2) ? sourceSize.y - p : p
+                                            rowOffset[y] = Int(((scale * t) / unit).rounded(.down))
+                                        }
+                                        let lowX = Int((-scaledTurned.x / unit).rounded(.down)), highX = Int((targetW / unit).rounded(.up))
+                                        let lowY = Int((-scaledTurned.y / unit).rounded(.down)), highY = Int((targetH / unit).rounded(.up))
+                                        if swapped {
+                                            runs(columnOffset, from: lowY, through: highY, count: map.height, into: &columnRuns)
+                                            runs(rowOffset, from: lowX, through: highX, count: map.width, into: &rowRuns)
+                                        } else {
+                                            runs(columnOffset, from: lowX, through: highX, count: map.width, into: &columnRuns)
+                                            runs(rowOffset, from: lowY, through: highY, count: map.height, into: &rowRuns)
+                                        }
+                                        let checksValid = map.hasInvalid, mapWidth = map.width, stride = columns + 1
+                                        let fastPath = !swapped && !checksValid && !from.hasInvalid
+                                        var unitStep = false
+                                        if fastPath && columns > 1 {
+                                            unitStep = true
+                                            for x in 1..<columns where columnOffset[x] != columnOffset[x - 1] + 1 {
+                                                unitStep = false
+                                                break
+                                            }
+                                        }
+                                        map.log.withUnsafeBufferPointer { log in
+                                            let mLog = log.baseAddress!
+                                            columnOffset.withUnsafeBufferPointer { colOffBuf in
+                                                let colOff = colOffBuf.baseAddress!
+                                                rowOffset.withUnsafeBufferPointer { rowOffBuf in
+                                                    let rowOff = rowOffBuf.baseAddress!
+                                                    if fastPath {
+                                                        for ty in lowY...highY {
+                                                            let cornerY = Float(ty) * unit
+                                                            let oh = min(cornerY + scaledTurned.y, targetH) - max(cornerY, 0)
+                                                            guard oh > 0 else { continue }
+                                                            let (firstRow, lastRow) = rowRuns[ty - lowY]
+                                                            guard firstRow <= lastRow else { continue }
+                                                            let rowCount = lastRow - firstRow + 1
+                                                            for tx in lowX...highX {
+                                                                let cornerX = Float(tx) * unit
+                                                                let ow = min(cornerX + scaledTurned.x, targetW) - max(cornerX, 0)
+                                                                guard ow > 0, ow * oh >= minOverlapArea else { continue }
+                                                                let (firstColumn, lastColumn) = columnRuns[tx - lowX]
+                                                                guard firstColumn <= lastColumn else { continue }
+                                                                let span = lastColumn - firstColumn + 1
+                                                                let countInt = span &* rowCount
+                                                                guard countInt >= 12 else { continue }
+                                                                let n = Double(countInt)
+                                                                var sa = 0.0, saa = 0.0
+                                                                var vSb = SIMD2<Double>.zero
+                                                                var vSbb = SIMD2<Double>.zero
+                                                                var vSab = SIMD2<Double>.zero
+                                                                var sb = 0.0, sbb = 0.0, sab = 0.0
+                                                                if unitStep {
+                                                                    let bColStart = colOff[firstColumn] &+ tx
+                                                                    let span2 = span & ~1
+                                                                    for y in firstRow...lastRow {
+                                                                        let pBase = y &* stride
+                                                                        sa += pLog[pBase &+ lastColumn &+ 1] - pLog[pBase &+ firstColumn]
+                                                                        saa += pLogSq[pBase &+ lastColumn &+ 1] - pLogSq[pBase &+ firstColumn]
+                                                                        let bRow = mLog + ((rowOff[y] &+ ty) &* mapWidth &+ bColStart)
+                                                                        let aRow = aBase + (y &* columns &+ firstColumn)
+                                                                        var x = 0
+                                                                        while x < span2 {
+                                                                            let vb = SIMD2<Double>(Double(bRow[x]), Double(bRow[x &+ 1]))
+                                                                            let va = SIMD2<Double>(aRow[x], aRow[x &+ 1])
+                                                                            vSb += vb
+                                                                            vSbb += vb * vb
+                                                                            vSab += va * vb
+                                                                            x &+= 2
+                                                                        }
+                                                                        if x < span {
+                                                                            let bb = Double(bRow[x])
+                                                                            sb += bb; sbb += bb * bb; sab += aRow[x] * bb
+                                                                        }
+                                                                    }
+                                                                } else {
+                                                                    let cOff = colOff + firstColumn
+                                                                    let span2 = span & ~1
+                                                                    for y in firstRow...lastRow {
+                                                                        let pBase = y &* stride
+                                                                        sa += pLog[pBase &+ lastColumn &+ 1] - pLog[pBase &+ firstColumn]
+                                                                        saa += pLogSq[pBase &+ lastColumn &+ 1] - pLogSq[pBase &+ firstColumn]
+                                                                        let bRow = mLog + ((rowOff[y] &+ ty) &* mapWidth &+ tx)
+                                                                        let aRow = aBase + (y &* columns &+ firstColumn)
+                                                                        var x = 0
+                                                                        while x < span2 {
+                                                                            let vb = SIMD2<Double>(Double(bRow[cOff[x]]), Double(bRow[cOff[x &+ 1]]))
+                                                                            let va = SIMD2<Double>(aRow[x], aRow[x &+ 1])
+                                                                            vSb += vb
+                                                                            vSbb += vb * vb
+                                                                            vSab += va * vb
+                                                                            x &+= 2
+                                                                        }
+                                                                        if x < span {
+                                                                            let bb = Double(bRow[cOff[x]])
+                                                                            sb += bb; sbb += bb * bb; sab += aRow[x] * bb
+                                                                        }
+                                                                    }
+                                                                }
+                                                                sb += vSb.x + vSb.y
+                                                                sbb += vSbb.x + vSbb.y
+                                                                sab += vSab.x + vSab.y
+                                                                let invN = 1.0 / n
+                                                                let cov = sab - sa * sb * invN
+                                                                guard cov > 0 else { continue }
+                                                                let va = saa - sa * sa * invN, vb = sbb - sb * sb * invN
+                                                                guard va > 1e-4 * n, vb > 1e-4 * n else { continue }
+                                                                let r = cov / (va * vb).squareRoot()
+                                                                guard r > 0 else { continue }
+                                                                let z = atanh(min(r, 1 - 1e-6)) * (n - 3).squareRoot()
+                                                                let alignment = Alignment(turns: turn, scale: scale,
+                                                                                          centre: SIMD2(cornerX, cornerY) + halfScaledTurned)
+                                                                candidates.append(Candidate(alignment: alignment, score: z,
+                                                                                            earlierIsSource: earlierIsSource, k: k))
+                                                            }
+                                                        }
+                                                    } else {
+                                                        for ty in lowY...highY {
+                                                            for tx in lowX...highX {
+                                                                let corner = SIMD2(Float(tx), Float(ty)) * unit
+                                                                let alignment = Alignment(turns: turn, scale: scale, centre: corner + halfScaledTurned)
+                                                                guard alignment.overlap(source: (source.width, source.height), target: (target.width, target.height))
+                                                                        >= minimumOverlap else { continue }
+                                                                let (firstColumn, lastColumn) = columnRuns[swapped ? ty - lowY : tx - lowX]
+                                                                let (firstRow, lastRow) = rowRuns[swapped ? tx - lowX : ty - lowY]
+                                                                guard firstColumn <= lastColumn, firstRow <= lastRow else { continue }
+                                                                var n = 0.0, sa = 0.0, sb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0
+                                                                for y in firstRow...lastRow {
+                                                                    let begin = Int(firstCell[y * stride + firstColumn]), end = Int(firstCell[y * stride + lastColumn + 1])
+                                                                    guard begin < end else { continue }
+                                                                    let along = rowOff[y] + (swapped ? tx : ty)
+                                                                    for c in begin..<end {
+                                                                        let across = colOff[Int(cellColumn[c])] + (swapped ? ty : tx)
+                                                                        let b = swapped ? mLog[across * mapWidth + along] : mLog[along * mapWidth + across]
+                                                                        guard !checksValid || !b.isNaN else { continue }
+                                                                        let a = cellLog[c], bb = Double(b)
+                                                                        n += 1; sa += a; sb += bb; saa += cellLogSquared[c]; sbb += bb * bb; sab += a * bb
+                                                                    }
+                                                                }
+                                                                guard let s = score(n: n, sa: sa, sb: sb, saa: saa, sbb: sbb, sab: sab, minimum: 12), s.r > 0 else { continue }
+                                                                candidates.append(Candidate(alignment: alignment, score: s.z, earlierIsSource: earlierIsSource, k: k))
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
-                                            guard let s = score(n: n, sa: sa, sb: sb, saa: saa, sbb: sbb, sab: sab, minimum: 12), s.r > 0 else { continue }
-                                            candidates.append(Candidate(alignment: alignment, score: s.z, earlierIsSource: earlierIsSource, k: k))
                                         }
                                     }
                                 }
@@ -698,6 +816,37 @@ public enum SequenceEvidence {
         var targetLevel: Int
     }
 
+    private static func candidatePrecedes(_ a: Candidate, _ b: Candidate) -> Bool {
+        a.score > b.score || (a.score == b.score && (a.k, a.alignment.centre.x, a.alignment.centre.y)
+            < (b.k, b.alignment.centre.x, b.alignment.centre.y))
+    }
+
+    private static func partitionTop(_ items: inout [Candidate], from start: Int, count k: Int) {
+        guard k > 0, start + k < items.count else { return }
+        let target = start + k - 1
+        var low = start, high = items.count - 1
+        while low < high {
+            let mid = (low + high) >> 1
+            if candidatePrecedes(items[mid], items[low]) { items.swapAt(low, mid) }
+            if candidatePrecedes(items[high], items[low]) { items.swapAt(low, high) }
+            if candidatePrecedes(items[high], items[mid]) { items.swapAt(mid, high) }
+            let pivot = items[mid]
+            var i = low, j = high
+            while i <= j {
+                while candidatePrecedes(items[i], pivot) { i += 1 }
+                while candidatePrecedes(pivot, items[j]) { j -= 1 }
+                if i <= j {
+                    items.swapAt(i, j)
+                    i += 1
+                    j -= 1
+                }
+            }
+            if target <= j { high = j }
+            else if target >= i { low = i }
+            else { break }
+        }
+    }
+
     static func match(_ earlier: Pyramid, _ later: Pyramid, parameters: SequenceAims.Parameters, tuning: Tuning, focalRatio: Float? = nil) -> Match? {
         var level = 0
         while level < 2, level + 1 < min(earlier.levels.count, later.levels.count),
@@ -705,6 +854,7 @@ public enum SequenceEvidence {
               max(later.levels[level + 1].width, later.levels[level + 1].height) >= 12 { level += 1 }
         let turns = earlier.isPortrait == later.isPortrait ? [0] : [0, 1, 3]
         var candidates: [Candidate] = []
+        candidates.reserveCapacity(1024)
         coarse(earlier, onto: later, level: level, turns: turns, ks: 0...8, minimumOverlap: parameters.minimumOverlap,
                earlierIsSource: true, into: &candidates)
         coarse(later, onto: earlier, level: level, turns: turns, ks: 1...8, minimumOverlap: parameters.minimumOverlap,
@@ -719,17 +869,28 @@ public enum SequenceEvidence {
                        earlierIsSource: forward, into: &candidates)
             }
         }
-        candidates.sort { $0.score > $1.score || ($0.score == $1.score && ($0.k, $0.alignment.centre.x, $0.alignment.centre.y)
-            < ($1.k, $1.alignment.centre.x, $1.alignment.centre.y)) }
         var kept: [Candidate] = []
-        for candidate in candidates where kept.count < tuning.candidates {
-            let near = kept.contains { other in
-                other.earlierIsSource == candidate.earlierIsSource && other.alignment.turns == candidate.alignment.turns
-                    && abs(other.k - candidate.k) <= 1
-                    && max(abs(other.alignment.centre.x - candidate.alignment.centre.x),
-                           abs(other.alignment.centre.y - candidate.alignment.centre.y)) <= 1.5 * Float(1 << level) * candidate.alignment.scale
+        kept.reserveCapacity(tuning.candidates)
+        let nearRadius = 1.5 * Float(1 << level)
+        var consumed = 0
+        var batch = 64
+        while kept.count < tuning.candidates && consumed < candidates.count {
+            let end = min(candidates.count, consumed + batch)
+            partitionTop(&candidates, from: consumed, count: end - consumed)
+            candidates[consumed..<end].sort(by: candidatePrecedes)
+            for idx in consumed..<end where kept.count < tuning.candidates {
+                let candidate = candidates[idx]
+                let limit = nearRadius * candidate.alignment.scale
+                let near = kept.contains { other in
+                    other.earlierIsSource == candidate.earlierIsSource && other.alignment.turns == candidate.alignment.turns
+                        && abs(other.k - candidate.k) <= 1
+                        && max(abs(other.alignment.centre.x - candidate.alignment.centre.x),
+                               abs(other.alignment.centre.y - candidate.alignment.centre.y)) <= limit
+                }
+                if !near { kept.append(candidate) }
             }
-            if !near { kept.append(candidate) }
+            consumed = end
+            batch = min(candidates.count - consumed, batch * 4)
         }
         var best: Match?
         for candidate in kept {
