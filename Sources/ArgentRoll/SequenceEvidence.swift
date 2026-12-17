@@ -341,10 +341,32 @@ public enum SequenceEvidence {
     }
 
     struct Candidate {
-        var alignment: Alignment
         var score: Double
-        var earlierIsSource: Bool
-        var k: Int
+        var centreX: Float
+        var centreY: Float
+        var scale: Float
+        private var meta: UInt32
+
+        init(alignment: Alignment, score: Double, earlierIsSource: Bool, k: Int) {
+            self.score = score
+            self.centreX = alignment.centre.x
+            self.centreY = alignment.centre.y
+            self.scale = alignment.scale
+            self.meta = UInt32(alignment.turns & 3)
+                | (earlierIsSource ? 4 : 0)
+                | (UInt32(bitPattern: Int32(k)) &<< 3)
+        }
+
+        @inline(__always) var turns: Int { Int(meta & 3) }
+        @inline(__always) var earlierIsSource: Bool { (meta & 4) != 0 }
+        @inline(__always) var k: Int { Int(Int32(bitPattern: meta) >> 3) }
+        @inline(__always) var alignment: Alignment {
+            Alignment(turns: turns, scale: scale, centre: SIMD2(centreX, centreY))
+        }
+    }
+
+    private static let sqrtNMinus3Table: [Double] = (0...1024).map { n in
+        n > 3 ? Double(n - 3).squareRoot() : 0
     }
 
     static func level(for scale: Float, in pyramid: Pyramid, above base: Int) -> Int {
@@ -543,9 +565,11 @@ public enum SequenceEvidence {
                                                                     let rowOff = rowOffBuf.baseAddress!
                                                                     if fastPath {
                                                                         let numTxMax = highX - lowX + 1
-                                                                        let floatCap = numTxMax * (checksValid ? 5 : 3) + mapWidth * 2
+                                                                        let batchCap = 512
+                                                                        let floatCap = numTxMax * (checksValid ? 5 : 3) + mapWidth * 2 + batchCap * 2
                                                                         withUnsafeTemporaryAllocation(of: Float.self, capacity: floatCap) { buf in
-                                                                            withUnsafeTemporaryAllocation(of: Int32.self, capacity: checksValid ? numTxMax : 1) { subNBuf in
+                                                                            withUnsafeTemporaryAllocation(of: Int32.self, capacity: (checksValid ? numTxMax : 1) + batchCap) { intBuf in
+                                                                                withUnsafeTemporaryAllocation(of: Double.self, capacity: batchCap * 2) { dblBuf in
                                                                                 let accSb = buf.baseAddress!
                                                                                 let accSbb = accSb + numTxMax
                                                                                 let accSab = accSbb + numTxMax
@@ -553,7 +577,32 @@ public enum SequenceEvidence {
                                                                                 let colSumBB = colSumB + mapWidth
                                                                                 let subSa = colSumBB + mapWidth
                                                                                 let subSaa = subSa + numTxMax
-                                                                                let subN = subNBuf.baseAddress!
+                                                                                let bCX = buf.baseAddress! + (numTxMax * (checksValid ? 5 : 3) + mapWidth * 2)
+                                                                                let bCY = bCX + batchCap
+                                                                                let subN = intBuf.baseAddress!
+                                                                                let bN = subN + (checksValid ? numTxMax : 1)
+                                                                                let ratioBuf = dblBuf.baseAddress!
+                                                                                let logBuf = ratioBuf + batchCap
+                                                                                var batchCount = 0
+                                                                                @inline(__always) func flushBatch() {
+                                                                                    guard batchCount > 0 else { return }
+                                                                                    var cnt = Int32(batchCount)
+                                                                                    vvlog(logBuf, ratioBuf, &cnt)
+                                                                                    let tableCount = sqrtNMinus3Table.count
+                                                                                    candidates.reserveCapacity(candidates.count &+ batchCount)
+                                                                                    sqrtNMinus3Table.withUnsafeBufferPointer { sqBuf in
+                                                                                        let sqPtr = sqBuf.baseAddress!
+                                                                                        for i in 0..<batchCount {
+                                                                                            let ni = Int(bN[i])
+                                                                                            let s = ni < tableCount ? sqPtr[ni] : Double(ni - 3).squareRoot()
+                                                                                            let z = 0.5 * logBuf[i] * s
+                                                                                            candidates.append(Candidate(
+                                                                                                alignment: Alignment(turns: turn, scale: scale, centre: SIMD2(bCX[i], bCY[i])),
+                                                                                                score: z, earlierIsSource: earlierIsSource, k: k))
+                                                                                        }
+                                                                                    }
+                                                                                    batchCount = 0
+                                                                                }
                                                                                 let mapW4 = mapWidth & ~3
                                                                                 for ty in lowY...highY {
                                                                                     let cornerY = Float(ty) * unit
@@ -638,7 +687,35 @@ public enum SequenceEvidence {
                                                                                             UnsafeMutableRawPointer(accSab + dst + c + 12).storeBytes(of: v3, as: SIMD4<Float>.self)
                                                                                             c &+= 16
                                                                                         }
-                                                                                        while c &+ 4 <= len {
+                                                                                        let rem4 = len &- c
+                                                                                        if rem4 >= 12 {
+                                                                                            var v0 = UnsafeRawPointer(accSab + dst + c).loadUnaligned(as: SIMD4<Float>.self)
+                                                                                            var v1 = UnsafeRawPointer(accSab + dst + c + 4).loadUnaligned(as: SIMD4<Float>.self)
+                                                                                            var v2 = UnsafeRawPointer(accSab + dst + c + 8).loadUnaligned(as: SIMD4<Float>.self)
+                                                                                            for y in firstRow...lastRow {
+                                                                                                let vA = SIMD4<Float>(repeating: aLogBase[y &* columns &+ x])
+                                                                                                let bPtr = mClean + ((rowOff[y] &+ ty) &* mapWidth &+ src &+ c)
+                                                                                                v0 += vA * UnsafeRawPointer(bPtr).loadUnaligned(as: SIMD4<Float>.self)
+                                                                                                v1 += vA * UnsafeRawPointer(bPtr + 4).loadUnaligned(as: SIMD4<Float>.self)
+                                                                                                v2 += vA * UnsafeRawPointer(bPtr + 8).loadUnaligned(as: SIMD4<Float>.self)
+                                                                                            }
+                                                                                            UnsafeMutableRawPointer(accSab + dst + c).storeBytes(of: v0, as: SIMD4<Float>.self)
+                                                                                            UnsafeMutableRawPointer(accSab + dst + c + 4).storeBytes(of: v1, as: SIMD4<Float>.self)
+                                                                                            UnsafeMutableRawPointer(accSab + dst + c + 8).storeBytes(of: v2, as: SIMD4<Float>.self)
+                                                                                            c &+= 12
+                                                                                        } else if rem4 >= 8 {
+                                                                                            var v0 = UnsafeRawPointer(accSab + dst + c).loadUnaligned(as: SIMD4<Float>.self)
+                                                                                            var v1 = UnsafeRawPointer(accSab + dst + c + 4).loadUnaligned(as: SIMD4<Float>.self)
+                                                                                            for y in firstRow...lastRow {
+                                                                                                let vA = SIMD4<Float>(repeating: aLogBase[y &* columns &+ x])
+                                                                                                let bPtr = mClean + ((rowOff[y] &+ ty) &* mapWidth &+ src &+ c)
+                                                                                                v0 += vA * UnsafeRawPointer(bPtr).loadUnaligned(as: SIMD4<Float>.self)
+                                                                                                v1 += vA * UnsafeRawPointer(bPtr + 4).loadUnaligned(as: SIMD4<Float>.self)
+                                                                                            }
+                                                                                            UnsafeMutableRawPointer(accSab + dst + c).storeBytes(of: v0, as: SIMD4<Float>.self)
+                                                                                            UnsafeMutableRawPointer(accSab + dst + c + 4).storeBytes(of: v1, as: SIMD4<Float>.self)
+                                                                                            c &+= 8
+                                                                                        } else if rem4 >= 4 {
                                                                                             var v0 = UnsafeRawPointer(accSab + dst + c).loadUnaligned(as: SIMD4<Float>.self)
                                                                                             for y in firstRow...lastRow {
                                                                                                 let vA = SIMD4<Float>(repeating: aLogBase[y &* columns &+ x])
@@ -648,13 +725,32 @@ public enum SequenceEvidence {
                                                                                             UnsafeMutableRawPointer(accSab + dst + c).storeBytes(of: v0, as: SIMD4<Float>.self)
                                                                                             c &+= 4
                                                                                         }
-                                                                                        while c < len {
-                                                                                            var s = accSab[dst &+ c]
+                                                                                        let tail = len &- c
+                                                                                        if tail == 3 {
+                                                                                            var s0 = accSab[dst &+ c], s1 = accSab[dst &+ c &+ 1], s2 = accSab[dst &+ c &+ 2]
                                                                                             for y in firstRow...lastRow {
-                                                                                                s += aLogBase[y &* columns &+ x] * mClean[(rowOff[y] &+ ty) &* mapWidth &+ src &+ c]
+                                                                                                let a = aLogBase[y &* columns &+ x]
+                                                                                                let bIdx = (rowOff[y] &+ ty) &* mapWidth &+ src &+ c
+                                                                                                s0 += a * mClean[bIdx]
+                                                                                                s1 += a * mClean[bIdx &+ 1]
+                                                                                                s2 += a * mClean[bIdx &+ 2]
                                                                                             }
-                                                                                            accSab[dst &+ c] = s
-                                                                                            c &+= 1
+                                                                                            accSab[dst &+ c] = s0; accSab[dst &+ c &+ 1] = s1; accSab[dst &+ c &+ 2] = s2
+                                                                                        } else if tail == 2 {
+                                                                                            var s0 = accSab[dst &+ c], s1 = accSab[dst &+ c &+ 1]
+                                                                                            for y in firstRow...lastRow {
+                                                                                                let a = aLogBase[y &* columns &+ x]
+                                                                                                let bIdx = (rowOff[y] &+ ty) &* mapWidth &+ src &+ c
+                                                                                                s0 += a * mClean[bIdx]
+                                                                                                s1 += a * mClean[bIdx &+ 1]
+                                                                                            }
+                                                                                            accSab[dst &+ c] = s0; accSab[dst &+ c &+ 1] = s1
+                                                                                        } else if tail == 1 {
+                                                                                            var s0 = accSab[dst &+ c]
+                                                                                            for y in firstRow...lastRow {
+                                                                                                s0 += aLogBase[y &* columns &+ x] * mClean[(rowOff[y] &+ ty) &* mapWidth &+ src &+ c]
+                                                                                            }
+                                                                                            accSab[dst &+ c] = s0
                                                                                         }
                                                                                     }
                                                                                     if fromHasInv {
@@ -730,12 +826,16 @@ public enum SequenceEvidence {
                                                                                         guard va > 1e-4 * n, vb > 1e-4 * n else { continue }
                                                                                         let r = cov / (va * vb).squareRoot()
                                                                                         guard r > 0 else { continue }
-                                                                                        let z = atanh(min(r, 1 - 1e-6)) * (n - 3).squareRoot()
-                                                                                        let alignment = Alignment(turns: turn, scale: scale,
-                                                                                                                  centre: SIMD2(cornerX, cornerY) + halfScaledTurned)
-                                                                                        candidates.append(Candidate(alignment: alignment, score: z,
-                                                                                                                    earlierIsSource: earlierIsSource, k: k))
+                                                                                        let rc = min(r, 1 - 1e-6)
+                                                                                        ratioBuf[batchCount] = (1.0 + rc) / (1.0 - rc)
+                                                                                        bN[batchCount] = Int32(countInt)
+                                                                                        bCX[batchCount] = cornerX + halfScaledTurned.x
+                                                                                        bCY[batchCount] = cornerY + halfScaledTurned.y
+                                                                                        batchCount &+= 1
+                                                                                        if batchCount == batchCap { flushBatch() }
                                                                                     }
+                                                                                }
+                                                                                flushBatch()
                                                                                 }
                                                                             }
                                                                         }
@@ -1278,34 +1378,41 @@ public enum SequenceEvidence {
         var targetLevel: Int
     }
 
+    @inline(__always)
     private static func candidatePrecedes(_ a: Candidate, _ b: Candidate) -> Bool {
-        a.score > b.score || (a.score == b.score && (a.k, a.alignment.centre.x, a.alignment.centre.y)
-            < (b.k, b.alignment.centre.x, b.alignment.centre.y))
+        if a.score != b.score { return a.score > b.score }
+        if a.k != b.k { return a.k < b.k }
+        if a.centreX != b.centreX { return a.centreX < b.centreX }
+        return a.centreY < b.centreY
     }
 
     private static func partitionTop(_ items: inout [Candidate], from start: Int, count k: Int) {
-        guard k > 0, start + k < items.count else { return }
+        let total = items.count
+        guard k > 0, start + k < total else { return }
         let target = start + k - 1
-        var low = start, high = items.count - 1
-        while low < high {
-            let mid = (low + high) >> 1
-            if candidatePrecedes(items[mid], items[low]) { items.swapAt(low, mid) }
-            if candidatePrecedes(items[high], items[low]) { items.swapAt(low, high) }
-            if candidatePrecedes(items[high], items[mid]) { items.swapAt(mid, high) }
-            let pivot = items[mid]
-            var i = low, j = high
-            while i <= j {
-                while candidatePrecedes(items[i], pivot) { i += 1 }
-                while candidatePrecedes(pivot, items[j]) { j -= 1 }
-                if i <= j {
-                    items.swapAt(i, j)
-                    i += 1
-                    j -= 1
+        items.withUnsafeMutableBufferPointer { buf in
+            let ptr = buf.baseAddress!
+            var low = start, high = total - 1
+            while low < high {
+                let mid = (low &+ high) >> 1
+                if candidatePrecedes(ptr[mid], ptr[low]) { swap(&ptr[low], &ptr[mid]) }
+                if candidatePrecedes(ptr[high], ptr[low]) { swap(&ptr[low], &ptr[high]) }
+                if candidatePrecedes(ptr[high], ptr[mid]) { swap(&ptr[mid], &ptr[high]) }
+                let pivot = ptr[mid]
+                var i = low, j = high
+                while i <= j {
+                    while candidatePrecedes(ptr[i], pivot) { i &+= 1 }
+                    while candidatePrecedes(pivot, ptr[j]) { j &-= 1 }
+                    if i <= j {
+                        swap(&ptr[i], &ptr[j])
+                        i &+= 1
+                        j &-= 1
+                    }
                 }
+                if target <= j { high = j }
+                else if target >= i { low = i }
+                else { break }
             }
-            if target <= j { high = j }
-            else if target >= i { low = i }
-            else { break }
         }
     }
 
@@ -1316,7 +1423,7 @@ public enum SequenceEvidence {
               max(later.levels[level + 1].width, later.levels[level + 1].height) >= 12 { level += 1 }
         let turns = earlier.isPortrait == later.isPortrait ? [0] : [0, 1, 3]
         var candidates: [Candidate] = []
-        candidates.reserveCapacity(1024)
+        candidates.reserveCapacity(4096)
         coarse(earlier, onto: later, level: level, turns: turns, ks: 0...8, minimumOverlap: parameters.minimumOverlap,
                earlierIsSource: true, into: &candidates)
         coarse(later, onto: earlier, level: level, turns: turns, ks: 1...8, minimumOverlap: parameters.minimumOverlap,
@@ -1342,12 +1449,18 @@ public enum SequenceEvidence {
             candidates[consumed..<end].sort(by: candidatePrecedes)
             for idx in consumed..<end where kept.count < tuning.candidates {
                 let candidate = candidates[idx]
-                let limit = nearRadius * candidate.alignment.scale
-                let near = kept.contains { other in
-                    other.earlierIsSource == candidate.earlierIsSource && other.alignment.turns == candidate.alignment.turns
-                        && abs(other.k - candidate.k) <= 1
-                        && max(abs(other.alignment.centre.x - candidate.alignment.centre.x),
-                               abs(other.alignment.centre.y - candidate.alignment.centre.y)) <= limit
+                let limit = nearRadius * candidate.scale
+                let cEarlier = candidate.earlierIsSource
+                let cTurns = candidate.turns
+                let cK = candidate.k
+                let cX = candidate.centreX, cY = candidate.centreY
+                var near = false
+                for other in kept {
+                    if other.earlierIsSource == cEarlier && other.turns == cTurns
+                        && abs(other.k - cK) <= 1
+                        && max(abs(other.centreX - cX), abs(other.centreY - cY)) <= limit {
+                        near = true; break
+                    }
                 }
                 if !near { kept.append(candidate) }
             }
@@ -1355,12 +1468,19 @@ public enum SequenceEvidence {
             batch = min(candidates.count - consumed, batch * 4)
         }
         var best: Match?
+        var seen: [(Bool, Int, Float, Float, Float)] = []
+        seen.reserveCapacity(kept.count)
         for candidate in kept {
-            let (source, target) = candidate.earlierIsSource ? (earlier, later) : (later, earlier)
+            let cEarlier = candidate.earlierIsSource
+            let (source, target) = cEarlier ? (earlier, later) : (later, earlier)
             guard let (alignment, _) = refine(candidate.alignment, source: source, target: target, from: level,
-                                              minimumOverlap: parameters.minimumOverlap, maximumScale: focalRatio == nil ? 2.1 : 4.01),
-                  let match = verify(alignment, source: source, target: target, earlierIsSource: candidate.earlierIsSource,
-                                     parameters: parameters, tuning: tuning) else { continue }
+                                              minimumOverlap: parameters.minimumOverlap, maximumScale: focalRatio == nil ? 2.1 : 4.01) else { continue }
+            let key = (cEarlier, alignment.turns, alignment.scale, alignment.centre.x, alignment.centre.y)
+            if seen.contains(where: { $0 == key }) { continue }
+            seen.append(key)
+            let bestHint: (agreeingBlocks: Int, correlation: Float)? = best.map { ($0.agreeingBlocks, $0.correlation) }
+            guard let match = verify(alignment, source: source, target: target, earlierIsSource: cEarlier,
+                                     parameters: parameters, tuning: tuning, bestSoFar: bestHint) else { continue }
             if best.map({ (match.agreeingBlocks, match.correlation) > ($0.agreeingBlocks, $0.correlation) }) ?? true { best = match }
         }
         return best
@@ -1534,7 +1654,8 @@ public enum SequenceEvidence {
     }
 
     static func verify(_ alignment: Alignment, source: Pyramid, target: Pyramid, earlierIsSource: Bool,
-                       parameters: SequenceAims.Parameters, tuning: Tuning) -> Match? {
+                       parameters: SequenceAims.Parameters, tuning: Tuning,
+                       bestSoFar: (agreeingBlocks: Int, correlation: Float)? = nil) -> Match? {
         let overlap = alignment.overlap(source: (source.width, source.height), target: (target.width, target.height))
         guard overlap >= parameters.minimumOverlap else { return nil }
         let l = level(for: alignment.scale, in: target, above: 0)
@@ -1881,11 +2002,23 @@ public enum SequenceEvidence {
                                             guard agreeing >= tuning.agreeingBlocks,
                                                   Float(agreeing) >= tuning.agreeingShare * Float(structuredCount) else { return nil }
                                             if pass == 0 {
-                                                region = weightedMedianInPlace(wmVals, wmWts, count: matchedCount)
+                                                let nextRegion = weightedMedianInPlace(wmVals, wmWts, count: matchedCount)
+                                                if nextRegion == region { break }
+                                                region = nextRegion
                                             }
                                         }
 
+                                        if let best = bestSoFar, agreeing < best.agreeingBlocks { return nil }
                                         var sums = (n: 0.0, x: 0.0, y: 0.0, xx: 0.0, yy: 0.0, xy: 0.0)
+                                        for m in 0..<matchedCount {
+                                            let k = Int(matchedK[m])
+                                            let da = Double(aPtr[k]), db = Double(bPtr[k])
+                                            sums.n += 1; sums.x += da; sums.y += db
+                                            sums.xx += da * da; sums.yy += db * db; sums.xy += da * db
+                                        }
+                                        let matchCorrelation = correlation(sums)
+                                        if let best = bestSoFar, agreeing == best.agreeingBlocks, matchCorrelation <= best.correlation { return nil }
+
                                         var chromaTiles: UInt16 = 0
                                         var chromaCount = 0
                                         var totalChromaWeight: Double = 0
@@ -1900,9 +2033,6 @@ public enum SequenceEvidence {
                                                     let bRgb = bRgbBuf.baseAddress!, mRgb = mRgbBuf.baseAddress!
                                                     for m in 0..<matchedCount {
                                                         let k = Int(matchedK[m]), weight = matchedW[m]
-                                                        let da = Double(aPtr[k]), db = Double(bPtr[k])
-                                                        sums.n += 1; sums.x += da; sums.y += db
-                                                        sums.xx += da * da; sums.yy += db * db; sums.xy += da * db
                                                         let u = Int(cellU[k]), v = Int(cellV[k])
                                                         let p = bRgb[Int(cellsPtr[k])]
                                                         let q = swapped ? readRGB(mRgb, width: mapWidth, x: rowTap[v], y: columnTap[u])
@@ -1990,7 +2120,7 @@ public enum SequenceEvidence {
                                             }
                                         }
                                         return Match(alignment: alignment, earlierIsSource: earlierIsSource, overlap: min(overlap, 1),
-                                                     shift: region * sign, correlation: correlation(sums),
+                                                     shift: region * sign, correlation: matchCorrelation,
                                                      structuredBlocks: structuredCount, agreeingBlocks: agreeing,
                                                      detailCorrelation: detailCorrelation, colour: colour,
                                                      cells: outCells, targetLevel: l)
