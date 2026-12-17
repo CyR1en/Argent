@@ -276,7 +276,8 @@ extension SequenceAims {
             var first: Int = 0
             var count: Int = 0
             var workOffset: Int = 0
-            var toneOffset: Int = -1
+            var toneSlotOffset: Int = -1
+            var toneEntryBase: Int = 0
             var evalPlan: PrintPatchBatch.FastEvalPlan? = nil
         }
 
@@ -305,7 +306,9 @@ extension SequenceAims {
                 let first: Int
                 let count: Int
                 let workOffset: Int
-                let toneOffset: Int
+                let toneSlotOffset: Int
+                let toneEntryBase: Int
+                let toneEntrySpan: Int
                 let needsPrintMaterialize: Bool
             }
             struct FrameWorkPlan: Sendable {
@@ -315,8 +318,11 @@ extension SequenceAims {
                 let negOffset: Int
                 let mask: (UInt64, UInt64)
                 let first: Int
+                let count: Int
                 let workOffset: Int
-                let toneOffset: Int
+                let toneSlotOffset: Int
+                let toneEntryBase: Int
+                let toneEntryLimit: Int
             }
             struct ChunkJob: Sendable {
                 let planIndex: Int
@@ -328,7 +334,7 @@ extension SequenceAims {
             setups.reserveCapacity(missing.count)
             plans.reserveCapacity(missing.count)
             var totalWork = 0
-            var totalToneLevels = 0
+            var totalToneSlots = 0
             for index in missing {
                 let url = input.frames[index].url
                 guard let aim = aims[url] else {
@@ -396,34 +402,56 @@ extension SequenceAims {
                     writer = nil
                 }
                 let levelPlan = controls.levelPlan(for: stock, resolved: resolved, aim: aim)
-                let toneOffset = writer != nil ? totalToneLevels : -1
-                if writer != nil { totalToneLevels += count }
+                let mask = frameMasks[index]
+                let hasMaskBits = (mask.0 | mask.1) != 0
+                let toneEntryBase: Int
+                let toneEntrySpan: Int
+                let toneSlotOffset: Int
+                if writer != nil {
+                    if hasMaskBits {
+                        let minE = mask.0 != 0 ? mask.0.trailingZeroBitCount : (64 + mask.1.trailingZeroBitCount)
+                        let rawMaxE = mask.1 != 0 ? (127 - mask.1.leadingZeroBitCount) : (63 - mask.0.leadingZeroBitCount)
+                        let maxE = min(rawMaxE, entries - 1)
+                        let clampedMin = min(minE, maxE)
+                        toneEntryBase = clampedMin
+                        toneEntrySpan = maxE - clampedMin + 1
+                    } else {
+                        toneEntryBase = 0
+                        toneEntrySpan = 1
+                    }
+                    toneSlotOffset = totalToneSlots
+                    totalToneSlots += count * toneEntrySpan
+                } else {
+                    toneEntryBase = 0
+                    toneEntrySpan = 0
+                    toneSlotOffset = -1
+                }
                 let fastEval = PrintPatchBatch.FastEvalPlan(resolvedStock: resolved, baseSettings: baseSettings, burn: aim.burn)
                 let staysPastBatch = remaining[index] > batchUseCount[index]
                 let needsMaterialize = staysPastBatch || fastEval == nil
                 if let fastEval {
                     directSlots[index] = DirectSlot(active: true, stockIndex: stockIndex, first: first, count: count,
-                                                    workOffset: totalWork, toneOffset: toneOffset, evalPlan: fastEval)
+                                                    workOffset: totalWork, toneSlotOffset: toneSlotOffset,
+                                                    toneEntryBase: toneEntryBase, evalPlan: fastEval)
                 }
                 setups.append(FrameSetup(frameIndex: index, resolved: resolved, baseSettings: baseSettings,
                                          burn: aim.burn, first: first, count: count,
-                                         workOffset: totalWork, toneOffset: toneOffset,
+                                         workOffset: totalWork, toneSlotOffset: toneSlotOffset,
+                                         toneEntryBase: toneEntryBase, toneEntrySpan: toneEntrySpan,
                                          needsPrintMaterialize: needsMaterialize))
                 plans.append(FrameWorkPlan(levelPlan: levelPlan, toneWriter: writer, stockIndex: stockIndex,
-                                           negOffset: negOffset, mask: frameMasks[index], first: first,
-                                           workOffset: totalWork, toneOffset: toneOffset))
+                                           negOffset: negOffset, mask: mask, first: first, count: count,
+                                           workOffset: totalWork, toneSlotOffset: toneSlotOffset,
+                                           toneEntryBase: toneEntryBase,
+                                           toneEntryLimit: toneEntryBase + toneEntrySpan))
                 totalWork += count
             }
             if Task.isCancelled { return [] }
 
             let workOffsetsPtr = UnsafeMutablePointer<SIMD3<Float>>.allocate(capacity: max(1, totalWork))
             defer { workOffsetsPtr.deallocate() }
-            let totalToneSlots = totalToneLevels * entries
             let workTonesPtr = UnsafeMutablePointer<SIMD4<Float>>.allocate(capacity: max(1, totalToneSlots))
             defer { workTonesPtr.deallocate() }
-            for s in setups where s.needsPrintMaterialize && s.toneOffset >= 0 {
-                (workTonesPtr + s.toneOffset * entries).initialize(repeating: .zero, count: s.count * entries)
-            }
             var workFailed = [Bool](repeating: false, count: setups.count)
             var chunks: [ChunkJob] = []
             if !setups.isEmpty {
@@ -481,14 +509,17 @@ extension SequenceAims {
                                             let writer = plan.toneWriter
                                             let mask = plan.mask
                                             let first = plan.first
+                                            let count = plan.count
                                             let workBase = plan.workOffset
-                                            let toneBase = plan.toneOffset
+                                            let toneSlot = plan.toneSlotOffset
+                                            let entryBase = plan.toneEntryBase
+                                            let entryLimit = plan.toneEntryLimit
                                             for lo in job.loStart..<job.loEnd {
                                                 let level = ctx.grid[first &+ lo]
                                                 let resolvedLevel = levelPlan.resolve(level: level, negative: sp.negative, print: sp.print)
                                                 ctx.outOff[workBase &+ lo] = resolvedLevel.printOffset
                                                 if let writer, let toneOutBase = ctx.outTone {
-                                                    let dest = toneOutBase + (toneBase &+ lo) &* entries
+                                                    let dest = toneOutBase + (toneSlot &+ lo)
                                                     do {
                                                         try writer.writeTable(referenceStops: level,
                                                                               labBalance: resolvedLevel.labBalance,
@@ -498,6 +529,9 @@ extension SequenceAims {
                                                                               printSampler: sp.print,
                                                                               negValues: negPtr,
                                                                               neededMask: mask,
+                                                                              entryBase: entryBase,
+                                                                              entryLimit: entryLimit,
+                                                                              entryStride: count,
                                                                               into: dest)
                                                     } catch {
                                                         ctx.outFail[job.planIndex] = true
@@ -516,10 +550,28 @@ extension SequenceAims {
                                             let start = s.workOffset
                                             let end = start + s.count
                                             let offs = Array(UnsafeBufferPointer(start: offBase + start, count: end - start))
-                                            let flatTones: [SIMD4<Float>]
-                                            if s.toneOffset >= 0, let toneBase {
-                                                let tStart = s.toneOffset * entries
-                                                flatTones = Array(UnsafeBufferPointer(start: toneBase + tStart, count: s.count * entries))
+                                            var flatTones: [SIMD4<Float>]
+                                            if s.toneSlotOffset >= 0, let toneBase {
+                                                flatTones = [SIMD4<Float>](repeating: .zero, count: s.count * entries)
+                                                let src = toneBase + s.toneSlotOffset
+                                                let mask = frameMasks[s.frameIndex]
+                                                flatTones.withUnsafeMutableBufferPointer { dstBuf in
+                                                    let dst = dstBuf.baseAddress!
+                                                    let eBase = s.toneEntryBase
+                                                    let eSpan = s.toneEntrySpan
+                                                    let cnt = s.count
+                                                    for ei in 0..<eSpan {
+                                                        let e = eBase &+ ei
+                                                        let bitSet = e < 64
+                                                            ? ((mask.0 & (UInt64(1) << UInt64(e))) != 0)
+                                                            : ((mask.1 & (UInt64(1) << UInt64(e - 64))) != 0)
+                                                        guard bitSet else { continue }
+                                                        let row = src + ei &* cnt
+                                                        for lo in 0..<cnt {
+                                                            dst[lo &* entries &+ e] = row[lo]
+                                                        }
+                                                    }
+                                                }
                                             } else {
                                                 flatTones = []
                                             }
@@ -601,12 +653,13 @@ extension SequenceAims {
                                                                     }
                                                                     if allValid && totalWeight > 0 && totalWeight.isFinite {
                                                                         let sp = samplersPtr[slot.stockIndex]
-                                                                        let tonePtr = (slot.toneOffset >= 0 && ectx.toneBase != nil)
-                                                                            ? (ectx.toneBase! + slot.toneOffset &* entries) : nil
+                                                                        let tonePtr = (slot.toneSlotOffset >= 0 && ectx.toneBase != nil)
+                                                                            ? (ectx.toneBase! + slot.toneSlotOffset) : nil
                                                                         sideBases.withUnsafeBufferPointer { sbBuf in
                                                                             let res = plan.evaluate(
                                                                                 negHalfSampler: sp.negativeHalf, printHalfSampler: sp.printHalf,
                                                                                 offsets: offsetsPtr + slot.workOffset, toneTables: tonePtr,
+                                                                                toneEntryBase: slot.toneEntryBase,
                                                                                 levels: slot.count, samples: sP, weights: wP,
                                                                                 bases: sbBuf.baseAddress, sampleCount: cap,
                                                                                 totalWeight: totalWeight, first: slot.first,
@@ -620,8 +673,8 @@ extension SequenceAims {
                                                                     var tw: Float = 0
                                                                     for w in points.weights { tw += w }
                                                                     let sp = samplersPtr[slot.stockIndex]
-                                                                    let tonePtr = (slot.toneOffset >= 0 && ectx.toneBase != nil)
-                                                                        ? (ectx.toneBase! + slot.toneOffset &* entries) : nil
+                                                                    let tonePtr = (slot.toneSlotOffset >= 0 && ectx.toneBase != nil)
+                                                                        ? (ectx.toneBase! + slot.toneSlotOffset) : nil
                                                                     let pts = isLater ? points.later : points.earlier
                                                                     let bs = isLater ? points.laterBases : points.earlierBases
                                                                     pts.withUnsafeBufferPointer { pBuf in
@@ -630,6 +683,7 @@ extension SequenceAims {
                                                                                 let res = plan.evaluate(
                                                                                     negHalfSampler: sp.negativeHalf, printHalfSampler: sp.printHalf,
                                                                                     offsets: offsetsPtr + slot.workOffset, toneTables: tonePtr,
+                                                                                    toneEntryBase: slot.toneEntryBase,
                                                                                     levels: slot.count, samples: pBuf.baseAddress!, weights: wp.baseAddress!,
                                                                                     bases: bBuf.baseAddress, sampleCount: points.weights.count,
                                                                                     totalWeight: tw, first: slot.first, totalLevels: totalLevels

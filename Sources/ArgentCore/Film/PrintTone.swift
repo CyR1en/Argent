@@ -136,6 +136,9 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                                 negSampler: LUT3D.Sampler, printSampler: LUT3D.Sampler,
                                 negValues: UnsafePointer<SIMD3<Float>>?,
                                 neededMask: (UInt64, UInt64),
+                                entryBase: Int = 0,
+                                entryLimit: Int = PrintToneTableInfo.entries,
+                                entryStride: Int = 1,
                                 into destPtr: UnsafeMutablePointer<SIMD4<Float>>) throws {
             guard referenceStops.isFinite else { throw PrintToneError.invalidValues }
             let luma = SIMD3<Float>(0.2627, 0.6780, 0.0593)
@@ -324,7 +327,9 @@ public struct PrintTone: Sendable, Equatable, Hashable {
                 let ansPtr = ansBuf.baseAddress!
                 @inline(__always) func store(_ index: Int, _ value: SIMD4<Float>, _ held: Bool,
                                              _ answered: (value: SIMD3<Float>, plain: SIMD3<Float>)?) {
-                    destPtr[index] = value
+                    if index >= entryBase && index < entryLimit {
+                        destPtr[(index &- entryBase) &* entryStride] = value
+                    }
                     if held { setBit(&heldLo, &heldHi, index) }
                     if let answered {
                         ansPtr[index] = (answered.value, answered.plain)
