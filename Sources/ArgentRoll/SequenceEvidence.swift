@@ -907,6 +907,15 @@ public enum SequenceEvidence {
             } else {
                 let vW = SIMD4<Float>(repeating: unitW)
                 var k = 0
+                while k &+ 8 <= span {
+                    let lo0 = UnsafeRawPointer(rBase + k).loadUnaligned(as: SIMD4<Float>.self)
+                    let hi0 = UnsafeRawPointer(rBase + k + 1).loadUnaligned(as: SIMD4<Float>.self)
+                    let lo1 = UnsafeRawPointer(rBase + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+                    let hi1 = UnsafeRawPointer(rBase + k + 5).loadUnaligned(as: SIMD4<Float>.self)
+                    UnsafeMutableRawPointer(dst + k).storeBytes(of: lo0 + vW * (hi0 - lo0), as: SIMD4<Float>.self)
+                    UnsafeMutableRawPointer(dst + k + 4).storeBytes(of: lo1 + vW * (hi1 - lo1), as: SIMD4<Float>.self)
+                    k &+= 8
+                }
                 while k < span4 {
                     let lo = UnsafeRawPointer(rBase + k).loadUnaligned(as: SIMD4<Float>.self)
                     let hi = UnsafeRawPointer(rBase + k + 1).loadUnaligned(as: SIMD4<Float>.self)
@@ -922,14 +931,10 @@ public enum SequenceEvidence {
         } else {
             var k = 0
             while k < span4 {
-                let lo0 = r[Int(cLow[k])]
-                dst[k] = lo0 + cW[k] * (r[Int(cHigh[k])] - lo0)
-                let lo1 = r[Int(cLow[k &+ 1])]
-                dst[k &+ 1] = lo1 + cW[k &+ 1] * (r[Int(cHigh[k &+ 1])] - lo1)
-                let lo2 = r[Int(cLow[k &+ 2])]
-                dst[k &+ 2] = lo2 + cW[k &+ 2] * (r[Int(cHigh[k &+ 2])] - lo2)
-                let lo3 = r[Int(cLow[k &+ 3])]
-                dst[k &+ 3] = lo3 + cW[k &+ 3] * (r[Int(cHigh[k &+ 3])] - lo3)
+                let vLo = SIMD4<Float>(r[Int(cLow[k])], r[Int(cLow[k &+ 1])], r[Int(cLow[k &+ 2])], r[Int(cLow[k &+ 3])])
+                let vHi = SIMD4<Float>(r[Int(cHigh[k])], r[Int(cHigh[k &+ 1])], r[Int(cHigh[k &+ 2])], r[Int(cHigh[k &+ 3])])
+                let vW = UnsafeRawPointer(cW + k).loadUnaligned(as: SIMD4<Float>.self)
+                UnsafeMutableRawPointer(dst + k).storeBytes(of: vLo + vW * (vHi - vLo), as: SIMD4<Float>.self)
                 k &+= 4
             }
             while k < span {
@@ -938,6 +943,263 @@ public enum SequenceEvidence {
                 k &+= 1
             }
         }
+    }
+
+    @inline(__always)
+    private static func accumulateRowClean(_ aRow: UnsafePointer<Float>, _ rowPtr0: UnsafePointer<Float>,
+                                           _ rowPtr1: UnsafePointer<Float>, _ sameRow: Bool, _ wy: Float,
+                                           _ span: Int, _ sb: inout Double, _ sbb: inout Double, _ sab: inout Double) {
+        let zero4 = SIMD4<Float>.zero
+        let span4 = span & ~3
+        var rSb0 = zero4, rSbb0 = zero4, rSab0 = zero4
+        var rSb1 = zero4, rSbb1 = zero4, rSab1 = zero4
+        var sB: Float = 0, sBB: Float = 0, sAB: Float = 0
+        if sameRow {
+            var k = 0
+            while k &+ 8 <= span {
+                let vf0 = UnsafeRawPointer(rowPtr0 + k).loadUnaligned(as: SIMD4<Float>.self)
+                let va0 = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                let vf1 = UnsafeRawPointer(rowPtr0 + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+                let va1 = UnsafeRawPointer(aRow + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+                rSb0 += vf0; rSbb0 += vf0 * vf0; rSab0 += va0 * vf0
+                rSb1 += vf1; rSbb1 += vf1 * vf1; rSab1 += va1 * vf1
+                k &+= 8
+            }
+            while k < span4 {
+                let vf = UnsafeRawPointer(rowPtr0 + k).loadUnaligned(as: SIMD4<Float>.self)
+                let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                rSb0 += vf; rSbb0 += vf * vf; rSab0 += va * vf
+                k &+= 4
+            }
+            while k < span {
+                let b = rowPtr0[k]
+                sB += b; sBB += b * b; sAB += aRow[k] * b
+                k &+= 1
+            }
+        } else {
+            let vWy = SIMD4<Float>(repeating: wy)
+            var k = 0
+            while k &+ 8 <= span {
+                let top0 = UnsafeRawPointer(rowPtr0 + k).loadUnaligned(as: SIMD4<Float>.self)
+                let bot0 = UnsafeRawPointer(rowPtr1 + k).loadUnaligned(as: SIMD4<Float>.self)
+                let top1 = UnsafeRawPointer(rowPtr0 + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+                let bot1 = UnsafeRawPointer(rowPtr1 + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+                let vf0 = top0 + vWy * (bot0 - top0)
+                let vf1 = top1 + vWy * (bot1 - top1)
+                let va0 = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                let va1 = UnsafeRawPointer(aRow + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+                rSb0 += vf0; rSbb0 += vf0 * vf0; rSab0 += va0 * vf0
+                rSb1 += vf1; rSbb1 += vf1 * vf1; rSab1 += va1 * vf1
+                k &+= 8
+            }
+            while k < span4 {
+                let top = UnsafeRawPointer(rowPtr0 + k).loadUnaligned(as: SIMD4<Float>.self)
+                let bot = UnsafeRawPointer(rowPtr1 + k).loadUnaligned(as: SIMD4<Float>.self)
+                let vf = top + vWy * (bot - top)
+                let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                rSb0 += vf; rSbb0 += vf * vf; rSab0 += va * vf
+                k &+= 4
+            }
+            while k < span {
+                let t0 = rowPtr0[k]
+                let b = t0 + wy * (rowPtr1[k] - t0)
+                sB += b; sBB += b * b; sAB += aRow[k] * b
+                k &+= 1
+            }
+        }
+        sb += Double((rSb0 + rSb1).sum() + sB)
+        sbb += Double((rSbb0 + rSbb1).sum() + sBB)
+        sab += Double((rSab0 + rSab1).sum() + sAB)
+    }
+
+    @inline(__always)
+    private static func accumulateRowDirty(_ aRow: UnsafePointer<Float>, _ rowPtr0: UnsafePointer<Float>,
+                                           _ rowPtr1: UnsafePointer<Float>, _ sameRow: Bool, _ wy: Float,
+                                           _ span: Int, _ mapDirty: Bool,
+                                           _ validCount: inout Int, _ sa: inout Double, _ saa: inout Double,
+                                           _ sb: inout Double, _ sbb: inout Double, _ sab: inout Double) {
+        let zero4 = SIMD4<Float>.zero
+        let span4 = span & ~3
+        let vWy = SIMD4<Float>(repeating: wy)
+        var rSb = zero4, rSbb = zero4, rSab = zero4
+        var sB: Float = 0, sBB: Float = 0, sAB: Float = 0
+        if !mapDirty {
+            var k = 0
+            while k < span4 {
+                let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                let top = UnsafeRawPointer(rowPtr0 + k).loadUnaligned(as: SIMD4<Float>.self)
+                let vf = sameRow ? top : (top + vWy * (UnsafeRawPointer(rowPtr1 + k).loadUnaligned(as: SIMD4<Float>.self) - top))
+                let invalid = va .!= va
+                let mVf = vf.replacing(with: zero4, where: invalid)
+                let mVa = va.replacing(with: zero4, where: invalid)
+                rSb += mVf
+                rSbb += mVf * mVf
+                rSab += mVa * mVf
+                k &+= 4
+            }
+            while k < span {
+                let a = aRow[k]
+                if !a.isNaN {
+                    let b = sameRow ? rowPtr0[k] : (rowPtr0[k] + wy * (rowPtr1[k] - rowPtr0[k]))
+                    sB += b; sBB += b * b; sAB += a * b
+                }
+                k &+= 1
+            }
+        } else {
+            var k = 0
+            while k < span4 {
+                let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                let top = UnsafeRawPointer(rowPtr0 + k).loadUnaligned(as: SIMD4<Float>.self)
+                let vf = sameRow ? top : (top + vWy * (UnsafeRawPointer(rowPtr1 + k).loadUnaligned(as: SIMD4<Float>.self) - top))
+                let aOk = va .== va
+                let bOk = vf .== vf
+                if all(aOk .& bOk) {
+                    rSb += vf
+                    rSbb += vf * vf
+                    rSab += va * vf
+                } else {
+                    for lane in 0..<4 {
+                        let a = va[lane]
+                        if !a.isNaN {
+                            let b = vf[lane]
+                            if !b.isNaN {
+                                sB += b; sBB += b * b; sAB += a * b
+                            } else {
+                                let ad = Double(a)
+                                validCount &-= 1
+                                sa -= ad
+                                saa -= ad * ad
+                            }
+                        }
+                    }
+                }
+                k &+= 4
+            }
+            while k < span {
+                let a = aRow[k]
+                if !a.isNaN {
+                    let b = sameRow ? rowPtr0[k] : (rowPtr0[k] + wy * (rowPtr1[k] - rowPtr0[k]))
+                    if !b.isNaN {
+                        sB += b; sBB += b * b; sAB += a * b
+                    } else {
+                        let ad = Double(a)
+                        validCount &-= 1
+                        sa -= ad
+                        saa -= ad * ad
+                    }
+                }
+                k &+= 1
+            }
+        }
+        sb += Double(rSb.sum() + sB)
+        sbb += Double(rSbb.sum() + sBB)
+        sab += Double(rSab.sum() + sAB)
+    }
+
+    @inline(__always)
+    private static func computeColTaps(_ turns: Int, _ scale: Float, _ levelScale: Float,
+                                       _ centreX: Float, _ halfX: Float, _ fullX: Float,
+                                       _ invUnit: Float, _ columns: Int, _ colCount: Int,
+                                       _ cLow: UnsafeMutablePointer<Int32>,
+                                       _ cHigh: UnsafeMutablePointer<Int32>,
+                                       _ cW: UnsafeMutablePointer<Float>) -> (first: Int, last: Int, span: Int, unitCol: Bool, unitBase: Int, unitW: Float) {
+        var first = columns, last = -1, span = 0
+        if turns == 0 {
+            let scaleLS = scale * levelScale
+            let baseX = (centreX + scale * (0.5 * levelScale - halfX)) * invUnit - 0.5
+            let stepX = scaleLS * invUnit
+            for x in 0..<columns {
+                let tap = Tap(baseX + Float(x) * stepX, count: colCount)
+                if tap.valid {
+                    if first == columns { first = x }
+                    last = x
+                    cLow[span] = Int32(tap.low)
+                    cHigh[span] = Int32(tap.weight == 0 ? tap.low : tap.high)
+                    cW[span] = tap.weight
+                    span &+= 1
+                }
+            }
+        } else {
+            for x in 0..<columns {
+                let p = (Float(x) + 0.5) * levelScale
+                let qx = centreX + scale * ((fullX - p) - halfX)
+                let tap = Tap(qx * invUnit - 0.5, count: colCount)
+                if tap.valid {
+                    if first == columns { first = x }
+                    last = x
+                    cLow[span] = Int32(tap.low)
+                    cHigh[span] = Int32(tap.weight == 0 ? tap.low : tap.high)
+                    cW[span] = tap.weight
+                    span &+= 1
+                }
+            }
+        }
+        var unitCol = false, unitBase = 0
+        var unitW: Float = 0
+        if span >= 4 {
+            let b0 = Int(cLow[0]), w0 = cW[0]
+            if w0 == 0 {
+                if b0 &+ span <= colCount {
+                    unitCol = true
+                    for j in 1..<span {
+                        if Int(cLow[j]) != b0 &+ j || cW[j] != 0 {
+                            unitCol = false
+                            break
+                        }
+                    }
+                    if unitCol { unitBase = b0; unitW = 0 }
+                }
+            } else if Int(cHigh[0]) == b0 &+ 1 && b0 &+ span < colCount {
+                unitCol = true
+                for j in 1..<span {
+                    if Int(cLow[j]) != b0 &+ j || Int(cHigh[j]) != b0 &+ j &+ 1 || abs(cW[j] - w0) > 1e-6 {
+                        unitCol = false
+                        break
+                    }
+                }
+                if unitCol { unitBase = b0; unitW = w0 }
+            }
+        }
+        return (first, last, span, unitCol, unitBase, unitW)
+    }
+
+    @inline(__always)
+    private static func computeRowTaps(_ turns: Int, _ scale: Float, _ levelScale: Float,
+                                       _ centreY: Float, _ halfY: Float, _ fullY: Float,
+                                       _ invUnit: Float, _ rows: Int, _ rowCount: Int,
+                                       _ rLow: UnsafeMutablePointer<Int32>,
+                                       _ rHigh: UnsafeMutablePointer<Int32>,
+                                       _ rW: UnsafeMutablePointer<Float>) -> (firstRow: Int, lastRow: Int) {
+        var firstRow = rows, lastRow = -1
+        if turns == 0 {
+            let scaleLS = scale * levelScale
+            let baseY = (centreY + scale * (0.5 * levelScale - halfY)) * invUnit - 0.5
+            let stepY = scaleLS * invUnit
+            for y in 0..<rows {
+                let tap = Tap(baseY + Float(y) * stepY, count: rowCount)
+                if tap.valid {
+                    if firstRow == rows { firstRow = y }
+                    lastRow = y
+                    rLow[y] = Int32(tap.low)
+                    rHigh[y] = Int32(tap.weight == 0 ? tap.low : tap.high)
+                    rW[y] = tap.weight
+                }
+            }
+        } else {
+            for y in 0..<rows {
+                let p = (Float(y) + 0.5) * levelScale
+                let qy = centreY + scale * ((fullY - p) - halfY)
+                let tap = Tap(qy * invUnit - 0.5, count: rowCount)
+                if tap.valid {
+                    if firstRow == rows { firstRow = y }
+                    lastRow = y
+                    rLow[y] = Int32(tap.low)
+                    rHigh[y] = Int32(tap.weight == 0 ? tap.low : tap.high)
+                    rW[y] = tap.weight
+                }
+            }
+        }
+        return (firstRow, lastRow)
     }
 
     static func evaluate(_ alignment: Alignment, source: Pyramid, target: Pyramid, level: Int, minimumOverlap: Float, maximumScale: Float = 2.1) -> Double? {
@@ -968,102 +1230,20 @@ public enum SequenceEvidence {
                     var rowBuf1 = rowBuf0 + columns
                     let rW = rowBuf1 + columns
 
-                    var first = columns, last = -1, span = 0
-                    let colCount = mapWidth
-                    if turns == 0 {
-                        let scaleLS = scale * levelScale
-                        let baseX = (centreX + scale * (0.5 * levelScale - half.x)) * invUnit - 0.5
-                        let stepX = scaleLS * invUnit
-                        for x in 0..<columns {
-                            let tap = Tap(baseX + Float(x) * stepX, count: colCount)
-                            if tap.valid {
-                                if first == columns { first = x }
-                                last = x
-                                cLow[span] = Int32(tap.low)
-                                cHigh[span] = Int32(tap.weight == 0 ? tap.low : tap.high)
-                                cW[span] = tap.weight
-                                span &+= 1
-                            }
-                        }
-                    } else {
-                        for x in 0..<columns {
-                            let p = (Float(x) + 0.5) * levelScale
-                            let qx = centreX + scale * ((fullX - p) - half.x)
-                            let tap = Tap(qx * invUnit - 0.5, count: colCount)
-                            if tap.valid {
-                                if first == columns { first = x }
-                                last = x
-                                cLow[span] = Int32(tap.low)
-                                cHigh[span] = Int32(tap.weight == 0 ? tap.low : tap.high)
-                                cW[span] = tap.weight
-                                span &+= 1
-                            }
-                        }
-                    }
-                    guard first <= last else { return }
+                    let ct = computeColTaps(turns, scale, levelScale, centreX, half.x, fullX,
+                                            invUnit, columns, mapWidth, cLow, cHigh, cW)
+                    guard ct.first <= ct.last else { return }
+                    let first = ct.first, last = ct.last, span = ct.span
+                    let unitCol = ct.unitCol, unitBase = ct.unitBase, unitW = ct.unitW
 
-                    var firstRow = rows, lastRow = -1
-                    let rowCount = map.height
-                    if turns == 0 {
-                        let scaleLS = scale * levelScale
-                        let baseY = (centreY + scale * (0.5 * levelScale - half.y)) * invUnit - 0.5
-                        let stepY = scaleLS * invUnit
-                        for y in 0..<rows {
-                            let tap = Tap(baseY + Float(y) * stepY, count: rowCount)
-                            if tap.valid {
-                                if firstRow == rows { firstRow = y }
-                                lastRow = y
-                                rLow[y] = Int32(tap.low)
-                                rHigh[y] = Int32(tap.weight == 0 ? tap.low : tap.high)
-                                rW[y] = tap.weight
-                            }
-                        }
-                    } else {
-                        for y in 0..<rows {
-                            let p = (Float(y) + 0.5) * levelScale
-                            let qy = centreY + scale * ((fullY - p) - half.y)
-                            let tap = Tap(qy * invUnit - 0.5, count: rowCount)
-                            if tap.valid {
-                                if firstRow == rows { firstRow = y }
-                                lastRow = y
-                                rLow[y] = Int32(tap.low)
-                                rHigh[y] = Int32(tap.weight == 0 ? tap.low : tap.high)
-                                rW[y] = tap.weight
-                            }
-                        }
-                    }
-                    guard firstRow <= lastRow else { return }
-
-                    var unitCol = false, unitBase = 0
-                    var unitW: Float = 0
-                    if span >= 4 {
-                        let b0 = Int(cLow[0]), w0 = cW[0]
-                        if w0 == 0 {
-                            if b0 &+ span <= colCount {
-                                unitCol = true
-                                for j in 1..<span {
-                                    if Int(cLow[j]) != b0 &+ j || cW[j] != 0 {
-                                        unitCol = false
-                                        break
-                                    }
-                                }
-                                if unitCol { unitBase = b0; unitW = 0 }
-                            }
-                        } else if Int(cHigh[0]) == b0 &+ 1 && b0 &+ span < colCount {
-                            unitCol = true
-                            for j in 1..<span {
-                                if Int(cLow[j]) != b0 &+ j || Int(cHigh[j]) != b0 &+ j &+ 1 || abs(cW[j] - w0) > 1e-6 {
-                                    unitCol = false
-                                    break
-                                }
-                            }
-                            if unitCol { unitBase = b0; unitW = w0 }
-                        }
-                    }
+                    let rt = computeRowTaps(turns, scale, levelScale, centreY, half.y, fullY,
+                                            invUnit, rows, map.height, rLow, rHigh, rW)
+                    guard rt.firstRow <= rt.lastRow else { return }
+                    let firstRow = rt.firstRow, lastRow = rt.lastRow
 
                     let fMask = from.rowInvalidMask
                     let mMask = map.rowInvalidMask
-                    let zero4 = SIMD4<Float>.zero
+                    let directUnit = unitCol && unitW == 0
 
                     from.log.withUnsafeBufferPointer { fromLogBuf in
                         from.prefixCount.withUnsafeBufferPointer { prefixCountBuf in
@@ -1081,142 +1261,39 @@ public enum SequenceEvidence {
                                         var validCount = Int(pCnt[pBot &+ c1] &- pCnt[pBot &+ first] &- pCnt[pTop &+ c1] &+ pCnt[pTop &+ first])
                                         sa = pLog[pBot &+ c1] - pLog[pBot &+ first] - pLog[pTop &+ c1] + pLog[pTop &+ first]
                                         saa = pLogSq[pBot &+ c1] - pLogSq[pBot &+ first] - pLogSq[pTop &+ c1] + pLogSq[pTop &+ first]
-                                        let span4 = span & ~3
                                         var idx0 = -1, idx1 = -1
 
                                         for y in firstRow...lastRow {
                                             let loRow = Int(rLow[y]), hiRow = Int(rHigh[y])
-                                            if loRow == idx1 {
-                                                swap(&rowBuf0, &rowBuf1)
-                                                swap(&idx0, &idx1)
-                                            } else if loRow != idx0 {
-                                                fillRow(mLog, mapWidth, loRow, cLow, cHigh, cW, span, unitCol, unitBase, unitW, into: rowBuf0)
-                                                idx0 = loRow
-                                            }
-                                            if hiRow != loRow && hiRow != idx1 {
-                                                fillRow(mLog, mapWidth, hiRow, cLow, cHigh, cW, span, unitCol, unitBase, unitW, into: rowBuf1)
-                                                idx1 = hiRow
+                                            let rowPtr0: UnsafePointer<Float>
+                                            let rowPtr1: UnsafePointer<Float>
+                                            if directUnit {
+                                                rowPtr0 = mLog + (loRow &* mapWidth &+ unitBase)
+                                                rowPtr1 = mLog + (hiRow &* mapWidth &+ unitBase)
+                                            } else {
+                                                if loRow == idx1 {
+                                                    swap(&rowBuf0, &rowBuf1)
+                                                    swap(&idx0, &idx1)
+                                                } else if loRow != idx0 {
+                                                    fillRow(mLog, mapWidth, loRow, cLow, cHigh, cW, span, unitCol, unitBase, unitW, into: rowBuf0)
+                                                    idx0 = loRow
+                                                }
+                                                if hiRow != loRow && hiRow != idx1 {
+                                                    fillRow(mLog, mapWidth, hiRow, cLow, cHigh, cW, span, unitCol, unitBase, unitW, into: rowBuf1)
+                                                    idx1 = hiRow
+                                                }
+                                                rowPtr0 = UnsafePointer(rowBuf0)
+                                                rowPtr1 = UnsafePointer(rowBuf1)
                                             }
                                             let aRow = aBase + (y &* columns &+ first)
                                             let fromDirty = (fMask & (UInt64(1) &<< UInt64(y))) != 0
                                             let mapDirty = (mMask & ((UInt64(1) &<< UInt64(loRow)) | (UInt64(1) &<< UInt64(hiRow)))) != 0
-                                            var rSb = zero4, rSbb = zero4, rSab = zero4
-                                            var sB: Float = 0, sBB: Float = 0, sAB: Float = 0
-
                                             if !fromDirty && !mapDirty {
-                                                if hiRow == loRow {
-                                                    var k = 0
-                                                    while k < span4 {
-                                                        let vf = UnsafeRawPointer(rowBuf0 + k).loadUnaligned(as: SIMD4<Float>.self)
-                                                        let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
-                                                        rSb += vf
-                                                        rSbb += vf * vf
-                                                        rSab += va * vf
-                                                        k &+= 4
-                                                    }
-                                                    while k < span {
-                                                        let b = rowBuf0[k]
-                                                        sB += b; sBB += b * b; sAB += aRow[k] * b
-                                                        k &+= 1
-                                                    }
-                                                } else {
-                                                    let wy = rW[y]
-                                                    let vWy = SIMD4<Float>(repeating: wy)
-                                                    var k = 0
-                                                    while k < span4 {
-                                                        let top = UnsafeRawPointer(rowBuf0 + k).loadUnaligned(as: SIMD4<Float>.self)
-                                                        let bot = UnsafeRawPointer(rowBuf1 + k).loadUnaligned(as: SIMD4<Float>.self)
-                                                        let vf = top + vWy * (bot - top)
-                                                        let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
-                                                        rSb += vf
-                                                        rSbb += vf * vf
-                                                        rSab += va * vf
-                                                        k &+= 4
-                                                    }
-                                                    while k < span {
-                                                        let t0 = rowBuf0[k]
-                                                        let b = t0 + wy * (rowBuf1[k] - t0)
-                                                        sB += b; sBB += b * b; sAB += aRow[k] * b
-                                                        k &+= 1
-                                                    }
-                                                }
-                                            } else if !mapDirty {
-                                                let wy = rW[y]
-                                                let vWy = SIMD4<Float>(repeating: wy)
-                                                let sameRow = hiRow == loRow
-                                                var k = 0
-                                                while k < span4 {
-                                                    let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
-                                                    let top = UnsafeRawPointer(rowBuf0 + k).loadUnaligned(as: SIMD4<Float>.self)
-                                                    let vf = sameRow ? top : (top + vWy * (UnsafeRawPointer(rowBuf1 + k).loadUnaligned(as: SIMD4<Float>.self) - top))
-                                                    let invalid = va .!= va
-                                                    let mVf = vf.replacing(with: zero4, where: invalid)
-                                                    let mVa = va.replacing(with: zero4, where: invalid)
-                                                    rSb += mVf
-                                                    rSbb += mVf * mVf
-                                                    rSab += mVa * mVf
-                                                    k &+= 4
-                                                }
-                                                while k < span {
-                                                    let a = aRow[k]
-                                                    if !a.isNaN {
-                                                        let b = sameRow ? rowBuf0[k] : (rowBuf0[k] + wy * (rowBuf1[k] - rowBuf0[k]))
-                                                        sB += b; sBB += b * b; sAB += a * b
-                                                    }
-                                                    k &+= 1
-                                                }
+                                                accumulateRowClean(aRow, rowPtr0, rowPtr1, hiRow == loRow, rW[y], span, &sb, &sbb, &sab)
                                             } else {
-                                                let wy = rW[y]
-                                                let vWy = SIMD4<Float>(repeating: wy)
-                                                let sameRow = hiRow == loRow
-                                                var k = 0
-                                                while k < span4 {
-                                                    let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
-                                                    let top = UnsafeRawPointer(rowBuf0 + k).loadUnaligned(as: SIMD4<Float>.self)
-                                                    let vf = sameRow ? top : (top + vWy * (UnsafeRawPointer(rowBuf1 + k).loadUnaligned(as: SIMD4<Float>.self) - top))
-                                                    let aOk = va .== va
-                                                    let bOk = vf .== vf
-                                                    if all(aOk .& bOk) {
-                                                        rSb += vf
-                                                        rSbb += vf * vf
-                                                        rSab += va * vf
-                                                    } else {
-                                                        for lane in 0..<4 {
-                                                            let a = va[lane]
-                                                            if !a.isNaN {
-                                                                let b = vf[lane]
-                                                                if !b.isNaN {
-                                                                    sB += b; sBB += b * b; sAB += a * b
-                                                                } else {
-                                                                    let ad = Double(a)
-                                                                    validCount &-= 1
-                                                                    sa -= ad
-                                                                    saa -= ad * ad
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    k &+= 4
-                                                }
-                                                while k < span {
-                                                    let a = aRow[k]
-                                                    if !a.isNaN {
-                                                        let b = sameRow ? rowBuf0[k] : (rowBuf0[k] + wy * (rowBuf1[k] - rowBuf0[k]))
-                                                        if !b.isNaN {
-                                                            sB += b; sBB += b * b; sAB += a * b
-                                                        } else {
-                                                            let ad = Double(a)
-                                                            validCount &-= 1
-                                                            sa -= ad
-                                                            saa -= ad * ad
-                                                        }
-                                                    }
-                                                    k &+= 1
-                                                }
+                                                accumulateRowDirty(aRow, rowPtr0, rowPtr1, hiRow == loRow, rW[y], span, mapDirty,
+                                                                   &validCount, &sa, &saa, &sb, &sbb, &sab)
                                             }
-                                            sb += Double(rSb.sum() + sB)
-                                            sbb += Double(rSbb.sum() + sBB)
-                                            sab += Double(rSab.sum() + sAB)
                                         }
                                         n = Double(validCount)
                                     }
@@ -1287,81 +1364,498 @@ public enum SequenceEvidence {
         return score(n: n, sa: sa, sb: sb, saa: saa, sbb: sbb, sab: sab, minimum: 24)?.z
     }
 
+    private static let refineScaleUp16: Float = exp2(1.0 / 16)
+    private static let refineScaleDown16: Float = exp2(-1.0 / 16)
+    private static let refineScaleUp32: Float = exp2(1.0 / 32)
+    private static let refineScaleDown32: Float = exp2(-1.0 / 32)
+    private static let refineScaleUp64: Float = exp2(1.0 / 64)
+    private static let refineScaleDown64: Float = exp2(-1.0 / 64)
+
+    private static let refineScratchBytes = 256 * 8 * 3 + 64 * 8 * 4 + 64 * 6 * 4 + 64 * 64 * 4 * 2 + 256
+
+    @inline(__always)
+    private static func fillVRow(_ mLog: UnsafePointer<Float>, _ mapWidth: Int, _ loRow: Int, _ hiRow: Int, _ wy: Float,
+                                 into dst: UnsafeMutablePointer<Float>) {
+        let rLo = mLog + (loRow &* mapWidth)
+        let rHi = mLog + (hiRow &* mapWidth)
+        let vWy = SIMD4<Float>(repeating: wy)
+        let w4 = mapWidth & ~3
+        var k = 0
+        while k &+ 8 <= mapWidth {
+            let t0 = UnsafeRawPointer(rLo + k).loadUnaligned(as: SIMD4<Float>.self)
+            let b0 = UnsafeRawPointer(rHi + k).loadUnaligned(as: SIMD4<Float>.self)
+            let t1 = UnsafeRawPointer(rLo + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+            let b1 = UnsafeRawPointer(rHi + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+            UnsafeMutableRawPointer(dst + k).storeBytes(of: t0 + vWy * (b0 - t0), as: SIMD4<Float>.self)
+            UnsafeMutableRawPointer(dst + k + 4).storeBytes(of: t1 + vWy * (b1 - t1), as: SIMD4<Float>.self)
+            k &+= 8
+        }
+        while k < w4 {
+            let t = UnsafeRawPointer(rLo + k).loadUnaligned(as: SIMD4<Float>.self)
+            let b = UnsafeRawPointer(rHi + k).loadUnaligned(as: SIMD4<Float>.self)
+            UnsafeMutableRawPointer(dst + k).storeBytes(of: t + vWy * (b - t), as: SIMD4<Float>.self)
+            k &+= 4
+        }
+        while k < mapWidth {
+            let t = rLo[k]
+            dst[k] = t + wy * (rHi[k] - t)
+            k &+= 1
+        }
+    }
+
+    @inline(__always)
+    private static func accumulateFromVRowClean(_ aRow: UnsafePointer<Float>, _ vRow: UnsafePointer<Float>,
+                                                _ cLow: UnsafePointer<Int32>, _ cHigh: UnsafePointer<Int32>, _ cW: UnsafePointer<Float>,
+                                                _ span: Int, _ unitCol: Bool, _ unitBase: Int, _ unitW: Float,
+                                                _ sb: inout Double, _ sbb: inout Double, _ sab: inout Double) {
+        let zero4 = SIMD4<Float>.zero
+        let span4 = span & ~3
+        var rSb0 = zero4, rSbb0 = zero4, rSab0 = zero4
+        var rSb1 = zero4, rSbb1 = zero4, rSab1 = zero4
+        var sB: Float = 0, sBB: Float = 0, sAB: Float = 0
+        if unitCol {
+            let vBase = vRow + unitBase
+            if unitW == 0 {
+                var k = 0
+                while k &+ 8 <= span {
+                    let vf0 = UnsafeRawPointer(vBase + k).loadUnaligned(as: SIMD4<Float>.self)
+                    let va0 = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                    let vf1 = UnsafeRawPointer(vBase + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+                    let va1 = UnsafeRawPointer(aRow + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+                    rSb0 += vf0; rSbb0 += vf0 * vf0; rSab0 += va0 * vf0
+                    rSb1 += vf1; rSbb1 += vf1 * vf1; rSab1 += va1 * vf1
+                    k &+= 8
+                }
+                while k < span4 {
+                    let vf = UnsafeRawPointer(vBase + k).loadUnaligned(as: SIMD4<Float>.self)
+                    let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                    rSb0 += vf; rSbb0 += vf * vf; rSab0 += va * vf
+                    k &+= 4
+                }
+                while k < span {
+                    let b = vBase[k]
+                    sB += b; sBB += b * b; sAB += aRow[k] * b
+                    k &+= 1
+                }
+            } else {
+                let vW = SIMD4<Float>(repeating: unitW)
+                var k = 0
+                while k &+ 8 <= span {
+                    let lo0 = UnsafeRawPointer(vBase + k).loadUnaligned(as: SIMD4<Float>.self)
+                    let hi0 = UnsafeRawPointer(vBase + k + 1).loadUnaligned(as: SIMD4<Float>.self)
+                    let lo1 = UnsafeRawPointer(vBase + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+                    let hi1 = UnsafeRawPointer(vBase + k + 5).loadUnaligned(as: SIMD4<Float>.self)
+                    let vf0 = lo0 + vW * (hi0 - lo0)
+                    let vf1 = lo1 + vW * (hi1 - lo1)
+                    let va0 = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                    let va1 = UnsafeRawPointer(aRow + k + 4).loadUnaligned(as: SIMD4<Float>.self)
+                    rSb0 += vf0; rSbb0 += vf0 * vf0; rSab0 += va0 * vf0
+                    rSb1 += vf1; rSbb1 += vf1 * vf1; rSab1 += va1 * vf1
+                    k &+= 8
+                }
+                while k < span4 {
+                    let lo = UnsafeRawPointer(vBase + k).loadUnaligned(as: SIMD4<Float>.self)
+                    let hi = UnsafeRawPointer(vBase + k + 1).loadUnaligned(as: SIMD4<Float>.self)
+                    let vf = lo + vW * (hi - lo)
+                    let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                    rSb0 += vf; rSbb0 += vf * vf; rSab0 += va * vf
+                    k &+= 4
+                }
+                while k < span {
+                    let lo = vBase[k]
+                    let b = lo + unitW * (vBase[k &+ 1] - lo)
+                    sB += b; sBB += b * b; sAB += aRow[k] * b
+                    k &+= 1
+                }
+            }
+        } else {
+            var k = 0
+            while k < span4 {
+                let vLo = SIMD4<Float>(vRow[Int(cLow[k])], vRow[Int(cLow[k &+ 1])], vRow[Int(cLow[k &+ 2])], vRow[Int(cLow[k &+ 3])])
+                let vHi = SIMD4<Float>(vRow[Int(cHigh[k])], vRow[Int(cHigh[k &+ 1])], vRow[Int(cHigh[k &+ 2])], vRow[Int(cHigh[k &+ 3])])
+                let vW = UnsafeRawPointer(cW + k).loadUnaligned(as: SIMD4<Float>.self)
+                let vf = vLo + vW * (vHi - vLo)
+                let va = UnsafeRawPointer(aRow + k).loadUnaligned(as: SIMD4<Float>.self)
+                rSb0 += vf; rSbb0 += vf * vf; rSab0 += va * vf
+                k &+= 4
+            }
+            while k < span {
+                let lo = vRow[Int(cLow[k])]
+                let b = lo + cW[k] * (vRow[Int(cHigh[k])] - lo)
+                sB += b; sBB += b * b; sAB += aRow[k] * b
+                k &+= 1
+            }
+        }
+        sb += Double((rSb0 + rSb1).sum() + sB)
+        sbb += Double((rSbb0 + rSbb1).sum() + sBB)
+        sab += Double((rSab0 + rSab1).sum() + sAB)
+    }
+
     static func refine(_ alignment: Alignment, source: Pyramid, target: Pyramid, from level: Int,
                        minimumOverlap: Float, maximumScale: Float = 2.1) -> (Alignment, Double)? {
+        withUnsafeTemporaryAllocation(byteCount: refineScratchBytes, alignment: 16) { raw in
+            refineWithScratch(alignment, source: source, target: target, from: level,
+                              minimumOverlap: minimumOverlap, maximumScale: maximumScale, scratch: raw.baseAddress!)
+        }
+    }
+
+    private static func refineWithScratch(_ alignment: Alignment, source: Pyramid, target: Pyramid, from level: Int,
+                                          minimumOverlap: Float, maximumScale: Float,
+                                          scratch rawBase: UnsafeMutableRawPointer) -> (Alignment, Double)? {
         let cap = 256, mask = cap - 1
-        return withUnsafeTemporaryAllocation(of: UInt64.self, capacity: cap * 2) { keyBuf in
-            withUnsafeTemporaryAllocation(of: Double.self, capacity: cap) { valBuf in
-                withUnsafeTemporaryAllocation(of: UInt8.self, capacity: cap) { stateBuf in
-                    let k0s = keyBuf.baseAddress!, k1s = k0s + cap
-                    let vals = valBuf.baseAddress!
-                    let states = stateBuf.baseAddress!
+        let srcW = source.width, srcH = source.height
+        let dstW = target.width, dstH = target.height
+        let fullX = Float(srcW), fullY = Float(srcH)
 
-                    @inline(__always)
-                    func evaluated(_ a: Alignment, _ l: Int) -> Double? {
-                        let k0 = (UInt64(UInt32(bitPattern: Int32(a.turns))) << 32) | UInt64(a.scale.bitPattern)
-                        let k1 = (UInt64(a.centre.x.bitPattern) << 32) | UInt64(a.centre.y.bitPattern)
-                        var h = (k0 &* 0x9E37_79B9_7F4A_7C15) ^ (k1 &* 0xBF58_476D_1CE4_E5B9)
-                        h ^= h >> 30
-                        var slot = Int(h & UInt64(mask))
-                        while true {
-                            let st = states[slot]
-                            if st == 0 {
-                                let s = evaluate(a, source: source, target: target, level: l,
-                                                 minimumOverlap: minimumOverlap, maximumScale: maximumScale)
-                                k0s[slot] = k0
-                                k1s[slot] = k1
-                                if let s {
-                                    vals[slot] = s
-                                    states[slot] = 2
-                                } else {
-                                    states[slot] = 1
+        let k0s = rawBase.bindMemory(to: UInt64.self, capacity: cap * 2)
+        let k1s = k0s + cap
+        let vals = UnsafeMutableRawPointer(k1s + cap).bindMemory(to: Double.self, capacity: cap)
+        let hcLow = UnsafeMutableRawPointer(vals + cap).bindMemory(to: Int32.self, capacity: 64 * 8)
+        let hcHigh = hcLow + 64
+        let tcLow = hcHigh + 64
+        let tcHigh = tcLow + 64
+        let rLow = tcHigh + 64
+        let rHigh = rLow + 64
+        let vrLow = rHigh + 64
+        let vrHigh = vrLow + 64
+        let hcW = UnsafeMutableRawPointer(vrHigh + 64).bindMemory(to: Float.self, capacity: 64 * 6 + 64 * 64 * 2)
+        let tcW = hcW + 64
+        var rowBuf0 = tcW + 64
+        var rowBuf1 = rowBuf0 + 64
+        let rW = rowBuf1 + 64
+        let vrW = rW + 64
+        let hMap = vrW + 64
+        let vMap = hMap + 64 * 64
+        let states = UnsafeMutableRawPointer(vMap + 64 * 64).bindMemory(to: UInt8.self, capacity: cap)
+
+        var best = alignment, bestScore = -Double.infinity
+        for l in stride(from: max(level - 1, 0), through: 0, by: -1) {
+            states.initialize(repeating: 0, count: cap)
+            let from = source.levels[l]
+            let columns = from.width, rows = from.height
+            let stride = columns + 1, levelScale = from.scale
+            let fMask = from.rowInvalidMask
+            let canFastFrom = columns <= 64 && rows <= 64
+
+            var hValid = false
+            var hTurns = -1
+            var hScaleBits: UInt32 = 0
+            var hCentreXBits: UInt32 = 0
+            var hTargetLevel = -1
+            var hFirst = 0, hLast = -1, hSpan = 0
+            var hUnitCol = false, hUnitBase = 0
+            var hUnitW: Float = 0
+            var hFilledMask: UInt64 = 0
+
+            var vValid = false
+            var vTurns = -1
+            var vScaleBits: UInt32 = 0
+            var vCentreYBits: UInt32 = 0
+            var vTargetLevel = -1
+            var vFirstRow = 0, vLastRow = -1
+            var vFilledMask: UInt64 = 0
+
+            from.log.withUnsafeBufferPointer { fromLogBuf in
+                from.prefixCount.withUnsafeBufferPointer { prefixCountBuf in
+                    from.prefixLog.withUnsafeBufferPointer { prefixLog in
+                        from.prefixLogSquared.withUnsafeBufferPointer { prefixLogSq in
+                            let aBase = fromLogBuf.baseAddress!
+                            let pCnt = prefixCountBuf.baseAddress!
+                            let pLog = prefixLog.baseAddress!
+                            let pLogSq = prefixLogSq.baseAddress!
+
+                            // cacheMode: 0 = none, 1 = hMap (y-probes/best), 2 = vMap (x-probes)
+                            @inline(__always)
+                            func evaluateInRefine(_ a: Alignment, cacheMode: Int) -> Double? {
+                                guard a.scale >= 0.99, a.scale <= maximumScale,
+                                      a.overlap(source: (srcW, srcH), target: (dstW, dstH)) >= minimumOverlap
+                                else { return nil }
+                                let swapped = (a.turns & 1) == 1
+                                if !canFastFrom || swapped {
+                                    return evaluate(a, source: source, target: target, level: l,
+                                                    minimumOverlap: minimumOverlap, maximumScale: maximumScale)
                                 }
-                                return s
-                            }
-                            if k0s[slot] == k0 && k1s[slot] == k1 {
-                                return st == 2 ? vals[slot] : nil
-                            }
-                            slot = (slot &+ 1) & mask
-                        }
-                    }
+                                let tl = Self.level(for: a.scale, in: target, above: l)
+                                let map = target.levels[tl]
+                                guard map.height <= 64 && map.width <= 64 else {
+                                    return evaluate(a, source: source, target: target, level: l,
+                                                    minimumOverlap: minimumOverlap, maximumScale: maximumScale)
+                                }
+                                let invUnit = 1.0 / Float(1 << tl)
+                                let mapWidth = map.width
+                                let turns = a.turns & 3
+                                let half = a.turnedSize(srcW, srcH) / 2
+                                let scale = a.scale
+                                let centreX = a.centre.x, centreY = a.centre.y
 
-                    var best = alignment, bestScore = -Double.infinity
-                    for l in stride(from: max(level - 1, 0), through: 0, by: -1) {
-                        stateBuf.initialize(repeating: 0)
-                        bestScore = evaluated(best, l) ?? -.infinity
-                        let stepCount = l == 0 ? 2 : 1
-                        for stepIdx in 0..<stepCount {
-                            let fraction: Float = (l == 0 && stepIdx == 1) ? 0.25 : 0.5
-                            let octave: Float = l == 0 ? (stepIdx == 1 ? 1.0 / 64 : 1.0 / 32) : 1.0 / 16
-                            let scaleUp = exp2(octave)
-                            let scaleDown = exp2(-octave)
-                            let move = fraction * Float(1 << l) * best.scale
-                            for _ in 0..<8 {
-                                var next = best, nextScore = bestScore
-                                @inline(__always)
-                                func probe(_ a: Alignment) {
-                                    if let s = evaluated(a, l), s > nextScore {
-                                        next = a
-                                        nextScore = s
+                                let first: Int, last: Int, span: Int
+                                let unitCol: Bool, unitBase: Int, unitW: Float
+                                let useCLow: UnsafePointer<Int32>, useCHigh: UnsafePointer<Int32>, useCW: UnsafePointer<Float>
+
+                                if cacheMode == 1 {
+                                    let scaleBits = scale.bitPattern
+                                    let centreXBits = centreX.bitPattern
+                                    if hValid && hTurns == turns && hScaleBits == scaleBits
+                                        && hCentreXBits == centreXBits && hTargetLevel == tl {
+                                        first = hFirst; last = hLast; span = hSpan
+                                        unitCol = hUnitCol; unitBase = hUnitBase; unitW = hUnitW
+                                    } else {
+                                        let ct = computeColTaps(turns, scale, levelScale, centreX, half.x, fullX,
+                                                                invUnit, columns, mapWidth, hcLow, hcHigh, hcW)
+                                        guard ct.first <= ct.last else {
+                                            hValid = false
+                                            return nil
+                                        }
+                                        hValid = true
+                                        hTurns = turns; hScaleBits = scaleBits; hCentreXBits = centreXBits; hTargetLevel = tl
+                                        hFirst = ct.first; hLast = ct.last; hSpan = ct.span
+                                        hUnitCol = ct.unitCol; hUnitBase = ct.unitBase; hUnitW = ct.unitW
+                                        hFilledMask = 0
+                                        first = ct.first; last = ct.last; span = ct.span
+                                        unitCol = ct.unitCol; unitBase = ct.unitBase; unitW = ct.unitW
                                     }
+                                    useCLow = UnsafePointer(hcLow); useCHigh = UnsafePointer(hcHigh); useCW = UnsafePointer(hcW)
+                                } else {
+                                    let ct = computeColTaps(turns, scale, levelScale, centreX, half.x, fullX,
+                                                            invUnit, columns, mapWidth, tcLow, tcHigh, tcW)
+                                    guard ct.first <= ct.last else { return nil }
+                                    first = ct.first; last = ct.last; span = ct.span
+                                    unitCol = ct.unitCol; unitBase = ct.unitBase; unitW = ct.unitW
+                                    useCLow = UnsafePointer(tcLow); useCHigh = UnsafePointer(tcHigh); useCW = UnsafePointer(tcW)
                                 }
-                                probe(Alignment(turns: best.turns, scale: best.scale, centre: SIMD2(best.centre.x + move, best.centre.y)))
-                                probe(Alignment(turns: best.turns, scale: best.scale, centre: SIMD2(best.centre.x - move, best.centre.y)))
-                                probe(Alignment(turns: best.turns, scale: best.scale, centre: SIMD2(best.centre.x, best.centre.y + move)))
-                                probe(Alignment(turns: best.turns, scale: best.scale, centre: SIMD2(best.centre.x, best.centre.y - move)))
-                                probe(Alignment(turns: best.turns, scale: best.scale * scaleUp, centre: best.centre))
-                                probe(Alignment(turns: best.turns, scale: best.scale * scaleDown, centre: best.centre))
-                                guard nextScore > bestScore else { break }
-                                best = next
-                                bestScore = nextScore
+
+                                let firstRow: Int, lastRow: Int
+                                if cacheMode == 2 {
+                                    let scaleBits = scale.bitPattern
+                                    let centreYBits = centreY.bitPattern
+                                    if vValid && vTurns == turns && vScaleBits == scaleBits
+                                        && vCentreYBits == centreYBits && vTargetLevel == tl {
+                                        firstRow = vFirstRow; lastRow = vLastRow
+                                    } else {
+                                        let rt = computeRowTaps(turns, scale, levelScale, centreY, half.y, fullY,
+                                                                invUnit, rows, map.height, vrLow, vrHigh, vrW)
+                                        guard rt.firstRow <= rt.lastRow else {
+                                            vValid = false
+                                            return nil
+                                        }
+                                        vValid = true
+                                        vTurns = turns; vScaleBits = scaleBits; vCentreYBits = centreYBits; vTargetLevel = tl
+                                        vFirstRow = rt.firstRow; vLastRow = rt.lastRow
+                                        vFilledMask = 0
+                                        firstRow = rt.firstRow; lastRow = rt.lastRow
+                                    }
+                                } else {
+                                    let rt = computeRowTaps(turns, scale, levelScale, centreY, half.y, fullY,
+                                                            invUnit, rows, map.height, rLow, rHigh, rW)
+                                    guard rt.firstRow <= rt.lastRow else { return nil }
+                                    firstRow = rt.firstRow; lastRow = rt.lastRow
+                                }
+
+                                let mMask = map.rowInvalidMask
+                                let allClean = (fMask | mMask) == 0
+                                let directUnit = unitCol && unitW == 0
+
+                                var n = 0.0, sa = 0.0, sb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0
+                                map.log.withUnsafeBufferPointer { log in
+                                    let mLog = log.baseAddress!
+                                    let pTop = firstRow &* stride
+                                    let pBot = (lastRow &+ 1) &* stride
+                                    let c1 = last &+ 1
+                                    var validCount = Int(pCnt[pBot &+ c1] &- pCnt[pBot &+ first] &- pCnt[pTop &+ c1] &+ pCnt[pTop &+ first])
+                                    sa = pLog[pBot &+ c1] - pLog[pBot &+ first] - pLog[pTop &+ c1] + pLog[pTop &+ first]
+                                    saa = pLogSq[pBot &+ c1] - pLogSq[pBot &+ first] - pLogSq[pTop &+ c1] + pLogSq[pTop &+ first]
+
+                                    if cacheMode == 2 {
+                                        for y in firstRow...lastRow {
+                                            let loRow = Int(vrLow[y]), hiRow = Int(vrHigh[y])
+                                            let vRowPtr: UnsafePointer<Float>
+                                            if loRow == hiRow {
+                                                vRowPtr = mLog + (loRow &* mapWidth)
+                                            } else {
+                                                let dst = vMap + (y &* mapWidth)
+                                                let yBit = UInt64(1) &<< UInt64(y)
+                                                if (vFilledMask & yBit) == 0 {
+                                                    fillVRow(mLog, mapWidth, loRow, hiRow, vrW[y], into: dst)
+                                                    vFilledMask |= yBit
+                                                }
+                                                vRowPtr = UnsafePointer(dst)
+                                            }
+                                            let aRow = aBase + (y &* columns &+ first)
+                                            if allClean {
+                                                accumulateFromVRowClean(aRow, vRowPtr, useCLow, useCHigh, useCW,
+                                                                        span, unitCol, unitBase, unitW, &sb, &sbb, &sab)
+                                            } else {
+                                                let fromDirty = (fMask & (UInt64(1) &<< UInt64(y))) != 0
+                                                let mapDirty = (mMask & ((UInt64(1) &<< UInt64(loRow)) | (UInt64(1) &<< UInt64(hiRow)))) != 0
+                                                if !fromDirty && !mapDirty {
+                                                    accumulateFromVRowClean(aRow, vRowPtr, useCLow, useCHigh, useCW,
+                                                                            span, unitCol, unitBase, unitW, &sb, &sbb, &sab)
+                                                } else {
+                                                    let rowPtr0: UnsafePointer<Float>
+                                                    if directUnit {
+                                                        rowPtr0 = vRowPtr + unitBase
+                                                    } else {
+                                                        fillRow(vRowPtr, 0, 0, useCLow, useCHigh, useCW, span, unitCol, unitBase, unitW, into: rowBuf0)
+                                                        rowPtr0 = UnsafePointer(rowBuf0)
+                                                    }
+                                                    accumulateRowDirty(aRow, rowPtr0, rowPtr0, true, 0, span, mapDirty,
+                                                                       &validCount, &sa, &saa, &sb, &sbb, &sab)
+                                                }
+                                            }
+                                        }
+                                    } else if directUnit {
+                                        for y in firstRow...lastRow {
+                                            let loRow = Int(rLow[y]), hiRow = Int(rHigh[y])
+                                            let rowPtr0 = mLog + (loRow &* mapWidth &+ unitBase)
+                                            let rowPtr1 = mLog + (hiRow &* mapWidth &+ unitBase)
+                                            let aRow = aBase + (y &* columns &+ first)
+                                            if allClean {
+                                                accumulateRowClean(aRow, rowPtr0, rowPtr1, hiRow == loRow, rW[y], span, &sb, &sbb, &sab)
+                                            } else {
+                                                let fromDirty = (fMask & (UInt64(1) &<< UInt64(y))) != 0
+                                                let mapDirty = (mMask & ((UInt64(1) &<< UInt64(loRow)) | (UInt64(1) &<< UInt64(hiRow)))) != 0
+                                                if !fromDirty && !mapDirty {
+                                                    accumulateRowClean(aRow, rowPtr0, rowPtr1, hiRow == loRow, rW[y], span, &sb, &sbb, &sab)
+                                                } else {
+                                                    accumulateRowDirty(aRow, rowPtr0, rowPtr1, hiRow == loRow, rW[y], span, mapDirty,
+                                                                       &validCount, &sa, &saa, &sb, &sbb, &sab)
+                                                }
+                                            }
+                                        }
+                                    } else if cacheMode == 1 {
+                                        for y in firstRow...lastRow {
+                                            let loRow = Int(rLow[y]), hiRow = Int(rHigh[y])
+                                            let loBit = UInt64(1) &<< UInt64(loRow)
+                                            let dst0 = hMap + (loRow &* span)
+                                            if (hFilledMask & loBit) == 0 {
+                                                fillRow(mLog, mapWidth, loRow, useCLow, useCHigh, useCW, span, unitCol, unitBase, unitW, into: dst0)
+                                                hFilledMask |= loBit
+                                            }
+                                            let rowPtr0 = UnsafePointer(dst0)
+                                            let rowPtr1: UnsafePointer<Float>
+                                            if hiRow != loRow {
+                                                let hiBit = UInt64(1) &<< UInt64(hiRow)
+                                                let dst1 = hMap + (hiRow &* span)
+                                                if (hFilledMask & hiBit) == 0 {
+                                                    fillRow(mLog, mapWidth, hiRow, useCLow, useCHigh, useCW, span, unitCol, unitBase, unitW, into: dst1)
+                                                    hFilledMask |= hiBit
+                                                }
+                                                rowPtr1 = UnsafePointer(dst1)
+                                            } else {
+                                                rowPtr1 = rowPtr0
+                                            }
+                                            let aRow = aBase + (y &* columns &+ first)
+                                            if allClean {
+                                                accumulateRowClean(aRow, rowPtr0, rowPtr1, hiRow == loRow, rW[y], span, &sb, &sbb, &sab)
+                                            } else {
+                                                let fromDirty = (fMask & (UInt64(1) &<< UInt64(y))) != 0
+                                                let mapDirty = (mMask & ((UInt64(1) &<< UInt64(loRow)) | (UInt64(1) &<< UInt64(hiRow)))) != 0
+                                                if !fromDirty && !mapDirty {
+                                                    accumulateRowClean(aRow, rowPtr0, rowPtr1, hiRow == loRow, rW[y], span, &sb, &sbb, &sab)
+                                                } else {
+                                                    accumulateRowDirty(aRow, rowPtr0, rowPtr1, hiRow == loRow, rW[y], span, mapDirty,
+                                                                       &validCount, &sa, &saa, &sb, &sbb, &sab)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        var idx0 = -1, idx1 = -1
+                                        for y in firstRow...lastRow {
+                                            let loRow = Int(rLow[y]), hiRow = Int(rHigh[y])
+                                            if loRow == idx1 {
+                                                swap(&rowBuf0, &rowBuf1)
+                                                swap(&idx0, &idx1)
+                                            } else if loRow != idx0 {
+                                                fillRow(mLog, mapWidth, loRow, useCLow, useCHigh, useCW, span, unitCol, unitBase, unitW, into: rowBuf0)
+                                                idx0 = loRow
+                                            }
+                                            if hiRow != loRow && hiRow != idx1 {
+                                                fillRow(mLog, mapWidth, hiRow, useCLow, useCHigh, useCW, span, unitCol, unitBase, unitW, into: rowBuf1)
+                                                idx1 = hiRow
+                                            }
+                                            let rowPtr0 = UnsafePointer(rowBuf0)
+                                            let rowPtr1 = UnsafePointer(rowBuf1)
+                                            let aRow = aBase + (y &* columns &+ first)
+                                            if allClean {
+                                                accumulateRowClean(aRow, rowPtr0, rowPtr1, hiRow == loRow, rW[y], span, &sb, &sbb, &sab)
+                                            } else {
+                                                let fromDirty = (fMask & (UInt64(1) &<< UInt64(y))) != 0
+                                                let mapDirty = (mMask & ((UInt64(1) &<< UInt64(loRow)) | (UInt64(1) &<< UInt64(hiRow)))) != 0
+                                                if !fromDirty && !mapDirty {
+                                                    accumulateRowClean(aRow, rowPtr0, rowPtr1, hiRow == loRow, rW[y], span, &sb, &sbb, &sab)
+                                                } else {
+                                                    accumulateRowDirty(aRow, rowPtr0, rowPtr1, hiRow == loRow, rW[y], span, mapDirty,
+                                                                       &validCount, &sa, &saa, &sb, &sbb, &sab)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    n = Double(validCount)
+                                }
+                                return score(n: n, sa: sa, sb: sb, saa: saa, sbb: sbb, sab: sab, minimum: 24)?.z
+                            }
+
+                            @inline(__always)
+                            func evaluated(_ a: Alignment, cacheMode: Int) -> Double? {
+                                let k0 = (UInt64(UInt32(bitPattern: Int32(a.turns))) << 32) | UInt64(a.scale.bitPattern)
+                                let k1 = (UInt64(a.centre.x.bitPattern) << 32) | UInt64(a.centre.y.bitPattern)
+                                var h = (k0 &* 0x9E37_79B9_7F4A_7C15) ^ (k1 &* 0xBF58_476D_1CE4_E5B9)
+                                h ^= h >> 30
+                                var slot = Int(h & UInt64(mask))
+                                while true {
+                                    let st = states[slot]
+                                    if st == 0 {
+                                        let s = evaluateInRefine(a, cacheMode: cacheMode)
+                                        k0s[slot] = k0
+                                        k1s[slot] = k1
+                                        if let s {
+                                            vals[slot] = s
+                                            states[slot] = 2
+                                        } else {
+                                            states[slot] = 1
+                                        }
+                                        return s
+                                    }
+                                    if k0s[slot] == k0 && k1s[slot] == k1 {
+                                        return st == 2 ? vals[slot] : nil
+                                    }
+                                    slot = (slot &+ 1) & mask
+                                }
+                            }
+
+                            bestScore = evaluated(best, cacheMode: 1) ?? -.infinity
+                            let stepCount = l == 0 ? 2 : 1
+                            for stepIdx in 0..<stepCount {
+                                let fraction: Float = (l == 0 && stepIdx == 1) ? 0.25 : 0.5
+                                let scaleUp: Float = l == 0 ? (stepIdx == 1 ? Self.refineScaleUp64 : Self.refineScaleUp32) : Self.refineScaleUp16
+                                let scaleDown: Float = l == 0 ? (stepIdx == 1 ? Self.refineScaleDown64 : Self.refineScaleDown32) : Self.refineScaleDown16
+                                let move = fraction * Float(1 << l) * best.scale
+                                for _ in 0..<8 {
+                                    var next = best, nextScore = bestScore
+                                    @inline(__always)
+                                    func probe(_ a: Alignment, cacheMode: Int) {
+                                        if let s = evaluated(a, cacheMode: cacheMode), s > nextScore {
+                                            next = a
+                                            nextScore = s
+                                        }
+                                    }
+                                    probe(Alignment(turns: best.turns, scale: best.scale, centre: SIMD2(best.centre.x + move, best.centre.y)), cacheMode: 2)
+                                    probe(Alignment(turns: best.turns, scale: best.scale, centre: SIMD2(best.centre.x - move, best.centre.y)), cacheMode: 2)
+                                    probe(Alignment(turns: best.turns, scale: best.scale, centre: SIMD2(best.centre.x, best.centre.y + move)), cacheMode: 1)
+                                    probe(Alignment(turns: best.turns, scale: best.scale, centre: SIMD2(best.centre.x, best.centre.y - move)), cacheMode: 1)
+                                    probe(Alignment(turns: best.turns, scale: best.scale * scaleUp, centre: best.centre), cacheMode: 0)
+                                    probe(Alignment(turns: best.turns, scale: best.scale * scaleDown, centre: best.centre), cacheMode: 0)
+                                    guard nextScore > bestScore else { break }
+                                    best = next
+                                    bestScore = nextScore
+                                }
                             }
                         }
                     }
-                    return bestScore.isFinite ? (best, bestScore) : nil
                 }
             }
         }
+        return bestScore.isFinite ? (best, bestScore) : nil
     }
 
     struct Match {
@@ -1470,18 +1964,23 @@ public enum SequenceEvidence {
         var best: Match?
         var seen: [(Bool, Int, Float, Float, Float)] = []
         seen.reserveCapacity(kept.count)
-        for candidate in kept {
-            let cEarlier = candidate.earlierIsSource
-            let (source, target) = cEarlier ? (earlier, later) : (later, earlier)
-            guard let (alignment, _) = refine(candidate.alignment, source: source, target: target, from: level,
-                                              minimumOverlap: parameters.minimumOverlap, maximumScale: focalRatio == nil ? 2.1 : 4.01) else { continue }
-            let key = (cEarlier, alignment.turns, alignment.scale, alignment.centre.x, alignment.centre.y)
-            if seen.contains(where: { $0 == key }) { continue }
-            seen.append(key)
-            let bestHint: (agreeingBlocks: Int, correlation: Float)? = best.map { ($0.agreeingBlocks, $0.correlation) }
-            guard let match = verify(alignment, source: source, target: target, earlierIsSource: cEarlier,
-                                     parameters: parameters, tuning: tuning, bestSoFar: bestHint) else { continue }
-            if best.map({ (match.agreeingBlocks, match.correlation) > ($0.agreeingBlocks, $0.correlation) }) ?? true { best = match }
+        let maxScale: Float = focalRatio == nil ? 2.1 : 4.01
+        withUnsafeTemporaryAllocation(byteCount: refineScratchBytes, alignment: 16) { refineScratch in
+            let scratchPtr = refineScratch.baseAddress!
+            for candidate in kept {
+                let cEarlier = candidate.earlierIsSource
+                let (source, target) = cEarlier ? (earlier, later) : (later, earlier)
+                guard let (alignment, _) = refineWithScratch(candidate.alignment, source: source, target: target, from: level,
+                                                             minimumOverlap: parameters.minimumOverlap, maximumScale: maxScale,
+                                                             scratch: scratchPtr) else { continue }
+                let key = (cEarlier, alignment.turns, alignment.scale, alignment.centre.x, alignment.centre.y)
+                if seen.contains(where: { $0 == key }) { continue }
+                seen.append(key)
+                let bestHint: (agreeingBlocks: Int, correlation: Float)? = best.map { ($0.agreeingBlocks, $0.correlation) }
+                guard let match = verify(alignment, source: source, target: target, earlierIsSource: cEarlier,
+                                         parameters: parameters, tuning: tuning, bestSoFar: bestHint) else { continue }
+                if best.map({ (match.agreeingBlocks, match.correlation) > ($0.agreeingBlocks, $0.correlation) }) ?? true { best = match }
+            }
         }
         return best
     }
