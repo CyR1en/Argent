@@ -776,8 +776,12 @@ extension SequenceAims {
         struct StockSamplers: @unchecked Sendable {
             let negative: LUT3D.Sampler
             let print: LUT3D.Sampler
+            let negHalf: LUT3D.HalfSampler
+            let printHalf: LUT3D.HalfSampler
             let white: SIMD3<Float>
         }
+        let uniqueNegHalves = uniqueResolved.map { $0.negative.cachedHalfTable() }
+        let uniquePrintHalves = uniqueResolved.map { $0.print.cachedHalfTable() }
         func withAllSamplers(_ idx: Int, _ acc: inout [StockSamplers], _ body: (UnsafeBufferPointer<StockSamplers>) -> Void) {
             if idx == uniqueResolved.count {
                 acc.withUnsafeBufferPointer(body)
@@ -787,9 +791,13 @@ extension SequenceAims {
             let white = uniqueWhites[idx]
             r.negative.withSampler { neg in
                 r.print.withSampler { pr in
-                    acc.append(StockSamplers(negative: neg, print: pr, white: white))
-                    withAllSamplers(idx &+ 1, &acc, body)
-                    acc.removeLast()
+                    r.negative.withHalfSampler(uniqueNegHalves[idx]) { negHalf in
+                        r.print.withHalfSampler(uniquePrintHalves[idx]) { printHalf in
+                            acc.append(StockSamplers(negative: neg, print: pr, negHalf: negHalf, printHalf: printHalf, white: white))
+                            withAllSamplers(idx &+ 1, &acc, body)
+                            acc.removeLast()
+                        }
+                    }
                 }
             }
         }
@@ -817,6 +825,7 @@ extension SequenceAims {
                             let fctx = AutoDetail.FastProtectContext(
                                 evaluator: ev.evaluator, writer: ev.writer, levelPlan: job.levelPlan,
                                 white: sp.white, negSampler: sp.negative, printSampler: sp.print,
+                                negHalf: sp.negHalf, printHalf: sp.printHalf,
                                 negValues: negPtr
                             )
                             return AutoDetail.protectFast(job.prior, descriptor: job.descriptor, analysis: job.analysis,

@@ -276,9 +276,57 @@ package struct FastPatchEvaluator: Sendable {
         activeToneGray = settings.tone.stockGray(stock: resolved, settings: settings)
     }
 
+    package var isFastColorPrint: Bool { silverPaper == nil && transform.monochromeWeights == nil }
+
+    @inline(__always)
+    package static func tonePosition(_ baseStops: Float) -> (low: Int, fraction: Float) {
+        let p = PatchTonePosition(baseStops)
+        return (p.low, p.fraction)
+    }
+
+    @inline(__always)
+    package static func lightness4(_ yv: SIMD4<Float>) -> SIMD4<Float> {
+        let y = simd_max(yv, SIMD4<Float>(repeating: 1e-30))
+        let bits = unsafeBitCast(y, to: SIMD4<UInt32>.self)
+        let q = (bits &>> 2) &+ (bits &>> 4)
+        let div3 = q &+ (q &>> 4) &+ (q &>> 8)
+        var r = unsafeBitCast(SIMD4<UInt32>(repeating: 0x54a2fa8c) &- div3, to: SIMD4<Float>.self)
+        let one = SIMD4<Float>(repeating: 1)
+        let c13 = SIMD4<Float>(repeating: 1.0 / 3.0)
+        let c29 = SIMD4<Float>(repeating: 2.0 / 9.0)
+        let c1481 = SIMD4<Float>(repeating: 14.0 / 81.0)
+        var e = one - y * (r * r * r)
+        r *= one + e * (c13 + e * (c29 + e * c1481))
+        e = one - y * (r * r * r)
+        r *= one + e * (c13 + e * c29)
+        let cv = y * (r * r)
+        return (SIMD4<Float>(repeating: 903.3) * yv).replacing(
+            with: SIMD4<Float>(repeating: 116) * cv - SIMD4<Float>(repeating: 16),
+            where: yv .> SIMD4<Float>(repeating: 0.008856)
+        )
+    }
+
     @inline(__always)
     package func negativeDye(_ rgb: SIMD3<Float>, negSampler: LUT3D.Sampler) -> SIMD3<Float> {
         transform.dye(rgb, negSampler)
+    }
+
+    @inline(__always)
+    package func negativeDye(_ rgb: SIMD3<Float>, negHalf: LUT3D.HalfSampler, negSampler: LUT3D.Sampler) -> SIMD3<Float> {
+        if transform.monochromeWeights != nil {
+            return transform.dye(rgb, negSampler)
+        }
+        let compressed = GamutCompression.compress(rgb)
+        if let layerExposure = transform.layerExposure {
+            return negHalf.storedSampleFinite(layerExposure.address(exposed: compressed * transform.layerGain))
+        }
+        return negHalf.storedSampleFinite(transform.sceneAddress(compressed, unitDomain: negHalf.isUnitDomain))
+    }
+
+    @inline(__always)
+    package func desatDye(_ rgb: SIMD3<Float>, share: Float, negHalf: LUT3D.HalfSampler, negSampler: LUT3D.Sampler) -> SIMD3<Float> {
+        let scene = PrintTone.takingColour(from: rgb, share: share, gray: share > 0 ? activeToneGray : nil)
+        return negativeDye(scene, negHalf: negHalf, negSampler: negSampler)
     }
 
     @inline(__always)

@@ -920,7 +920,7 @@ public struct LUT3D: Sendable {
         @usableFromInline let domainMin: SIMD3<Float>
         @usableFromInline let domainMax: SIMD3<Float>
         @usableFromInline let domainScale: SIMD3<Float>
-        @usableFromInline let isUnitDomain: Bool
+        @usableFromInline package let isUnitDomain: Bool
         @usableFromInline let maxIndexFloat: Float
         @usableFromInline let last: Int32
         @usableFromInline let strideY: Int
