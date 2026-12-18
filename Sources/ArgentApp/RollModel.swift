@@ -1446,6 +1446,11 @@ final class RollModel {
             guard isCurrent() else { return }
             if developTask == running { developTask = nil }
         }
+        let interrupted = manualRestoreTask == nil ? nil : analysisTask
+        interrupted?.cancel()
+        defer {
+            if let interrupted, analysisTask == interrupted { analyzeRoll() }
+        }
         var discarded = false
         saving: while true {
             do {
