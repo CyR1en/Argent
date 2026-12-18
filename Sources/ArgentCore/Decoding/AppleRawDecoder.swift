@@ -45,6 +45,9 @@ public final class AppleRawDecoder: RawDecoder {
     }
 
     private let gpu: GPU
+    private let previewPreparation: [ARWLayout.Encoding: NSLock] = [
+        .uncompressed: NSLock(), .compressed: NSLock(), .losslessBayer: NSLock(),
+    ]
     public let contextPerDecode: Bool
 
     /// `contextPerDecode` gives each decode a Core Image context of its own, freed with it.
@@ -112,6 +115,15 @@ public final class AppleRawDecoder: RawDecoder {
 
     private func prepare(_ url: URL, options: DecodeOptions) throws -> Prepared {
         try MergedFrameNeedsMerge.refuse(url)
+        let layout = try? ARWLayout.read(from: url)
+        if contextPerDecode, options.appleDecoder == .learned, options.maxLongSide != nil,
+           !options.fillsMaxLongSide, let encoding = layout?.encoding, let preparation = previewPreparation[encoding] {
+            return try preparation.withLock { try prepare(url, options: options, layout: layout) }
+        }
+        return try prepare(url, options: options, layout: layout)
+    }
+
+    private func prepare(_ url: URL, options: DecodeOptions, layout: ARWLayout?) throws -> Prepared {
         guard let filter = CIRAWFilter(imageURL: url) else { throw DecodeError.unsupportedFile(url) }
         if options.appleDecoder != .classic, !Self.offers(options.appleDecoder, filter) {
             throw DecodeError.versionUnsupported(url, version: options.appleDecoder.rawValue)
@@ -125,7 +137,6 @@ public final class AppleRawDecoder: RawDecoder {
         // not in proportion (3572 by 2120 for the lossless L sample's 7008 by 4672, measured on macOS 27.2), which would put a mask's
         // field on another aspect in a scaled decode than in the develop's. RAW 7, 8 and 9 report the same at scale 1.
         let native = filter.nativeSize
-        let layout = try? ARWLayout.read(from: url)
         let iso = Self.isoSpeed(of: filter)
         var request = options
         var filled: RawMode.FilledPicture?
