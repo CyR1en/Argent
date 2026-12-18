@@ -310,6 +310,43 @@ import Testing
         #expect(explicit.pins.luminanceNoiseReduction == 0.15)
     }
 
+    @Test(.enabled(if: AppleRawDecoderTests.hasSample))
+    func raw8BayerPreviewMatchesTheConfiguredDraft() throws {
+        let side = 960
+        let gpu = try GPU()
+        var options = DecodeOptions()
+        options.appleDecoder = .classic
+        options.lensCorrection = false
+        options.maxLongSide = side
+        let frame = try AppleRawDecoder(gpu: gpu, contextPerDecode: true).decode(Self.sample, options: options)
+        #expect(frame.decoderVersion == "8")
+
+        // RAW 8 can report the same settings with different fine detail.
+        func draftFromNativeOutput() throws -> CIImage {
+            let filter = try #require(CIRAWFilter(imageURL: Self.sample))
+            let layout = try ARWLayout.read(from: Self.sample)
+            var native = options
+            native.maxLongSide = nil
+            _ = AppleRawDecoder.configure(filter, options: native, iso: AppleRawDecoder.isoSpeed(of: filter), layout: layout)
+            let output = try #require(filter.outputImage)
+            filter.scaleFactor = Float(side) / Float(max(output.extent.width, output.extent.height))
+            filter.isDraftModeEnabled = true
+            return try #require(filter.outputImage)
+        }
+        let image = try draftFromNativeOutput()
+        let extent = image.extent.integral
+        #expect(frame.width == Int(extent.width) && frame.height == Int(extent.height))
+        let reference = try gpu.texturePool.acquire(width: Int(extent.width), height: Int(extent.height))
+        let destination = CIRenderDestination(mtlTexture: reference.texture, commandBuffer: nil)
+        destination.colorSpace = gpu.workingColorSpace
+        let task = try gpu.makeContext().startTask(toRender: image, from: extent, to: destination, at: .zero)
+        _ = try task.waitUntilCompleted()
+        let actual = ExposureAnalyzer.pixels(of: frame.texture)
+        let expected = ExposureAnalyzer.pixels(of: reference.texture)
+        let same = actual.withUnsafeBytes { a in expected.withUnsafeBytes { b in a.elementsEqual(b) } }
+        #expect(same, "the RAW 8 Bayer preview must retain the configured draft's pixels")
+    }
+
     private static let medium = sample.deletingLastPathComponent()
         .appendingPathComponent("ILCE-7M4_DSC06675_FullFrame-LossLess-Compressed-Medium.ARW")
 

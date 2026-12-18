@@ -264,6 +264,15 @@ public final class AppleRawDecoder: RawDecoder {
         }
         let learned = filter.decoderVersion.rawValue == learnedDecoderVersion
 
+        let mode = layout.flatMap { BodyProfile.named($0.model)?.mode(for: $0) }
+        // Core Image can repeat expensive setup for queries between adjustments.
+        // On RAW 8 Bayer, moving the size read changes scaled pixels even with identical pins.
+        let groupReads = learned || mode?.encoding == .losslessYCbCr
+        let supportsMoire = groupReads ? filter.isMoireReductionSupported : nil
+        let supportsDetail = !learned || filter.isDetailSupported
+        let supportsColourNoiseReduction = !learned || filter.isColorNoiseReductionSupported
+        let native = groupReads && options.maxLongSide != nil ? filter.nativeSize : nil
+
         filter.boostAmount = 0
         filter.boostShadowAmount = 0
         filter.isGamutMappingEnabled = false
@@ -282,7 +291,7 @@ public final class AppleRawDecoder: RawDecoder {
         // fine fabric, so it stays on everywhere. About 21 ms, 5 percent of a full-size decode.
         // Decoder 9 reports it unsupported.
         var moireReduction: Float?
-        if filter.isMoireReductionSupported {
+        if supportsMoire ?? filter.isMoireReductionSupported {
             filter.moireReductionAmount = 1
             moireReduction = 1
         }
@@ -290,7 +299,7 @@ public final class AppleRawDecoder: RawDecoder {
         // no detail control, so it is left alone and recorded as absent.
         filter.contrastAmount = 0
         var detail: Float?
-        if !learned || filter.isDetailSupported {
+        if supportsDetail {
             filter.detailAmount = 0
             detail = filter.detailAmount
         }
@@ -300,11 +309,11 @@ public final class AppleRawDecoder: RawDecoder {
         filter.extendedDynamicRangeAmount = 1
 
         let gainStops = ExposureAnchor.gainStops(iso: iso)
-        let mode = layout.flatMap { BodyProfile.named($0.model)?.mode(for: $0) }
         let modeStops = mode?.exposureStops ?? 0
         filter.exposure = gainStops + modeStops
         let scale = options.maxLongSide.map { maxLongSide -> Float in
-            let longSide = Float(max(filter.nativeSize.width, filter.nativeSize.height))
+            let size = native ?? filter.nativeSize
+            let longSide = Float(max(size.width, size.height))
             return longSide > 0 ? min(1, Float(maxLongSide) / longSide) : options.scale
         } ?? options.scale
         let trim = layout.flatMap { layout in mode?.trim(for: layout, scale: scale) } ?? (columns: 0, rows: 0)
@@ -317,7 +326,7 @@ public final class AppleRawDecoder: RawDecoder {
         filter.luminanceNoiseReductionAmount = luminance
         // RAW 9's network removes colour noise itself and offers no control: not set, recorded absent.
         var colour: Float?
-        if !learned || filter.isColorNoiseReductionSupported {
+        if supportsColourNoiseReduction {
             filter.colorNoiseReductionAmount = options.colorNoiseReduction
             colour = filter.colorNoiseReductionAmount
         }
