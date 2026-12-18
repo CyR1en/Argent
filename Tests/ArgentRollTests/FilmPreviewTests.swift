@@ -682,12 +682,22 @@ private final class Counter: @unchecked Sendable {
         #expect(!films.isFrameDecodeRefined(frame, lens: .default, pixels: 1201))
     }
 
-    @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
-    func cancellingParallelMeasurementsRestoresTheFrameDecodeLimit() async throws {
+    @Test(.enabled(if: FilmPreviewSampleTests.hasSamples), arguments: [false, true])
+    func cancellingParallelMeasurementsRestoresTheFrameDecodeLimit(allRaw8: Bool) async throws {
         let (films, directory) = try previews()
         defer { try? FileManager.default.removeItem(at: directory) }
         var frames = await RollScanner.scan(Self.samples).frames
         try #require(frames.count == 5)
+        var limit = FilmPreviews.measurementLimit()
+        if allRaw8 {
+            let small = try #require(frames.first { $0.name.contains("Small") })
+            for index in 0..<8 {
+                try FileManager.default.copyItem(at: small.url, to: directory.appendingPathComponent("Small-\(index).ARW"))
+            }
+            frames = await RollScanner.scan(directory).frames
+            try #require(frames.count == 8 && frames.allSatisfy { films.decoderChoices.choice(for: $0) == .apple })
+            if limit > 2 { limit = 6 }
+        }
         let first = frames.removeFirst()
         _ = await films.measure(first)
         try #require(films.cachedMeasurement(first) != nil)
@@ -699,7 +709,6 @@ private final class Counter: @unchecked Sendable {
             _ = release.wait(timeout: .now() + 20)
         }
         let measurements = frames.map { frame in Task { await films.measure(frame, priority: .low) } }
-        let limit = FilmPreviews.measurementLimit()
         let deadline = ContinuousClock.now + .seconds(10)
         while started.value < limit, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(5))

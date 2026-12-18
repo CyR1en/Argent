@@ -192,12 +192,7 @@ public final class FilmPreviews: @unchecked Sendable {
     private let lensLock = NSLock()
     let decodeQueue = OperationQueue()
     private let measurementCeiling: Int
-    private var runningMeasurements = 0 {
-        didSet {
-            let width = min(measurementCeiling, Self.concurrentDecodes + runningMeasurements)
-            if decodeQueue.maxConcurrentOperationCount != width { decodeQueue.maxConcurrentOperationCount = width }
-        }
-    }
+    private var runningMeasurements = (total: 0, classic: 0)
     private let renderQueue = OperationQueue()
     private let linear = NSCache<NSString, LinearEntry>()
     private let renderedImages: RenderedImageCache
@@ -1539,12 +1534,20 @@ public final class FilmPreviews: @unchecked Sendable {
         return entry
     }
 
-    private func beginParallelMeasurement(_ frame: Frame) -> Bool {
+    private func adjustMeasurements(_ choice: DecoderChoice, by delta: Int) {
+        runningMeasurements.total += delta
+        if choice == .apple { runningMeasurements.classic += delta }
+        let ceiling = measurementCeiling + min(2, runningMeasurements.classic / 2)
+        let width = min(ceiling, Self.concurrentDecodes + runningMeasurements.total)
+        if decodeQueue.maxConcurrentOperationCount != width { decodeQueue.maxConcurrentOperationCount = width }
+    }
+
+    private func beginParallelMeasurement(_ frame: Frame, choice: DecoderChoice) -> Bool {
         guard measurementCeiling > Self.concurrentDecodes, !frame.isMerged, !MergeDocument.isDocument(frame.url),
               !decodeTurns.isDevelopRunning else { return false }
         return lock.withLock {
             guard focusedFramePath == nil, !analyses.isEmpty else { return false }
-            runningMeasurements += 1
+            adjustMeasurements(choice, by: 1)
             return true
         }
     }
@@ -1631,8 +1634,8 @@ public final class FilmPreviews: @unchecked Sendable {
             options.maxLongSide = Self.previewLongSide
             options.lensCorrection = false
             guard decodeTurns.beginPreview(stopped: { stopped() || !self.isCurrentDecode(generation) }) else { return .stopped }
-            let parallel = measuring && beginParallelMeasurement(frame)
-            defer { if parallel { lock.withLock { runningMeasurements -= 1 } } }
+            let parallel = measuring && beginParallelMeasurement(frame, choice: choice)
+            defer { if parallel { lock.withLock { adjustMeasurements(choice, by: -1) } } }
             note("sheet-decode \(frame.name) +")
             let result = try? frames.decode(frame, with: decoder, options: options,
                                             stopped: { stopped() || !self.isCurrentDecode(generation) })
