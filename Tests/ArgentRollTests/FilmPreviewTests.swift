@@ -87,6 +87,12 @@ func temporaryFolder() throws -> URL {
 }
 
 @Suite struct FilmPreviewStopTests {
+    @Test func extraMeasurementsRequireBothMemoryAndProcessors() {
+        #expect(FilmPreviews.measurementLimit(physicalMemory: 24 << 30, activeProcessorCount: 12) == 4)
+        #expect(FilmPreviews.measurementLimit(physicalMemory: 16 << 30, activeProcessorCount: 12) == 2)
+        #expect(FilmPreviews.measurementLimit(physicalMemory: 24 << 30, activeProcessorCount: 11) == 2)
+    }
+
     private final class Ending: @unchecked Sendable {
         private let lock = NSLock()
         private var instant: ContinuousClock.Instant?
@@ -674,6 +680,47 @@ private final class Counter: @unchecked Sendable {
         print("MEASURE a refinement stopped \(stopTime.formatted(.units(allowed: [.milliseconds], fractionalPart: .show(length: 1)))) after its caller went")
         #expect(films.refinementCounts == (started: 2, installed: 0, dropped: 2))
         #expect(!films.isFrameDecodeRefined(frame, lens: .default, pixels: 1201))
+    }
+
+    @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
+    func cancellingParallelMeasurementsRestoresTheFrameDecodeLimit() async throws {
+        let (films, directory) = try previews()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var frames = await RollScanner.scan(Self.samples).frames
+        try #require(frames.count == 5)
+        let first = frames.removeFirst()
+        _ = await films.measure(first)
+        try #require(films.cachedMeasurement(first) != nil)
+
+        let started = Counter(), release = DispatchSemaphore(value: 0)
+        films.observeWork = { event in
+            guard event.hasPrefix("sheet-decode "), event.hasSuffix(" +") else { return }
+            started.add()
+            _ = release.wait(timeout: .now() + 20)
+        }
+        let measurements = frames.map { frame in Task { await films.measure(frame, priority: .low) } }
+        let limit = FilmPreviews.measurementLimit()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while started.value < limit, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(films.decodeTurns.counts.previewsRunning == limit)
+        measurements.forEach { $0.cancel() }
+        for _ in frames { release.signal() }
+        for task in measurements { #expect(await task.value == .stopped) }
+        #expect(frames.allSatisfy { films.cachedMeasurement($0) == nil })
+
+        let excess = Counter()
+        films.observeWork = { [turns = films.decodeTurns] event in
+            if event.hasPrefix("frame-decode "), event.hasSuffix(" +"), turns.counts.previewsRunning > 2 {
+                excess.add()
+            }
+        }
+        let pictures = frames.prefix(3).map { frame in
+            Task { await films.frameNeutral(frame, lens: .default, pixels: 1200) != nil }
+        }
+        for task in pictures { #expect(await task.value) }
+        #expect(excess.value == 0)
     }
 
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
