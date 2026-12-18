@@ -124,6 +124,7 @@ extension RollModel {
     func balanceIfReady() {
         guard !isBalanced, balanceTask == nil, let roll, !roll.frames.isEmpty, let stock = currentStock,
               manualRestoreTask == nil else { return }
+        guard analyses.count + measurementFailures.count >= roll.frames.count else { return }
         let frames = balanceFrames(in: roll)
         guard frames.allSatisfy(isMeasured) else { return }
         if admitArrivals(frames) { return }
