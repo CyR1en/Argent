@@ -1140,6 +1140,7 @@ final class RollModel {
     func analyze(_ frame: Frame, priority: Operation.QueuePriority = .normal) async {
         guard !isMeasured(frame), let films else { return }
         let outcome = if let measureFrame { await measureFrame(frame) } else { await films.measure(frame, priority: priority) }
+        guard !Task.isCancelled else { return }
         switch outcome {
         case .measured(let measured, let descriptor): record(measured, descriptor: descriptor, for: frame)
         case .failed(let source): recordFailure(at: source, for: frame)
@@ -1520,6 +1521,7 @@ final class RollModel {
         accessedFolder?.stopAccessingSecurityScopedResource()
         accessedFolder = accessed
         analysisTask?.cancel()
+        analysisTask = nil
         resetAuto()
         thumbnails.removeAll()
         cellPixelSizes = []
