@@ -1598,6 +1598,8 @@ public final class FilmPreviews: @unchecked Sendable {
                                         generation: generation, stopped: stopped).map { .decoded($0) } ?? .stopped
                 }
             }
+            let parallel = measuring && beginParallelMeasurement(frame, choice: choice)
+            defer { if parallel { lock.withLock { adjustMeasurements(choice, by: -1) } } }
             var content: SourceDigests.Verified?
             if diskCache != nil {
                 note("sheet-digest \(frame.name) +")
@@ -1634,8 +1636,6 @@ public final class FilmPreviews: @unchecked Sendable {
             options.maxLongSide = Self.previewLongSide
             options.lensCorrection = false
             guard decodeTurns.beginPreview(stopped: { stopped() || !self.isCurrentDecode(generation) }) else { return .stopped }
-            let parallel = measuring && beginParallelMeasurement(frame, choice: choice)
-            defer { if parallel { lock.withLock { adjustMeasurements(choice, by: -1) } } }
             note("sheet-decode \(frame.name) +")
             let result = try? frames.decode(frame, with: decoder, options: options,
                                             stopped: { stopped() || !self.isCurrentDecode(generation) })
