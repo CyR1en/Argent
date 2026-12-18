@@ -117,13 +117,27 @@ func temporaryFolder() throws -> URL {
         }
     }
 
-    private static func runningDecode(of films: FilmPreviews) async throws -> Operation {
-        let deadline = ContinuousClock.now + .seconds(60)
-        while ContinuousClock.now < deadline {
-            if let running = films.decodeQueue.operations.first(where: { $0.isExecuting }) { return running }
-            try await Task.sleep(for: .milliseconds(5))
+    private static func startMeasurement(_ frame: Frame, in films: FilmPreviews) async throws -> (Task<FrameMeasurement?, Never>, Ending) {
+        let (reads, started) = AsyncStream<Operation>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        films.observeWork = { [queue = films.decodeQueue] event in
+            guard event == "sheet-digest \(frame.name) +",
+                  let operation = queue.operations.first(where: \.isExecuting) else { return }
+            started.yield(operation)
+            _ = release.wait(timeout: .now() + 60)
         }
-        return try #require(nil as Operation?, "the sheet decode began")
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(60))
+            started.finish()
+        }
+        defer { release.signal(); films.observeWork = nil; timeout.cancel() }
+        let task = Task {
+            defer { started.finish() }
+            return await films.measurement(frame)
+        }
+        var iterator = reads.makeAsyncIterator()
+        let running = try #require(await iterator.next(), "the sheet digest began")
+        return (task, Ending(of: running))
     }
 
     @Test func aSheetDecodeGivenUpOnStopsReadingItsRaw() async throws {
@@ -139,8 +153,7 @@ func temporaryFolder() throws -> URL {
         let films = try FilmPreviews(stocks: StockLibrary.load(from: directory).stocks,
                                      diskCache: LinearDiskCache(folder: directory.appendingPathComponent("cache")), digests: digests)
         let frame = Frame(id: 0, url: raw, info: ARWFrameInfo())
-        let task = Task { await films.measurement(frame) }
-        let ending = Ending(of: try await Self.runningDecode(of: films))
+        let (task, ending) = try await Self.startMeasurement(frame, in: films)
         try await Task.sleep(for: .milliseconds(100))
         let cancelled = ContinuousClock.now
         task.cancel()
@@ -164,8 +177,7 @@ func temporaryFolder() throws -> URL {
         let films = try FilmPreviews(stocks: [], diskCache: LinearDiskCache(folder: directory.appendingPathComponent("cache")),
                                      decoderChoices: DecoderChoices(route: .apple), digests: digests)
         let frame = Frame(id: 0, url: raw, info: ARWFrameInfo())
-        let task = Task { await films.measurement(frame) }
-        let ending = Ending(of: try await Self.runningDecode(of: films))
+        let (task, ending) = try await Self.startMeasurement(frame, in: films)
         let invalidated = ContinuousClock.now
         if trimming { films.trimForDevelop() } else { films.removeAll() }
         #expect(await task.value == nil)
