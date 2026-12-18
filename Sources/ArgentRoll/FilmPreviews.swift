@@ -1635,10 +1635,12 @@ public final class FilmPreviews: @unchecked Sendable {
             var options = DecodeOptions()
             options.maxLongSide = Self.previewLongSide
             options.lensCorrection = false
-            guard decodeTurns.beginPreview(stopped: { stopped() || !self.isCurrentDecode(generation) }) else { return .stopped }
+            func halted() -> Bool { stopped() || !isCurrentDecode(generation) }
+            guard decodeTurns.beginPreview(stopped: halted) else { return .stopped }
             note("sheet-decode \(frame.name) +")
-            let result = try? frames.decode(frame, with: decoder, options: options,
-                                            stopped: { stopped() || !self.isCurrentDecode(generation) })
+            let result = try? frames.decode(frame, stopped: halted) {
+                try decoder.decode($0, options: options, stopped: halted)
+            }
             decodeTurns.endPreview()
             note("sheet-decode \(frame.name) -")
             trimWhenIdle()

@@ -218,7 +218,7 @@ public final class AppleRawDecoder: RawDecoder {
         let destination = CIRenderDestination(mtlTexture: frameTexture.texture, commandBuffer: nil)
         destination.colorSpace = gpu.workingColorSpace
         for rect in Self.tiles(of: extent, side: pins.tileSize ?? max(Int(extent.width), Int(extent.height))) {
-            guard pins.tileSize == nil || !stopped() else { throw DecodeError.stopped(url) }
+            guard !stopped() else { throw DecodeError.stopped(url) }
             let task = try context.startTask(toRender: image, from: rect, to: destination,
                                              at: CGPoint(x: rect.minX - extent.minX, y: rect.minY - extent.minY))
             _ = try task.waitUntilCompleted()

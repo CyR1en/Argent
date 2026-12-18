@@ -830,6 +830,29 @@ private final class Counter: @unchecked Sendable {
         #expect(excess.value == 0)
     }
 
+    @Test(.enabled(if: FilmPreviewSampleTests.hasSamples), arguments: ["Large", "Medium"])
+    func abandoningASheetDecodeSkipsTheRenderAndPreservesTheDecoder(mode: String) async throws {
+        let (films, directory) = try previews()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let roll = await RollScanner.scan(Self.samples)
+        let frame = try #require(roll.frames.first { $0.name.contains(mode) })
+        let choice = films.decoderChoices.choice(for: frame.url)
+        #expect(choice == (mode == "Large" ? .raw9 : .apple))
+
+        films.observeWork = { [weak films] event in
+            if event == "sheet-decode \(frame.name) +" { films?.removeAll() }
+        }
+        let outcome = await films.measure(frame)
+        films.observeWork = nil
+        #expect(outcome == .stopped)
+        #expect(films.decodeCount == 0)
+        #expect(films.cachedMeasurement(frame) == nil)
+        #expect(films.decoderChoices.choice(for: frame.url) == choice)
+
+        #expect(await films.measurement(frame) != nil)
+        #expect(films.decodeCount == 1)
+    }
+
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
     func cancelledRequestsDoNotDecode() async throws {
         let (films, directory) = try previews()
