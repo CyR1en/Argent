@@ -146,7 +146,7 @@ public final class AppleRawDecoder: RawDecoder {
             request.maxLongSide = nil
             request.scale = picture.scale
         }
-        let configured = Self.configure(filter, options: request, iso: iso, layout: layout)
+        let configured = Self.configure(filter, options: request, iso: iso, layout: layout, sensorSize: native)
         var pins = configured.pins
 
         guard let sensorImage = filter.outputImage else { throw DecodeError.noOutput(url) }
@@ -267,6 +267,11 @@ public final class AppleRawDecoder: RawDecoder {
     @discardableResult
     public static func configure(_ filter: CIRAWFilter, options: DecodeOptions, iso: Float?,
                                  layout: ARWLayout? = nil) -> (pins: DecodePins, readback: DecodeReadback) {
+        configure(filter, options: options, iso: iso, layout: layout, sensorSize: nil)
+    }
+
+    private static func configure(_ filter: CIRAWFilter, options: DecodeOptions, iso: Float?,
+                                  layout: ARWLayout?, sensorSize: CGSize?) -> (pins: DecodePins, readback: DecodeReadback) {
         // Apple does not promise the same bits across decoder versions, and a newer macOS
         // can change the default. Version 8 is the default today and covers every a7 IV mode;
         // version 9 covers the Bayer modes (lossless L, uncompressed and lossy compressed).
@@ -282,7 +287,9 @@ public final class AppleRawDecoder: RawDecoder {
         let supportsMoire = groupReads ? filter.isMoireReductionSupported : nil
         let supportsDetail = !learned || filter.isDetailSupported
         let supportsColourNoiseReduction = !learned || filter.isColorNoiseReductionSupported
-        let native = groupReads && options.maxLongSide != nil ? filter.nativeSize : nil
+        // On macOS 27.2.1, reading RAW 9 nativeSize incurs the first-use cost of full-size output even for a preview.
+        let knownSize = learned ? sensorSize : nil
+        let native = groupReads && options.maxLongSide != nil ? knownSize ?? filter.nativeSize : nil
 
         filter.boostAmount = 0
         filter.boostShadowAmount = 0

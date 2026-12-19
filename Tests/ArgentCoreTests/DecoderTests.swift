@@ -502,6 +502,31 @@ import Testing
     private static let compressed = sample.deletingLastPathComponent()
         .appendingPathComponent("ILCE-7M4_DSC06677_FullFrame-Raw-Compressed.ARW")
 
+    @Test(.enabled(if: [AppleRawDecoderTests.uncompressed, AppleRawDecoderTests.sample, AppleRawDecoderTests.compressed]
+        .allSatisfy { FileManager.default.fileExists(atPath: $0.path) }))
+    func raw9PreviewUsesTheSameSensorSizeAsTheDefaultDecoder() throws {
+        let decoder = AppleRawDecoder(gpu: try GPU(), contextPerDecode: true)
+        var options = DecodeOptions()
+        options.appleDecoder = .learned
+        options.maxLongSide = 960
+        options.lensCorrection = false
+        for url in [Self.uncompressed, Self.sample, Self.compressed] {
+            let filter = try #require(CIRAWFilter(imageURL: url))
+            filter.orientation = .up
+            let native = filter.nativeSize
+            try #require(AppleRawDecoder.offers(.learned, filter))
+            filter.decoderVersion = AppleDecoderVersion.learned.coreImage
+            #expect(filter.nativeSize == native)
+
+            let reference = AppleRawDecoder.configure(filter, options: options, iso: AppleRawDecoder.isoSpeed(of: filter),
+                                                       layout: try ARWLayout.read(from: url))
+            let preview = try decoder.decode(url, options: options)
+            #expect(preview.pins == reference.pins)
+            #expect(preview.readback == reference.readback)
+            #expect(max(preview.width, preview.height) == 960)
+        }
+    }
+
     @Test(.enabled(if: [AppleRawDecoderTests.uncompressed, AppleRawDecoderTests.compressed].allSatisfy {
         FileManager.default.fileExists(atPath: $0.path)
     }))
