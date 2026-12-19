@@ -333,18 +333,21 @@ import Testing
             filter.isDraftModeEnabled = true
             return try #require(filter.outputImage)
         }
-        let image = try draftFromNativeOutput()
+        try expectPreview(frame, matching: draftFromNativeOutput(), gpu: gpu, context: gpu.makeContext())
+    }
+
+    private func expectPreview(_ frame: LinearFrame, matching image: CIImage, gpu: GPU, context: CIContext) throws {
         let extent = image.extent.integral
-        #expect(frame.width == Int(extent.width) && frame.height == Int(extent.height))
+        try #require(frame.width == Int(extent.width) && frame.height == Int(extent.height))
         let reference = try gpu.texturePool.acquire(width: Int(extent.width), height: Int(extent.height))
         let destination = CIRenderDestination(mtlTexture: reference.texture, commandBuffer: nil)
         destination.colorSpace = gpu.workingColorSpace
-        let task = try gpu.makeContext().startTask(toRender: image, from: extent, to: destination, at: .zero)
+        let task = try context.startTask(toRender: image, from: extent, to: destination, at: .zero)
         _ = try task.waitUntilCompleted()
         let actual = ExposureAnalyzer.pixels(of: frame.texture)
         let expected = ExposureAnalyzer.pixels(of: reference.texture)
         let same = actual.withUnsafeBytes { a in expected.withUnsafeBytes { b in a.elementsEqual(b) } }
-        #expect(same, "the RAW 8 Bayer preview must retain the configured draft's pixels")
+        #expect(same, "the RAW \(frame.decoderVersion) preview must retain the configured pixels")
     }
 
     private static let medium = sample.deletingLastPathComponent()
@@ -505,25 +508,31 @@ import Testing
     @Test(.enabled(if: [AppleRawDecoderTests.uncompressed, AppleRawDecoderTests.sample, AppleRawDecoderTests.compressed]
         .allSatisfy { FileManager.default.fileExists(atPath: $0.path) }))
     func raw9PreviewUsesTheSameSensorSizeAsTheDefaultDecoder() throws {
-        let decoder = AppleRawDecoder(gpu: try GPU(), contextPerDecode: true)
+        let gpu = try GPU()
+        let decoder = AppleRawDecoder(gpu: gpu, contextPerDecode: true)
         var options = DecodeOptions()
         options.appleDecoder = .learned
         options.maxLongSide = 960
         options.lensCorrection = false
         for url in [Self.uncompressed, Self.sample, Self.compressed] {
             let filter = try #require(CIRAWFilter(imageURL: url))
+            let orientation = filter.orientation
             filter.orientation = .up
             let native = filter.nativeSize
-            try #require(AppleRawDecoder.offers(.learned, filter))
-            filter.decoderVersion = AppleDecoderVersion.learned.coreImage
-            #expect(filter.nativeSize == native)
+            let learned = try #require(CIRAWFilter(imageURL: url))
+            learned.orientation = .up
+            try #require(AppleRawDecoder.offers(.learned, learned))
+            learned.decoderVersion = AppleDecoderVersion.learned.coreImage
+            #expect(learned.nativeSize == native)
 
             let reference = AppleRawDecoder.configure(filter, options: options, iso: AppleRawDecoder.isoSpeed(of: filter),
                                                        layout: try ARWLayout.read(from: url))
+            let image = try #require(filter.outputImage)
             let preview = try decoder.decode(url, options: options)
             #expect(preview.pins == reference.pins)
             #expect(preview.readback == reference.readback)
             #expect(max(preview.width, preview.height) == 960)
+            try expectPreview(preview, matching: image.oriented(orientation), gpu: gpu, context: gpu.makeLearnedContext())
         }
     }
 
