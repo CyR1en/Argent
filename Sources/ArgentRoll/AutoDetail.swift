@@ -130,6 +130,8 @@ enum AutoDetail {
     static func protect(_ prior: PrintAim, descriptor: SequenceDescriptor, analysis: ExposureAnalysis,
                         stock: Stock, controls: RollControls, iso: Int?, shadowContrast: Float = .infinity,
                         maximumLift: Float = .infinity) -> PrintAim {
+        guard let samples = samples(for: prior, descriptor: descriptor, analysis: analysis,
+                                    iso: iso, shadowContrast: shadowContrast) else { return prior }
         let base = controls.settings(for: stock, aim: prior)
         let resolved = (try? stock.resolved(processID: base.processID, printMediumID: base.printMediumID)) ?? stock
         let evaluator = FastPatchEvaluator(resolvedStock: resolved, settings: base)
@@ -145,23 +147,14 @@ enum AutoDetail {
             resolved.print.withSampler { printSampler in
                 resolved.negative.withHalfSampler(negHalfTable) { negHalf in
                     resolved.print.withHalfSampler(printHalfTable) { printHalf in
-                        let useNeg = negTable != nil && negTable?.gray == writer.gray
-                        if useNeg, let negTable {
-                            return negTable.values.withUnsafeBufferPointer { negBuf in
-                                let ctx = FastProtectContext(evaluator: evaluator, writer: writer, levelPlan: levelPlan,
-                                                             white: white, negSampler: negSampler, printSampler: printSampler,
-                                                             negHalf: negHalf, printHalf: printHalf,
-                                                             negValues: negBuf.baseAddress)
-                                return protectFast(prior, descriptor: descriptor, analysis: analysis, iso: iso,
-                                                   shadowContrast: shadowContrast, maximumLift: maximumLift, context: ctx)
-                            }
+                        func evaluate(_ negatives: UnsafePointer<SIMD3<Float>>?) -> PrintAim {
+                            let ctx = FastProtectContext(evaluator: evaluator, writer: writer, levelPlan: levelPlan,
+                                                         white: white, negSampler: negSampler, printSampler: printSampler,
+                                                         negHalf: negHalf, printHalf: printHalf, negValues: negatives)
+                            return protect(prior, samples: samples, maximumLift: maximumLift, context: ctx)
                         }
-                        let ctx = FastProtectContext(evaluator: evaluator, writer: writer, levelPlan: levelPlan,
-                                                     white: white, negSampler: negSampler, printSampler: printSampler,
-                                                     negHalf: negHalf, printHalf: printHalf,
-                                                     negValues: nil)
-                        return protectFast(prior, descriptor: descriptor, analysis: analysis, iso: iso,
-                                           shadowContrast: shadowContrast, maximumLift: maximumLift, context: ctx)
+                        guard let negTable, negTable.gray == writer.gray else { return evaluate(nil) }
+                        return negTable.values.withUnsafeBufferPointer { evaluate($0.baseAddress) }
                     }
                 }
             }
@@ -171,11 +164,25 @@ enum AutoDetail {
     static func protectFast(_ prior: PrintAim, descriptor: SequenceDescriptor, analysis: ExposureAnalysis,
                             iso: Int?, shadowContrast: Float = .infinity,
                             maximumLift: Float = .infinity, context: FastProtectContext) -> PrintAim {
+        guard let samples = samples(for: prior, descriptor: descriptor, analysis: analysis,
+                                    iso: iso, shadowContrast: shadowContrast) else { return prior }
+        return protect(prior, samples: samples, maximumLift: maximumLift, context: context)
+    }
+
+    private struct Samples {
+        let highlights: [Pair]
+        let shadows: [Pair]
+        let mids: [Patch]
+        let faces: [Patch]
+    }
+
+    private static func samples(for prior: PrintAim, descriptor: SequenceDescriptor, analysis: ExposureAnalysis,
+                                iso: Int?, shadowContrast: Float) -> Samples? {
         let w = descriptor.width, h = descriptor.height
-        guard (1...SequenceDescriptor.longSide).contains(w), (1...SequenceDescriptor.longSide).contains(h) else { return prior }
+        guard (1...SequenceDescriptor.longSide).contains(w), (1...SequenceDescriptor.longSide).contains(h) else { return nil }
         let count = w * h
         guard descriptor.rgb.count == 3 * count, descriptor.detail.count == count,
-              descriptor.unclipped.count == count else { return prior }
+              descriptor.unclipped.count == count else { return nil }
         @inline(__always)
         func makePatch(_ rgb: SIMD3<Float>) -> Patch? {
             let y = (rgb * Rec2020.luma).sum()
@@ -278,7 +285,7 @@ enum AutoDetail {
                 }
             }
         }
-        guard !highlights.isEmpty || !shadows.isEmpty else { return prior }
+        guard !highlights.isEmpty || !shadows.isEmpty else { return nil }
 
         let mids = distributed(midCandidates, limit: 32)
         let faces = analysis.faces.compactMap { face -> Patch? in
@@ -286,7 +293,11 @@ enum AutoDetail {
                   let skin = face.skin, skin.count == 3 else { return nil }
             return makePatch(SIMD3(skin[0], skin[1], skin[2]))
         }
+        return Samples(highlights: highlights, shadows: shadows, mids: mids, faces: faces)
+    }
 
+    private static func protect(_ prior: PrintAim, samples: Samples, maximumLift: Float, context: FastProtectContext) -> PrintAim {
+        let highlights = samples.highlights, shadows = samples.shadows, mids = samples.mids, faces = samples.faces
         var neededMask: (UInt64, UInt64) = (0, 0)
         for pair in highlights { PrintPatchBatch.markToneMask(pair.base, into: &neededMask) }
         for pair in shadows { PrintPatchBatch.markToneMask(pair.base, into: &neededMask) }
