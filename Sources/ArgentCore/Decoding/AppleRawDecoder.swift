@@ -74,7 +74,7 @@ public final class AppleRawDecoder: RawDecoder {
     public func decode(_ url: URL, options: DecodeOptions, areaResizedTo size: (width: Int, height: Int),
                        using resize: AreaResize, stopped: () -> Bool) throws -> LinearFrame {
         try autoreleasepool {
-            let prepared = try prepare(url, options: options)
+            let prepared = try prepare(url, options: options, stopped: stopped)
             let extent = prepared.extent, pins = prepared.pins
             let (width, height) = (Int(extent.width), Int(extent.height))
             let output = try gpu.texturePool.acquire(width: size.width, height: size.height)
@@ -113,12 +113,15 @@ public final class AppleRawDecoder: RawDecoder {
         return learned ? gpu.learnedContext : gpu.ciContext
     }
 
-    private func prepare(_ url: URL, options: DecodeOptions) throws -> Prepared {
+    private func prepare(_ url: URL, options: DecodeOptions, stopped: () -> Bool) throws -> Prepared {
         try MergedFrameNeedsMerge.refuse(url)
         let layout = try? ARWLayout.read(from: url)
         if contextPerDecode, options.appleDecoder == .learned, options.maxLongSide != nil,
            !options.fillsMaxLongSide, let encoding = layout?.encoding, let preparation = previewPreparation[encoding] {
-            return try preparation.withLock { try prepare(url, options: options, layout: layout) }
+            return try preparation.withLock {
+                guard !stopped() else { throw DecodeError.stopped(url) }
+                return try prepare(url, options: options, layout: layout)
+            }
         }
         return try prepare(url, options: options, layout: layout)
     }
@@ -216,7 +219,7 @@ public final class AppleRawDecoder: RawDecoder {
     }
 
     private func decodeNow(_ url: URL, options: DecodeOptions, stopped: () -> Bool) throws -> LinearFrame {
-        let prepared = try prepare(url, options: options)
+        let prepared = try prepare(url, options: options, stopped: stopped)
         let image = prepared.image, extent = prepared.extent, pins = prepared.pins
         let frameTexture = try gpu.texturePool.acquire(width: Int(extent.width), height: Int(extent.height))
         let context = self.context(for: pins)
