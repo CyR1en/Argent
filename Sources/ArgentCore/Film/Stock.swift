@@ -349,6 +349,10 @@ public struct Stock: Sendable {
     public private(set) var resolvedPrintMediumID: String?
     public private(set) var printExposureMap: PrintExposureMap
 
+    /// Copies share this in-memory key. Separately loaded revisions and resolved views
+    /// get distinct keys without hashing both LUTs for every frame.
+    package private(set) var cacheID = UUID()
+
     public var isUserStock: Bool { origin != .bundled }
 
     public struct Halation: Sendable, Equatable {
@@ -441,6 +445,7 @@ public struct Stock: Sendable {
             throw StockError.badValue("stock \(id) is already resolved to another process or print medium")
         }
         var view = self
+        view.cacheID = UUID()
         var jacobianRange = densityRange
         if let processID {
             guard let process = processVariants.first(where: { $0.id == processID }) else {

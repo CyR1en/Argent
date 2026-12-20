@@ -290,21 +290,14 @@ extension SequenceAims {
             }
         }
 
-        struct ResolvedKey: Hashable {
-            let stockID: String
-            let processID: String?
-            let printMediumID: String?
-        }
         struct NegKey: Hashable {
-            let stockID: String
-            let processID: String?
-            let printMediumID: String?
+            let stockIndex: Int
             let ratedBits: UInt32
             let illuminantID: String?
             let toneVersion: String
         }
         struct CtxKey: Hashable {
-            let stockID: String
+            let stock: UUID
             let controls: RollControls
         }
         struct CachedStockContext {
@@ -316,7 +309,7 @@ extension SequenceAims {
             var writerFailed: Bool
             let fastEvalTemplate: PrintPatchBatch.FastEvalPlan?
         }
-        var resolvedCache: [ResolvedKey: (stock: Stock, index: Int)] = [:]
+        var resolvedCache: [StockKey: (stock: Stock, index: Int)] = [:]
         var uniqueResolved: [Stock] = []
         var uniqueNegHalves: [[SIMD4<Float16>]] = []
         var uniquePrintHalves: [[SIMD4<Float16>]] = []
@@ -330,7 +323,7 @@ extension SequenceAims {
         let hasFrameControls = !input.frameControls.isEmpty
 
         func stockContextIndex(for stock: Stock, controls: RollControls) -> Int {
-            let key = CtxKey(stockID: stock.id, controls: controls)
+            let key = CtxKey(stock: stock.cacheID, controls: controls)
             if lastCtxIdx >= 0, lastCtxKey == key {
                 return lastCtxIdx
             }
@@ -340,7 +333,7 @@ extension SequenceAims {
                 return idx
             }
             let look = controls.filmLook(for: stock)
-            let rKey = ResolvedKey(stockID: stock.id, processID: look.processID, printMediumID: look.printMediumID)
+            let rKey = StockKey(stock: stock.cacheID, processID: look.processID, printMediumID: look.printMediumID)
             let resolved: Stock
             let stockIndex: Int
             if let cached = resolvedCache[rKey] {
@@ -380,8 +373,7 @@ extension SequenceAims {
             var negOffset = -1
             var negGray: SIMD3<Float>? = nil
             if resolved.monochrome == nil {
-                let nKey = NegKey(stockID: resolved.id, processID: templateSettings.processID,
-                                  printMediumID: templateSettings.printMediumID,
+                let nKey = NegKey(stockIndex: ctxList[ctxIdx].stockIndex,
                                   ratedBits: templateSettings.exposureStops(boxSpeed: resolved.boxSpeed).bitPattern,
                                   illuminantID: templateSettings.captureIlluminantID,
                                   toneVersion: PrintTone.currentVersion)

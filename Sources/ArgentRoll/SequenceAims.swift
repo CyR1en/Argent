@@ -233,6 +233,12 @@ extension SequenceAims {
         return p.isFinite ? min(AutoPrint.darkenLimit, max(-AutoPrint.bound, p)) : AutoPrint.levelStops(a)
     }
 
+    struct StockKey: Hashable {
+        let stock: UUID
+        let processID: String?
+        let printMediumID: String?
+    }
+
     static func sharedColor(_ input: Input, links: [Link], own: [URL: PrintAim]) -> [URL: PrintAim] {
         typealias Vote = (cast: SIMD2<Float>, indoor: Float, weight: Float)
         let frameCount = input.frames.count
@@ -449,11 +455,6 @@ extension SequenceAims {
         var samplesByFrame: [Int: [Vote]] = [:]
         for (edge,vote) in uniform { samplesByFrame[edge.earlier, default: []].append(vote) }
 
-        struct StockKey: Hashable {
-            let stockID: String
-            let processID: String?
-            let printMediumID: String?
-        }
         struct NegKey: Hashable {
             let stock: StockKey
             let exposureBits: UInt32
@@ -463,7 +464,7 @@ extension SequenceAims {
         var resolvedCache: [StockKey: Stock] = [:]
         var negativeCache: [NegKey: PrintTone.NegativeTable] = [:]
         func resolvedStock(for stock: Stock, settings: DevelopSettings) -> (Stock, StockKey) {
-            let key = StockKey(stockID: stock.id, processID: settings.processID, printMediumID: settings.printMediumID)
+            let key = StockKey(stock: stock.cacheID, processID: settings.processID, printMediumID: settings.printMediumID)
             if let cached = resolvedCache[key] { return (cached, key) }
             let resolved = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
             resolvedCache[key] = resolved
@@ -672,11 +673,6 @@ extension SequenceAims {
 
     static func protectAll(in input: Input, aims: inout [URL: PrintAim], shadowContrasts: [URL: Float] = [:],
                            repeatLinks: [Link] = []) {
-        struct StockKey: Hashable {
-            let stockID: String
-            let processID: String?
-            let printMediumID: String?
-        }
         struct EvalKey: Hashable {
             let stockIndex: Int
             let ratedStops: Int
@@ -719,7 +715,7 @@ extension SequenceAims {
             let stock = input.frameStocks[url] ?? input.stock
             let controls = input.controls(for: url)
             let look = controls.filmLook(for: stock)
-            let sKey = StockKey(stockID: stock.id, processID: look.processID, printMediumID: look.printMediumID)
+            let sKey = StockKey(stock: stock.cacheID, processID: look.processID, printMediumID: look.printMediumID)
             let stockIdx: Int
             if let existing = stockCache[sKey] {
                 stockIdx = existing

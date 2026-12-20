@@ -70,6 +70,27 @@ import Testing
                 abs(S.faceContribution(analysis(0, [face(0.002001)]))) < 1e-5)
     }
 
+    @Test func renderedLinksUseEachRevisionOfTheSameStock() throws {
+        let frames = [frame(0), frame(1)]
+        let a = frames[0].url, b = frames[1].url
+        let other = Stock(id: stock.id, displayName: stock.displayName, status: stock.status, boxSpeed: stock.boxSpeed,
+                          densityRange: stock.densityRange, negative: .identity(size: 9), print: .neutralPrint(size: 9))
+        var roll = input(frames, [analysis(), analysis()])
+        let aim = PrintAim(burn: 0.4, dodge: 0.1)
+        let aims = [a: aim, b: aim]
+        func response(_ input: S.Input) throws -> S.RenderedLink {
+            try #require(S.renderedLinks(input, links: [link(0, 1)], aims: aims).first)
+        }
+        let first = try response(roll).earlier
+        roll.stock = other
+        let second = try response(roll).later
+        #expect(first != second)
+        roll.frameStocks[a] = stock
+        let mixed = try response(roll)
+        #expect(mixed.earlier == first)
+        #expect(mixed.later == second)
+    }
+
     @Test func physicalResponseUsesEachFramesSettingsAndLocalBase() throws {
         var roll = input([frame(0), frame(1)], [analysis(), analysis()])
         let b = roll.frames[1].url, a = roll.frames[0].url
@@ -321,6 +342,24 @@ import Testing
         crop.lensMetadata.crop = .apsC
         #expect(E.focalRatio(a.info, crop) == 1.5)
         #expect(E.focalRatio(a.info, b.info) == 1)
+    }
+
+    @Test func aSkinCheckCanRejectTheSecondRevisionOfTheSameStock() throws {
+        let frames = [frame(0), frame(1)]
+        let a = frames[0].url, b = frames[1].url
+        let portrait = analysis(0, [face(0.02)])
+        var roll = input(frames, [portrait, portrait])
+        func constantPrint(_ value: Float) throws -> Stock {
+            Stock(id: stock.id, displayName: stock.displayName, status: stock.status, boxSpeed: stock.boxSpeed,
+                  densityRange: stock.densityRange, negative: stock.negative,
+                  print: try LUT3D(size: 2, values: Array(repeating: value, count: 24)))
+        }
+        let own = [a: PrintAim(cast: SIMD3(0.05, 0, -0.05)), b: PrintAim(cast: SIMD3(-0.05, 0, 0.05))]
+        roll.stock = try constantPrint(0.4)
+        let edges = [link(0, 1)]
+        #expect(S.sharedColor(roll, links: edges, own: own) != own)
+        roll.frameStocks[b] = try constantPrint(0)
+        #expect(S.sharedColor(roll, links: edges, own: own) == own)
     }
 
     @Test func uniformNeutralTilesShareColorWhileMixedTilesAndStableSkinAbstain() throws {
