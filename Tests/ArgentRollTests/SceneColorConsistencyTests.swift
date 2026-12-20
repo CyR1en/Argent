@@ -4,6 +4,16 @@ import Testing
 @testable import ArgentRoll
 
 @Suite struct SceneColorConsistencyTests {
+    @Test func inconsistentRastersDoNotStartFeatureExtraction() {
+        for (width, height, channels) in [(Int.max, 60, 0), (60, -60, 0), (60, 60, 4),
+                                          (60, 60, 60 * 60 * 4 - 1), (65_536, 65_536, 0)] {
+            let raster = SceneColorRaster(width: width, height: height, pixels: Array(repeating: 0, count: channels))
+            let features = SceneColorFeatures(raster, stopped: { false })
+            #expect(features.descriptorBytes == 0)
+            #expect(features.matches(features).isEmpty)
+        }
+    }
+
     @Test func mixedSelectionKeepsAZeroIndoorMedianAfterReopening() throws {
         let stock = Stock(id: "scene", displayName: "Scene", status: "synthetic", boxSpeed: 400,
                           densityRange: 2.5, exposurePerUnit: SIMD3(repeating: 0.8),

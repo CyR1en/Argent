@@ -13,6 +13,10 @@ struct SceneColorRaster: Sendable {
         self.width = width
         self.height = height
         self.pixels = pixels
+        guard pixels.count.isMultiple(of: 4) else {
+            light = []
+            return
+        }
         light = stride(from: 0, to: pixels.count, by: 4).map { index in
             let rgb = SIMD3(Float(pixels[index]), Float(pixels[index + 1]), Float(pixels[index + 2]))
             return log2(max(0.002, simd_dot(rgb, Rec2020.luma)))
@@ -76,10 +80,11 @@ struct SceneColorFeatures: Sendable {
     var descriptorBytes: Int { (oriented.capacity + upright.capacity) * MemoryLayout<Float>.stride }
 
     private init(level base: Level, minimumSide: Int, limits: [Int], shrink: Float = 0.8, gridLimit: Int = 15, stopped: () -> Bool) {
+        let maxW = base.width, maxH = base.height
+        guard min(maxW, maxH) >= minimumSide else { return }
+        let (maxN, overflow) = maxW.multipliedReportingOverflow(by: maxH)
+        guard !overflow, maxN <= Int32.max, base.light.count == maxN else { return }
         let totalLimit = limits.reduce(0, +)
-        let maxN = max(base.width * base.height, 1)
-        let maxW = max(base.width, 1)
-        let maxH = max(base.height, 1)
         let halfCap = max(2 * maxN, maxN + 12 * maxW)
         let floatCount = 2 * halfCap + 2 * maxN + 188
         let byteCount = floatCount * MemoryLayout<Float>.stride + 2 * maxN + maxW + maxH
@@ -121,7 +126,8 @@ struct SceneColorFeatures: Sendable {
                         outer: for (index, limit) in limits.enumerated() {
                             if stopped() { break }
                             if index > 0 {
-                                level = level.smaller(by: shrink, smoothScratch: gxBuf)
+                                guard let next = level.smaller(by: shrink, smoothScratch: gxBuf) else { break }
+                                level = next
                             }
                             guard min(level.width, level.height) >= minimumSide else { break }
                             let w = level.width, h = level.height
@@ -168,7 +174,10 @@ struct SceneColorFeatures: Sendable {
         var built: [(level: Level, limit: Int)] = []
         var level = base
         for (index, limit) in limits.enumerated() {
-            if index > 0 { level = level.smaller(by: shrink) }
+            if index > 0 {
+                guard let next = level.smaller(by: shrink) else { break }
+                level = next
+            }
             guard min(level.width, level.height) >= minimumSide else { break }
             built.append((level, limit))
         }
@@ -680,12 +689,12 @@ struct SceneColorFeatures: Sendable {
         let height: Int
         let light: [Float]
 
-        func smaller(by factor: Float, smoothScratch: UnsafeMutablePointer<Float>? = nil) -> Self {
+        func smaller(by factor: Float, smoothScratch: UnsafeMutablePointer<Float>? = nil) -> Self? {
             let nw = Int(Float(width) * factor), nh = Int(Float(height) * factor)
             let w = width, h = height, n = w * h
             let output = [Float](unsafeUninitializedCapacity: nw * nh) { target, initCount in
-                light.withUnsafeBufferPointer { source in
-                    @inline(__always) func run(_ smooth: UnsafeMutablePointer<Float>) {
+                let status = light.withUnsafeBufferPointer { source in
+                    @inline(__always) func run(_ smooth: UnsafeMutablePointer<Float>) -> vImage_Error {
                         let src = source.baseAddress!
                         let hRow0 = smooth + n
                         let hRow1 = hRow0 + w
@@ -747,18 +756,18 @@ struct SceneColorFeatures: Sendable {
                         }
                         var smoothBuf = vImage_Buffer(data: smooth, height: UInt(h), width: UInt(w), rowBytes: w * 4)
                         var dstBuf = vImage_Buffer(data: target.baseAddress, height: UInt(nh), width: UInt(nw), rowBytes: nw * 4)
-                        vImageScale_PlanarF(&smoothBuf, &dstBuf, nil, vImage_Flags(kvImageNoFlags))
+                        return vImageScale_PlanarF(&smoothBuf, &dstBuf, nil, vImage_Flags(kvImageNoFlags))
                     }
                     if let smoothScratch {
-                        run(smoothScratch)
-                    } else {
-                        withUnsafeTemporaryAllocation(of: Float.self, capacity: n + w * 3) { scratch in
-                            run(scratch.baseAddress!)
-                        }
+                        return run(smoothScratch)
+                    }
+                    return withUnsafeTemporaryAllocation(of: Float.self, capacity: n + w * 3) { scratch in
+                        run(scratch.baseAddress!)
                     }
                 }
-                initCount = nw * nh
+                initCount = status == kvImageNoError ? target.count : 0
             }
+            guard !output.isEmpty else { return nil }
             return Self(width: nw, height: nh, light: output)
         }
 
