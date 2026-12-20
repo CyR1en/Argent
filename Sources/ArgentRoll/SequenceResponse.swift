@@ -466,25 +466,25 @@ extension SequenceAims {
         let defaultCtxIdx = (!hasFrameStocks && !hasFrameControls)
             ? stockContextIndex(for: input.stock, controls: input.controls) : -1
 
+        var batchUseCount = [Int](repeating: 0, count: frameCount)
+        var directSlots = [DirectSlot](repeating: DirectSlot(), count: frameCount)
+        var touched: [Int] = []
+        touched.reserveCapacity(min(frameCount, 2 * batchSize))
+        func recordUse(_ index: Int) {
+            if batchUseCount[index] == 0 { touched.append(index) }
+            batchUseCount[index] += 1
+        }
+
         for batchStart in stride(from: 0, to: links.count, by: batchSize) {
             if Task.isCancelled { return [] }
             let batchEnd = min(links.count, batchStart + batchSize)
             let batchCount = batchEnd - batchStart
 
-            var batchUseCount = [Int](repeating: 0, count: frameCount)
-            links.withUnsafeBufferPointer { linksBuf in
-                let bBase = linksBuf.baseAddress! + batchStart
-                for k in 0..<batchCount {
-                    batchUseCount[bBase[k].earlier] &+= 1
-                    batchUseCount[bBase[k].later] &+= 1
-                }
+            touched.removeAll(keepingCapacity: true)
+            for k in batchStart..<batchEnd {
+                recordUse(links[k].earlier)
+                recordUse(links[k].later)
             }
-            var missing: [Int] = []
-            missing.reserveCapacity(frameCount)
-            for i in 0..<frameCount where batchUseCount[i] > 0 && prints[i] == nil && !failedPrints[i] {
-                missing.append(i)
-            }
-            var directSlots = [DirectSlot](repeating: DirectSlot(), count: frameCount)
 
             struct FrameSetup: Sendable {
                 let frameIndex: Int
@@ -520,11 +520,11 @@ extension SequenceAims {
             }
             var setups: [FrameSetup] = []
             var plans: [FrameWorkPlan] = []
-            setups.reserveCapacity(missing.count)
-            plans.reserveCapacity(missing.count)
+            setups.reserveCapacity(touched.count)
+            plans.reserveCapacity(touched.count)
             var totalWork = 0
             var totalToneSlots = 0
-            for index in missing {
+            for index in touched where prints[index] == nil && !failedPrints[index] {
                 let url = input.frames[index].url
                 guard let aim = aims[url] else {
                     failedPrints[index] = true
@@ -636,7 +636,6 @@ extension SequenceAims {
             defer { workOffsetsPtr.deallocate() }
             let workTonesPtr = UnsafeMutablePointer<SIMD4<Float>>.allocate(capacity: max(1, totalToneSlots))
             defer { workTonesPtr.deallocate() }
-            var workFailed = [Bool](repeating: false, count: setups.count)
             var chunks: [ChunkJob] = []
             if !setups.isEmpty {
                 let chunkSize = 16
@@ -651,6 +650,8 @@ extension SequenceAims {
                 }
             }
 
+            // Several chunks can write a frame's tone table concurrently. Each owns its failure flag.
+            var workFailed = [Bool](repeating: false, count: chunks.count)
             var samplerAcc: [StockSamplerPair] = []
             samplerAcc.reserveCapacity(uniqueResolved.count)
             withStockSamplers(uniqueResolved, uniqueNegHalves, uniquePrintHalves, acc: &samplerAcc) { samplersBuf in
@@ -720,7 +721,7 @@ extension SequenceAims {
                                                                               addPrintOffset: bakeOffset ? resolvedLevel.printOffset : .zero,
                                                                               into: dest)
                                                     } catch {
-                                                        ctx.outFail[job.planIndex] = true
+                                                        ctx.outFail[ci] = true
                                                     }
                                                 }
                                             }
@@ -728,9 +729,11 @@ extension SequenceAims {
                                     }
 
                                     if Task.isCancelled { return }
-                                    for (si, s) in setups.enumerated() {
-                                        if failBuf[si] {
-                                            failedPrints[s.frameIndex] = true
+                                    for ci in failBuf.indices where failBuf[ci] {
+                                        failedPrints[setups[chunksBuf[ci].planIndex].frameIndex] = true
+                                    }
+                                    for s in setups {
+                                        if failedPrints[s.frameIndex] {
                                             directSlots[s.frameIndex].active = false
                                         } else if s.needsPrintMaterialize {
                                             let start = s.workOffset
@@ -912,16 +915,12 @@ extension SequenceAims {
                 }
             }
             if Task.isCancelled { return [] }
-            links.withUnsafeBufferPointer { linksBuf in
-                let bBase = linksBuf.baseAddress! + batchStart
-                for k in 0..<batchCount {
-                    let eIdx = bBase[k].earlier
-                    let lIdx = bBase[k].later
-                    remaining[eIdx] &-= 1
-                    if remaining[eIdx] == 0 { prints[eIdx] = nil }
-                    remaining[lIdx] &-= 1
-                    if remaining[lIdx] == 0 { prints[lIdx] = nil }
-                }
+            if batchEnd == links.count { break }
+            for index in touched {
+                remaining[index] -= batchUseCount[index]
+                if remaining[index] == 0 { prints[index] = nil }
+                batchUseCount[index] = 0
+                directSlots[index] = DirectSlot()
             }
         }
         return output

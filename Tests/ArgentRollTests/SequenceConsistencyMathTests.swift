@@ -91,6 +91,31 @@ import Testing
         #expect(mixed.later == second)
     }
 
+    @Test func cachedAndNewPrintsStayInLinkOrderAcrossBatches() throws {
+        let frames = (0..<10).map { frame($0) }
+        let roll = input(frames, frames.map { _ in analysis() })
+        let aims = [frames[9].url: PrintAim(level: 0.25, burn: 0.4),
+                    frames[3].url: PrintAim(level: -0.125, dodge: 0.1),
+                    frames[0].url: PrintAim(level: 0.5)]
+        let a = link(9, 3), b = link(3, 0, shift: 0.25), missing = link(5, 9)
+        func render(_ edges: [S.Link]) -> [S.RenderedLink] {
+            S.renderedLinks(roll, links: edges, aims: aims, maximumMove: 0.125)
+        }
+        let first = try #require(render([a]).first)
+        let second = try #require(render([b]).first)
+        let batchA = Array(repeating: a, count: 255) + [missing]
+        let batchB = Array(repeating: b, count: 255) + [missing]
+        // The last batch must use only cached prints, with no live slots from either prior batch.
+        let result = render(batchA + batchB + [b, missing, a])
+        try #require(result.count == 512)
+        for (i, response) in result.enumerated() {
+            let expected = i < 255 || i == 511 ? first : second
+            #expect(response.link == expected.link)
+            #expect(response.earlier == expected.earlier)
+            #expect(response.later == expected.later)
+        }
+    }
+
     @Test func physicalResponseUsesEachFramesSettingsAndLocalBase() throws {
         var roll = input([frame(0), frame(1)], [analysis(), analysis()])
         let b = roll.frames[1].url, a = roll.frames[0].url
