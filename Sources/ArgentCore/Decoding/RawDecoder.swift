@@ -37,6 +37,8 @@ public struct DecodeOptions: Sendable {
     public var colorNoiseReduction: Float = 0.5
     public var appleDecoder: AppleDecoderVersion = .classic
     public var tileSize: Int? = nil
+    /// RAW 9's tile budget, expressed as a square side. A full-size develop can render
+    /// strips within that pixel budget. The receipt keeps the requested side.
     public var learnedTileSize: Int? = nil
 
     public init() {}

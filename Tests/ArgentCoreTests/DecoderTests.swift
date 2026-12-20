@@ -478,25 +478,58 @@ import Testing
         #expect(first == again && first == elsewhere)
     }
 
+    @Test func raw9StripsCoverTheUprightPictureWithinTheTileBudget() {
+        for side in [1024, 2048] {
+            for portrait in [false, true] {
+                let extent = CGRect(x: -7, y: 12, width: portrait ? 4672 : 7008, height: portrait ? 7008 : 4672)
+                let squares = AppleRawDecoder.tiles(of: extent, side: side)
+                let strips = AppleRawDecoder.tiles(of: extent, side: side, strips: true)
+                #expect(strips.count == squares.count)
+                var edge = portrait ? extent.minY : extent.minX
+                for strip in strips {
+                    #expect(!strip.isEmpty && strip == strip.integral && extent.contains(strip))
+                    #expect(strip.width * strip.height <= CGFloat(side * side))
+                    #expect((portrait ? strip.width : strip.height) == 4672)
+                    #expect((portrait ? strip.minY : strip.minX) == edge)
+                    edge = portrait ? strip.maxY : strip.maxX
+                }
+                #expect(edge == (portrait ? extent.maxY : extent.maxX))
+            }
+        }
+    }
+
+    @Test func raw9KeepsSquaresWhenRoundingWouldExceedTheBudgetOrLoseAStop() {
+        for extent in [CGRect(x: 0, y: 0, width: 10, height: 10), CGRect(x: 0, y: 0, width: 32, height: 24)] {
+            let squares = AppleRawDecoder.tiles(of: extent, side: 5)
+            #expect(AppleRawDecoder.tiles(of: extent, side: 5, strips: true) == squares)
+        }
+    }
+
     @Test(.enabled(if: AppleRawDecoderTests.hasSample))
     func raw9DevelopTilesAreTheSameBits() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
         let decoder = AppleRawDecoder(gpu: gpu, contextPerDecode: true)
-        func pixels(tile: Int) throws -> [Float16] {
+        func pixels(tile: Int, strips: Bool) throws -> [Float16] {
             try autoreleasepool {
                 var options = DecodeOptions()
                 options.appleDecoder = .learned
-                options.tileSize = tile
+                options.tileSize = strips ? 768 : tile
+                options.learnedTileSize = strips ? tile : nil
                 options.lensCorrection = false
                 let frame = try decoder.decode(Self.sample, options: options)
                 #expect(frame.pins?.tileSize == tile && frame.pins?.lensCorrection == false)
                 return ExposureAnalyzer.pixels(of: frame.texture)
             }
         }
-        let small = try pixels(tile: 1024), large = try pixels(tile: 2048)
-        #expect(small.count == 7008 * 4672 * 4 && small.count == large.count)
-        let same = small.withUnsafeBytes { a in large.withUnsafeBytes { b in a.count == b.count && memcmp(a.baseAddress, b.baseAddress, a.count) == 0 } }
-        #expect(same, "a RAW 9 decode in 1024-pixel tiles is no longer the bits of one in 2048-pixel tiles")
+        let reference = try pixels(tile: 1024, strips: false)
+        #expect(reference.count == 7008 * 4672 * 4)
+        for (tile, strips) in [(2048, false), (1024, true), (2048, true)] {
+            let other = try pixels(tile: tile, strips: strips)
+            let same = reference.withUnsafeBytes { a in
+                other.withUnsafeBytes { b in a.count == b.count && memcmp(a.baseAddress, b.baseAddress, a.count) == 0 }
+            }
+            #expect(same, "RAW 9 pixels changed at tile \(tile), strips \(strips)")
+        }
     }
 
     private static let uncompressed = sample.deletingLastPathComponent()

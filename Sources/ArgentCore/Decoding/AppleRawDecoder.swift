@@ -189,16 +189,28 @@ public final class AppleRawDecoder: RawDecoder {
         return width > 0 && height > 0
     }
 
-    private static func tiles(of extent: CGRect, side: Int) -> [CGRect] {
+    static func tiles(of extent: CGRect, side: Int, strips: Bool = false) -> [CGRect] {
+        let edge = CGFloat(side)
+        var width = edge, height = edge
+        if strips {
+            // Full-size RAW 9 spends less time in Core Image when each task spans the short
+            // dimension. Keep the square grid's stop opportunities and cap each task at its area.
+            let short = min(extent.width, extent.height), long = max(extent.width, extent.height)
+            let count = ceil(short / edge) * ceil(long / edge)
+            let depth = ceil(long / count)
+            if depth * short <= edge * edge, ceil(long / depth) == count {
+                (width, height) = extent.width >= extent.height ? (depth, short) : (short, depth)
+            }
+        }
         var tiles: [CGRect] = []
         var y = extent.minY
         while y < extent.maxY {
             var x = extent.minX
             while x < extent.maxX {
-                tiles.append(CGRect(x: x, y: y, width: min(CGFloat(side), extent.maxX - x), height: min(CGFloat(side), extent.maxY - y)))
-                x += CGFloat(side)
+                tiles.append(CGRect(x: x, y: y, width: min(width, extent.maxX - x), height: min(height, extent.maxY - y)))
+                x += width
             }
-            y += CGFloat(side)
+            y += height
         }
         return tiles
     }
@@ -217,7 +229,10 @@ public final class AppleRawDecoder: RawDecoder {
         // pixels are the same to the bit (measured 2026-10-29, docs/decoder.md section 18).
         let destination = CIRenderDestination(mtlTexture: frameTexture.texture, commandBuffer: nil)
         destination.colorSpace = gpu.workingColorSpace
-        for rect in Self.tiles(of: extent, side: pins.tileSize ?? max(Int(extent.width), Int(extent.height))) {
+        let side = pins.tileSize ?? max(Int(extent.width), Int(extent.height))
+        let strips = contextPerDecode && options.learnedTileSize != nil && options.maxLongSide == nil
+            && pins.decoderVersion == Self.learnedDecoderVersion && pins.rawMode != nil && pins.scale == 1 && !pins.lensCorrection
+        for rect in Self.tiles(of: extent, side: side, strips: strips) {
             guard !stopped() else { throw DecodeError.stopped(url) }
             let task = try context.startTask(toRender: image, from: rect, to: destination,
                                              at: CGPoint(x: rect.minX - extent.minX, y: rect.minY - extent.minY))

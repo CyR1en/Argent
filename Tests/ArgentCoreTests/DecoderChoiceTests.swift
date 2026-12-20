@@ -144,6 +144,25 @@ func copyRaw(_ source: URL, to url: URL, iso: Int) throws {
     }
 
     @Test(.enabled(if: DecoderChoiceSampleTests.hasSamples))
+    func stoppingBetweenRAW9TilesKeepsTheDecoderChoice() throws {
+        let decoder = ChosenDecoder(gpu: try GPU(), choices: DecoderChoices(route: .raw9), contextPerDecode: true)
+        var options = DecodeOptions()
+        options.lensCorrection = false
+        options.learnedTileSize = 1024
+        var checks = 0
+        do {
+            _ = try decoder.decode(Self.lossless, options: options) {
+                checks += 1
+                return checks == 2
+            }
+            Issue.record("A stopped RAW 9 decode returned a frame")
+        } catch DecodeError.stopped(let url) {
+            #expect(url == Self.lossless && checks == 2)
+        }
+        #expect(decoder.choices.choice(for: Self.lossless) == .raw9)
+    }
+
+    @Test(.enabled(if: DecoderChoiceSampleTests.hasSamples))
     func aRAW9FailureFallsBackToRAW8ForTheSession() throws {
         let gpu = try GPU()
         let folder = try scratch()
