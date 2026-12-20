@@ -159,6 +159,88 @@ func writeSequenceHeader(_ url: URL, captured: String, iso: Int = 400, flash: Bo
         frames.map { aims[$0.url].map(bits) ?? [] }
     }
 
+    @Test(arguments: [UnsavedAdjustments.Answer.keep, .discard])
+    func changingRollsStopsBackgroundPreviewsWhileWaitingForEdits(_ answer: UnsavedAdjustments.Answer) async throws {
+        try await Self.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            defer { Self.close(model, gate) }
+            let other = fixture.folder.appendingPathComponent("Other")
+            try FileManager.default.copyItem(at: fixture.roll, to: other)
+            for (i, name) in Self.names.enumerated() { gate.analyses[name] = Self.analysis(i) }
+            model.measureFrame = { frame in
+                let result = await gate.measure(frame)
+                return Task.isCancelled ? .stopped : result
+            }
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            try await gate.waitUntilWaiting(for: Self.names.count)
+            let previous = try #require(model.analysisTask)
+            let hold = AsyncStream<Void>.makeStream()
+            defer { hold.continuation.finish() }
+            let restore = Task {
+                for await _ in hold.stream {}
+                model.manualRestoreTask = nil
+            }
+            model.manualRestoreTask = restore
+            model.manualSaveFailed = true
+            model.manualSaveFailures[fixture.raw(0)] = ManualSaveFailure(revision: 1, message: "Write failed")
+            var asked = false
+            model.askAboutUnsavedAdjustments = { _ in asked = true; return answer }
+
+            let switching = Task { await model.open(other) }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !previous.isCancelled, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(previous.isCancelled)
+            #expect(!restore.isCancelled && !asked)
+            #expect(model.roll?.folder.canonicalPath == fixture.roll.canonicalPath)
+            hold.continuation.finish()
+            await switching.value
+            #expect(asked)
+            #expect(model.roll?.folder.canonicalPath == (answer == .keep ? fixture.roll : other).canonicalPath)
+            #expect(model.manualSaveFailed == (answer == .keep))
+
+            gate.releaseAll()
+            let frames = try #require(model.roll?.frames)
+            gate.openAll(frames)
+            await model.analysisTask?.value
+            await model.manualRestoreTask?.value
+            #expect(frames.count == Self.names.count)
+            #expect(frames.allSatisfy { model.isMeasured($0) })
+            #expect(model.measurementFailures.isEmpty)
+        }
+    }
+
+    @Test func reopeningStartsPreviewsBeforeOldWorkersFinishAndIgnoresTheirResults() async throws {
+        try await Self.withRoll { fixture in
+            let model = fixture.model(), old = MeasurementGate(), current = MeasurementGate()
+            defer {
+                old.releaseAll()
+                Self.close(model, current)
+            }
+            old.failing = [Self.names[0]]
+            try await Self.open(fixture, in: model, through: old)
+            try await old.waitUntilWaiting(for: Self.names.count)
+            let previous = try #require(model.analysisTask)
+
+            for (i, name) in Self.names.enumerated() { current.analyses[name] = Self.analysis(i, shift: 0.5) }
+            try await Self.open(fixture, in: model, through: current)
+            try await current.waitUntilWaiting(for: Self.names.count)
+            #expect(previous.isCancelled)
+            old.releaseAll()
+            await previous.value
+            #expect(model.analyses.isEmpty && model.measurementFailures.isEmpty)
+
+            current.releaseAll()
+            await model.analysisTask?.value
+            let frames = try #require(model.roll?.frames)
+            #expect(frames.count == Self.names.count)
+            for frame in frames {
+                #expect(model.analysis(for: frame) == current.analyses[frame.url.lastPathComponent])
+            }
+            #expect(model.measurementFailures.isEmpty)
+        }
+    }
+
     @Test func legacySceneMatchingRollLookDecodesToAutoAndSettlesWithHybrid() async throws {
         try await Self.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()

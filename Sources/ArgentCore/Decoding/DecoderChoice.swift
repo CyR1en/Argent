@@ -222,10 +222,14 @@ public final class ChosenDecoder: RawDecoder, @unchecked Sendable {
     }
 
     public func decode(_ url: URL, options: DecodeOptions) throws -> LinearFrame {
-        try autoreleasepool { try decodeNow(url, options: options) }
+        try decode(url, options: options, stopped: { false })
     }
 
-    private func decodeNow(_ url: URL, options: DecodeOptions) throws -> LinearFrame {
+    package func decode(_ url: URL, options: DecodeOptions, stopped: () -> Bool) throws -> LinearFrame {
+        try autoreleasepool { try decodeNow(url, options: options, stopped: stopped) }
+    }
+
+    private func decodeNow(_ url: URL, options: DecodeOptions, stopped: () -> Bool) throws -> LinearFrame {
         try MergedFrameNeedsMerge.refuse(url)
         let choice = try choices.readChoice(for: url)
         if let inHouse, choice == .inHouse {
@@ -271,16 +275,17 @@ public final class ChosenDecoder: RawDecoder, @unchecked Sendable {
             do {
                 return try Self.retried(unless: { $0 is DecodeError }) {
                     if let refusal = choices.raw9Refusal(url) { throw refusal }
-                    return try apple.decode(url, options: learned)
+                    return try apple.decode(url, options: learned, stopped: stopped)
                 }
             } catch {
+                if case DecodeError.stopped = error { throw error }
                 guard Self.readable(url) else { throw DecodeError.unreadable(url, "\(error)") }
                 guard error is DecodeError else { throw error }
                 Self.log.error("RAW 9 decode failed, decoding with RAW 8: \(String(describing: error), privacy: .public)")
                 choices.noteFailure(url, readAt: source)
             }
         }
-        return try apple.decode(url, options: classic)
+        return try apple.decode(url, options: classic, stopped: stopped)
     }
 
     private static func retried(unless isTheFiles: (any Error) -> Bool, _ decode: () throws -> LinearFrame) throws -> LinearFrame {

@@ -2,6 +2,7 @@ import ArgentCore
 import CoreGraphics
 import CryptoKit
 import Foundation
+import Synchronization
 import Testing
 @testable import ArgentRoll
 
@@ -87,6 +88,13 @@ func temporaryFolder() throws -> URL {
 }
 
 @Suite struct FilmPreviewStopTests {
+    @Test func extraMeasurementsRequireBothMemoryAndProcessors() {
+        #expect(FilmPreviews.measurementLimit(physicalMemory: 24 << 30, activeProcessorCount: 12) == 4)
+        #expect(FilmPreviews.measurementLimit(physicalMemory: 48 << 30, activeProcessorCount: 16) == 4)
+        #expect(FilmPreviews.measurementLimit(physicalMemory: (24 << 30) - 1, activeProcessorCount: 15) == 2)
+        #expect(FilmPreviews.measurementLimit(physicalMemory: 48 << 30, activeProcessorCount: 11) == 2)
+    }
+
     private final class Ending: @unchecked Sendable {
         private let lock = NSLock()
         private var instant: ContinuousClock.Instant?
@@ -111,13 +119,27 @@ func temporaryFolder() throws -> URL {
         }
     }
 
-    private static func runningDecode(of films: FilmPreviews) async throws -> Operation {
-        let deadline = ContinuousClock.now + .seconds(60)
-        while ContinuousClock.now < deadline {
-            if let running = films.decodeQueue.operations.first(where: { $0.isExecuting }) { return running }
-            try await Task.sleep(for: .milliseconds(5))
+    private static func startMeasurement(_ frame: Frame, in films: FilmPreviews) async throws -> (Task<FrameMeasurement?, Never>, Ending) {
+        let (reads, started) = AsyncStream<Operation>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        films.observeWork = { [queue = films.decodeQueue] event in
+            guard event == "sheet-digest \(frame.name) +",
+                  let operation = queue.operations.first(where: \.isExecuting) else { return }
+            started.yield(operation)
+            _ = release.wait(timeout: .now() + 60)
         }
-        return try #require(nil as Operation?, "the sheet decode began")
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(60))
+            started.finish()
+        }
+        defer { release.signal(); films.observeWork = nil; timeout.cancel() }
+        let task = Task {
+            defer { started.finish() }
+            return await films.measurement(frame)
+        }
+        var iterator = reads.makeAsyncIterator()
+        let running = try #require(await iterator.next(), "the sheet digest began")
+        return (task, Ending(of: running))
     }
 
     @Test func aSheetDecodeGivenUpOnStopsReadingItsRaw() async throws {
@@ -133,8 +155,7 @@ func temporaryFolder() throws -> URL {
         let films = try FilmPreviews(stocks: StockLibrary.load(from: directory).stocks,
                                      diskCache: LinearDiskCache(folder: directory.appendingPathComponent("cache")), digests: digests)
         let frame = Frame(id: 0, url: raw, info: ARWFrameInfo())
-        let task = Task { await films.measurement(frame) }
-        let ending = Ending(of: try await Self.runningDecode(of: films))
+        let (task, ending) = try await Self.startMeasurement(frame, in: films)
         try await Task.sleep(for: .milliseconds(100))
         let cancelled = ContinuousClock.now
         task.cancel()
@@ -158,8 +179,7 @@ func temporaryFolder() throws -> URL {
         let films = try FilmPreviews(stocks: [], diskCache: LinearDiskCache(folder: directory.appendingPathComponent("cache")),
                                      decoderChoices: DecoderChoices(route: .apple), digests: digests)
         let frame = Frame(id: 0, url: raw, info: ARWFrameInfo())
-        let task = Task { await films.measurement(frame) }
-        let ending = Ending(of: try await Self.runningDecode(of: films))
+        let (task, ending) = try await Self.startMeasurement(frame, in: films)
         let invalidated = ContinuousClock.now
         if trimming { films.trimForDevelop() } else { films.removeAll() }
         #expect(await task.value == nil)
@@ -177,6 +197,57 @@ func temporaryFolder() throws -> URL {
         bytes += u16(1) + u16(0x8769) + u16(4) + u32(1) + u32(26) + u32(0)
         bytes += u16(1) + u16(0x8827) + u16(3) + u32(1) + u16(400) + u16(0) + u32(0)
         try Data(bytes).write(to: url)
+    }
+
+    private func seededPreviews(in roll: MergeRollFixture, route: DecoderRoute) throws -> (FilmPreviews, Frame) {
+        let films = try FilmPreviews(stocks: [], diskCache: LinearDiskCache(folder: roll.root.appendingPathComponent("cache")),
+                                     decoderChoices: DecoderChoices(route: route), digests: SourceDigests(settle: 0))
+        let url = try roll.raw(0)
+        let first = Frame(id: 0, url: url, info: try ARWFrameInfo.read(from: url))
+        films.seedAnalysis(ExposureAnalysis(meanStops: 1, validWeight: 1), for: first, source: try #require(SourceStamp.of(url)))
+        try #require(films.cachedMeasurement(first) != nil)
+        return (films, first)
+    }
+
+    private func expectFailedMeasurement(_ frame: Frame, in films: FilmPreviews, width: Int,
+                                         sourceLocation: SourceLocation = #_sourceLocation) async {
+        let widths = Mutex<[Int]>([])
+        films.observeWork = { [queue = films.decodeQueue] event in
+            if event == "sheet-digest \(frame.name) +" {
+                widths.withLock { $0.append(queue.maxConcurrentOperationCount) }
+            }
+        }
+        defer { films.observeWork = nil }
+        #expect(await films.measure(frame) == .failed(SourceStamp.of(frame.url)), sourceLocation: sourceLocation)
+        #expect(widths.withLock { $0 } == [width], sourceLocation: sourceLocation)
+        #expect(films.decodeQueue.maxConcurrentOperationCount == 2, sourceLocation: sourceLocation)
+        #expect(films.cachedMeasurement(frame) == nil, sourceLocation: sourceLocation)
+    }
+
+    @Test(arguments: DecoderRoute.allCases)
+    func aFailedMeasurementReleasesItsSlotAndTheNextRollStartsAtTwo(route: DecoderRoute) async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        let (films, first) = try seededPreviews(in: roll, route: route)
+        let url = roll.folder.appendingPathComponent("Header.ARW")
+        try Self.header(url)
+        let frame = Frame(id: 1, url: url, info: try ARWFrameInfo.read(from: url))
+        let width = route == .raw9 && FilmPreviews.measurementLimit() > 2 ? 3 : 2
+        await expectFailedMeasurement(frame, in: films, width: width)
+        films.removeAll()
+        #expect(films.cachedMeasurement(first) == nil)
+        await expectFailedMeasurement(frame, in: films, width: 2)
+    }
+
+    @Test func mergedFramesAndTheirDocumentsNeverBorrowAMeasurementSlot() async throws {
+        let roll = try MergeRollFixture()
+        defer { roll.remove() }
+        _ = try roll.document([roll.raw(1), roll.raw(2)], base: 0)
+        let merged = try #require(await RollScanner.scan(roll.folder).frames.first)
+        try #require(merged.isMerged)
+        let (films, _) = try seededPreviews(in: roll, route: .raw9)
+        await expectFailedMeasurement(merged, in: films, width: 2)
+        await expectFailedMeasurement(Frame(id: merged.id, url: merged.url, info: merged.info), in: films, width: 2)
     }
 
     @Test func anUndecodableOrMissingRawIsAFailureAndAGivenUpRequestIsNot() async throws {
@@ -674,6 +745,112 @@ private final class Counter: @unchecked Sendable {
         print("MEASURE a refinement stopped \(stopTime.formatted(.units(allowed: [.milliseconds], fractionalPart: .show(length: 1)))) after its caller went")
         #expect(films.refinementCounts == (started: 2, installed: 0, dropped: 2))
         #expect(!films.isFrameDecodeRefined(frame, lens: .default, pixels: 1201))
+    }
+
+    private func cancelMeasurements(_ frames: [Frame], in films: FilmPreviews, limit: Int, interruptingWith focus: Frame? = nil) async {
+        let running = films.isDevelopRunning ? 1 : limit
+        let waiting = limit - running
+        let started = Counter(), release = DispatchSemaphore(value: 0)
+        films.observeWork = { event in
+            guard event.hasPrefix("sheet-decode "), event.hasSuffix(" +") else { return }
+            started.add()
+            _ = release.wait(timeout: .now() + 20)
+        }
+        defer { films.observeWork = nil }
+        let measurements = frames.map { frame in Task { await films.measure(frame, priority: .low) } }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while started.value < running || films.decodeTurns.counts.previewsWaiting < waiting, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(started.value == running)
+        #expect(films.decodeTurns.counts.previewsRunning == running)
+        #expect(films.decodeTurns.counts.previewsWaiting == waiting)
+        #expect(films.decodeQueue.maxConcurrentOperationCount == limit)
+        if let focus {
+            films.setFocusedFrame(focus)
+            films.isDevelopRunning = true
+        }
+        measurements.forEach { $0.cancel() }
+        for _ in frames { release.signal() }
+        for task in measurements { #expect(await task.value == .stopped) }
+        #expect(films.decodeQueue.maxConcurrentOperationCount == 2)
+        #expect(films.decodeTurns.counts == (frames: 0, previewsWaiting: 0, previewsRunning: 0))
+        #expect(frames.allSatisfy { films.cachedMeasurement($0) == nil })
+    }
+
+    @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))
+    func theFirstMeasurementsAndInteractiveWorkKeepTheOrdinaryDecodeLimit() async throws {
+        let (films, directory) = try previews()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var frames = await RollScanner.scan(Self.samples).frames
+        try #require(frames.count == 5)
+        let first = frames.removeFirst()
+        await cancelMeasurements(frames, in: films, limit: 2)
+        _ = await films.measure(first)
+        try #require(films.cachedMeasurement(first) != nil)
+        films.setFocusedFrame(first)
+        await cancelMeasurements(frames, in: films, limit: 2)
+        films.setFocusedFrame(nil)
+        films.isDevelopRunning = true
+        await cancelMeasurements(frames, in: films, limit: 2)
+        films.isDevelopRunning = false
+    }
+
+    @Test(.enabled(if: FilmPreviewSampleTests.hasSamples), arguments: [false, true])
+    func cancellingParallelMeasurementsRestoresTheFrameDecodeLimit(allRaw8: Bool) async throws {
+        let (films, directory) = try previews()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let samples = await RollScanner.scan(Self.samples).frames
+        let choice: DecoderChoice = allRaw8 ? .apple : .raw9
+        let sample = try #require(samples.first { $0.name.contains(allRaw8 ? "Small" : "Large") })
+        for index in 0..<8 {
+            try FileManager.default.copyItem(at: sample.url, to: directory.appendingPathComponent("Sample-\(index).ARW"))
+        }
+        var frames = await RollScanner.scan(directory).frames
+        try #require(frames.count == 8 && frames.allSatisfy { films.decoderChoices.choice(for: $0) == choice })
+        let limit = FilmPreviews.measurementLimit() == 2 ? 2 : (allRaw8 ? 6 : 4)
+        let first = frames.removeFirst()
+        _ = await films.measure(first)
+        try #require(films.cachedMeasurement(first) != nil)
+
+        await cancelMeasurements(frames, in: films, limit: limit, interruptingWith: first)
+        films.isDevelopRunning = false
+        films.setFocusedFrame(nil)
+
+        let excess = Counter()
+        films.observeWork = { [turns = films.decodeTurns] event in
+            if event.hasPrefix("frame-decode "), event.hasSuffix(" +"), turns.counts.previewsRunning > 2 {
+                excess.add()
+            }
+        }
+        let pictures = frames.prefix(3).map { frame in
+            Task { await films.frameNeutral(frame, lens: .default, pixels: 1200) != nil }
+        }
+        for task in pictures { #expect(await task.value) }
+        #expect(excess.value == 0)
+    }
+
+    @Test(.enabled(if: FilmPreviewSampleTests.hasSamples), arguments: ["Large", "Medium"])
+    func abandoningASheetDecodeSkipsTheRenderAndPreservesTheDecoder(mode: String) async throws {
+        let (films, directory) = try previews()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let roll = await RollScanner.scan(Self.samples)
+        let frame = try #require(roll.frames.first { $0.name.contains(mode) })
+        let choice = films.decoderChoices.choice(for: frame.url)
+        #expect(choice == (mode == "Large" ? .raw9 : .apple))
+
+        films.observeWork = { [weak films] event in
+            if event == "sheet-decode \(frame.name) +" { films?.removeAll() }
+        }
+        let outcome = await films.measure(frame)
+        films.observeWork = nil
+        #expect(outcome == .stopped)
+        #expect(films.decodeCount == 0)
+        #expect(films.cachedMeasurement(frame) == nil)
+        #expect(films.decoderChoices.choice(for: frame.url) == choice)
+
+        #expect(await films.measurement(frame) != nil)
+        #expect(films.decodeCount == 1)
     }
 
     @Test(.enabled(if: FilmPreviewSampleTests.hasSamples))

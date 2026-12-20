@@ -349,6 +349,19 @@ public struct Stock: Sendable {
     public private(set) var resolvedPrintMediumID: String?
     public private(set) var printExposureMap: PrintExposureMap
 
+    /// Repeated resolutions of one loaded revision share their sampler tables.
+    /// Include both variants without hashing the LUTs for every frame.
+    package struct CacheID: Hashable, Sendable {
+        let load: UUID
+        let processID: String?
+        let printMediumID: String?
+    }
+
+    private let loadID = UUID()
+    package var cacheID: CacheID {
+        CacheID(load: loadID, processID: resolvedProcessID, printMediumID: resolvedPrintMediumID)
+    }
+
     public var isUserStock: Bool { origin != .bundled }
 
     public struct Halation: Sendable, Equatable {

@@ -391,104 +391,238 @@ extension SequenceAims {
                             bounds: bounds, original: original, frames: prior.count, keys: keys)
     }
 
-    static func balancedSolve<Placing: BalancedPlacing>(_: Placing.Type, step: Double, curves: [Float], terms: [BalancedTerm],
-                                                        touching: [[Int]], p0: [Double], bounds: [ClosedRange<Double>],
-                                                        original: [Float?], frames: Int, keys: [String]) -> [Float?] {
-        var result = original
-        return curves.withUnsafeBufferPointer { curves in
-            let reader = BalancedReader<Placing>(curve: curves.baseAddress!, step: step)
-            let prunes = terms.allSatisfy { $0.weight >= 0 && $0.lightnessWeight >= 0 }
-            let most = touching.reduce(0) { max($0, $1.count) }
-            let scratch = UnsafeMutablePointer<Double>.allocate(capacity: 2 * max(most, terms.count))
-            defer { scratch.deallocate() }
-            let sides = UnsafeMutablePointer<BalancedSide>.allocate(capacity: max(1, most))
-            defer { sides.deallocate() }
-            var counted = [Bool](repeating: false, count: terms.count)
-            var levels = original.map { Double($0 ?? 0) }
-            var searched = [Double?](repeating: nil, count: frames)
-            var readStart = [Int](repeating: 0, count: frames + 1)
-            for i in 0..<frames { readStart[i + 1] = readStart[i] + 1 + touching[i].count }
-            let reads = UnsafeMutablePointer<UInt64>.allocate(capacity: max(1, readStart[frames]))
-            defer { reads.deallocate() }
-            return terms.withUnsafeBufferPointer { terms in
-                p0.withUnsafeBufferPointer { p0 in
-                    levels.withUnsafeMutableBufferPointer { p in
-                        for members in groups(terms.map { ($0.i, $0.j) }, count: frames) {
-                            let group = members.sorted { keys[$0] < keys[$1] }
-                            var indices: [Int] = []
-                            for i in group {
-                                for k in touching[i] where !counted[k] {
-                                    counted[k] = true
-                                    indices.append(k)
-                                }
-                            }
-                            indices.sort()
-                            for i in group { p[i] = min(bounds[i].upperBound, max(bounds[i].lowerBound, p0[i])) }
-                            group.withUnsafeBufferPointer { group in
-                                indices.withUnsafeBufferPointer { indices in
-                                    @inline(__always)
-                                    func total() -> Double {
-                                        balancedTotal(0, below: .nan, group: group, indices: indices, levels: p, prior: p0,
-                                                      terms: terms, reader: reader, scratch: scratch)
-                                    }
-                                    var before = total()
-                                    for _ in 0..<100 {
-                                        for pass in 0..<2 {
-                                            for position in group.indices {
-                                                let i = group[pass == 0 ? position : group.count - 1 - position]
-                                                let read = reads + readStart[i]
-                                                var same = searched[i] != nil && read[0] == p[i].bitPattern
-                                                read[0] = p[i].bitPattern
-                                                for (n, k) in touching[i].enumerated() {
-                                                    let level = (terms[k].i == i ? p[terms[k].j] : p[terms[k].i]).bitPattern
-                                                    same = same && read[n + 1] == level
-                                                    read[n + 1] = level
-                                                }
-                                                if same, let level = searched[i] { p[i] = level; continue }
-                                                for (n, k) in touching[i].enumerated() {
-                                                    let e = terms[k]
-                                                    sides[n] = e.i == i
-                                                        ? BalancedSide(weight: e.weight, lightnessWeight: e.lightnessWeight,
-                                                                       exposureDifference: e.exposureDifference, sign: -1, other: p[e.j],
-                                                                       otherLight: reader.light(e.later, e.laterCount, p[e.j]),
-                                                                       start: e.earlier, count: e.earlierCount)
-                                                        : BalancedSide(weight: e.weight, lightnessWeight: e.lightnessWeight,
-                                                                       exposureDifference: e.exposureDifference, sign: 1, other: p[e.i],
-                                                                       otherLight: reader.light(e.earlier, e.earlierCount, p[e.i]),
-                                                                       start: e.later, count: e.laterCount)
-                                                }
-                                                p[i] = balancedFrame(p[i], bounds[i], own: p0[i], sides: sides, count: touching[i].count,
-                                                                     reader: reader, scratch: scratch, prunes: prunes)
-                                                searched[i] = p[i]
+    private struct SolverRead<Value>: @unchecked Sendable {
+        let value: Value
+    }
+
+    private struct SolverWrite<Element>: @unchecked Sendable {
+        let ptr: UnsafeMutablePointer<Element>
+        @inline(__always) func store(_ value: Element, at index: Int) { ptr[index] = value }
+    }
+
+    private struct BalancedGroupTask: Sendable {
+        let globalMembers: [Int]
+        let localP0: [Double]
+        let localBounds: [ClosedRange<Double>]
+        let localTerms: [BalancedTerm]
+        let touchStart: [Int]
+        let touchIdx: [Int]
+    }
+
+    private static func solveBalancedGroup<Placing: BalancedPlacing>(
+        _: Placing.Type, _ task: BalancedGroupTask, step: Double, prunes: Bool,
+        curvePtr: UnsafePointer<Float>
+    ) -> [Float] {
+        let m = task.globalMembers.count
+        let edgeCount = task.localTerms.count
+        let reader = BalancedReader<Placing>(curve: curvePtr, step: step)
+        var most = 0
+        for i in 0..<m {
+            let c = task.touchStart[i &+ 1] &- task.touchStart[i]
+            if c > most { most = c }
+        }
+        let maxTouch = max(1, most)
+        // The per-frame search uses four arrays of neighbours. The group offset uses one value per edge.
+        let scratchCap = max(4 * maxTouch, edgeCount)
+        let totalReads = m &+ task.touchIdx.count
+
+        @inline(__always) func align16(_ n: Int) -> Int { (n &+ 15) & ~15 }
+        let dblOff = 0
+        let dblCount = scratchCap &+ m &* 2
+        let sideOff = align16(dblCount &* MemoryLayout<Double>.stride)
+        let u64Off = align16(sideOff &+ maxTouch &* MemoryLayout<BalancedSide>.stride)
+        let i32Off = align16(u64Off &+ max(1, totalReads) &* MemoryLayout<UInt64>.stride)
+        let totalBytes = i32Off &+ (m &* 2 &+ 1) &* MemoryLayout<Int32>.stride
+
+        var localLevels = [Double](unsafeUninitializedCapacity: m) { buf, initCount in
+            for i in 0..<m {
+                buf[i] = min(task.localBounds[i].upperBound, max(task.localBounds[i].lowerBound, task.localP0[i]))
+            }
+            initCount = m
+        }
+
+        withUnsafeTemporaryAllocation(byteCount: totalBytes, alignment: 16) { slab in
+            let base = slab.baseAddress!
+            let scratch = base.advanced(by: dblOff).assumingMemoryBound(to: Double.self)
+            let searchedVal = scratch + scratchCap
+            let frameFrac = searchedVal + m
+            let sides = base.advanced(by: sideOff).assumingMemoryBound(to: BalancedSide.self)
+            let reads = base.advanced(by: u64Off).assumingMemoryBound(to: UInt64.self)
+            let searchedFlag = base.advanced(by: i32Off).assumingMemoryBound(to: Int32.self)
+            let frameK = searchedFlag + m
+            for i in 0..<m { searchedFlag[i] = 0 }
+
+            task.localTerms.withUnsafeBufferPointer { localTerms in
+                task.localP0.withUnsafeBufferPointer { localP0 in
+                    task.touchStart.withUnsafeBufferPointer { tStartBuf in
+                        task.touchIdx.withUnsafeBufferPointer { tIdxBuf in
+                            localLevels.withUnsafeMutableBufferPointer { p in
+                                let termsPtr = localTerms.baseAddress!
+                                let p0Ptr = localP0.baseAddress!
+                                let pPtr = p.baseAddress!
+                                let tStart = tStartBuf.baseAddress!
+                                let tIdx = tIdxBuf.baseAddress!
+
+                                var before = initialLoss(levels: UnsafeBufferPointer(p), prior: localP0,
+                                                         terms: localTerms, reader: reader)
+                                for _ in 0..<100 {
+                                    for pass in 0..<2 {
+                                        for position in 0..<m {
+                                            let i = pass == 0 ? position : (m &- 1 &- position)
+                                            let beg = tStart[i], end = tStart[i &+ 1]
+                                            let cnt = end &- beg
+                                            let read = reads + (i &+ beg)
+                                            let piBits = pPtr[i].bitPattern
+                                            var same = searchedFlag[i] != 0 && read[0] == piBits
+                                            read[0] = piBits
+                                            for n in 0..<cnt {
+                                                let e = termsPtr[tIdx[beg &+ n]]
+                                                let level = (e.i == i ? pPtr[e.j] : pPtr[e.i]).bitPattern
+                                                same = same && read[n &+ 1] == level
+                                                read[n &+ 1] = level
                                             }
+                                            if same { pPtr[i] = searchedVal[i]; continue }
+                                            for n in 0..<cnt {
+                                                let e = termsPtr[tIdx[beg &+ n]]
+                                                if e.i == i {
+                                                    let pj = pPtr[e.j]
+                                                    sides[n] = BalancedSide(
+                                                        weight: e.weight, wLW: e.weight * e.lightnessWeight,
+                                                        evBase: (e.exposureDifference + pj) * 4.0, evSlope: -4.0,
+                                                        sign: -1.0, otherLight: reader.light(e.later, e.laterCount, pj),
+                                                        curveBase: curvePtr + e.earlier, count: e.earlierCount
+                                                    )
+                                                } else {
+                                                    let pi = pPtr[e.i]
+                                                    sides[n] = BalancedSide(
+                                                        weight: e.weight, wLW: e.weight * e.lightnessWeight,
+                                                        evBase: (e.exposureDifference - pi) * 4.0, evSlope: 4.0,
+                                                        sign: 1.0, otherLight: reader.light(e.earlier, e.earlierCount, pi),
+                                                        curveBase: curvePtr + e.later, count: e.laterCount
+                                                    )
+                                                }
+                                            }
+                                            let solved = balancedFrame(pPtr[i], task.localBounds[i], own: p0Ptr[i],
+                                                                       sides: sides, count: cnt,
+                                                                       reader: reader, scratch: scratch, prunes: prunes)
+                                            pPtr[i] = solved
+                                            searchedVal[i] = solved
+                                            searchedFlag[i] = 1
                                         }
-                                        var lo = bounds[group[0]].lowerBound - p[group[0]], hi = bounds[group[0]].upperBound - p[group[0]]
-                                        for i in group.dropFirst() {
-                                            let below = bounds[i].lowerBound - p[i], above = bounds[i].upperBound - p[i]
-                                            if lo < below { lo = below }
-                                            if above < hi { hi = above }
-                                        }
-                                        let offset = balancedOffset(lo...hi, group: group, indices: indices, levels: p, prior: p0,
-                                                                    terms: terms, reader: reader, scratch: scratch, prunes: prunes)
-                                        for i in group { p[i] += offset }
-                                        let after = total()
-                                        if before - after < 1e-10 { break }
-                                        before = after
                                     }
+                                    var lo = task.localBounds[0].lowerBound - pPtr[0], hi = task.localBounds[0].upperBound - pPtr[0]
+                                    for i in 1..<m {
+                                        let below = task.localBounds[i].lowerBound - pPtr[i], above = task.localBounds[i].upperBound - pPtr[i]
+                                        if lo < below { lo = below }
+                                        if above < hi { hi = above }
+                                    }
+                                    let (offset, after) = balancedOffset(lo...hi, frameCount: m, edgeCount: edgeCount,
+                                                                         levels: pPtr, prior: p0Ptr, terms: termsPtr,
+                                                                         reader: reader, scratch: scratch,
+                                                                         frameK: frameK, frameFrac: frameFrac, prunes: prunes)
+                                    if offset != 0 {
+                                        for i in 0..<m { pPtr[i] += offset }
+                                    }
+                                    if before - after < 1e-10 { break }
+                                    before = after
                                 }
                             }
-                            for i in group { result[i] = Float(p[i]) }
                         }
-                        return result
                     }
                 }
             }
         }
+        return [Float](unsafeUninitializedCapacity: m) { buf, initCount in
+            for i in 0..<m { buf[i] = Float(localLevels[i]) }
+            initCount = m
+        }
+    }
+
+    static func balancedSolve<Placing: BalancedPlacing>(_: Placing.Type, step: Double, curves: [Float], terms: [BalancedTerm],
+                                                        touching: [[Int]], p0: [Double], bounds: [ClosedRange<Double>],
+                                                        original: [Float?], frames: Int, keys: [String]) -> [Float?] {
+        var result = original
+        let rawGroups = groups(terms.map { ($0.i, $0.j) }, count: frames)
+        guard !rawGroups.isEmpty else { return result }
+
+        var counted = [Bool](repeating: false, count: terms.count)
+        var globalToLocal = [Int](repeating: -1, count: frames)
+        var edgeToLocal = [Int](repeating: -1, count: terms.count)
+        var tasks: [BalancedGroupTask] = []
+        tasks.reserveCapacity(rawGroups.count)
+
+        for members in rawGroups {
+            let group = members.sorted { keys[$0] < keys[$1] }
+            for (pos, g) in group.enumerated() { globalToLocal[g] = pos }
+            var indices: [Int] = []
+            for i in group {
+                for k in touching[i] where !counted[k] {
+                    counted[k] = true
+                    indices.append(k)
+                }
+            }
+            indices.sort()
+            var localTerms: [BalancedTerm] = []
+            localTerms.reserveCapacity(indices.count)
+            for (lk, k) in indices.enumerated() {
+                edgeToLocal[k] = lk
+                let t = terms[k]
+                localTerms.append(BalancedTerm(
+                    i: globalToLocal[t.i], j: globalToLocal[t.j],
+                    weight: t.weight, exposureDifference: t.exposureDifference,
+                    lightnessWeight: t.lightnessWeight,
+                    earlier: t.earlier, earlierCount: t.earlierCount,
+                    later: t.later, laterCount: t.laterCount
+                ))
+            }
+            var touchStart: [Int] = []
+            touchStart.reserveCapacity(group.count &+ 1)
+            var touchIdx: [Int] = []
+            touchIdx.reserveCapacity(indices.count &* 2)
+            var localP0: [Double] = []
+            localP0.reserveCapacity(group.count)
+            var localBounds: [ClosedRange<Double>] = []
+            localBounds.reserveCapacity(group.count)
+            touchStart.append(0)
+            for g in group {
+                localP0.append(p0[g])
+                localBounds.append(bounds[g])
+                for k in touching[g] { touchIdx.append(edgeToLocal[k]) }
+                touchStart.append(touchIdx.count)
+            }
+            tasks.append(BalancedGroupTask(globalMembers: group, localP0: localP0, localBounds: localBounds,
+                                           localTerms: localTerms, touchStart: touchStart, touchIdx: touchIdx))
+        }
+
+        let prunes = terms.allSatisfy { $0.weight >= 0 && $0.lightnessWeight >= 0 }
+
+        curves.withUnsafeBufferPointer { curveBuf in
+            let curvePtr = curveBuf.baseAddress!
+            if tasks.count == 1 {
+                let solved = solveBalancedGroup(Placing.self, tasks[0], step: step, prunes: prunes, curvePtr: curvePtr)
+                for (pos, g) in tasks[0].globalMembers.enumerated() { result[g] = solved[pos] }
+            } else {
+                var outputs = [[Float]](repeating: [], count: tasks.count)
+                let readCurve = SolverRead(value: curvePtr)
+                let readTasks = SolverRead(value: tasks)
+                outputs.withUnsafeMutableBufferPointer { outBuf in
+                    let out = SolverWrite(ptr: outBuf.baseAddress!)
+                    DispatchQueue.concurrentPerform(iterations: tasks.count) { t in
+                        out.store(solveBalancedGroup(Placing.self, readTasks.value[t], step: step, prunes: prunes, curvePtr: readCurve.value), at: t)
+                    }
+                }
+                for (t, task) in tasks.enumerated() {
+                    let solved = outputs[t]
+                    for (pos, g) in task.globalMembers.enumerated() { result[g] = solved[pos] }
+                }
+            }
+        }
+        return result
     }
 
     @inline(__always)
-    static func balancedMinimum(_ current: Double, _ limits: ClosedRange<Double>, prunes: Bool,
-                                _ loss: (_ x: Double, _ below: Double) -> Double) -> Double {
+    static func balancedMinimumWithCost(_ current: Double, _ limits: ClosedRange<Double>, prunes: Bool,
+                                        _ loss: (_ x: Double, _ below: Double) -> Double) -> (Double, Double) {
         var best = current, cost = loss(current, .nan)
         var step = (limits.upperBound - limits.lowerBound) / 12
         for k in 0...12 {
@@ -507,16 +641,22 @@ extension SequenceAims {
                 }
             }
         }
-        return best
+        return (best, cost)
+    }
+
+    @inline(__always)
+    static func balancedMinimum(_ current: Double, _ limits: ClosedRange<Double>, prunes: Bool,
+                                _ loss: (_ x: Double, _ below: Double) -> Double) -> Double {
+        balancedMinimumWithCost(current, limits, prunes: prunes, loss).0
     }
 
     @inline(__always)
     static func balancedScreenedMinimum(_ current: Double, _ limits: ClosedRange<Double>, prunes: Bool,
                                         screen: (_ x: Double) -> Double,
-                                        _ loss: (_ x: Double, _ below: Double) -> Double) -> Double {
+                                        _ loss: (_ x: Double, _ below: Double) -> Double) -> (Double, Double) {
         var best = current, cost = loss(current, .nan)
         var step = (limits.upperBound - limits.lowerBound) / 12
-        return withUnsafeTemporaryAllocation(of: Double.self, capacity: 26) { buffer -> Double in
+        return withUnsafeTemporaryAllocation(of: Double.self, capacity: 26) { buffer -> (Double, Double) in
             let xs = buffer.baseAddress!, screens = xs + 13
             @inline(__always)
             func tryValue(_ n: Int, past limit: Double) {
@@ -540,7 +680,7 @@ extension SequenceAims {
                 limit = prunes ? cost * BalancedLoss.margin : .nan
                 for n in 0..<6 where limits.contains(xs[n]) { tryValue(n, past: limit) }
             }
-            return best
+            return (best, cost)
         }
     }
 
@@ -548,22 +688,230 @@ extension SequenceAims {
     static func balancedFrame<Placing>(_ current: Double, _ limits: ClosedRange<Double>, own: Double, sides: UnsafePointer<BalancedSide>,
                                        count: Int, reader: BalancedReader<Placing>, scratch: UnsafeMutablePointer<Double>,
                                        prunes: Bool) -> Double {
+        let boundShift = Double(AutoPrint.bound)
+        let perStep = reader.perStep
+        let lo = limits.lowerBound, hi = limits.upperBound
+
         if count == 1 {
             let side = sides[0]
-            return balancedScreenedMinimum(current, limits, prunes: prunes, screen: { x in
-                let d = x - own
-                let ev = (side.exposureDifference + side.sign * (x - side.other)) / 0.25
-                let difference = side.sign * (reader.light(side.start, side.count, x) - side.otherLight)
-                return d * d + BalancedLoss.lowerTerm(side.weight, side.lightnessWeight, ev, difference)
-            }) { x, bound in
+            let cBase = side.curveBase
+            let maxK = side.count &- 2
+            let scale01 = side.sign * 0.1
+            let w2 = 2.0 * side.weight, v2 = 2.0 * side.wLW
+            let slE = side.evSlope
+
+            @inline(__always)
+            func evalLoss1(_ x: Double, _ bound: Double) -> Double {
                 let d = x - own
                 let cost = d * d
-                let ev = (side.exposureDifference + side.sign * (x - side.other)) / 0.25
-                let difference = side.sign * (reader.light(side.start, side.count, x) - side.otherLight)
-                let lower = cost + BalancedLoss.lowerTerm(side.weight, side.lightnessWeight, ev, difference)
-                if cost >= bound || lower >= bound * BalancedLoss.margin { return lower }
-                return cost + BalancedLoss.term(side.weight, side.lightnessWeight, ev, difference)
+                if cost >= bound { return cost }
+                let ev = side.evBase + slE * x
+                let t = Placing.place(x + boundShift, step: reader.step, perStep: perStep)
+                let k = min(max(0, Int(t)), maxK)
+                let light = Double(cBase[k]) + (t - Double(k)) * Double(cBase[k &+ 1] - cBase[k])
+                let l = (light - side.otherLight) * scale01
+                let a = ev * ev, b = l * l
+                let lower = cost + BalancedLoss.lowerTermAB(side.weight, side.wLW, a, b)
+                if lower >= bound * BalancedLoss.margin { return lower }
+                return cost + side.weight * log1p(a) + side.wLW * log1p(b)
             }
+
+            @inline(__always)
+            func newton1(_ start: Double, _ wLo: Double, _ wHi: Double) -> (Double, Bool) {
+                var x = min(wHi, max(wLo, start))
+                for _ in 0..<8 {
+                    let t = Placing.place(x + boundShift, step: reader.step, perStep: perStep)
+                    let k = min(max(0, Int(t)), maxK)
+                    let c0 = cBase[k]
+                    let dy = Double(cBase[k &+ 1] - c0) * scale01
+                    let l = (Double(c0) - side.otherLight) * scale01 + (t - Double(k)) * dy
+                    let slL = dy * perStep
+                    let ev = side.evBase + slE * x
+                    let ev2 = ev * ev, invE = 1.0 / (1.0 + ev2)
+                    let l2 = l * l, invL = 1.0 / (1.0 + l2)
+                    let g = 2.0 * (x - own) + w2 * slE * ev * invE + v2 * slL * l * invL
+                    if abs(g) <= 1e-11 { return (x, true) }
+                    let h = 2.0 + w2 * slE * slE * (1.0 - ev2) * (invE * invE) + v2 * slL * slL * (1.0 - l2) * (invL * invL)
+                    if h <= 1e-9 { return (x, false) }
+                    let next = min(wHi, max(wLo, x - g / h))
+                    let dx = abs(next - x)
+                    x = next
+                    if dx <= 1e-8 { return (x, true) }
+                }
+                return (x, false)
+            }
+
+            var best = current
+            var cost = evalLoss1(current, .nan)
+            if cost == 0 { return best }
+            var (xN, conv) = newton1(current, lo, hi)
+            if xN != current {
+                let cN = evalLoss1(xN, prunes ? cost : .nan)
+                if cN < cost { best = xN; cost = cN }
+            }
+            let coarseStep = (hi - lo) / 12.0
+            var coarseBeat = false
+            for idx in 0...12 {
+                let x = min(hi, lo + Double(idx) * coarseStep)
+                let c = evalLoss1(x, prunes ? cost : .nan)
+                if c < cost { best = x; cost = c; coarseBeat = true }
+            }
+            if coarseBeat {
+                let wLo = max(lo, best - coarseStep), wHi = min(hi, best + coarseStep)
+                (xN, conv) = newton1(best, wLo, wHi)
+                if xN != best {
+                    let cN = evalLoss1(xN, prunes ? cost : .nan)
+                    if cN < cost { best = xN; cost = cN }
+                }
+            }
+            if !conv {
+                var st = coarseStep
+                while st > 1.0 / 65536 {
+                    st /= 4
+                    let center = best
+                    for k in -3...3 where k != 0 {
+                        let x = center + Double(k) * st
+                        if limits.contains(x) {
+                            let c = evalLoss1(x, prunes ? cost : .nan)
+                            if c < cost { best = x; cost = c }
+                        }
+                    }
+                }
+            }
+            return best
+        }
+
+        var uniformCount = sides[0].count
+        for n in 1..<count {
+            if sides[n].count != uniformCount { uniformCount = -1; break }
+        }
+        if uniformCount >= 2 {
+            let maxK = uniformCount &- 2
+            let aBuf = scratch
+            let bBuf = scratch + count
+            let y0Buf = bBuf + count
+            let dyBuf = y0Buf + count
+            var cachedK = -1
+
+            @inline(__always)
+            func loadSeg(_ k: Int) {
+                if k != cachedK {
+                    cachedK = k
+                    for n in 0..<count {
+                        let s = sides[n]
+                        let cBase = s.curveBase
+                        let c0 = cBase[k]
+                        let sc = s.sign * 0.1
+                        y0Buf[n] = (Double(c0) - s.otherLight) * sc
+                        dyBuf[n] = Double(cBase[k &+ 1] - c0) * sc
+                    }
+                }
+            }
+
+            @inline(__always)
+            func evalLoss(_ x: Double, _ bound: Double) -> Double {
+                let d = x - own
+                var cost = d * d
+                if cost >= bound { return cost }
+                let t = Placing.place(x + boundShift, step: reader.step, perStep: perStep)
+                let k = min(max(0, Int(t)), maxK)
+                let frac = t - Double(k)
+                loadSeg(k)
+                let limit = bound * BalancedLoss.margin
+                var lower = cost
+                for n in 0..<count {
+                    let s = sides[n]
+                    let ev = s.evBase + s.evSlope * x
+                    let l = y0Buf[n] + frac * dyBuf[n]
+                    let a = ev * ev, b = l * l
+                    aBuf[n] = a; bBuf[n] = b
+                    lower += BalancedLoss.lowerTermAB(s.weight, s.wLW, a, b)
+                    if lower >= limit { return lower }
+                }
+                for n in 0..<count {
+                    let s = sides[n]
+                    cost += s.weight * log1p(aBuf[n]) + s.wLW * log1p(bBuf[n])
+                    if cost >= bound { return cost }
+                }
+                return cost
+            }
+
+            @inline(__always)
+            func newtonU(_ start: Double, _ wLo: Double, _ wHi: Double) -> (Double, Bool) {
+                var x = min(wHi, max(wLo, start))
+                for _ in 0..<8 {
+                    let t = Placing.place(x + boundShift, step: reader.step, perStep: perStep)
+                    let k = min(max(0, Int(t)), maxK)
+                    let frac = t - Double(k)
+                    loadSeg(k)
+                    var g = 2.0 * (x - own)
+                    var h = 2.0
+                    for n in 0..<count {
+                        let s = sides[n]
+                        let ev = s.evBase + s.evSlope * x
+                        let ev2 = ev * ev
+                        let invE = 1.0 / (1.0 + ev2)
+                        let slE = s.evSlope
+                        let w2 = 2.0 * s.weight
+                        g += w2 * slE * ev * invE
+                        h += w2 * slE * slE * (1.0 - ev2) * (invE * invE)
+
+                        let l = y0Buf[n] + frac * dyBuf[n]
+                        let slL = dyBuf[n] * perStep
+                        let l2 = l * l
+                        let invL = 1.0 / (1.0 + l2)
+                        let v2 = 2.0 * s.wLW
+                        g += v2 * slL * l * invL
+                        h += v2 * slL * slL * (1.0 - l2) * (invL * invL)
+                    }
+                    if abs(g) <= 1e-11 { return (x, true) }
+                    if h <= 1e-9 { return (x, false) }
+                    let next = min(wHi, max(wLo, x - g / h))
+                    let dx = abs(next - x)
+                    x = next
+                    if dx <= 1e-8 { return (x, true) }
+                }
+                return (x, false)
+            }
+
+            var best = current
+            var cost = evalLoss(current, .nan)
+            if cost == 0 { return best }
+            var (xN, conv) = newtonU(current, lo, hi)
+            if xN != current {
+                let cN = evalLoss(xN, prunes ? cost : .nan)
+                if cN < cost { best = xN; cost = cN }
+            }
+            let coarseStep = (hi - lo) / 12.0
+            var coarseBeat = false
+            for idx in 0...12 {
+                let x = min(hi, lo + Double(idx) * coarseStep)
+                let c = evalLoss(x, prunes ? cost : .nan)
+                if c < cost { best = x; cost = c; coarseBeat = true }
+            }
+            if coarseBeat {
+                let wLo = max(lo, best - coarseStep), wHi = min(hi, best + coarseStep)
+                (xN, conv) = newtonU(best, wLo, wHi)
+                if xN != best {
+                    let cN = evalLoss(xN, prunes ? cost : .nan)
+                    if cN < cost { best = xN; cost = cN }
+                }
+            }
+            if !conv {
+                var st = coarseStep
+                while st > 1.0 / 65536 {
+                    st /= 4
+                    let center = best
+                    for k in -3...3 where k != 0 {
+                        let x = center + Double(k) * st
+                        if limits.contains(x) {
+                            let c = evalLoss(x, prunes ? cost : .nan)
+                            if c < cost { best = x; cost = c }
+                        }
+                    }
+                }
+            }
+            return best
         }
         return balancedMinimum(current, limits, prunes: prunes) { x, bound in
             let d = x - own
@@ -572,15 +920,20 @@ extension SequenceAims {
             let limit = bound * BalancedLoss.margin
             var lower = cost
             for n in 0..<count {
-                let side = sides[n]
-                let ev = (side.exposureDifference + side.sign * (x - side.other)) / 0.25
-                let difference = side.sign * (reader.light(side.start, side.count, x) - side.otherLight)
-                scratch[2 &* n] = ev; scratch[2 &* n &+ 1] = difference
-                lower += BalancedLoss.lowerTerm(side.weight, side.lightnessWeight, ev, difference)
+                let s = sides[n]
+                let ev = s.evBase + s.evSlope * x
+                let t = Placing.place(x + boundShift, step: reader.step, perStep: reader.perStep)
+                let k = min(max(0, Int(t)), s.count &- 2)
+                let light = Double(s.curveBase[k]) + (t - Double(k)) * Double(s.curveBase[k &+ 1] - s.curveBase[k])
+                let l = s.sign * (light - s.otherLight) * 0.1
+                let a = ev * ev, b = l * l
+                scratch[2 &* n] = a; scratch[2 &* n &+ 1] = b
+                lower += BalancedLoss.lowerTermAB(s.weight, s.wLW, a, b)
                 if lower >= limit { return lower }
             }
             for n in 0..<count {
-                cost += BalancedLoss.term(sides[n].weight, sides[n].lightnessWeight, scratch[2 &* n], scratch[2 &* n &+ 1])
+                let s = sides[n]
+                cost += s.weight * log1p(scratch[2 &* n]) + s.wLW * log1p(scratch[2 &* n &+ 1])
                 if cost >= bound { return cost }
             }
             return cost
@@ -588,49 +941,198 @@ extension SequenceAims {
     }
 
     @inline(never)
-    static func balancedOffset<Placing>(_ limits: ClosedRange<Double>, group: UnsafeBufferPointer<Int>, indices: UnsafeBufferPointer<Int>,
-                                        levels p: UnsafeMutableBufferPointer<Double>, prior p0: UnsafeBufferPointer<Double>,
-                                        terms: UnsafeBufferPointer<BalancedTerm>, reader: BalancedReader<Placing>,
-                               scratch: UnsafeMutablePointer<Double>, prunes: Bool) -> Double {
-        if group.count == 2, indices.count == 1 {
-            let e = terms[indices[0]], a = group[0], b = group[1]
+    static func balancedOffset<Placing>(_ limits: ClosedRange<Double>, frameCount m: Int, edgeCount: Int,
+                                        levels p: UnsafePointer<Double>, prior p0: UnsafePointer<Double>,
+                                        terms: UnsafePointer<BalancedTerm>, reader: BalancedReader<Placing>,
+                                        scratch: UnsafeMutablePointer<Double>,
+                                        frameK: UnsafeMutablePointer<Int32>, frameFrac: UnsafeMutablePointer<Double>,
+                                        prunes: Bool) -> (Double, Double) {
+        var priorA = 0.0, priorB = 0.0
+        for i in 0..<m {
+            let d = p[i] - p0[i]
+            priorA += d * d
+            priorB += d
+        }
+        priorB *= 2.0
+        let priorC = Double(m)
+
+        // (p[j] + offset) - (p[i] + offset) == p[j] - p[i], so the EV term is constant across all offset probes!
+        var evCostSum = 0.0
+        var uniformCount = edgeCount > 0 ? terms[0].earlierCount : 0
+        for n in 0..<edgeCount {
+            let e = terms[n]
+            let ev = (e.exposureDifference + (p[e.j] - p[e.i])) * 4.0
+            evCostSum += e.weight * log1p(ev * ev)
+            if e.earlierCount != uniformCount || e.laterCount != uniformCount { uniformCount = -1 }
+        }
+        let boundShift = Double(AutoPrint.bound)
+        let curve = reader.curve
+
+        if m == 2 && edgeCount == 1 {
+            let e = terms[0]
+            let wLW = e.weight * e.lightnessWeight
             return balancedScreenedMinimum(0, limits, prunes: prunes, screen: { offset in
-                let da = p[a] + offset - p0[a], db = p[b] + offset - p0[b]
-                let (ev, difference) = reader.differences(e, p[e.i] + offset, p[e.j] + offset)
-                return da * da + db * db + BalancedLoss.lowerTerm(e.weight, e.lightnessWeight, ev, difference)
+                let base = priorA + offset * (priorB + offset * priorC) + evCostSum
+                let l = (reader.light(e.later, e.laterCount, p[e.j] + offset) - reader.light(e.earlier, e.earlierCount, p[e.i] + offset)) * 0.1
+                return base + BalancedLoss.lowerTermSingle(wLW, l * l)
             }) { offset, bound in
-                balancedTotal(offset, below: bound, group: group, indices: indices, levels: p, prior: p0, terms: terms,
-                              reader: reader, scratch: scratch)
+                let base = priorA + offset * (priorB + offset * priorC) + evCostSum
+                if base >= bound { return base }
+                let l = (reader.light(e.later, e.laterCount, p[e.j] + offset) - reader.light(e.earlier, e.earlierCount, p[e.i] + offset)) * 0.1
+                let b = l * l
+                let lower = base + BalancedLoss.lowerTermSingle(wLW, b)
+                if lower >= bound * BalancedLoss.margin { return lower }
+                return base + wLW * log1p(b)
             }
         }
-        return balancedMinimum(0, limits, prunes: prunes) { offset, bound in
-            balancedTotal(offset, below: bound, group: group, indices: indices, levels: p, prior: p0, terms: terms,
-                          reader: reader, scratch: scratch)
+
+        if uniformCount >= 2 {
+            let maxK = uniformCount &- 2
+            let lo = limits.lowerBound, hi = limits.upperBound
+            let perStep = reader.perStep
+
+            @inline(__always)
+            func evalOffset(_ offset: Double, _ bound: Double) -> Double {
+                var sum = priorA + offset * (priorB + offset * priorC) + evCostSum
+                if sum >= bound { return sum }
+                for i in 0..<m {
+                    let t = Placing.place(p[i] + offset + boundShift, step: reader.step, perStep: perStep)
+                    let k = min(max(0, Int(t)), maxK)
+                    frameK[i] = Int32(k)
+                    frameFrac[i] = t - Double(k)
+                }
+                let limit = bound * BalancedLoss.margin
+                var lower = sum
+                for n in 0..<edgeCount {
+                    let e = terms[n]
+                    let kj = Int(frameK[e.j]), fj = frameFrac[e.j]
+                    let ki = Int(frameK[e.i]), fi = frameFrac[e.i]
+                    let lj = Double(curve[e.later &+ kj]) + fj * Double(curve[e.later &+ kj &+ 1] - curve[e.later &+ kj])
+                    let li = Double(curve[e.earlier &+ ki]) + fi * Double(curve[e.earlier &+ ki &+ 1] - curve[e.earlier &+ ki])
+                    let l = (lj - li) * 0.1
+                    let b = l * l
+                    scratch[n] = b
+                    lower += BalancedLoss.lowerTermSingle(e.weight * e.lightnessWeight, b)
+                    if lower >= limit { return lower }
+                }
+                for n in 0..<edgeCount {
+                    let e = terms[n]
+                    sum += e.weight * e.lightnessWeight * log1p(scratch[n])
+                    if sum >= bound { return sum }
+                }
+                return sum
+            }
+
+            @inline(__always)
+            func newtonOffset(_ start: Double, _ wLo: Double, _ wHi: Double) -> (Double, Bool) {
+                var x = min(wHi, max(wLo, start))
+                for _ in 0..<8 {
+                    for i in 0..<m {
+                        let t = Placing.place(p[i] + x + boundShift, step: reader.step, perStep: perStep)
+                        let k = min(max(0, Int(t)), maxK)
+                        frameK[i] = Int32(k)
+                        frameFrac[i] = t - Double(k)
+                    }
+                    var g = priorB + 2.0 * priorC * x
+                    var h = 2.0 * priorC
+                    for n in 0..<edgeCount {
+                        let e = terms[n]
+                        let kj = Int(frameK[e.j]), fj = frameFrac[e.j]
+                        let ki = Int(frameK[e.i]), fi = frameFrac[e.i]
+                        let cj0 = curve[e.later &+ kj], dlj = Double(curve[e.later &+ kj &+ 1] - cj0)
+                        let ci0 = curve[e.earlier &+ ki], dli = Double(curve[e.earlier &+ ki &+ 1] - ci0)
+                        let l = ((Double(cj0) + fj * dlj) - (Double(ci0) + fi * dli)) * 0.1
+                        let sl = (dlj - dli) * (0.1 * perStep)
+                        let l2 = l * l
+                        let inv = 1.0 / (1.0 + l2)
+                        let v2 = 2.0 * e.weight * e.lightnessWeight
+                        g += v2 * sl * l * inv
+                        h += v2 * sl * sl * (1.0 - l2) * (inv * inv)
+                    }
+                    if abs(g) <= 1e-11 { return (x, true) }
+                    if h <= 1e-9 { return (x, false) }
+                    let next = min(wHi, max(wLo, x - g / h))
+                    let dx = abs(next - x)
+                    x = next
+                    if dx <= 1e-8 { return (x, true) }
+                }
+                return (x, false)
+            }
+
+            var best = 0.0
+            var cost = evalOffset(0.0, .nan)
+            var (xN, conv) = newtonOffset(0.0, lo, hi)
+            if xN != 0.0 {
+                let cN = evalOffset(xN, prunes ? cost : .nan)
+                if cN < cost { best = xN; cost = cN }
+            }
+            let coarseStep = (hi - lo) / 12.0
+            var coarseBeat = false
+            for idx in 0...12 {
+                let x = min(hi, lo + Double(idx) * coarseStep)
+                let c = evalOffset(x, prunes ? cost : .nan)
+                if c < cost { best = x; cost = c; coarseBeat = true }
+            }
+            if coarseBeat {
+                let wLo = max(lo, best - coarseStep), wHi = min(hi, best + coarseStep)
+                (xN, conv) = newtonOffset(best, wLo, wHi)
+                if xN != best {
+                    let cN = evalOffset(xN, prunes ? cost : .nan)
+                    if cN < cost { best = xN; cost = cN }
+                }
+            }
+            if !conv {
+                var st = coarseStep
+                while st > 1.0 / 65536 {
+                    st /= 4
+                    let center = best
+                    for k in -3...3 where k != 0 {
+                        let x = center + Double(k) * st
+                        if limits.contains(x) {
+                            let c = evalOffset(x, prunes ? cost : .nan)
+                            if c < cost { best = x; cost = c }
+                        }
+                    }
+                }
+            }
+            return (best, cost)
+        }
+
+        return balancedMinimumWithCost(0, limits, prunes: prunes) { offset, bound in
+            var sum = priorA + offset * (priorB + offset * priorC) + evCostSum
+            if sum >= bound { return sum }
+            let limit = bound * BalancedLoss.margin
+            var lower = sum
+            for n in 0..<edgeCount {
+                let e = terms[n]
+                let l = (reader.light(e.later, e.laterCount, p[e.j] + offset) - reader.light(e.earlier, e.earlierCount, p[e.i] + offset)) * 0.1
+                let b = l * l
+                scratch[n] = b
+                lower += BalancedLoss.lowerTermSingle(e.weight * e.lightnessWeight, b)
+                if lower >= limit { return lower }
+            }
+            for n in 0..<edgeCount {
+                let e = terms[n]
+                sum += e.weight * e.lightnessWeight * log1p(scratch[n])
+                if sum >= bound { return sum }
+            }
+            return sum
         }
     }
 
     @inline(__always)
-    static func balancedTotal<Placing>(_ offset: Double, below bound: Double, group: UnsafeBufferPointer<Int>,
-                                       indices: UnsafeBufferPointer<Int>, levels p: UnsafeMutableBufferPointer<Double>,
-                                       prior p0: UnsafeBufferPointer<Double>, terms: UnsafeBufferPointer<BalancedTerm>,
-                                       reader: BalancedReader<Placing>,
-                              scratch: UnsafeMutablePointer<Double>) -> Double {
+    private static func initialLoss<Placing>(levels p: UnsafeBufferPointer<Double>, prior p0: UnsafeBufferPointer<Double>,
+                                             terms: UnsafeBufferPointer<BalancedTerm>, reader: BalancedReader<Placing>) -> Double {
         var sum = 0.0
-        for i in group {
-            let d = p[i] + offset - p0[i]; sum += d * d
+        for i in p.indices {
+            let d = p[i] - p0[i]
+            sum += d * d
         }
-        if sum >= bound { return sum }
-        var lower = sum
-        for (n, k) in indices.enumerated() {
-            let e = terms[k]
-            let (ev, difference) = reader.differences(e, p[e.i] + offset, p[e.j] + offset)
-            scratch[2 &* n] = ev; scratch[2 &* n &+ 1] = difference
-            lower += BalancedLoss.lowerTerm(e.weight, e.lightnessWeight, ev, difference)
-            if lower >= bound * BalancedLoss.margin { return lower }
-        }
-        for (n, k) in indices.enumerated() {
-            sum += BalancedLoss.term(terms[k].weight, terms[k].lightnessWeight, scratch[2 &* n], scratch[2 &* n &+ 1])
-            if sum >= bound { return sum }
+        // The first total has no incumbent to beat. Sum directly without staging two doubles per edge.
+        for e in terms {
+            let (ev, difference) = reader.differences(e, p[e.i], p[e.j])
+            let l = difference * 0.1
+            sum += e.weight * (log1p(ev * ev) + e.lightnessWeight * log1p(l * l))
         }
         return sum
     }
@@ -645,14 +1147,14 @@ extension SequenceAims {
     }
 
     struct BalancedSide {
-        let weight: Double, lightnessWeight: Double
-        let exposureDifference: Double
-        let sign: Double
-        let other: Double, otherLight: Double
-        let start: Int, count: Int
+        let weight: Double, wLW: Double
+        let evBase: Double, evSlope: Double
+        let sign: Double, otherLight: Double
+        let curveBase: UnsafePointer<Float>
+        let count: Int
     }
 
-    protocol BalancedPlacing {
+    protocol BalancedPlacing: Sendable {
         static func place(_ x: Double, step: Double, perStep: Double) -> Double
     }
 
@@ -686,7 +1188,7 @@ extension SequenceAims {
 
         @inline(__always)
         func differences(_ e: BalancedTerm, _ p: Double, _ q: Double) -> (ev: Double, difference: Double) {
-            let ev = (e.exposureDifference + (q - p)) / 0.25
+            let ev = (e.exposureDifference + (q - p)) * 4.0
             return (ev, light(e.later, e.laterCount, q) - light(e.earlier, e.earlierCount, p))
         }
     }
@@ -703,8 +1205,19 @@ extension SequenceAims {
         @inline(__always)
         static func lowerTerm(_ weight: Double, _ lightnessWeight: Double, _ ev: Double, _ difference: Double) -> Double {
             let l = difference * 0.1
-            let a = ev * ev, b = l * l
-            return weight * (2 * (a * (2 + b) + lightnessWeight * b * (2 + a)) / ((2 + a) * (2 + b)))
+            return lowerTermAB(weight, weight * lightnessWeight, ev * ev, l * l)
+        }
+
+        @inline(__always)
+        static func lowerTermAB(_ weight: Double, _ wLW: Double, _ a: Double, _ b: Double) -> Double {
+            let da = 6.0 + a * (6.0 + a)
+            let db = 6.0 + b * (6.0 + b)
+            return 3.0 * (weight * a * (2.0 + a) * db + wLW * b * (2.0 + b) * da) / (da * db)
+        }
+
+        @inline(__always)
+        static func lowerTermSingle(_ wLW: Double, _ b: Double) -> Double {
+            wLW * (3.0 * b * (2.0 + b) / (6.0 + b * (6.0 + b)))
         }
     }
 }

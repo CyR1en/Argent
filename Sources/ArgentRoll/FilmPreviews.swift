@@ -16,8 +16,11 @@ public final class FilmPreviews: @unchecked Sendable {
     private static let log = Logger(subsystem: "camera.argent.Argent", category: "previews")
     public static let previewLongSide = 960
     public static let maximumInteractiveCropDecodeSide = 4912
-    /// Apple's decoder gains nothing from a third concurrent decode (measured).
     public static let concurrentDecodes = 2
+    static func measurementLimit(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory,
+                                 activeProcessorCount: Int = ProcessInfo.processInfo.activeProcessorCount) -> Int {
+        physicalMemory >= 24 << 30 && activeProcessorCount >= 12 ? 4 : concurrentDecodes
+    }
     public static func idlePoolBytes(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
         min(384 << 20, max(64 << 20, Int(min(UInt64(Int.max), physicalMemory / 64))))
     }
@@ -188,6 +191,8 @@ public final class FilmPreviews: @unchecked Sendable {
     private var lenses: [String: LensRecord] = [:]
     private let lensLock = NSLock()
     let decodeQueue = OperationQueue()
+    private let measurementCeiling: Int
+    private var runningMeasurements = (total: 0, classic: 0)
     private let renderQueue = OperationQueue()
     private let linear = NSCache<NSString, LinearEntry>()
     private let renderedImages: RenderedImageCache
@@ -260,6 +265,7 @@ public final class FilmPreviews: @unchecked Sendable {
         self.digests = digests
         self.patches = patches
         self.decoderChoices = decoderChoices
+        measurementCeiling = decoderChoices.route == .raw9 ? Self.measurementLimit() : Self.concurrentDecodes
         self._learnedDecodeTile = learnedDecodeTile
         renderedBytes = RenderedImageCache.budget(filmBytes: filmCacheBytes, frameBytes: frameImageBytes)
         renderedImages = RenderedImageCache(byteLimit: renderedBytes)
@@ -1528,6 +1534,24 @@ public final class FilmPreviews: @unchecked Sendable {
         return entry
     }
 
+    private func adjustMeasurements(_ choice: DecoderChoice, by delta: Int) {
+        runningMeasurements.total += delta
+        if choice == .apple { runningMeasurements.classic += delta }
+        let ceiling = measurementCeiling + min(2, runningMeasurements.classic / 2)
+        let width = min(ceiling, Self.concurrentDecodes + runningMeasurements.total)
+        if decodeQueue.maxConcurrentOperationCount != width { decodeQueue.maxConcurrentOperationCount = width }
+    }
+
+    private func beginParallelMeasurement(_ frame: Frame, choice: DecoderChoice) -> Bool {
+        guard measurementCeiling > Self.concurrentDecodes, !frame.isMerged, !MergeDocument.isDocument(frame.url),
+              !decodeTurns.isDevelopRunning else { return false }
+        return lock.withLock {
+            guard focusedFramePath == nil, !analyses.isEmpty else { return false }
+            adjustMeasurements(choice, by: 1)
+            return true
+        }
+    }
+
     private func sheetDecode(_ frame: Frame, lens: LensSettings, priority: Operation.QueuePriority, generation: UInt64,
                              measuring: Bool) async -> SheetDecode {
         guard isCurrentDecode(generation) else { return .stopped }
@@ -1574,6 +1598,8 @@ public final class FilmPreviews: @unchecked Sendable {
                                         generation: generation, stopped: stopped).map { .decoded($0) } ?? .stopped
                 }
             }
+            let parallel = measuring && beginParallelMeasurement(frame, choice: choice)
+            defer { if parallel { lock.withLock { adjustMeasurements(choice, by: -1) } } }
             var content: SourceDigests.Verified?
             if diskCache != nil {
                 note("sheet-digest \(frame.name) +")
@@ -1609,10 +1635,12 @@ public final class FilmPreviews: @unchecked Sendable {
             var options = DecodeOptions()
             options.maxLongSide = Self.previewLongSide
             options.lensCorrection = false
-            guard decodeTurns.beginPreview(stopped: { stopped() || !self.isCurrentDecode(generation) }) else { return .stopped }
+            func halted() -> Bool { stopped() || !isCurrentDecode(generation) }
+            guard decodeTurns.beginPreview(stopped: halted) else { return .stopped }
             note("sheet-decode \(frame.name) +")
-            let result = try? frames.decode(frame, with: decoder, options: options,
-                                            stopped: { stopped() || !self.isCurrentDecode(generation) })
+            let result = try? frames.decode(frame, stopped: halted) {
+                try decoder.decode($0, options: options, stopped: halted)
+            }
             decodeTurns.endPreview()
             note("sheet-decode \(frame.name) -")
             trimWhenIdle()

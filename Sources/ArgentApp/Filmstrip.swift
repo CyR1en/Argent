@@ -218,35 +218,39 @@ private struct FilmstripThumbnail: View {
         return text + (isFlagged ? ", flagged" : "")
     }
 
-    var body: some View {
-        let isFlagged = model.isFlagged(frame), hasOwn = model.hasFrameEdits(frame)
+    private func thumbnail(hasOwn: Bool, isFlagged: Bool) -> some View {
         let insets = FrameAspect.wellInsets(aspectRatio: FrameAspect.ratio(for: frame, geometry: model.manualAdjustments(for: frame).geometry),
                                            wellWidth: FilmstripWindow.thumbnail)
         let ring = RoundedRectangle(cornerRadius: Metrics.cornerRadius + 2, style: .continuous)
+        return picture
+            .overlay(alignment: .bottomTrailing) {
+                if hasOwn {
+                    Circle().fill(Graphite.dockAccent)
+                        .frame(width: 4, height: 4)
+                        .overlay { Circle().strokeBorder(Color.black.opacity(0.45), lineWidth: 1).padding(-1) }
+                        .padding(3)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if isFlagged {
+                    FlagBadge(side: 9)
+                        .padding(.leading, 3 + insets.horizontal)
+                        .padding(.top, 3 + insets.vertical)
+                        .transition(.lands)
+                }
+            }
+            .overlay(alignment: .topTrailing) { mergedMark(insets: insets) }
+            .overlay {
+                ring.strokeBorder(ringColor, lineWidth: 1)
+                    .padding(-2)
+                    .opacity(!isOpen && (isHovered || isMenuShown) ? 1 : 0)
+            }
+    }
+
+    var body: some View {
+        let isFlagged = model.isFlagged(frame), hasOwn = model.hasFrameEdits(frame)
         Button { open() } label: {
-            picture
-                .overlay(alignment: .bottomTrailing) {
-                    if hasOwn {
-                        Circle().fill(Graphite.dockAccent)
-                            .frame(width: 4, height: 4)
-                            .overlay { Circle().strokeBorder(Color.black.opacity(0.45), lineWidth: 1).padding(-1) }
-                            .padding(3)
-                    }
-                }
-                .overlay(alignment: .topLeading) {
-                    if isFlagged {
-                        FlagBadge(side: 9)
-                            .padding(.leading, 3 + insets.horizontal)
-                            .padding(.top, 3 + insets.vertical)
-                            .transition(.lands)
-                    }
-                }
-                .overlay(alignment: .topTrailing) { mergedMark(insets: insets) }
-                .overlay {
-                    ring.strokeBorder(ringColor, lineWidth: 1)
-                        .padding(-2)
-                        .opacity(!isOpen && (isHovered || isMenuShown) ? 1 : 0)
-                }
+            thumbnail(hasOwn: hasOwn, isFlagged: isFlagged)
         }
         .buttonStyle(.plain)
         .animation(reduceMotion ? nil : Graphite.Motion.land, value: isFlagged)

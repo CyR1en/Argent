@@ -42,6 +42,60 @@ import Testing
 }
 
 @Suite struct LUT3DTests {
+    @Test func halfSamplersNormalizeNarrowDomainsBeforeScalingToTheGrid() throws {
+        let text = "DOMAIN_MAX 2e-38 1 1\n" + LUT3D.identity(size: 17).cubeText(title: "narrow")
+        let lut = try LUT3D.parseCube(text)
+        lut.withSampler { reference in
+            lut.withHalfSampler(lut.cachedHalfTable()) { sampler in
+                var cache = LUT3D.HalfSampler.TetCache()
+                for x: Float in [-1, 0, 1.5e-38, 2e-38, 1] {
+                    let address = SIMD3(x, 0.5, 0.75)
+                    let expected = reference.storedSample(address)
+                    #expect(sampler.storedSample(address) == expected)
+                    #expect(sampler.storedSampleFinite(address) == expected)
+                    #expect(cache.sampleFinite(address, from: sampler) == expected)
+                    let sample = cache.sampleRawWithTet(address, from: sampler)
+                    #expect(LUT3D.half(sample.raw) == expected)
+                }
+            }
+        }
+    }
+
+    @Test func finiteDifferencesAgreeWithSamplingAcrossTetrahedronTies() throws {
+        var values: [Float] = []
+        for z: Float in [0, 1] {
+            for y: Float in [0, 1] {
+                for x: Float in [0, 1] { values += [x * z, y * z, x * y] }
+            }
+        }
+        let lut = try LUT3D(size: 2, values: values)
+        lut.withSampler { sampler in
+            let h: Float = 0.25
+            for i in 0..<125 {
+                let p = SIMD3(Float(i % 5), Float(i / 5 % 5), Float(i / 25)) * h
+                let jacobian = sampler.finiteDiffJacobianUnitFinite(at: p, h: h)
+                for (axis, column) in [jacobian.c0, jacobian.c1, jacobian.c2].enumerated() {
+                    var delta = SIMD3<Float>.zero
+                    delta[axis] = h
+                    let difference = sampler.sample(encoded: p + delta) - sampler.sample(encoded: p - delta)
+                    #expect(column == difference / (2 * h), "axis \(axis) at \(p)")
+                }
+            }
+        }
+    }
+
+    @Test func concurrentHalfTablesStayWithTheirOriginalValues() {
+        let original = LUT3D.identity(size: 41)
+        let expected = original.makeHalfTable()
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in
+            #expect(original.cachedHalfTable() == expected)
+        }
+        var edited = original
+        edited.values[0] = 1
+        #expect(edited.cachedHalfTable()[0].x == 1)
+        #expect(original.cachedHalfTable()[0].x == 0)
+    }
+
     @Test func cubeUsesPerChannelDomainAndClampsOutsideIt() throws {
         let text = "DOMAIN_MIN -1 0.25 0\r\nDOMAIN_MAX 1 0.75 2\r\n"
             + LUT3D.identity(size: 2).cubeText(title: "identity").replacingOccurrences(of: "\n", with: "\r\n")

@@ -5,6 +5,36 @@ import Testing
 @testable import ArgentApp
 
 @MainActor @Suite(.serialized) struct AutoDecisionCullingStateTests {
+    @Test func measurementsInFlightFollowSurvivingURLsAfterRenumbering() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), gate = MeasurementGate()
+            try await AutoDecisionStateTests.open(fixture, in: model, through: gate)
+            defer { AutoDecisionStateTests.close(model, gate) }
+            let frames = try #require(model.roll?.frames), first = try #require(frames.first)
+            let stamp = try #require(SourceStamp.of(first.url))
+            try await gate.waitUntilWaiting(for: frames.count)
+            let pending = try #require(model.analysisTask)
+
+            model.dropFrames([first.url])
+            let survivors = frames.dropFirst(), remaining = try #require(model.roll?.frames)
+            #expect(remaining.map(\.url) == survivors.map(\.url))
+            #expect(remaining.map(\.id) == Array(remaining.indices))
+            gate.openAll(frames)
+            await pending.value
+            await model.balanceTask?.value
+
+            #expect(SourceStamp.of(first.url) == stamp)
+            #expect(model.analysis(for: first) == nil && model.sourceStamp(for: first) == nil)
+            for frame in survivors {
+                #expect(model.analysis(for: frame) == gate.analyses[frame.url.lastPathComponent])
+            }
+            let decision = try #require(model.autoDecision)
+            #expect(model.isBalanced && decision.failed.isEmpty)
+            #expect(Set(decision.aims.keys) == Set(survivors.map(\.url)))
+            #expect(model.printAims == decision.aims)
+        }
+    }
+
     @Test func cullingWhileOpenPreservesTheDecisionThroughReopenAndUntilRebalance() async throws {
         try await AutoDecisionStateTests.withRoll { fixture in
             let model = fixture.model(), gate = MeasurementGate()

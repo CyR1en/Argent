@@ -22,6 +22,24 @@ import Testing
                                  weights: Array(repeating: 1, count: samples.count))
     }
 
+    @Test func eachStockRevisionKeepsItsOwnShadowProtection() throws {
+        var input = try roll([400, 400])
+        let a = input.frames[0].url, b = input.frames[1].url
+        let other = Stock(id: input.stock.id, displayName: "Earlier print", status: "synthetic", boxSpeed: 400,
+                          densityRange: 1.5, negative: .identity(size: 2), print: .identity(size: 17))
+        let descriptor = try #require(input.descriptors[a])
+        func individual(_ stock: Stock) -> PrintAim {
+            AutoDetail.protect(PrintAim(), descriptor: descriptor, analysis: AutoDetailTests.analysis,
+                               stock: stock, controls: input.controls, iso: 400)
+        }
+        let first = individual(input.stock), second = individual(other)
+        #expect(first != second)
+        input.frameStocks[b] = other
+        var aims = [a: PrintAim(), b: PrintAim()]
+        SequenceAims.protectAll(in: input, aims: &aims)
+        #expect(aims == [a: first, b: second])
+    }
+
     @Test func measuredNeighboursCountOnceAndCannotIncreaseALift() throws {
         let input = try roll([400, 800, 1600])
         let limits = AutoDetail.repeatLiftLimits(in: input, links: [pair(0, 1), pair(0, 1), pair(0, 2)],

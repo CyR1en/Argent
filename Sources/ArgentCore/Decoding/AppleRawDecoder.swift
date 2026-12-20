@@ -45,6 +45,9 @@ public final class AppleRawDecoder: RawDecoder {
     }
 
     private let gpu: GPU
+    private let previewPreparation: [ARWLayout.Encoding: NSLock] = [
+        .uncompressed: NSLock(), .compressed: NSLock(), .losslessBayer: NSLock(),
+    ]
     public let contextPerDecode: Bool
 
     /// `contextPerDecode` gives each decode a Core Image context of its own, freed with it.
@@ -71,7 +74,7 @@ public final class AppleRawDecoder: RawDecoder {
     public func decode(_ url: URL, options: DecodeOptions, areaResizedTo size: (width: Int, height: Int),
                        using resize: AreaResize, stopped: () -> Bool) throws -> LinearFrame {
         try autoreleasepool {
-            let prepared = try prepare(url, options: options)
+            let prepared = try prepare(url, options: options, stopped: stopped)
             let extent = prepared.extent, pins = prepared.pins
             let (width, height) = (Int(extent.width), Int(extent.height))
             let output = try gpu.texturePool.acquire(width: size.width, height: size.height)
@@ -110,8 +113,20 @@ public final class AppleRawDecoder: RawDecoder {
         return learned ? gpu.learnedContext : gpu.ciContext
     }
 
-    private func prepare(_ url: URL, options: DecodeOptions) throws -> Prepared {
+    private func prepare(_ url: URL, options: DecodeOptions, stopped: () -> Bool) throws -> Prepared {
         try MergedFrameNeedsMerge.refuse(url)
+        let layout = try? ARWLayout.read(from: url)
+        if contextPerDecode, options.appleDecoder == .learned, options.maxLongSide != nil,
+           !options.fillsMaxLongSide, let encoding = layout?.encoding, let preparation = previewPreparation[encoding] {
+            return try preparation.withLock {
+                guard !stopped() else { throw DecodeError.stopped(url) }
+                return try prepare(url, options: options, layout: layout)
+            }
+        }
+        return try prepare(url, options: options, layout: layout)
+    }
+
+    private func prepare(_ url: URL, options: DecodeOptions, layout: ARWLayout?) throws -> Prepared {
         guard let filter = CIRAWFilter(imageURL: url) else { throw DecodeError.unsupportedFile(url) }
         if options.appleDecoder != .classic, !Self.offers(options.appleDecoder, filter) {
             throw DecodeError.versionUnsupported(url, version: options.appleDecoder.rawValue)
@@ -125,7 +140,6 @@ public final class AppleRawDecoder: RawDecoder {
         // not in proportion (3572 by 2120 for the lossless L sample's 7008 by 4672, measured on macOS 27.2), which would put a mask's
         // field on another aspect in a scaled decode than in the develop's. RAW 7, 8 and 9 report the same at scale 1.
         let native = filter.nativeSize
-        let layout = try? ARWLayout.read(from: url)
         let iso = Self.isoSpeed(of: filter)
         var request = options
         var filled: RawMode.FilledPicture?
@@ -135,7 +149,7 @@ public final class AppleRawDecoder: RawDecoder {
             request.maxLongSide = nil
             request.scale = picture.scale
         }
-        let configured = Self.configure(filter, options: request, iso: iso, layout: layout)
+        let configured = Self.configure(filter, options: request, iso: iso, layout: layout, sensorSize: native)
         var pins = configured.pins
 
         guard let sensorImage = filter.outputImage else { throw DecodeError.noOutput(url) }
@@ -178,22 +192,41 @@ public final class AppleRawDecoder: RawDecoder {
         return width > 0 && height > 0
     }
 
-    private static func tiles(of extent: CGRect, side: Int) -> [CGRect] {
+    static func tiles(of extent: CGRect, side: Int, strips: Bool = false) -> [CGRect] {
+        let edge = CGFloat(side)
+        var width = edge, height = edge
+        if strips {
+            // Full-size RAW 9 spends less time in Core Image when each task spans the short
+            // dimension. Keep the square grid's stop opportunities and cap each task at its area.
+            let short = min(extent.width, extent.height), long = max(extent.width, extent.height)
+            let count = ceil(short / edge) * ceil(long / edge)
+            let depth = ceil(long / count)
+            if depth * short <= edge * edge, ceil(long / depth) == count {
+                (width, height) = extent.width >= extent.height ? (depth, short) : (short, depth)
+            }
+        }
         var tiles: [CGRect] = []
         var y = extent.minY
         while y < extent.maxY {
             var x = extent.minX
             while x < extent.maxX {
-                tiles.append(CGRect(x: x, y: y, width: min(CGFloat(side), extent.maxX - x), height: min(CGFloat(side), extent.maxY - y)))
-                x += CGFloat(side)
+                tiles.append(CGRect(x: x, y: y, width: min(width, extent.maxX - x), height: min(height, extent.maxY - y)))
+                x += width
             }
-            y += CGFloat(side)
+            y += height
         }
         return tiles
     }
 
+    func renderTiles(of extent: CGRect, options: DecodeOptions, pins: DecodePins) -> [CGRect] {
+        let side = pins.tileSize ?? max(Int(extent.width), Int(extent.height))
+        let strips = contextPerDecode && options.learnedTileSize != nil && options.maxLongSide == nil
+            && pins.decoderVersion == Self.learnedDecoderVersion && pins.rawMode != nil && pins.scale == 1 && !pins.lensCorrection
+        return Self.tiles(of: extent, side: side, strips: strips)
+    }
+
     private func decodeNow(_ url: URL, options: DecodeOptions, stopped: () -> Bool) throws -> LinearFrame {
-        let prepared = try prepare(url, options: options)
+        let prepared = try prepare(url, options: options, stopped: stopped)
         let image = prepared.image, extent = prepared.extent, pins = prepared.pins
         let frameTexture = try gpu.texturePool.acquire(width: Int(extent.width), height: Int(extent.height))
         let context = self.context(for: pins)
@@ -206,8 +239,8 @@ public final class AppleRawDecoder: RawDecoder {
         // pixels are the same to the bit (measured 2026-10-29, docs/decoder.md section 18).
         let destination = CIRenderDestination(mtlTexture: frameTexture.texture, commandBuffer: nil)
         destination.colorSpace = gpu.workingColorSpace
-        for rect in Self.tiles(of: extent, side: pins.tileSize ?? max(Int(extent.width), Int(extent.height))) {
-            guard pins.tileSize == nil || !stopped() else { throw DecodeError.stopped(url) }
+        for rect in renderTiles(of: extent, options: options, pins: pins) {
+            guard !stopped() else { throw DecodeError.stopped(url) }
             let task = try context.startTask(toRender: image, from: rect, to: destination,
                                              at: CGPoint(x: rect.minX - extent.minX, y: rect.minY - extent.minY))
             _ = try task.waitUntilCompleted()
@@ -256,6 +289,11 @@ public final class AppleRawDecoder: RawDecoder {
     @discardableResult
     public static func configure(_ filter: CIRAWFilter, options: DecodeOptions, iso: Float?,
                                  layout: ARWLayout? = nil) -> (pins: DecodePins, readback: DecodeReadback) {
+        configure(filter, options: options, iso: iso, layout: layout, sensorSize: nil)
+    }
+
+    private static func configure(_ filter: CIRAWFilter, options: DecodeOptions, iso: Float?,
+                                  layout: ARWLayout?, sensorSize: CGSize?) -> (pins: DecodePins, readback: DecodeReadback) {
         // Apple does not promise the same bits across decoder versions, and a newer macOS
         // can change the default. Version 8 is the default today and covers every a7 IV mode;
         // version 9 covers the Bayer modes (lossless L, uncompressed and lossy compressed).
@@ -263,6 +301,17 @@ public final class AppleRawDecoder: RawDecoder {
             filter.decoderVersion = options.appleDecoder.coreImage
         }
         let learned = filter.decoderVersion.rawValue == learnedDecoderVersion
+
+        let mode = layout.flatMap { BodyProfile.named($0.model)?.mode(for: $0) }
+        // Core Image can repeat expensive setup for queries between adjustments.
+        // On RAW 8 Bayer, moving the size read changes scaled pixels even with identical pins.
+        let groupReads = learned || mode?.encoding == .losslessYCbCr
+        let supportsMoire = groupReads ? filter.isMoireReductionSupported : nil
+        let supportsDetail = !learned || filter.isDetailSupported
+        let supportsColourNoiseReduction = !learned || filter.isColorNoiseReductionSupported
+        // On macOS 27.2.1, reading RAW 9 nativeSize incurs the first-use cost of full-size output even for a preview.
+        let knownSize = learned ? sensorSize : nil
+        let native = groupReads && options.maxLongSide != nil ? knownSize ?? filter.nativeSize : nil
 
         filter.boostAmount = 0
         filter.boostShadowAmount = 0
@@ -282,7 +331,7 @@ public final class AppleRawDecoder: RawDecoder {
         // fine fabric, so it stays on everywhere. About 21 ms, 5 percent of a full-size decode.
         // Decoder 9 reports it unsupported.
         var moireReduction: Float?
-        if filter.isMoireReductionSupported {
+        if supportsMoire ?? filter.isMoireReductionSupported {
             filter.moireReductionAmount = 1
             moireReduction = 1
         }
@@ -290,7 +339,7 @@ public final class AppleRawDecoder: RawDecoder {
         // no detail control, so it is left alone and recorded as absent.
         filter.contrastAmount = 0
         var detail: Float?
-        if !learned || filter.isDetailSupported {
+        if supportsDetail {
             filter.detailAmount = 0
             detail = filter.detailAmount
         }
@@ -300,11 +349,11 @@ public final class AppleRawDecoder: RawDecoder {
         filter.extendedDynamicRangeAmount = 1
 
         let gainStops = ExposureAnchor.gainStops(iso: iso)
-        let mode = layout.flatMap { BodyProfile.named($0.model)?.mode(for: $0) }
         let modeStops = mode?.exposureStops ?? 0
         filter.exposure = gainStops + modeStops
         let scale = options.maxLongSide.map { maxLongSide -> Float in
-            let longSide = Float(max(filter.nativeSize.width, filter.nativeSize.height))
+            let size = native ?? filter.nativeSize
+            let longSide = Float(max(size.width, size.height))
             return longSide > 0 ? min(1, Float(maxLongSide) / longSide) : options.scale
         } ?? options.scale
         let trim = layout.flatMap { layout in mode?.trim(for: layout, scale: scale) } ?? (columns: 0, rows: 0)
@@ -317,7 +366,7 @@ public final class AppleRawDecoder: RawDecoder {
         filter.luminanceNoiseReductionAmount = luminance
         // RAW 9's network removes colour noise itself and offers no control: not set, recorded absent.
         var colour: Float?
-        if !learned || filter.isColorNoiseReductionSupported {
+        if supportsColourNoiseReduction {
             filter.colorNoiseReductionAmount = options.colorNoiseReduction
             colour = filter.colorNoiseReductionAmount
         }

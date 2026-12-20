@@ -48,7 +48,7 @@ extension RollModel {
     func measurementArrived(for url: URL) {
         if analyses[url] != nil, autoDecision?.failed.contains(url) == true { decidedAims[url] = nil }
         if isBalanced, decidedAims[url] != nil { return }
-        unsettle()
+        unsettle(updating: url)
     }
 
     func forgetDecision(for url: URL) {
@@ -58,12 +58,17 @@ extension RollModel {
         descriptors[url] = nil
     }
 
-    func unsettle() {
+    func unsettle(updating url: URL? = nil) {
         if isBalanced { isBalanced = false }
         balanceGeneration &+= 1
         balanceTask?.cancel()
         balanceTask = nil
-        refreshAims()
+        if let url {
+            let aim = currentAim(for: url)
+            if printAims[url] != aim { printAims[url] = aim }
+        } else {
+            refreshAims()
+        }
         balanceIfReady()
     }
 
@@ -81,14 +86,14 @@ extension RollModel {
         descriptors = [:]
     }
 
+    private func currentAim(for url: URL) -> PrintAim? {
+        decidedAims[url] ?? analyses[url].map(AutoDecisions.ownAim)
+    }
+
     func refreshAims() {
         var aims: [URL: PrintAim] = [:]
         for frame in roll?.frames ?? [] {
-            if let decided = decidedAims[frame.url] {
-                aims[frame.url] = decided
-            } else if let analysis = analyses[frame.url] {
-                aims[frame.url] = AutoDecisions.ownAim(analysis)
-            }
+            aims[frame.url] = currentAim(for: frame.url)
         }
         if aims != printAims { printAims = aims }
     }
@@ -119,6 +124,7 @@ extension RollModel {
     func balanceIfReady() {
         guard !isBalanced, balanceTask == nil, let roll, !roll.frames.isEmpty, let stock = currentStock,
               manualRestoreTask == nil else { return }
+        guard analyses.count + measurementFailures.count >= roll.frames.count else { return }
         let frames = balanceFrames(in: roll)
         guard frames.allSatisfy(isMeasured) else { return }
         if admitArrivals(frames) { return }

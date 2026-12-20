@@ -300,6 +300,239 @@ public struct RollControls: Sendable, Equatable, Hashable, Codable {
         }
         return scaled(lo)
     }
+
+    struct LevelPlan: Sendable {
+        let isMonochrome: Bool
+        let ratedStops: Float
+        let labPrintBalance: SIMD3<Float>
+        let map: PrintExposureMap
+        let encoding: LogEncoding
+        let layer: LayerExposure?
+        let negDomainMin: SIMD3<Float>
+        let negDomainMax: SIMD3<Float>
+        let atBox: SIMD3<Float>
+        let needsSafeFiltration: Bool
+        let fixedFiltration: SIMD3<Float>
+        let rb: Float
+        let floorRB: Float
+        let locusShare: Float
+        let duv: Float
+        let sceneWarm: SIMD3<Float>
+
+        @inline(__always)
+        private func dye(_ stops: SIMD3<Float>, negative: LUT3D.Sampler) -> SIMD3<Float> {
+            let midGray = layer == nil ? encoding.midGray : LayerExposure.midGray
+            let channels = GamutCompression.compress(midGray * SIMD3(exp2(stops.x), exp2(stops.y), exp2(stops.z)))
+            if let layer {
+                return negative.sample(encoded: layer.address(layer.exposure(channels),
+                                                              domainMin: negDomainMin, domainMax: negDomainMax))
+            }
+            return negative.sample(encoded: SIMD3(encoding.encode(channels.x), encoding.encode(channels.y), encoding.encode(channels.z)))
+        }
+
+        @inline(__always)
+        private func grayComp(_ stops: SIMD3<Float>, negative: LUT3D.Sampler) -> SIMD3<Float> {
+            if layer == nil && stops == .zero { return .zero }
+            let shifted = dye(stops, negative: negative)
+            return map.stops(offset: -(shifted - atBox))
+        }
+
+        @inline(__always)
+        func resolve(level: Float, negative: LUT3D.Sampler, print: LUT3D.Sampler) -> (labBalance: SIMD3<Float>, printOffset: SIMD3<Float>) {
+            let baseLevel = ratedStops + level
+            if isMonochrome {
+                let stops = SIMD3<Float>(repeating: baseLevel)
+                let balance = grayComp(stops, negative: negative)
+                return (balance, map.offset(stops: balance))
+            }
+            let filtration: SIMD3<Float>
+            if needsSafeFiltration {
+                @inline(__always) func scaled(_ scale: Float) -> SIMD3<Float> {
+                    AutoBalance.luminanceNormalized(AutoBalance.cast(redBlue: rb * scale, greenMagenta: locusShare * scale + duv))
+                }
+                @inline(__always) func offset(_ stops: SIMD3<Float>) -> SIMD3<Float> {
+                    if layer == nil && stops == .zero { return .zero }
+                    return map.offset(along: map.stops(offset: -(dye(stops, negative: negative) - atBox)))
+                }
+                @inline(__always) func printed(_ amounts: SIMD3<Float>) -> SIMD3<Float> {
+                    print.sample(encoded: amounts.clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1)))
+                }
+                let baseVec = SIMD3<Float>(repeating: baseLevel)
+                let baseOffset = offset(baseVec)
+                let shadowStops = baseVec - SIMD3(repeating: 4.5)
+                let baseBlack = printed(dye(shadowStops, negative: negative) + baseOffset)
+                let orangeOffset = SIMD3<Float>(0.8, -0.2, -2.5)
+                let baseOrange = printed(dye(baseVec + orangeOffset, negative: negative) + baseOffset)
+                let maxOrangeRatio = min(max(baseOrange.z / max(baseOrange.y, 1e-4) + 0.30, 0.52), 0.68)
+                let shadowDye = dye(shadowStops + sceneWarm, negative: negative)
+                let orangeDye = dye(baseVec + sceneWarm + orangeOffset, negative: negative)
+                @inline(__always) func isSafe(_ f: SIMD3<Float>) -> Bool {
+                    let balance = offset(baseVec + f)
+                    let shadow = printed(shadowDye + balance)
+                    if shadow.z > baseBlack.z + 0.016 || shadow.z - max(shadow.x, shadow.y) > 0.016 { return false }
+                    let orange = printed(orangeDye + balance)
+                    return !(orange.z / max(orange.y, 1e-4) > maxOrangeRatio)
+                }
+                let full = scaled(1)
+                if isSafe(full) {
+                    filtration = full
+                } else {
+                    var lo = min(floorRB / rb, 1), hi: Float = 1
+                    for _ in 0..<8 {
+                        let mid = (lo + hi) * 0.5
+                        if isSafe(scaled(mid)) { lo = mid } else { hi = mid }
+                    }
+                    filtration = scaled(lo)
+                }
+            } else {
+                filtration = fixedFiltration
+            }
+            let exposure = SIMD3<Float>(repeating: baseLevel) + filtration
+            let balance = labPrintBalance + grayComp(exposure, negative: negative)
+            return (balance, map.offset(stops: balance))
+        }
+    }
+
+    func levelPlan(for stock: Stock, resolved: Stock, aim: PrintAim) -> LevelPlan {
+        let look = filmLook(for: stock)
+        let light = look.captureIlluminantID
+        let ratedStops = Float(ratedAt.stops)
+        let layer = LayerExposure(stock: resolved, captureIlluminantID: light)
+        let atBox = Self.boxDye(resolved.negative, layer: layer)
+        let map = resolved.printExposureMap
+        let encoding = resolved.negative.encoding
+        let negDomainMin = resolved.negative.domainMin
+        let negDomainMax = resolved.negative.domainMax
+        if stock.monochrome != nil {
+            return LevelPlan(isMonochrome: true, ratedStops: ratedStops, labPrintBalance: .zero,
+                             map: map, encoding: encoding, layer: layer,
+                             negDomainMin: negDomainMin, negDomainMax: negDomainMax, atBox: atBox,
+                             needsSafeFiltration: false, fixedFiltration: .zero,
+                             rb: 0, floorRB: 0, locusShare: 0, duv: 0, sceneWarm: .zero)
+        }
+        let stockReference = Self.referenceCast(for: resolved, captureIlluminantID: light)
+        let rawFiltration: SIMD3<Float>
+        if labBalance == .auto || labBalance == .warm || labBalance == .cool {
+            rawFiltration = NeutralAuto.isNeutral(stock)
+                ? NeutralAuto.whiteBalanceCorrection(for: aim.cast, indoor: aim.indoorBalance)
+                : stockReference + AutoBalance.correction(for: aim.cast - stockReference, indoor: aim.indoorBalance)
+        } else {
+            rawFiltration = stockReference
+        }
+        let checkSafe = (labBalance == .auto || labBalance == .warm || labBalance == .cool) && !NeutralAuto.isNeutral(stock)
+        let (rb, gm) = AutoBalance.axes(rawFiltration)
+        let floorRB = max(stockReference.x - stockReference.z, AutoBalance.redBlueLimit)
+        if checkSafe && rb > floorRB {
+            let locus = GrayGamut.locusGreenMagenta(redBlue: rb)
+            let locusShare: Float = locus > 0 ? min(max(gm, 0), locus) : 0
+            let duv = gm - locusShare
+            let sceneWarm = AutoBalance.luminanceNormalized(AutoBalance.axes(aim.cast).redBlue > rb ? aim.cast : rawFiltration)
+            return LevelPlan(isMonochrome: false, ratedStops: ratedStops, labPrintBalance: look.labBalance.printBalance,
+                             map: map, encoding: encoding, layer: layer,
+                             negDomainMin: negDomainMin, negDomainMax: negDomainMax, atBox: atBox,
+                             needsSafeFiltration: true, fixedFiltration: .zero,
+                             rb: rb, floorRB: floorRB, locusShare: locusShare, duv: duv, sceneWarm: sceneWarm)
+        }
+        return LevelPlan(isMonochrome: false, ratedStops: ratedStops, labPrintBalance: look.labBalance.printBalance,
+                         map: map, encoding: encoding, layer: layer,
+                         negDomainMin: negDomainMin, negDomainMax: negDomainMax, atBox: atBox,
+                         needsSafeFiltration: false, fixedFiltration: AutoBalance.luminanceNormalized(rawFiltration),
+                         rb: rb, floorRB: floorRB, locusShare: 0, duv: 0, sceneWarm: .zero)
+    }
+
+    struct StockLevelContext: Sendable {
+        let look: RollControls
+        let resolved: Stock
+        let ratedISO: Float
+        let ratedStops: Float
+        let isMonochrome: Bool
+        let isNeutral: Bool
+        let layer: LayerExposure?
+        let atBox: SIMD3<Float>
+        let map: PrintExposureMap
+        let encoding: LogEncoding
+        let negDomainMin: SIMD3<Float>
+        let negDomainMax: SIMD3<Float>
+        let stockReference: SIMD3<Float>
+        let labPrintBalance: SIMD3<Float>
+
+        init(controls: RollControls, stock: Stock, resolved: Stock) {
+            let look = controls.filmLook(for: stock)
+            let light = look.captureIlluminantID
+            self.look = look
+            self.resolved = resolved
+            self.ratedISO = stock.boxSpeed * exp2(-Float(controls.ratedAt.stops))
+            self.ratedStops = Float(controls.ratedAt.stops)
+            self.isMonochrome = stock.monochrome != nil
+            self.isNeutral = NeutralAuto.isNeutral(stock)
+            let layer = LayerExposure(stock: resolved, captureIlluminantID: light)
+            self.layer = layer
+            self.atBox = RollControls.boxDye(resolved.negative, layer: layer)
+            self.map = resolved.printExposureMap
+            self.encoding = resolved.negative.encoding
+            self.negDomainMin = resolved.negative.domainMin
+            self.negDomainMax = resolved.negative.domainMax
+            self.stockReference = isMonochrome ? .zero : RollControls.referenceCast(for: resolved, captureIlluminantID: light)
+            self.labPrintBalance = isMonochrome ? .zero : look.labBalance.printBalance
+        }
+
+        @inline(__always)
+        func fastBaseSettings(aim: PrintAim) -> DevelopSettings {
+            var settings: DevelopSettings
+            if isMonochrome {
+                settings = DevelopSettings(ratedAt: look.ratedAt == .boxSpeed ? nil : ratedISO,
+                                           labBalance: .zero,
+                                           tone: aim.tone,
+                                           monochromeFilter: look.monochromeFilter ?? .none,
+                                           paperGrade: look.paperGrade ?? .normal)
+            } else {
+                settings = DevelopSettings(ratedAt: look.ratedAt == .boxSpeed ? nil : ratedISO,
+                                           labBalance: .zero,
+                                           tone: aim.tone)
+            }
+            look.applyFilmLook(to: &settings)
+            return settings
+        }
+
+        @inline(__always)
+        func levelPlan(aim: PrintAim) -> LevelPlan {
+            if isMonochrome {
+                return LevelPlan(isMonochrome: true, ratedStops: ratedStops, labPrintBalance: .zero,
+                                 map: map, encoding: encoding, layer: layer,
+                                 negDomainMin: negDomainMin, negDomainMax: negDomainMax, atBox: atBox,
+                                 needsSafeFiltration: false, fixedFiltration: .zero,
+                                 rb: 0, floorRB: 0, locusShare: 0, duv: 0, sceneWarm: .zero)
+            }
+            let rawFiltration: SIMD3<Float>
+            let balance = look.labBalance
+            if balance == .auto || balance == .warm || balance == .cool {
+                rawFiltration = isNeutral
+                    ? NeutralAuto.whiteBalanceCorrection(for: aim.cast, indoor: aim.indoorBalance)
+                    : stockReference + AutoBalance.correction(for: aim.cast - stockReference, indoor: aim.indoorBalance)
+            } else {
+                rawFiltration = stockReference
+            }
+            let checkSafe = (balance == .auto || balance == .warm || balance == .cool) && !isNeutral
+            let (rb, gm) = AutoBalance.axes(rawFiltration)
+            let floorRB = max(stockReference.x - stockReference.z, AutoBalance.redBlueLimit)
+            if checkSafe && rb > floorRB {
+                let locus = GrayGamut.locusGreenMagenta(redBlue: rb)
+                let locusShare: Float = locus > 0 ? min(max(gm, 0), locus) : 0
+                let duv = gm - locusShare
+                let sceneWarm = AutoBalance.luminanceNormalized(AutoBalance.axes(aim.cast).redBlue > rb ? aim.cast : rawFiltration)
+                return LevelPlan(isMonochrome: false, ratedStops: ratedStops, labPrintBalance: labPrintBalance,
+                                 map: map, encoding: encoding, layer: layer,
+                                 negDomainMin: negDomainMin, negDomainMax: negDomainMax, atBox: atBox,
+                                 needsSafeFiltration: true, fixedFiltration: .zero,
+                                 rb: rb, floorRB: floorRB, locusShare: locusShare, duv: duv, sceneWarm: sceneWarm)
+            }
+            return LevelPlan(isMonochrome: false, ratedStops: ratedStops, labPrintBalance: labPrintBalance,
+                             map: map, encoding: encoding, layer: layer,
+                             negDomainMin: negDomainMin, negDomainMax: negDomainMax, atBox: atBox,
+                             needsSafeFiltration: false, fixedFiltration: AutoBalance.luminanceNormalized(rawFiltration),
+                             rb: rb, floorRB: floorRB, locusShare: 0, duv: 0, sceneWarm: .zero)
+        }
+    }
 }
 
 extension RollControls {
@@ -389,11 +622,16 @@ struct LayerExposure {
     }
 
     func address(_ e: SIMD3<Float>, lut: LUT3D) -> SIMD3<Float> {
+        address(e, domainMin: lut.domainMin, domainMax: lut.domainMax)
+    }
+
+    @inline(__always)
+    func address(_ e: SIMD3<Float>, domainMin: SIMD3<Float>, domainMax: SIMD3<Float>) -> SIMD3<Float> {
         let g = Self.midGray
         var scale: Float = 1
-        for c in 0..<3 { scale = min(scale, g * exp2(lut.domainMax[c]) / max(e[c], 1e-12)) }
+        for c in 0..<3 { scale = min(scale, g * exp2(domainMax[c]) / max(e[c], 1e-12)) }
         var raw = e
-        for c in 0..<3 { raw[c] = log2(max(e[c] * scale, g * exp2(lut.domainMin[c])) / g) }
+        for c in 0..<3 { raw[c] = log2(max(e[c] * scale, g * exp2(domainMin[c])) / g) }
         return raw
     }
 }

@@ -42,6 +42,30 @@ import Testing
 }
 
 @Suite struct StockLoadingTests {
+    @Test func repeatedStockViewsShareOnlyTheirOwnRevisionAndVariants() throws {
+        let process = ProcessVariant(id: "push", displayName: "Push", provenance: "test",
+                                     densityRange: 1.8, negative: .identity(size: 3))
+        let paper = PrintMediumVariant(id: "paper", displayName: "Paper", medium: .reflection,
+                                       print: .identity(size: 3), exposurePerUnit: SIMD3(repeating: 1))
+        func load() -> Stock {
+            Stock(id: "film", displayName: "Film", status: "test", boxSpeed: 400, densityRange: 2.4,
+                  negative: .identity(size: 3), print: .identity(size: 3), manifestSchema: 3,
+                  processVariants: [process], printVariants: [paper])
+        }
+        func views(of stock: Stock) throws -> [Stock] {
+            try [stock, stock.resolved(processID: process.id, printMediumID: nil),
+                 stock.resolved(processID: nil, printMediumID: paper.id),
+                 stock.resolved(processID: process.id, printMediumID: paper.id)]
+        }
+        let first = load()
+        let keys = try views(of: first).map(\.cacheID)
+        let repeated = try views(of: first).map(\.cacheID)
+        let reloaded = try views(of: load()).map(\.cacheID)
+        #expect(Set(keys).count == 4)
+        #expect(keys == repeated)
+        #expect(Set(keys).isDisjoint(with: reloaded))
+    }
+
     @Test func loadsWhatTheBakeToolWrites() throws {
         let directory = try ToyStock.write(size: 9, binary: true)
         defer { try? FileManager.default.removeItem(at: directory) }

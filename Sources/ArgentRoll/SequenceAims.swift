@@ -1,6 +1,8 @@
+import Accelerate
 import ArgentCore
 import Foundation
 import simd
+import Synchronization
 
 public enum SequenceAims {
     public struct Input: Sendable {
@@ -232,51 +234,218 @@ extension SequenceAims {
         return p.isFinite ? min(AutoPrint.darkenLimit, max(-AutoPrint.bound, p)) : AutoPrint.levelStops(a)
     }
 
+    struct StockKey: Hashable {
+        let stock: Stock.CacheID
+        let processID: String?
+        let printMediumID: String?
+    }
+
     static func sharedColor(_ input: Input, links: [Link], own: [URL: PrintAim]) -> [URL: PrintAim] {
         typealias Vote = (cast: SIMD2<Float>, indoor: Float, weight: Float)
-        var accepted: [(edge: Link, vote: Vote)] = []
-        var incident: [Int: [SIMD2<Float>]] = [:]
-        for link in links {
-            let a = input.frames[link.earlier].url, b = input.frames[link.later].url
-            guard let pa = own[a], let pb = own[b], let aa = input.analyses[a], let ab = input.analyses[b],
-                  link.regions.count == link.weights.count else { continue }
-            func axes(_ rgb: SIMD3<Float>) -> SIMD2<Float>? {
-                guard rgb.min() > 0, rgb.max().isFinite else { return nil }
-                let r = log2(rgb.x), b = log2(rgb.z)
-                return SIMD2(r - b, log2(rgb.y) - (r + b) / 2)
+        let frameCount = input.frames.count
+        var frameAims = [PrintAim?](repeating: nil, count: frameCount)
+        var frameAnalyses = [ExposureAnalysis?](repeating: nil, count: frameCount)
+        var frameAxes = [SIMD2<Float>](repeating: .zero, count: frameCount)
+        var frameHasSkin = [Bool](repeating: false, count: frameCount)
+        var frameEVs = [Float?](repeating: nil, count: frameCount)
+        for i in 0..<frameCount {
+            let f = input.frames[i]
+            let url = f.url
+            frameAims[i] = own[url]
+            frameAnalyses[i] = input.analyses[url]
+            if let p = frameAims[i] {
+                let ax = AutoBalance.axes(p.cast)
+                frameAxes[i] = SIMD2(ax.redBlue, ax.greenMagenta)
             }
-            let ca = AutoBalance.axes(pa.cast), cb = AutoBalance.axes(pb.cast)
-            let center = (SIMD2(ca.redBlue, ca.greenMagenta) + SIMD2(cb.redBlue, cb.greenMagenta)) / 2
-            var tiles: [Int: [SIMD2<Float>]] = [:]
-            for k in link.weights.indices where link.weights[k] > 0 && link.weights[k].isFinite
-                && k < link.earlierSamples.count && k < link.laterSamples.count {
-                guard let x = axes(link.earlierSamples[k]), let y = axes(link.laterSamples[k]) else { continue }
-                let surface = (x + y) / 2, distance = surface - center
-                if abs(distance.x) <= 0.45, abs(distance.y) <= 0.30 {
-                    tiles[link.regions[k], default: []].append(surface)
+            if let a = frameAnalyses[i] {
+                frameHasSkin[i] = a.faces.contains { $0.skin != nil && ($0.skinArea ?? 0) > 0 }
+            }
+            frameEVs[i] = f.info.sceneEV100.map(Float.init)
+        }
+
+        let linkCount = links.count
+        var rawVotes = [Vote?](repeating: nil, count: linkCount)
+
+        @Sendable
+        func evaluateLink(_ linkIdx: Int,
+                          links: [Link],
+                          frameAims: [PrintAim?],
+                          frameAnalyses: [ExposureAnalysis?],
+                          frameAxes: [SIMD2<Float>],
+                          frameHasSkin: [Bool],
+                          frameEVs: [Float?]) -> Vote? {
+            let link = links[linkIdx]
+            let ei = link.earlier, li = link.later
+            guard frameAims[ei] != nil, frameAims[li] != nil,
+                  let aa = frameAnalyses[ei], let ab = frameAnalyses[li],
+                  link.regions.count == link.weights.count else { return nil }
+            let ca = frameAxes[ei], cb = frameAxes[li]
+            let center = (ca + cb) * 0.5
+            let weights = link.weights, earlierSamples = link.earlierSamples, laterSamples = link.laterSamples, regions = link.regions
+            let count = min(weights.count, min(earlierSamples.count, laterSamples.count))
+            guard count >= 4 else { return nil }
+
+            let result: Vote? = withUnsafeTemporaryAllocation(of: Float.self, capacity: count &* 12 &+ count &* 4 &+ 64) { fBuf in
+                withUnsafeTemporaryAllocation(of: Int32.self, capacity: count &+ 32) { iBuf in
+                    let logIn = fBuf.baseAddress!
+                    let logOut = logIn + count &* 6
+                    let keepX = logOut + count &* 6
+                    let keepY = keepX + count
+                    let grpX = keepY + count
+                    let grpY = grpX + count
+                    let anchorX = grpY + count
+                    let anchorY = anchorX + 16
+                    let castXBuf = anchorY + 16
+                    let castYBuf = castXBuf + 16
+
+                    let keepReg = iBuf.baseAddress!
+                    let tileCounts = keepReg + count
+                    let tileCursor = tileCounts + 16
+                    for r in 0..<16 { tileCounts[r] = 0 }
+
+                    var validCount = 0
+                    weights.withUnsafeBufferPointer { wBuf in
+                        earlierSamples.withUnsafeBufferPointer { eBuf in
+                            laterSamples.withUnsafeBufferPointer { lBuf in
+                                regions.withUnsafeBufferPointer { rBuf in
+                                    let wP = wBuf.baseAddress!, eP = eBuf.baseAddress!, lP = lBuf.baseAddress!, rP = rBuf.baseAddress!
+                                    for k in 0..<count {
+                                        let w = wP[k]
+                                        guard w > 0 && w.isFinite else { continue }
+                                        let es = eP[k], ls = lP[k]
+                                        guard es.min() > 0 && es.max().isFinite && ls.min() > 0 && ls.max().isFinite else { continue }
+                                        let base = validCount &* 6
+                                        logIn[base] = es.x
+                                        logIn[base &+ 1] = es.y
+                                        logIn[base &+ 2] = es.z
+                                        logIn[base &+ 3] = ls.x
+                                        logIn[base &+ 4] = ls.y
+                                        logIn[base &+ 5] = ls.z
+                                        keepReg[validCount] = Int32(rP[k])
+                                        validCount &+= 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    guard validCount >= 4 else { return nil }
+                    var nLogs = Int32(validCount &* 6)
+                    vvlog2f(logOut, logIn, &nLogs)
+
+                    var tileMask: UInt16 = 0
+                    var quadMask: UInt8 = 0
+                    var kept = 0
+                    let cx = center.x, cy = center.y
+                    for k in 0..<validCount {
+                        let base = k &* 6
+                        let er = logOut[base], eg = logOut[base &+ 1], eb = logOut[base &+ 2]
+                        let lr = logOut[base &+ 3], lg = logOut[base &+ 4], lb = logOut[base &+ 5]
+                        let xx = er - eb, xy = eg - (er + eb) * 0.5
+                        let yx = lr - lb, yy = lg - (lr + lb) * 0.5
+                        let sx = (xx + yx) * 0.5
+                        let sy = (xy + yy) * 0.5
+                        if abs(sx - cx) <= 0.45 && abs(sy - cy) <= 0.30 {
+                            let r = Int(keepReg[k])
+                            if r >= 0 && r < 16 {
+                                keepX[kept] = sx
+                                keepY[kept] = sy
+                                keepReg[kept] = Int32(r)
+                                kept &+= 1
+                                tileCounts[r] &+= 1
+                                tileMask |= UInt16(1) &<< UInt16(r)
+                                quadMask |= UInt8(1) &<< UInt8((r >> 3) &* 2 &+ ((r & 3) >> 1))
+                            }
+                        }
+                    }
+                    let tileCount = tileMask.nonzeroBitCount
+                    guard tileCount >= 4, quadMask.nonzeroBitCount >= 3 else { return nil }
+
+                    var off: Int32 = 0
+                    for r in 0..<16 {
+                        tileCursor[r] = off
+                        off &+= tileCounts[r]
+                    }
+                    for k in 0..<kept {
+                        let r = Int(keepReg[k])
+                        let pos = Int(tileCursor[r])
+                        grpX[pos] = keepX[k]
+                        grpY[pos] = keepY[k]
+                        tileCursor[r] = Int32(pos &+ 1)
+                    }
+
+                    var aIdx = 0
+                    var start = 0
+                    for r in 0..<16 {
+                        let cnt = Int(tileCounts[r])
+                        if cnt > 0 {
+                            let mx = SequenceEvidence.median(of: UnsafeMutableBufferPointer(start: grpX + start, count: cnt))
+                            let my = SequenceEvidence.median(of: UnsafeMutableBufferPointer(start: grpY + start, count: cnt))
+                            anchorX[aIdx] = mx
+                            anchorY[aIdx] = my
+                            castXBuf[aIdx] = mx
+                            castYBuf[aIdx] = my
+                            aIdx &+= 1
+                            start &+= cnt
+                        }
+                    }
+                    let castX = SequenceEvidence.median(of: UnsafeMutableBufferPointer(start: castXBuf, count: tileCount))
+                    let castY = SequenceEvidence.median(of: UnsafeMutableBufferPointer(start: castYBuf, count: tileCount))
+                    for k in 0..<tileCount {
+                        if abs(anchorX[k] - castX) > 0.12 || abs(anchorY[k] - castY) > 0.10 {
+                            return nil
+                        }
+                    }
+                    if frameHasSkin[ei] && (abs(castX - ca.x) > 0.12 || abs(castY - ca.y) > 0.10) { return nil }
+                    if frameHasSkin[li] && (abs(castX - cb.x) > 0.12 || abs(castY - cb.y) > 0.10) { return nil }
+
+                    let neutral = AutoBalance.cast(redBlue: castX, greenMagenta: castY)
+                    let neutralArr = [neutral.x, neutral.y, neutral.z]
+                    var anchoredA = aa
+                    anchoredA.grayEstimate = neutralArr
+                    let indoorA = AutoBalance.indoorWeight(anchoredA, sceneEV100: frameEVs[ei])
+                    var anchoredB = ab
+                    anchoredB.grayEstimate = neutralArr
+                    let indoorB = AutoBalance.indoorWeight(anchoredB, sceneEV100: frameEVs[li])
+                    let sharedIndoor = (indoorA + indoorB) * 0.5
+                    return (SIMD2(castX, castY), sharedIndoor, Float(tileCount) * link.confidence)
                 }
             }
-            let quadrants = Set(tiles.keys.map { ($0 / 8) * 2 + ($0 % 4) / 2 })
-            guard tiles.count >= 4, quadrants.count >= 3 else { continue }
-            let anchors = tiles.values.map { SIMD2(SequenceEvidence.median($0.map(\.x)), SequenceEvidence.median($0.map(\.y))) }
-            let cast = SIMD2(SequenceEvidence.median(anchors.map(\.x)), SequenceEvidence.median(anchors.map(\.y)))
-            guard anchors.allSatisfy({ abs($0.x - cast.x) <= 0.12 && abs($0.y - cast.y) <= 0.10 }) else { continue }
-            func holdsSkin(_ analysis: ExposureAnalysis, _ previous: (redBlue: Float, greenMagenta: Float)) -> Bool {
-                !analysis.faces.contains { $0.skin != nil && ($0.skinArea ?? 0) > 0 }
-                    || (abs(cast.x - previous.redBlue) <= 0.12 && abs(cast.y - previous.greenMagenta) <= 0.10)
+            return result
+        }
+
+        if linkCount >= 8 {
+            let linksBox = DetailBox(links)
+            let aimsBox = DetailBox(frameAims)
+            let anBox = DetailBox(frameAnalyses)
+            let axBox = DetailBox(frameAxes)
+            let skinBox = DetailBox(frameHasSkin)
+            let evBox = DetailBox(frameEVs)
+            rawVotes.withUnsafeMutableBufferPointer { vBuf in
+                let out = DetailBox(vBuf)
+                DispatchQueue.concurrentPerform(iterations: linkCount) { idx in
+                    out.value[idx] = evaluateLink(idx, links: linksBox.value, frameAims: aimsBox.value,
+                                                  frameAnalyses: anBox.value, frameAxes: axBox.value,
+                                                  frameHasSkin: skinBox.value, frameEVs: evBox.value)
+                }
             }
-            guard holdsSkin(aa, ca), holdsSkin(ab, cb) else { continue }
-            let neutral = AutoBalance.cast(redBlue: cast.x, greenMagenta: cast.y)
-            func indoor(_ analysis: ExposureAnalysis, _ frame: Frame) -> Float {
-                var anchored = analysis
-                anchored.grayEstimate = [neutral.x, neutral.y, neutral.z]
-                return AutoBalance.indoorWeight(anchored, sceneEV100: frame.info.sceneEV100.map(Float.init))
+        } else {
+            for idx in 0..<linkCount {
+                rawVotes[idx] = evaluateLink(idx, links: links, frameAims: frameAims,
+                                             frameAnalyses: frameAnalyses, frameAxes: frameAxes,
+                                             frameHasSkin: frameHasSkin, frameEVs: frameEVs)
             }
-            let sharedIndoor = (indoor(aa, input.frames[link.earlier]) + indoor(ab, input.frames[link.later])) / 2
-            let vote = (cast, sharedIndoor, Float(tiles.count) * link.confidence)
-            accepted.append((link,vote))
-            incident[link.earlier, default: []].append(cast)
-            incident[link.later, default: []].append(cast)
+        }
+
+        var accepted: [(edge: Link, vote: Vote)] = []
+        accepted.reserveCapacity(linkCount)
+        var incident: [Int: [SIMD2<Float>]] = [:]
+        for idx in 0..<linkCount {
+            if let vote = rawVotes[idx] {
+                let link = links[idx]
+                accepted.append((link, vote))
+                incident[link.earlier, default: []].append(vote.cast)
+                incident[link.later, default: []].append(vote.cast)
+            }
         }
         let divided = Set(incident.compactMap { i, casts -> Int? in
             let rb = casts.map(\.x), gm = casts.map(\.y)
@@ -286,6 +455,59 @@ extension SequenceAims {
         var aims = own
         var samplesByFrame: [Int: [Vote]] = [:]
         for (edge,vote) in uniform { samplesByFrame[edge.earlier, default: []].append(vote) }
+
+        struct NegKey: Hashable {
+            let stock: StockKey
+            let exposureBits: UInt32
+            let illuminantID: String?
+            let toneVersion: String
+        }
+        var resolvedCache: [StockKey: Stock] = [:]
+        var negativeCache: [NegKey: PrintTone.NegativeTable] = [:]
+        func resolvedStock(for stock: Stock, settings: DevelopSettings) -> (Stock, StockKey) {
+            let key = StockKey(stock: stock.cacheID, processID: settings.processID, printMediumID: settings.printMediumID)
+            if let cached = resolvedCache[key] { return (cached, key) }
+            let resolved = (try? stock.resolved(processID: settings.processID, printMediumID: settings.printMediumID)) ?? stock
+            resolvedCache[key] = resolved
+            return (resolved, key)
+        }
+        func negativeTable(for resolved: Stock, key: StockKey, settings: DevelopSettings) -> PrintTone.NegativeTable? {
+            guard settings.tone.isActive, resolved.monochrome == nil else { return nil }
+            let nKey = NegKey(stock: key, exposureBits: settings.exposureStops(boxSpeed: resolved.boxSpeed).bitPattern,
+                              illuminantID: settings.captureIlluminantID, toneVersion: settings.tone.version)
+            if let cached = negativeCache[nKey] { return cached }
+            let table = PrintTone.negativeTable(resolvedStock: resolved, settings: settings)
+            negativeCache[nKey] = table
+            return table
+        }
+
+        final class GroupPlan: Sendable {
+            let group: [Int]
+            let cast: SIMD3<Float>
+            let indoor: Float
+            let rejected = Atomic<Bool>(false)
+
+            init(group: [Int], cast: SIMD3<Float>, indoor: Float) {
+                self.group = group
+                self.cast = cast
+                self.indoor = indoor
+            }
+        }
+        struct SkinCheck: Sendable {
+            let group: GroupPlan
+            let skin: [SIMD3<Float>]
+            let bases: [Float]
+            let unchanged: Bool
+            let resolvedBase: Stock
+            let baseSettings: DevelopSettings
+            let baseNeg: PrintTone.NegativeTable?
+            let resolvedCand: Stock?
+            let candSettings: DevelopSettings?
+            let candNeg: PrintTone.NegativeTable?
+        }
+
+        var groupPlans: [GroupPlan] = []
+        var skinChecks: [SkinCheck] = []
         for group in groups(uniform.map(\.edge), count: input.frames.count) {
             let samples = group.flatMap { samplesByFrame[$0] ?? [] }, weights = samples.map(\.weight)
             let rb = SequenceEvidence.weightedMedian(samples.map { $0.cast.x }, weights)
@@ -295,15 +517,14 @@ extension SequenceAims {
             var measuredLow = SIMD2<Float>(repeating: .infinity), measuredHigh = -measuredLow
             var firstCast: SIMD3<Float>?
             for i in group {
-                let url = input.frames[i].url
-                guard let analysis = input.analyses[url], analysis.grayEstimate.count == 3,
-                      analysis.grayEstimate.allSatisfy(\.isFinite), let aim = own[url] else { continue }
+                guard let analysis = frameAnalyses[i], analysis.grayEstimate.count == 3,
+                      analysis.grayEstimate.allSatisfy(\.isFinite), let aim = frameAims[i] else { continue }
                 let measured = AutoBalance.axes(AutoBalance.cast(analysis))
                 let direct = SIMD2(measured.redBlue, measured.greenMagenta)
                 measuredLow = simd_min(measuredLow, direct)
                 measuredHigh = simd_max(measuredHigh, direct)
-                let axes = AutoBalance.axes(aim.cast)
-                let estimate = SIMD3(axes.redBlue, axes.greenMagenta, aim.indoorBalance)
+                let axes = frameAxes[i]
+                let estimate = SIMD3(axes.x, axes.y, aim.indoorBalance)
                 low = simd_min(low, estimate)
                 high = simd_max(high, estimate)
                 if firstCast == nil { firstCast = aim.cast }
@@ -323,37 +544,83 @@ extension SequenceAims {
                 cast = AutoBalance.cast(redBlue: target.x, greenMagenta: target.y)
             }
             let indoor = target.z
-            let keepsSkin = group.allSatisfy { i in
+            let plan = GroupPlan(group: group, cast: cast, indoor: indoor)
+            for i in group {
                 let url = input.frames[i].url
-                guard let a = input.analyses[url], let baseline = own[url] else { return false }
+                guard let a = frameAnalyses[i], let baseline = frameAims[i] else {
+                    plan.rejected.store(true, ordering: .relaxed)
+                    break
+                }
                 let skin = a.faces.compactMap { face -> SIMD3<Float>? in
                     guard let rgb = face.skin, rgb.count == 3, rgb.allSatisfy({ $0.isFinite && $0 > 0 }),
                           (face.skinArea ?? 0) > 0 else { return nil }
-                    return SIMD3(rgb[0],rgb[1],rgb[2])
+                    return SIMD3(rgb[0], rgb[1], rgb[2])
                 }
-                guard !skin.isEmpty else { return true }
+                guard !skin.isEmpty else { continue }
                 var candidate = baseline
                 candidate.cast = cast
                 candidate.indoorBalance = indoor
+                let bases = skin.map { log2(simd_dot($0, Rec2020.luma) / 0.18) }
                 let stock = input.frameStocks[url] ?? input.stock, controls = input.controls(for: url)
-                guard let before = try? PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: baseline)),
-                      let after = try? PrintPatchResponse(stock: stock, settings: controls.settings(for: stock, aim: candidate))
-                else { return false }
-                return skin.allSatisfy { rgb in
-                    let base = log2(simd_dot(rgb, Rec2020.luma) / 0.18)
-                    let x = before.sample(rgb, baseStops: base), y = after.sample(rgb, baseStops: base)
-                    let lx = simd_dot(x.rgb, Rec2020.luma), ly = simd_dot(y.rgb, Rec2020.luma)
-                    guard lx > 0, ly > 0, !y.clamped || x.clamped else { return false }
-                    return abs(lightness(lx) - lightness(ly)) <= 1 &&
-                        simd_distance(SceneColor.chroma(x.rgb, atY: 0.281),
-                                      SceneColor.chroma(y.rgb, atY: 0.281)) <= 1
+                let unchanged = candidate.cast == baseline.cast && candidate.indoorBalance == baseline.indoorBalance
+                let baseSettings = controls.settings(for: stock, aim: baseline)
+                let (resolvedBase, baseKey) = resolvedStock(for: stock, settings: baseSettings)
+                let baseNeg = negativeTable(for: resolvedBase, key: baseKey, settings: baseSettings)
+                if unchanged {
+                    skinChecks.append(SkinCheck(group: plan, skin: skin, bases: bases, unchanged: true,
+                                                resolvedBase: resolvedBase, baseSettings: baseSettings, baseNeg: baseNeg,
+                                                resolvedCand: nil, candSettings: nil, candNeg: nil))
+                } else {
+                    let candSettings = controls.settings(for: stock, aim: candidate)
+                    let (resolvedCand, candKey) = resolvedStock(for: stock, settings: candSettings)
+                    let candNeg = negativeTable(for: resolvedCand, key: candKey, settings: candSettings)
+                    skinChecks.append(SkinCheck(group: plan, skin: skin, bases: bases, unchanged: false,
+                                                resolvedBase: resolvedBase, baseSettings: baseSettings, baseNeg: baseNeg,
+                                                resolvedCand: resolvedCand, candSettings: candSettings, candNeg: candNeg))
                 }
             }
-            guard keepsSkin else { continue }
-            for i in group {
+            groupPlans.append(plan)
+        }
+
+        @Sendable
+        func runSkinCheck(_ c: SkinCheck) -> Bool {
+            guard let before = try? PrintPatchResponse(resolvedStock: c.resolvedBase, settings: c.baseSettings,
+                                                       precomputedNegatives: c.baseNeg, neededBaseStops: c.bases)
+            else { return false }
+            if c.unchanged {
+                return zip(c.skin, c.bases).allSatisfy { rgb, base in
+                    let x = before.sample(rgb, baseStops: base)
+                    return simd_dot(x.rgb, Rec2020.luma) > 0
+                }
+            }
+            guard let resolvedCand = c.resolvedCand, let candSettings = c.candSettings,
+                  let after = try? PrintPatchResponse(resolvedStock: resolvedCand, settings: candSettings,
+                                                      precomputedNegatives: c.candNeg, neededBaseStops: c.bases)
+            else { return false }
+            return zip(c.skin, c.bases).allSatisfy { rgb, base in
+                let x = before.sample(rgb, baseStops: base), y = after.sample(rgb, baseStops: base)
+                let lx = simd_dot(x.rgb, Rec2020.luma), ly = simd_dot(y.rgb, Rec2020.luma)
+                guard lx > 0, ly > 0, !y.clamped || x.clamped else { return false }
+                return abs(lightness(lx) - lightness(ly)) <= 1 &&
+                    simd_distance(SceneColor.chroma(x.rgb, atY: 0.281),
+                                  SceneColor.chroma(y.rgb, atY: 0.281)) <= 1
+            }
+        }
+
+        // Independent frames can run together, including in a single large group.
+        // A rejection lets queued checks skip both print responses.
+        let checks = skinChecks
+        DispatchQueue.concurrentPerform(iterations: checks.count) { i in
+            let check = checks[i]
+            guard !check.group.rejected.load(ordering: .relaxed) else { return }
+            if !runSkinCheck(check) { check.group.rejected.store(true, ordering: .relaxed) }
+        }
+
+        for plan in groupPlans where !plan.rejected.load(ordering: .relaxed) {
+            for i in plan.group {
                 let url = input.frames[i].url
-                aims[url]?.cast = cast
-                aims[url]?.indoorBalance = indoor
+                aims[url]?.cast = plan.cast
+                aims[url]?.indoorBalance = plan.indoor
             }
         }
         return aims
@@ -401,66 +668,203 @@ extension SequenceAims {
 
     static func protectAll(in input: Input, aims: inout [URL: PrintAim], shadowContrasts: [URL: Float] = [:],
                            repeatLinks: [Link] = []) {
+        struct EvalKey: Hashable {
+            let stockIndex: Int
+            let ratedStops: Int
+            let illuminantID: String?
+            let toneVersion: String
+            let monochromeFilter: MonochromeFilter
+            let paperGrade: PaperGrade
+        }
+        struct CachedEval {
+            let evaluator: FastPatchEvaluator
+            let writer: PrintTone.BatchWriter
+            let negOffset: Int
+        }
         struct Job {
             let index: Int
             let url: URL
             let prior: PrintAim
             let descriptor: SequenceDescriptor
             let analysis: ExposureAnalysis
-            let stock: Stock
-            let controls: RollControls
             let iso: Int?
+            let shadowContrast: Float
+            let stockIndex: Int
+            let evalIndex: Int
+            let levelPlan: RollControls.LevelPlan
         }
-        let jobs: [Job] = input.frames.enumerated().compactMap { index, frame in
-            guard let prior = aims[frame.url], let descriptor = input.descriptors[frame.url],
-                  let analysis = input.analyses[frame.url] else { return nil }
-            return Job(index: index, url: frame.url, prior: prior, descriptor: descriptor, analysis: analysis,
-                       stock: input.frameStocks[frame.url] ?? input.stock, controls: input.controls(for: frame.url),
-                       iso: frame.info.iso)
-        }
-        @Sendable func protect(_ job: Job, maximumLift: Float = .infinity) -> PrintAim {
-            AutoDetail.protect(job.prior, descriptor: job.descriptor, analysis: job.analysis, stock: job.stock,
-                               controls: job.controls, iso: job.iso, shadowContrast: shadowContrasts[job.url] ?? .infinity,
-                               maximumLift: maximumLift)
-        }
-        guard jobs.count > 1 else {
-            for job in jobs { aims[job.url] = protect(job) }
-            return
-        }
-        var results = [PrintAim](repeating: PrintAim(), count: jobs.count)
-        let readJobs = DetailBox(jobs)
-        results.withUnsafeMutableBufferPointer { buffer in
-            let out = DetailBox(buffer)
-            DispatchQueue.concurrentPerform(iterations: jobs.count) { k in
-                out.value[k] = protect(readJobs.value[k])
+
+        var uniqueResolved: [Stock] = []
+        var uniqueWhites: [SIMD3<Float>] = []
+        var stockCache: [StockKey: Int] = [:]
+        var cachedEvals: [CachedEval] = []
+        var evalCache: [EvalKey: Int] = [:]
+        var negSlab: [SIMD3<Float>] = []
+        var jobs: [Job] = []
+        jobs.reserveCapacity(input.frames.count)
+
+        for (index, frame) in input.frames.enumerated() {
+            let url = frame.url
+            guard let prior = aims[url], let descriptor = input.descriptors[url],
+                  let analysis = input.analyses[url] else { continue }
+            let stock = input.frameStocks[url] ?? input.stock
+            let controls = input.controls(for: url)
+            let look = controls.filmLook(for: stock)
+            let sKey = StockKey(stock: stock.cacheID, processID: look.processID, printMediumID: look.printMediumID)
+            let stockIdx: Int
+            if let existing = stockCache[sKey] {
+                stockIdx = existing
+            } else {
+                let r = look.resolvedStock(stock)
+                let idx = uniqueResolved.count
+                uniqueResolved.append(r)
+                uniqueWhites.append(r.print.sample(encoded: SIMD3(repeating: 1)))
+                stockCache[sKey] = idx
+                stockIdx = idx
             }
-        }
-        if !repeatLinks.isEmpty {
-            var lifts = [Float](repeating: 0, count: input.frames.count)
-            for (k, job) in jobs.enumerated() { lifts[job.index] = results[k].dodge - job.prior.dodge }
-            let limits = AutoDetail.repeatLiftLimits(in: input, links: repeatLinks, lifts: lifts)
-            let tolerance = FittedTone.dodgeLimit.ulp
-            var retry: [(Int, Float)] = []
-            for (k, job) in jobs.enumerated() {
-                guard let cap = limits[job.index], lifts[job.index] - cap > tolerance else { continue }
-                if cap + tolerance < AutoDetail.minimumLift {
-                    results[k].dodge = job.prior.dodge
-                } else {
-                    retry.append((k, max(AutoDetail.minimumLift, cap)))
+            let resolved = uniqueResolved[stockIdx]
+            let mFilter = look.monochromeFilter ?? .none
+            let pGrade = look.paperGrade ?? .normal
+            let eKey = EvalKey(stockIndex: stockIdx, ratedStops: controls.ratedAt.stops,
+                               illuminantID: look.captureIlluminantID, toneVersion: prior.tone.version,
+                               monochromeFilter: mFilter, paperGrade: pGrade)
+            let evalIdx: Int
+            if let existing = evalCache[eKey] {
+                evalIdx = existing
+            } else {
+                let ratedISO = stock.boxSpeed * exp2(-Float(controls.ratedAt.stops))
+                var proto = DevelopSettings(ratedAt: controls.ratedAt == .boxSpeed ? nil : ratedISO,
+                                            tone: prior.tone,
+                                            monochromeFilter: mFilter,
+                                            paperGrade: pGrade)
+                proto.processID = look.processID
+                proto.printMediumID = look.printMediumID
+                proto.captureIlluminantID = look.captureIlluminantID
+                let evaluator = FastPatchEvaluator(resolvedStock: resolved, settings: proto)
+                guard let writer = try? proto.tone.makeBatchWriter(resolvedStock: resolved, settings: proto,
+                                                                   hasPrecomputedNegatives: resolved.monochrome == nil)
+                else { continue }
+                var negOff = -1
+                if resolved.monochrome == nil {
+                    let built = PrintTone.negativeTable(resolvedStock: resolved, settings: proto)
+                    if built.gray == writer.gray {
+                        negOff = negSlab.count
+                        negSlab.append(contentsOf: built.values)
+                    }
                 }
+                let idx = cachedEvals.count
+                cachedEvals.append(CachedEval(evaluator: evaluator, writer: writer, negOffset: negOff))
+                evalCache[eKey] = idx
+                evalIdx = idx
             }
-            if !retry.isEmpty {
-                let trials = retry
-                results.withUnsafeMutableBufferPointer { buffer in
-                    let out = DetailBox(buffer)
-                    DispatchQueue.concurrentPerform(iterations: trials.count) { i in
-                        let (k, cap) = trials[i]
-                        out.value[k] = protect(readJobs.value[k], maximumLift: cap)
+            let levelPlan = controls.levelPlan(for: stock, resolved: resolved, aim: prior)
+            jobs.append(Job(index: index, url: url, prior: prior, descriptor: descriptor, analysis: analysis,
+                            iso: frame.info.iso, shadowContrast: shadowContrasts[url] ?? .infinity,
+                            stockIndex: stockIdx, evalIndex: evalIdx, levelPlan: levelPlan))
+        }
+        guard !jobs.isEmpty else { return }
+
+        struct StockSamplers: @unchecked Sendable {
+            let negative: LUT3D.Sampler
+            let print: LUT3D.Sampler
+            let negHalf: LUT3D.HalfSampler
+            let printHalf: LUT3D.HalfSampler
+            let white: SIMD3<Float>
+        }
+        let uniqueNegHalves = uniqueResolved.map { $0.negative.cachedHalfTable() }
+        let uniquePrintHalves = uniqueResolved.map { $0.print.cachedHalfTable() }
+        func withAllSamplers(_ idx: Int, _ acc: inout [StockSamplers], _ body: (UnsafeBufferPointer<StockSamplers>) -> Void) {
+            if idx == uniqueResolved.count {
+                acc.withUnsafeBufferPointer(body)
+                return
+            }
+            let r = uniqueResolved[idx]
+            let white = uniqueWhites[idx]
+            r.negative.withSampler { neg in
+                r.print.withSampler { pr in
+                    r.negative.withHalfSampler(uniqueNegHalves[idx]) { negHalf in
+                        r.print.withHalfSampler(uniquePrintHalves[idx]) { printHalf in
+                            acc.append(StockSamplers(negative: neg, print: pr, negHalf: negHalf, printHalf: printHalf, white: white))
+                            withAllSamplers(idx &+ 1, &acc, body)
+                            acc.removeLast()
+                        }
                     }
                 }
             }
         }
-        for (k, job) in jobs.enumerated() { aims[job.url] = results[k] }
+
+        var samplerAcc: [StockSamplers] = []
+        samplerAcc.reserveCapacity(uniqueResolved.count)
+        withAllSamplers(0, &samplerAcc) { samplersBuf in
+            negSlab.withUnsafeBufferPointer { negSlabBuf in
+                cachedEvals.withUnsafeBufferPointer { evalsBuf in
+                    jobs.withUnsafeBufferPointer { jobsBuf in
+                        struct Ctx: @unchecked Sendable {
+                            let samplers: UnsafePointer<StockSamplers>
+                            let evals: UnsafePointer<CachedEval>
+                            let negSlab: UnsafePointer<SIMD3<Float>>?
+                            let jobs: UnsafePointer<Job>
+                        }
+                        let ctx = Ctx(samplers: samplersBuf.baseAddress!, evals: evalsBuf.baseAddress!,
+                                      negSlab: negSlabBuf.baseAddress, jobs: jobsBuf.baseAddress!)
+                        @Sendable func runJob(_ k: Int, maximumLift: Float = .infinity) -> PrintAim {
+                            let job = ctx.jobs[k]
+                            let sp = ctx.samplers[job.stockIndex]
+                            let ev = ctx.evals[job.evalIndex]
+                            let negPtr: UnsafePointer<SIMD3<Float>>? = (ev.negOffset >= 0 && ctx.negSlab != nil)
+                                ? (ctx.negSlab! + ev.negOffset) : nil
+                            let fctx = AutoDetail.FastProtectContext(
+                                evaluator: ev.evaluator, writer: ev.writer, levelPlan: job.levelPlan,
+                                white: sp.white, negSampler: sp.negative, printSampler: sp.print,
+                                negHalf: sp.negHalf, printHalf: sp.printHalf,
+                                negValues: negPtr
+                            )
+                            return AutoDetail.protectFast(job.prior, descriptor: job.descriptor, analysis: job.analysis,
+                                                          iso: job.iso, shadowContrast: job.shadowContrast,
+                                                          maximumLift: maximumLift, context: fctx)
+                        }
+
+                        if jobs.count == 1 {
+                            aims[jobs[0].url] = runJob(0)
+                            return
+                        }
+                        var results = [PrintAim](repeating: PrintAim(), count: jobs.count)
+                        results.withUnsafeMutableBufferPointer { buffer in
+                            let out = DetailBox(buffer.baseAddress!)
+                            DispatchQueue.concurrentPerform(iterations: jobs.count) { k in
+                                out.value[k] = runJob(k)
+                            }
+                        }
+                        if !repeatLinks.isEmpty {
+                            var lifts = [Float](repeating: 0, count: input.frames.count)
+                            for (k, job) in jobs.enumerated() { lifts[job.index] = results[k].dodge - job.prior.dodge }
+                            let limits = AutoDetail.repeatLiftLimits(in: input, links: repeatLinks, lifts: lifts)
+                            let tolerance = FittedTone.dodgeLimit.ulp
+                            var retry: [(Int, Float)] = []
+                            for (k, job) in jobs.enumerated() {
+                                guard let cap = limits[job.index], lifts[job.index] - cap > tolerance else { continue }
+                                if cap + tolerance < AutoDetail.minimumLift {
+                                    results[k].dodge = job.prior.dodge
+                                } else {
+                                    retry.append((k, max(AutoDetail.minimumLift, cap)))
+                                }
+                            }
+                            if !retry.isEmpty {
+                                let trials = retry
+                                results.withUnsafeMutableBufferPointer { buffer in
+                                    let out = DetailBox(buffer.baseAddress!)
+                                    DispatchQueue.concurrentPerform(iterations: trials.count) { i in
+                                        let (k, cap) = trials[i]
+                                        out.value[k] = runJob(k, maximumLift: cap)
+                                    }
+                                }
+                            }
+                        }
+                        for (k, job) in jobs.enumerated() { aims[job.url] = results[k] }
+                    }
+                }
+            }
+        }
     }
 
     static func restoreRepeatColor(_ input: Input, links: [Link], aims: inout [URL: PrintAim]) {

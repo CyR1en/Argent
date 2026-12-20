@@ -70,6 +70,52 @@ import Testing
                 abs(S.faceContribution(analysis(0, [face(0.002001)]))) < 1e-5)
     }
 
+    @Test func renderedLinksUseEachRevisionOfTheSameStock() throws {
+        let frames = [frame(0), frame(1)]
+        let a = frames[0].url, b = frames[1].url
+        let other = Stock(id: stock.id, displayName: stock.displayName, status: stock.status, boxSpeed: stock.boxSpeed,
+                          densityRange: stock.densityRange, negative: .identity(size: 9), print: .neutralPrint(size: 9))
+        var roll = input(frames, [analysis(), analysis()])
+        let aim = PrintAim(burn: 0.4, dodge: 0.1)
+        let aims = [a: aim, b: aim]
+        func response(_ input: S.Input) throws -> S.RenderedLink {
+            try #require(S.renderedLinks(input, links: [link(0, 1)], aims: aims).first)
+        }
+        let first = try response(roll).earlier
+        roll.stock = other
+        let second = try response(roll).later
+        #expect(first != second)
+        roll.frameStocks[a] = stock
+        let mixed = try response(roll)
+        #expect(mixed.earlier == first)
+        #expect(mixed.later == second)
+    }
+
+    @Test func cachedAndNewPrintsStayInLinkOrderAcrossBatches() throws {
+        let frames = (0..<10).map { frame($0) }
+        let roll = input(frames, frames.map { _ in analysis() })
+        let aims = [frames[9].url: PrintAim(level: 0.25, burn: 0.4),
+                    frames[3].url: PrintAim(level: -0.125, dodge: 0.1),
+                    frames[0].url: PrintAim(level: 0.5)]
+        let a = link(9, 3), b = link(3, 0, shift: 0.25), missing = link(5, 9)
+        func render(_ edges: [S.Link]) -> [S.RenderedLink] {
+            S.renderedLinks(roll, links: edges, aims: aims, maximumMove: 0.125)
+        }
+        let first = try #require(render([a]).first)
+        let second = try #require(render([b]).first)
+        let batchA = Array(repeating: a, count: 255) + [missing]
+        let batchB = Array(repeating: b, count: 255) + [missing]
+        // The last batch must use only cached prints, with no live slots from either prior batch.
+        let result = render(batchA + batchB + [b, missing, a])
+        try #require(result.count == 512)
+        for (i, response) in result.enumerated() {
+            let expected = i < 255 || i == 511 ? first : second
+            #expect(response.link == expected.link)
+            #expect(response.earlier == expected.earlier)
+            #expect(response.later == expected.later)
+        }
+    }
+
     @Test func physicalResponseUsesEachFramesSettingsAndLocalBase() throws {
         var roll = input([frame(0), frame(1)], [analysis(), analysis()])
         let b = roll.frames[1].url, a = roll.frames[0].url
@@ -323,6 +369,28 @@ import Testing
         #expect(E.focalRatio(a.info, b.info) == 1)
     }
 
+    @Test func aSkinCheckRejectsOnlyTheGroupWithTheFailedStockRevision() throws {
+        let frames = [frame(0), frame(1), frame(2), frame(3)]
+        let a = frames[0].url, b = frames[1].url, c = frames[2].url, d = frames[3].url
+        let portrait = analysis(0, [face(0.02)])
+        var roll = input(frames, Array(repeating: portrait, count: frames.count))
+        func constantPrint(_ value: Float) throws -> Stock {
+            Stock(id: stock.id, displayName: stock.displayName, status: stock.status, boxSpeed: stock.boxSpeed,
+                  densityRange: stock.densityRange, negative: stock.negative,
+                  print: try LUT3D(size: 2, values: Array(repeating: value, count: 24)))
+        }
+        let warm = PrintAim(cast: SIMD3(0.05, 0, -0.05)), cool = PrintAim(cast: SIMD3(-0.05, 0, 0.05))
+        let own = [a: warm, b: cool, c: warm, d: cool]
+        roll.stock = try constantPrint(0.4)
+        let edges = [link(0, 1), link(2, 3)]
+        var expected = S.sharedColor(roll, links: edges, own: own)
+        #expect(expected[a] == expected[b] && expected[c] == expected[d])
+        roll.frameStocks[b] = try constantPrint(0)
+        expected[a] = warm
+        expected[b] = cool
+        #expect(S.sharedColor(roll, links: edges, own: own) == expected)
+    }
+
     @Test func uniformNeutralTilesShareColorWhileMixedTilesAndStableSkinAbstain() throws {
         let fs = [frame(0, ev: 7), frame(1, ev: 7)]
         var warm = analysis()
@@ -460,6 +528,23 @@ import Testing
             return balanced
         }
         #expect(S.balancedLevels(prior: priors, original: priors, edges: edges, keys: fs.map(\.url.path), move: 0.75) == priors)
+    }
+
+    @Test func denseGroupKeepsTheKnownZeroLossSolution() throws {
+        let count = 16
+        let offsets = (0..<count).map { Float($0 % 5 - 2) * 0.25 }
+        let priors = offsets.map(Optional.some)
+        let ev: [Double?] = offsets.map { 9 - Double($0) }
+        var edges: [S.BalancedEdge] = []
+        for i in 0..<count {
+            for j in (i + 1)..<min(count, i + 7) {
+                let edge = link(i, j, shift: offsets[j] - offsets[i])
+                edges.append(try analytic(edge, offsets: offsets, prior: priors, ev: ev, move: 0.75))
+            }
+        }
+        #expect(edges.count == 75)
+        let keys = (0..<count).map(String.init)
+        #expect(S.balancedLevels(prior: priors, original: priors, edges: edges, keys: keys, move: 0.75) == priors)
     }
 
     @Test func solverMatchesExhaustiveTwoAndThreeFrameLattice() throws {

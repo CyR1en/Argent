@@ -4,9 +4,12 @@ import SwiftUI
 
 struct ArgentApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = RollModel()
+    @State private var model: RollModel
 
     init() {
+        let preparation = RAW9Startup.begin()
+        _model = State(initialValue: RollModel())
+        preparation?.cancel()
         #if DEBUG
         Automation.noteAppMade()
         #endif

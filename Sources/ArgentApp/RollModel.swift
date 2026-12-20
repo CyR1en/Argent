@@ -65,7 +65,7 @@ final class RollModel {
             settingsChanged()
         }
     }
-    private(set) var analyses: [URL: ExposureAnalysis] = [:] { didSet { refreshAims() } }
+    private(set) var analyses: [URL: ExposureAnalysis] = [:]
     var measurementFailures: [URL: MeasurementFailure] = [:]
     @ObservationIgnored var descriptors: [URL: SequenceDescriptor] = [:]
     var printAims: [URL: PrintAim] = [:]
@@ -1132,9 +1132,15 @@ final class RollModel {
 
     func analysis(for frame: Frame) -> ExposureAnalysis? { analyses[frame.url] }
 
+    private func replaceAnalyses(_ analyses: [URL: ExposureAnalysis]) {
+        self.analyses = analyses
+        refreshAims()
+    }
+
     func analyze(_ frame: Frame, priority: Operation.QueuePriority = .normal) async {
         guard !isMeasured(frame), let films else { return }
         let outcome = if let measureFrame { await measureFrame(frame) } else { await films.measure(frame, priority: priority) }
+        guard !Task.isCancelled else { return }
         switch outcome {
         case .measured(let measured, let descriptor): record(measured, descriptor: descriptor, for: frame)
         case .failed(let source): recordFailure(at: source, for: frame)
@@ -1214,7 +1220,7 @@ final class RollModel {
         seenSources = seen
         clearMissingSourceSaveFailures()
         refreshFlags(changed)
-        analyses = kept
+        replaceAnalyses(kept)
         let onlyRemoved = changed.allSatisfy { seen[$0] == nil }
         if !onlyRemoved || !preserveDecisionAfterRemoving(changed) { unsettle() }
         settingsChanged()
@@ -1255,7 +1261,7 @@ final class RollModel {
             flagged = flags
             saveFlags()
         }
-        self.analyses = analyses
+        replaceAnalyses(analyses)
         selection = next.flatMap { numbers[$0.url] }
         let own = overrides.filter { !urls.contains($0.key) }
         if own.count != overrides.count { overrides = own }
@@ -1310,7 +1316,7 @@ final class RollModel {
         sourceVersions = versions
         if flags != flagged { flagged = flags }
         refreshFlags(arriving.map(\.url))
-        self.analyses = analyses
+        replaceAnalyses(analyses)
         if let chosen, let id = numbers[chosen] {
             selection = id
         } else if let next, let id = numbers[next.url] {
@@ -1441,6 +1447,11 @@ final class RollModel {
             guard isCurrent() else { return }
             if developTask == running { developTask = nil }
         }
+        let interrupted = manualRestoreTask == nil ? nil : analysisTask
+        interrupted?.cancel()
+        defer {
+            if let interrupted, analysisTask == interrupted { analyzeRoll() }
+        }
         var discarded = false
         saving: while true {
             do {
@@ -1510,6 +1521,7 @@ final class RollModel {
         accessedFolder?.stopAccessingSecurityScopedResource()
         accessedFolder = accessed
         analysisTask?.cancel()
+        analysisTask = nil
         resetAuto()
         thumbnails.removeAll()
         cellPixelSizes = []
@@ -1568,7 +1580,7 @@ final class RollModel {
         seenSources = seen
         restoreFlags(flags.0, identities: flags.1)
         measuredFrom = restored.sources
-        analyses = restored.analyses
+        replaceAnalyses(restored.analyses)
         if let (record, identities) = kept {
             restoreDecision(record, identities: identities)
         }

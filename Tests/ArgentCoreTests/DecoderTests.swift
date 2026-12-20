@@ -310,6 +310,46 @@ import Testing
         #expect(explicit.pins.luminanceNoiseReduction == 0.15)
     }
 
+    @Test(.enabled(if: AppleRawDecoderTests.hasSample))
+    func raw8BayerPreviewMatchesTheConfiguredDraft() throws {
+        let side = 960
+        let gpu = try GPU()
+        var options = DecodeOptions()
+        options.appleDecoder = .classic
+        options.lensCorrection = false
+        options.maxLongSide = side
+        let frame = try AppleRawDecoder(gpu: gpu, contextPerDecode: true).decode(Self.sample, options: options)
+        #expect(frame.decoderVersion == "8")
+
+        // RAW 8 can report the same settings with different fine detail.
+        func draftFromNativeOutput() throws -> CIImage {
+            let filter = try #require(CIRAWFilter(imageURL: Self.sample))
+            let layout = try ARWLayout.read(from: Self.sample)
+            var native = options
+            native.maxLongSide = nil
+            _ = AppleRawDecoder.configure(filter, options: native, iso: AppleRawDecoder.isoSpeed(of: filter), layout: layout)
+            let output = try #require(filter.outputImage)
+            filter.scaleFactor = Float(side) / Float(max(output.extent.width, output.extent.height))
+            filter.isDraftModeEnabled = true
+            return try #require(filter.outputImage)
+        }
+        try expectPreview(frame, matching: draftFromNativeOutput(), gpu: gpu, context: gpu.makeContext())
+    }
+
+    private func expectPreview(_ frame: LinearFrame, matching image: CIImage, gpu: GPU, context: CIContext) throws {
+        let extent = image.extent.integral
+        try #require(frame.width == Int(extent.width) && frame.height == Int(extent.height))
+        let reference = try gpu.texturePool.acquire(width: Int(extent.width), height: Int(extent.height))
+        let destination = CIRenderDestination(mtlTexture: reference.texture, commandBuffer: nil)
+        destination.colorSpace = gpu.workingColorSpace
+        let task = try context.startTask(toRender: image, from: extent, to: destination, at: .zero)
+        _ = try task.waitUntilCompleted()
+        let actual = ExposureAnalyzer.pixels(of: frame.texture)
+        let expected = ExposureAnalyzer.pixels(of: reference.texture)
+        let same = actual.withUnsafeBytes { a in expected.withUnsafeBytes { b in a.elementsEqual(b) } }
+        #expect(same, "the RAW \(frame.decoderVersion) preview must retain the configured pixels")
+    }
+
     private static let medium = sample.deletingLastPathComponent()
         .appendingPathComponent("ILCE-7M4_DSC06675_FullFrame-LossLess-Compressed-Medium.ARW")
 
@@ -438,25 +478,67 @@ import Testing
         #expect(first == again && first == elsewhere)
     }
 
+    @Test func raw9StripsCoverTheUprightPictureWithinTheTileBudget() {
+        for side in [1024, 2048] {
+            for portrait in [false, true] {
+                let extent = CGRect(x: -7, y: 12, width: portrait ? 4672 : 7008, height: portrait ? 7008 : 4672)
+                let squares = AppleRawDecoder.tiles(of: extent, side: side)
+                let strips = AppleRawDecoder.tiles(of: extent, side: side, strips: true)
+                #expect(strips.count == squares.count)
+                var edge = portrait ? extent.minY : extent.minX
+                for strip in strips {
+                    #expect(!strip.isEmpty && strip == strip.integral && extent.contains(strip))
+                    #expect(strip.width * strip.height <= CGFloat(side * side))
+                    #expect((portrait ? strip.width : strip.height) == 4672)
+                    #expect((portrait ? strip.minY : strip.minX) == edge)
+                    edge = portrait ? strip.maxY : strip.maxX
+                }
+                #expect(edge == (portrait ? extent.maxY : extent.maxX))
+            }
+        }
+    }
+
+    @Test func raw9KeepsSquaresWhenRoundingWouldExceedTheBudgetOrLoseAStop() {
+        for extent in [CGRect(x: 0, y: 0, width: 10, height: 10), CGRect(x: 0, y: 0, width: 32, height: 24)] {
+            let squares = AppleRawDecoder.tiles(of: extent, side: 5)
+            #expect(AppleRawDecoder.tiles(of: extent, side: 5, strips: true) == squares)
+        }
+    }
+
     @Test(.enabled(if: AppleRawDecoderTests.hasSample))
     func raw9DevelopTilesAreTheSameBits() throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
         let decoder = AppleRawDecoder(gpu: gpu, contextPerDecode: true)
-        func pixels(tile: Int) throws -> [Float16] {
+        func pixels(tile: Int, strips: Bool) throws -> [Float16] {
             try autoreleasepool {
                 var options = DecodeOptions()
                 options.appleDecoder = .learned
-                options.tileSize = tile
+                options.tileSize = strips ? 768 : tile
+                options.learnedTileSize = strips ? tile : nil
                 options.lensCorrection = false
                 let frame = try decoder.decode(Self.sample, options: options)
-                #expect(frame.pins?.tileSize == tile && frame.pins?.lensCorrection == false)
-                return ExposureAnalyzer.pixels(of: frame.texture)
+                let pins = try #require(frame.pins)
+                try #require(pins.decoderVersion == AppleRawDecoder.learnedDecoderVersion)
+                try #require(pins.tileSize == tile && !pins.lensCorrection)
+                try #require(frame.width == 7008 && frame.height == 4672)
+                let extent = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
+                let plan = decoder.renderTiles(of: extent, options: options, pins: pins)
+                try #require(plan.count > 1 && plan.allSatisfy { ($0.height == extent.height) == strips })
+                let values = ExposureAnalyzer.pixels(of: frame.texture)
+                try #require(values.count == frame.width * frame.height * 4)
+                let green = stride(from: 1, to: values.count, by: 4 * 1024).map { values[$0] }
+                try #require(green.allSatisfy(\.isFinite) && green.min() != green.max())
+                return values
             }
         }
-        let small = try pixels(tile: 1024), large = try pixels(tile: 2048)
-        #expect(small.count == 7008 * 4672 * 4 && small.count == large.count)
-        let same = small.withUnsafeBytes { a in large.withUnsafeBytes { b in a.count == b.count && memcmp(a.baseAddress, b.baseAddress, a.count) == 0 } }
-        #expect(same, "a RAW 9 decode in 1024-pixel tiles is no longer the bits of one in 2048-pixel tiles")
+        let reference = try pixels(tile: 1536, strips: false)
+        for (tile, strips) in [(1024, false), (2048, false), (1024, true), (2048, true)] {
+            let other = try pixels(tile: tile, strips: strips)
+            let same = reference.withUnsafeBytes { a in
+                other.withUnsafeBytes { b in a.count == b.count && memcmp(a.baseAddress, b.baseAddress, a.count) == 0 }
+            }
+            #expect(same, "RAW 9 pixels changed at tile \(tile), strips \(strips)")
+        }
     }
 
     private static let uncompressed = sample.deletingLastPathComponent()
@@ -464,6 +546,37 @@ import Testing
 
     private static let compressed = sample.deletingLastPathComponent()
         .appendingPathComponent("ILCE-7M4_DSC06677_FullFrame-Raw-Compressed.ARW")
+
+    @Test(.enabled(if: [AppleRawDecoderTests.uncompressed, AppleRawDecoderTests.sample, AppleRawDecoderTests.compressed]
+        .allSatisfy { FileManager.default.fileExists(atPath: $0.path) }))
+    func raw9PreviewUsesTheSameSensorSizeAsTheDefaultDecoder() throws {
+        let gpu = try GPU()
+        let decoder = AppleRawDecoder(gpu: gpu, contextPerDecode: true)
+        var options = DecodeOptions()
+        options.appleDecoder = .learned
+        options.maxLongSide = 960
+        options.lensCorrection = false
+        for url in [Self.uncompressed, Self.sample, Self.compressed] {
+            let filter = try #require(CIRAWFilter(imageURL: url))
+            let orientation = filter.orientation
+            filter.orientation = .up
+            let native = filter.nativeSize
+            let learned = try #require(CIRAWFilter(imageURL: url))
+            learned.orientation = .up
+            try #require(AppleRawDecoder.offers(.learned, learned))
+            learned.decoderVersion = AppleDecoderVersion.learned.coreImage
+            #expect(learned.nativeSize == native)
+
+            let reference = AppleRawDecoder.configure(filter, options: options, iso: AppleRawDecoder.isoSpeed(of: filter),
+                                                       layout: try ARWLayout.read(from: url))
+            let image = try #require(filter.outputImage)
+            let preview = try decoder.decode(url, options: options)
+            #expect(preview.pins == reference.pins)
+            #expect(preview.readback == reference.readback)
+            #expect(max(preview.width, preview.height) == 960)
+            try expectPreview(preview, matching: image.oriented(orientation), gpu: gpu, context: gpu.makeLearnedContext())
+        }
+    }
 
     @Test(.enabled(if: [AppleRawDecoderTests.uncompressed, AppleRawDecoderTests.compressed].allSatisfy {
         FileManager.default.fileExists(atPath: $0.path)
