@@ -235,7 +235,7 @@ extension SequenceAims {
     }
 
     struct StockKey: Hashable {
-        let stock: UUID
+        let stock: Stock.CacheID
         let processID: String?
         let printMediumID: String?
     }

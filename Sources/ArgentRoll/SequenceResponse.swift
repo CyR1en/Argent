@@ -297,7 +297,7 @@ extension SequenceAims {
             let toneVersion: String
         }
         struct CtxKey: Hashable {
-            let stock: UUID
+            let stock: Stock.CacheID
             let controls: RollControls
         }
         struct CachedStockContext {
