@@ -517,13 +517,22 @@ import Testing
                 options.learnedTileSize = strips ? tile : nil
                 options.lensCorrection = false
                 let frame = try decoder.decode(Self.sample, options: options)
-                #expect(frame.pins?.tileSize == tile && frame.pins?.lensCorrection == false)
-                return ExposureAnalyzer.pixels(of: frame.texture)
+                let pins = try #require(frame.pins)
+                try #require(pins.decoderVersion == AppleRawDecoder.learnedDecoderVersion)
+                try #require(pins.tileSize == tile && !pins.lensCorrection)
+                try #require(frame.width == 7008 && frame.height == 4672)
+                let extent = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
+                let plan = decoder.renderTiles(of: extent, options: options, pins: pins)
+                try #require(plan.count > 1 && plan.allSatisfy { ($0.height == extent.height) == strips })
+                let values = ExposureAnalyzer.pixels(of: frame.texture)
+                try #require(values.count == frame.width * frame.height * 4)
+                let green = stride(from: 1, to: values.count, by: 4 * 1024).map { values[$0] }
+                try #require(green.allSatisfy(\.isFinite) && green.min() != green.max())
+                return values
             }
         }
-        let reference = try pixels(tile: 1024, strips: false)
-        #expect(reference.count == 7008 * 4672 * 4)
-        for (tile, strips) in [(2048, false), (1024, true), (2048, true)] {
+        let reference = try pixels(tile: 1536, strips: false)
+        for (tile, strips) in [(1024, false), (2048, false), (1024, true), (2048, true)] {
             let other = try pixels(tile: tile, strips: strips)
             let same = reference.withUnsafeBytes { a in
                 other.withUnsafeBytes { b in a.count == b.count && memcmp(a.baseAddress, b.baseAddress, a.count) == 0 }

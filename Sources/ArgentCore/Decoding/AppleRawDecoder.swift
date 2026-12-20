@@ -218,6 +218,13 @@ public final class AppleRawDecoder: RawDecoder {
         return tiles
     }
 
+    func renderTiles(of extent: CGRect, options: DecodeOptions, pins: DecodePins) -> [CGRect] {
+        let side = pins.tileSize ?? max(Int(extent.width), Int(extent.height))
+        let strips = contextPerDecode && options.learnedTileSize != nil && options.maxLongSide == nil
+            && pins.decoderVersion == Self.learnedDecoderVersion && pins.rawMode != nil && pins.scale == 1 && !pins.lensCorrection
+        return Self.tiles(of: extent, side: side, strips: strips)
+    }
+
     private func decodeNow(_ url: URL, options: DecodeOptions, stopped: () -> Bool) throws -> LinearFrame {
         let prepared = try prepare(url, options: options, stopped: stopped)
         let image = prepared.image, extent = prepared.extent, pins = prepared.pins
@@ -232,10 +239,7 @@ public final class AppleRawDecoder: RawDecoder {
         // pixels are the same to the bit (measured 2026-10-29, docs/decoder.md section 18).
         let destination = CIRenderDestination(mtlTexture: frameTexture.texture, commandBuffer: nil)
         destination.colorSpace = gpu.workingColorSpace
-        let side = pins.tileSize ?? max(Int(extent.width), Int(extent.height))
-        let strips = contextPerDecode && options.learnedTileSize != nil && options.maxLongSide == nil
-            && pins.decoderVersion == Self.learnedDecoderVersion && pins.rawMode != nil && pins.scale == 1 && !pins.lensCorrection
-        for rect in Self.tiles(of: extent, side: side, strips: strips) {
+        for rect in renderTiles(of: extent, options: options, pins: pins) {
             guard !stopped() else { throw DecodeError.stopped(url) }
             let task = try context.startTask(toRender: image, from: rect, to: destination,
                                              at: CGPoint(x: rect.minX - extent.minX, y: rect.minY - extent.minY))
