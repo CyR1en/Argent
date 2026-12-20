@@ -2,6 +2,7 @@ import Accelerate
 import ArgentCore
 import Foundation
 import simd
+import Synchronization
 
 public enum SequenceAims {
     public struct Input: Sendable {
@@ -480,15 +481,20 @@ extension SequenceAims {
             return table
         }
 
-        struct GroupPlan {
+        final class GroupPlan: Sendable {
             let group: [Int]
             let cast: SIMD3<Float>
             let indoor: Float
-            let checkStart: Int
-            let checkEnd: Int
-            var valid: Bool
+            let rejected = Atomic<Bool>(false)
+
+            init(group: [Int], cast: SIMD3<Float>, indoor: Float) {
+                self.group = group
+                self.cast = cast
+                self.indoor = indoor
+            }
         }
         struct SkinCheck: Sendable {
+            let group: GroupPlan
             let skin: [SIMD3<Float>]
             let bases: [Float]
             let unchanged: Bool
@@ -538,12 +544,11 @@ extension SequenceAims {
                 cast = AutoBalance.cast(redBlue: target.x, greenMagenta: target.y)
             }
             let indoor = target.z
-            let checkStart = skinChecks.count
-            var groupValid = true
+            let plan = GroupPlan(group: group, cast: cast, indoor: indoor)
             for i in group {
                 let url = input.frames[i].url
                 guard let a = frameAnalyses[i], let baseline = frameAims[i] else {
-                    groupValid = false
+                    plan.rejected.store(true, ordering: .relaxed)
                     break
                 }
                 let skin = a.faces.compactMap { face -> SIMD3<Float>? in
@@ -562,20 +567,19 @@ extension SequenceAims {
                 let (resolvedBase, baseKey) = resolvedStock(for: stock, settings: baseSettings)
                 let baseNeg = negativeTable(for: resolvedBase, key: baseKey, settings: baseSettings)
                 if unchanged {
-                    skinChecks.append(SkinCheck(skin: skin, bases: bases, unchanged: true,
+                    skinChecks.append(SkinCheck(group: plan, skin: skin, bases: bases, unchanged: true,
                                                 resolvedBase: resolvedBase, baseSettings: baseSettings, baseNeg: baseNeg,
                                                 resolvedCand: nil, candSettings: nil, candNeg: nil))
                 } else {
                     let candSettings = controls.settings(for: stock, aim: candidate)
                     let (resolvedCand, candKey) = resolvedStock(for: stock, settings: candSettings)
                     let candNeg = negativeTable(for: resolvedCand, key: candKey, settings: candSettings)
-                    skinChecks.append(SkinCheck(skin: skin, bases: bases, unchanged: false,
+                    skinChecks.append(SkinCheck(group: plan, skin: skin, bases: bases, unchanged: false,
                                                 resolvedBase: resolvedBase, baseSettings: baseSettings, baseNeg: baseNeg,
                                                 resolvedCand: resolvedCand, candSettings: candSettings, candNeg: candNeg))
                 }
             }
-            groupPlans.append(GroupPlan(group: group, cast: cast, indoor: indoor,
-                                        checkStart: checkStart, checkEnd: skinChecks.count, valid: groupValid))
+            groupPlans.append(plan)
         }
 
         @Sendable
@@ -603,25 +607,16 @@ extension SequenceAims {
             }
         }
 
-        var checkResults = [Bool](repeating: false, count: skinChecks.count)
-        if skinChecks.count > 1 {
-            let checksBox = DetailBox(skinChecks)
-            checkResults.withUnsafeMutableBufferPointer { rBuf in
-                let out = DetailBox(rBuf)
-                DispatchQueue.concurrentPerform(iterations: checksBox.value.count) { ci in
-                    out.value[ci] = runSkinCheck(checksBox.value[ci])
-                }
-            }
-        } else if skinChecks.count == 1 {
-            checkResults[0] = runSkinCheck(skinChecks[0])
+        // Independent frames can run together, including in a single large group.
+        // A rejection lets queued checks skip both print responses.
+        let checks = skinChecks
+        DispatchQueue.concurrentPerform(iterations: checks.count) { i in
+            let check = checks[i]
+            guard !check.group.rejected.load(ordering: .relaxed) else { return }
+            if !runSkinCheck(check) { check.group.rejected.store(true, ordering: .relaxed) }
         }
 
-        for plan in groupPlans where plan.valid {
-            var ok = true
-            for ci in plan.checkStart..<plan.checkEnd {
-                if !checkResults[ci] { ok = false; break }
-            }
-            guard ok else { continue }
+        for plan in groupPlans where !plan.rejected.load(ordering: .relaxed) {
             for i in plan.group {
                 let url = input.frames[i].url
                 aims[url]?.cast = plan.cast

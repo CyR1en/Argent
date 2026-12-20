@@ -344,22 +344,26 @@ import Testing
         #expect(E.focalRatio(a.info, b.info) == 1)
     }
 
-    @Test func aSkinCheckCanRejectTheSecondRevisionOfTheSameStock() throws {
-        let frames = [frame(0), frame(1)]
-        let a = frames[0].url, b = frames[1].url
+    @Test func aSkinCheckRejectsOnlyTheGroupWithTheFailedStockRevision() throws {
+        let frames = [frame(0), frame(1), frame(2), frame(3)]
+        let a = frames[0].url, b = frames[1].url, c = frames[2].url, d = frames[3].url
         let portrait = analysis(0, [face(0.02)])
-        var roll = input(frames, [portrait, portrait])
+        var roll = input(frames, Array(repeating: portrait, count: frames.count))
         func constantPrint(_ value: Float) throws -> Stock {
             Stock(id: stock.id, displayName: stock.displayName, status: stock.status, boxSpeed: stock.boxSpeed,
                   densityRange: stock.densityRange, negative: stock.negative,
                   print: try LUT3D(size: 2, values: Array(repeating: value, count: 24)))
         }
-        let own = [a: PrintAim(cast: SIMD3(0.05, 0, -0.05)), b: PrintAim(cast: SIMD3(-0.05, 0, 0.05))]
+        let warm = PrintAim(cast: SIMD3(0.05, 0, -0.05)), cool = PrintAim(cast: SIMD3(-0.05, 0, 0.05))
+        let own = [a: warm, b: cool, c: warm, d: cool]
         roll.stock = try constantPrint(0.4)
-        let edges = [link(0, 1)]
-        #expect(S.sharedColor(roll, links: edges, own: own) != own)
+        let edges = [link(0, 1), link(2, 3)]
+        var expected = S.sharedColor(roll, links: edges, own: own)
+        #expect(expected[a] == expected[b] && expected[c] == expected[d])
         roll.frameStocks[b] = try constantPrint(0)
-        #expect(S.sharedColor(roll, links: edges, own: own) == own)
+        expected[a] = warm
+        expected[b] = cool
+        #expect(S.sharedColor(roll, links: edges, own: own) == expected)
     }
 
     @Test func uniformNeutralTilesShareColorWhileMixedTilesAndStableSkinAbstain() throws {
