@@ -505,6 +505,23 @@ import Testing
         #expect(S.balancedLevels(prior: priors, original: priors, edges: edges, keys: fs.map(\.url.path), move: 0.75) == priors)
     }
 
+    @Test func denseGroupKeepsTheKnownZeroLossSolution() throws {
+        let count = 16
+        let offsets = (0..<count).map { Float($0 % 5 - 2) * 0.25 }
+        let priors = offsets.map(Optional.some)
+        let ev: [Double?] = offsets.map { 9 - Double($0) }
+        var edges: [S.BalancedEdge] = []
+        for i in 0..<count {
+            for j in (i + 1)..<min(count, i + 7) {
+                let edge = link(i, j, shift: offsets[j] - offsets[i])
+                edges.append(try analytic(edge, offsets: offsets, prior: priors, ev: ev, move: 0.75))
+            }
+        }
+        #expect(edges.count == 75)
+        let keys = (0..<count).map(String.init)
+        #expect(S.balancedLevels(prior: priors, original: priors, edges: edges, keys: keys, move: 0.75) == priors)
+    }
+
     @Test func solverMatchesExhaustiveTwoAndThreeFrameLattice() throws {
         for n in [2,3] {
             let offsets = Array(([0.01, -0.13, 0.07] as [Float]).prefix(n))

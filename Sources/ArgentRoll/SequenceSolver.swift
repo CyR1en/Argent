@@ -422,7 +422,8 @@ extension SequenceAims {
             if c > most { most = c }
         }
         let maxTouch = max(1, most)
-        let scratchCap = max(4 &* maxTouch, edgeCount &+ m &* 2)
+        // The per-frame search uses four arrays of neighbours. The group offset uses one value per edge.
+        let scratchCap = max(4 * maxTouch, edgeCount)
         let totalReads = m &+ task.touchIdx.count
 
         @inline(__always) func align16(_ n: Int) -> Int { (n &+ 15) & ~15 }
@@ -462,12 +463,8 @@ extension SequenceAims {
                                 let tStart = tStartBuf.baseAddress!
                                 let tIdx = tIdxBuf.baseAddress!
 
-                                @inline(__always)
-                                func total() -> Double {
-                                    balancedTotal(0, below: .nan, frameCount: m, edgeCount: edgeCount, levels: pPtr, prior: p0Ptr,
-                                                  terms: termsPtr, reader: reader, scratch: scratch)
-                                }
-                                var before = total()
+                                var before = initialLoss(levels: UnsafeBufferPointer(p), prior: localP0,
+                                                         terms: localTerms, reader: reader)
                                 for _ in 0..<100 {
                                     for pass in 0..<2 {
                                         for position in 0..<m {
@@ -1124,30 +1121,18 @@ extension SequenceAims {
     }
 
     @inline(__always)
-    static func balancedTotal<Placing>(_ offset: Double, below bound: Double, frameCount m: Int, edgeCount: Int,
-                                       levels p: UnsafePointer<Double>, prior p0: UnsafePointer<Double>,
-                                       terms: UnsafePointer<BalancedTerm>, reader: BalancedReader<Placing>,
-                                       scratch: UnsafeMutablePointer<Double>) -> Double {
+    private static func initialLoss<Placing>(levels p: UnsafeBufferPointer<Double>, prior p0: UnsafeBufferPointer<Double>,
+                                             terms: UnsafeBufferPointer<BalancedTerm>, reader: BalancedReader<Placing>) -> Double {
         var sum = 0.0
-        for i in 0..<m {
-            let d = p[i] + offset - p0[i]; sum += d * d
+        for i in p.indices {
+            let d = p[i] - p0[i]
+            sum += d * d
         }
-        if sum >= bound { return sum }
-        var lower = sum
-        let limit = bound * BalancedLoss.margin
-        for n in 0..<edgeCount {
-            let e = terms[n]
-            let (ev, difference) = reader.differences(e, p[e.i] + offset, p[e.j] + offset)
+        // The first total has no incumbent to beat. Sum directly without staging two doubles per edge.
+        for e in terms {
+            let (ev, difference) = reader.differences(e, p[e.i], p[e.j])
             let l = difference * 0.1
-            let a = ev * ev, b = l * l
-            scratch[2 &* n] = a; scratch[2 &* n &+ 1] = b
-            lower += BalancedLoss.lowerTermAB(e.weight, e.weight * e.lightnessWeight, a, b)
-            if lower >= limit { return lower }
-        }
-        for n in 0..<edgeCount {
-            let e = terms[n]
-            sum += e.weight * (log1p(scratch[2 &* n]) + e.lightnessWeight * log1p(scratch[2 &* n &+ 1]))
-            if sum >= bound { return sum }
+            sum += e.weight * (log1p(ev * ev) + e.lightnessWeight * log1p(l * l))
         }
         return sum
     }
