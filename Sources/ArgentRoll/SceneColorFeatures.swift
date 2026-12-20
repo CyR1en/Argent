@@ -12,11 +12,14 @@ struct SceneColorRaster: Sendable {
     init(width: Int, height: Int, pixels: [Float16]) {
         self.width = width
         self.height = height
-        self.pixels = pixels
-        guard pixels.count.isMultiple(of: 4) else {
+        let count = pixels.count / 4
+        guard width > 0, height > 0, pixels.count.isMultiple(of: 4), count <= Int32.max,
+              count.isMultiple(of: width), count / width == height else {
+            self.pixels = []
             light = []
             return
         }
+        self.pixels = pixels
         light = stride(from: 0, to: pixels.count, by: 4).map { index in
             let rgb = SIMD3(Float(pixels[index]), Float(pixels[index + 1]), Float(pixels[index + 2]))
             return log2(max(0.002, simd_dot(rgb, Rec2020.luma)))

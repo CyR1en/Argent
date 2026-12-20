@@ -4,10 +4,18 @@ import Testing
 @testable import ArgentRoll
 
 @Suite struct SceneColorConsistencyTests {
+    @Test func aCompleteRasterHasOneLuminancePerPixel() {
+        let raster = SceneColorRaster(width: 60, height: 61, pixels: Array(repeating: 0.5, count: 60 * 61 * 4))
+        #expect(raster.light.count == 60 * 61)
+        #expect(raster.light.allSatisfy { abs($0 + 1) < 1e-6 })
+    }
+
     @Test func inconsistentRastersDoNotStartFeatureExtraction() {
-        for (width, height, channels) in [(Int.max, 60, 0), (60, -60, 0), (60, 60, 4),
-                                          (60, 60, 60 * 60 * 4 - 1), (65_536, 65_536, 0)] {
+        for (width, height, channels) in [(Int.max, 60, 0), (0, 60, 4), (60, -60, 0), (60, 60, 4),
+                                          (60, 60, 60 * 60 * 4 - 1), (60, 60, 60 * 60 * 4 + 4),
+                                          (60, 60, 60 * 61 * 4), (65_536, 65_536, 0)] {
             let raster = SceneColorRaster(width: width, height: height, pixels: Array(repeating: 0, count: channels))
+            #expect(raster.pixels.isEmpty && raster.light.isEmpty)
             let features = SceneColorFeatures(raster, stopped: { false })
             #expect(features.descriptorBytes == 0)
             #expect(features.matches(features).isEmpty)
