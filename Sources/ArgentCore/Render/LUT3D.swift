@@ -199,21 +199,12 @@ public struct LUT3D: Sendable {
         private var half: [SIMD4<Float16>]?
 
         func halfTable(for lut: LUT3D) -> [SIMD4<Float16>] {
-            lock.lock()
-            if let existing = half {
-                lock.unlock()
-                return existing
+            lock.withLock {
+                if let half { return half }
+                let built = lut.makeHalfTable()
+                half = built
+                return built
             }
-            lock.unlock()
-            let built = lut.makeHalfTable()
-            lock.lock()
-            if let existing = half {
-                lock.unlock()
-                return existing
-            }
-            half = built
-            lock.unlock()
-            return built
         }
     }
 
@@ -934,8 +925,8 @@ public struct LUT3D: Sendable {
                     if fP.x > fC.z { edge = node(base &+ 3) - node(base) }
                     else { edge = node(base &+ 3 &+ sZ) - node(base &+ sZ) }
                 } else {
-                    if fC.z > fC.y || fC.z > fP.x { edge = node111(base) - node(base &+ sY &+ sZ) }
-                    else { edge = node(base &+ 3 &+ sY) - node(base &+ sY) }
+                    if fP.x > fC.z { edge = node(base &+ 3 &+ sY) - node(base &+ sY) }
+                    else { edge = node111(base) - node(base &+ sY &+ sZ) }
                 }
                 col0 = edge * ((fP.x - fM.x) * inv2H)
             } else {
@@ -952,8 +943,8 @@ public struct LUT3D: Sendable {
                     if fP.y > fC.z { edge = node(base &+ 3 &+ sY) - node(base &+ 3) }
                     else { edge = node111(base) - node(base &+ 3 &+ sZ) }
                 } else {
-                    if fC.z > fP.y { edge = node(base &+ sY &+ sZ) - node(base &+ sZ) }
-                    else { edge = node(base &+ sY) - node(base) }
+                    if fP.y > fC.z { edge = node(base &+ sY) - node(base) }
+                    else { edge = node(base &+ sY &+ sZ) - node(base &+ sZ) }
                 }
                 col1 = edge * ((fP.y - fM.y) * inv2H)
             } else {
@@ -1094,7 +1085,7 @@ public struct LUT3D: Sendable {
         @usableFromInline let ptr: UnsafePointer<SIMD4<Float16>>
         @usableFromInline let domainMin: SIMD3<Float>
         @usableFromInline let domainMax: SIMD3<Float>
-        @usableFromInline let domainScale: SIMD3<Float>
+        @usableFromInline let domainSpan: SIMD3<Float>
         @usableFromInline package let isUnitDomain: Bool
         @usableFromInline let maxIndexFloat: Float
         @usableFromInline let last: Int32
@@ -1109,9 +1100,7 @@ public struct LUT3D: Sendable {
             self.ptr = ptr
             self.domainMin = domainMin
             self.domainMax = domainMax
-            self.domainScale = isUnitDomain
-                ? SIMD3<Float>(repeating: maxIndexFloat)
-                : (SIMD3<Float>(repeating: maxIndexFloat) / domainSpan)
+            self.domainSpan = domainSpan
             self.isUnitDomain = isUnitDomain
             self.maxIndexFloat = maxIndexFloat
             self.last = last
@@ -1121,9 +1110,14 @@ public struct LUT3D: Sendable {
         }
 
         @inline(__always)
+        private func gridPosition(_ input: SIMD3<Float>) -> SIMD3<Float> {
+            // Normalize first. The reciprocal scale can overflow even for a valid, finite domain.
+            (isUnitDomain ? input : (input - domainMin) / domainSpan) * maxIndexFloat
+        }
+
+        @inline(__always)
         package func storedSample(_ address: SIMD3<Float>) -> SIMD3<Float> {
-            let input = LUT3D.clamp(address, domainMin, domainMax)
-            let p = isUnitDomain ? (input * maxIndexFloat) : ((input - domainMin) * domainScale)
+            let p = gridPosition(LUT3D.clamp(address, domainMin, domainMax))
             let cell = simd_min(simd_int(p), SIMD3<Int32>(repeating: last))
             let f = p - simd_float(cell)
             let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ Int(cell.x)
@@ -1149,8 +1143,7 @@ public struct LUT3D: Sendable {
 
         @inline(__always)
         package func storedSampleFinite(_ address: SIMD3<Float>) -> SIMD3<Float> {
-            let input = simd_clamp(address, domainMin, domainMax)
-            let p = isUnitDomain ? (input * maxIndexFloat) : ((input - domainMin) * domainScale)
+            let p = gridPosition(simd_clamp(address, domainMin, domainMax))
             let cell = simd_min(simd_int(p), SIMD3<Int32>(repeating: last))
             let f = p - simd_float(cell)
             let base = (Int(cell.z) &* strideZ) &+ (Int(cell.y) &* strideY) &+ Int(cell.x)
@@ -1304,8 +1297,7 @@ public struct LUT3D: Sendable {
 
             @inline(__always)
             package mutating func sampleFinite(_ address: SIMD3<Float>, from s: HalfSampler) -> SIMD3<Float> {
-                let input = simd_clamp(address, s.domainMin, s.domainMax)
-                let p = s.isUnitDomain ? (input * s.maxIndexFloat) : ((input - s.domainMin) * s.domainScale)
+                let p = s.gridPosition(simd_clamp(address, s.domainMin, s.domainMax))
                 let cell = simd_min(simd_int(p), SIMD3<Int32>(repeating: s.last))
                 let f = p - simd_float(cell)
                 let base = (Int(cell.z) &* s.strideZ) &+ (Int(cell.y) &* s.strideY) &+ Int(cell.x)
@@ -1334,8 +1326,7 @@ public struct LUT3D: Sendable {
             @inline(__always)
             package mutating func sampleRawWithTet(_ address: SIMD3<Float>, from s: HalfSampler)
                 -> (raw: SIMD3<Float>, base: Int, o1: Int, o2: Int) {
-                let input = simd_clamp(address, s.domainMin, s.domainMax)
-                let p = s.isUnitDomain ? (input * s.maxIndexFloat) : ((input - s.domainMin) * s.domainScale)
+                let p = s.gridPosition(simd_clamp(address, s.domainMin, s.domainMax))
                 let cell = simd_min(simd_int(p), SIMD3<Int32>(repeating: s.last))
                 let f = p - simd_float(cell)
                 let base = (Int(cell.z) &* s.strideZ) &+ (Int(cell.y) &* s.strideY) &+ Int(cell.x)
