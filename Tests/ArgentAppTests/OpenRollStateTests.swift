@@ -216,7 +216,7 @@ import Testing
             #expect(model.unavailableRolls == [gone.id] && model.message == "Roll is not available")
             let bitmap = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-            model.rollCovers[gone.id] = [try #require(bitmap.makeImage())]
+            model.rollCovers[gone.id] = [.init(thumbnail: try #require(bitmap.makeImage()))]
             entries = LibraryRollMenu.entries(for: gone, model: model, present: present)
             #expect(entries.entry("roll.showInFinder")?.isEnabled == false)
             #expect(entries.entry("roll.open")?.title == "Check Connection")
@@ -284,7 +284,7 @@ import Testing
             let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
             let cover = try #require(context.makeImage())
-            model.rollCovers[entry.id] = [cover]
+            model.rollCovers[entry.id] = [.init(thumbnail: cover)]
 
             try FileManager.default.removeItem(at: roll)
             let changes = NSWorkspace.shared.notificationCenter
@@ -309,7 +309,7 @@ import Testing
             #expect(model.unavailableRolls.isEmpty)
             #expect(model.message == nil)
             #expect(model.roll == nil)
-            #expect(model.rollCovers[entry.id]?.first === cover)
+            #expect(model.rollCovers[entry.id]?.first?.thumbnail === cover)
 
             try FileManager.default.removeItem(at: roll)
             changes.post(name: NSWorkspace.didUnmountNotification, object: nil,
@@ -318,7 +318,7 @@ import Testing
                 try await Task.sleep(for: .milliseconds(10))
             }
             #expect(model.unavailableRolls == [entry.id])
-            #expect(model.rollCovers[entry.id]?.first === cover)
+            #expect(model.rollCovers[entry.id]?.first?.thumbnail === cover)
         }
     }
 

@@ -1027,16 +1027,15 @@ extension RollModel {
         let existing = bookmarks.roll(atPath: folder.path)?.id
         await frameMoveTask?.value
         let readFolder = libraryCoverReader
-        let (read, thumbnails, copies) = await Task.detached(priority: .userInitiated) {
+        let (read, copies) = await Task.detached(priority: .userInitiated) {
             let read = readFolder(folder)
-            let thumbnails = (read?.covers ?? []).map { RollCoverStore.thumbnail($0) }
             let copies = outcomes.compactMap { raw, outcome -> (URL, ImportedFrameFingerprint, String?)? in
                 guard outcome.isInFolder,
                       let fingerprint = ImportedFrameFingerprint.forVerifiedCopy(at: folder.appendingPathComponent(raw.lastPathComponent))
                 else { return nil }
                 return (raw, fingerprint, outcome.sha256)
             }
-            return (read, thumbnails, copies)
+            return (read, copies)
         }.value
         guard !copies.isEmpty else {
             if let existing, bookmarks.updateRoll(id: existing, { $0.count(raws: nil, shown: nil) }) != nil {
@@ -1050,20 +1049,19 @@ extension RollModel {
         else { return (nil, recordedURLs) }
         let id = entry.id
         importHistory.record(copies.map { ImportHistoryStore.Record(fingerprint: $0.1, sha256: $0.2, rollID: id) })
-        let updated = bookmarks.updateRoll(id: id) {
+        bookmarks.updateRoll(id: id) {
             $0.count(raws: read?.frameCount ?? copies.count, shown: read?.shownFrameCount)
             $0.firstCapture = read?.firstCapture ?? $0.firstCapture
         }
-        invalidateLibraryCovers(id)
-        let covers = read?.covers ?? []
-        rollCovers[id] = thumbnails
-        if !covers.isEmpty {
-            let store = coverStore, generation = store.beginRead(for: id)
-            Task.detached(priority: .utility) { store.keep(covers, for: id, generation: generation) }
-        }
         unavailableRolls.remove(id)
         library = bookmarks.rolls
-        return (updated, recordedURLs)
+        if let covers = read?.covers, !covers.isEmpty {
+            await readCovers(for: id, superseding: true) { covers }?.value
+        } else {
+            invalidateLibraryCovers(id)
+            rollCovers[id] = []
+        }
+        return (bookmarks.roll(id: id), recordedURLs)
     }
 
     private static func copyStopText(_ error: Error, card: Card, folder: URL) -> String {

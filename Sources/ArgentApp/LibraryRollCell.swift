@@ -43,27 +43,26 @@ struct LibraryRollCell: View {
     @State private var overMenu = false
     @State private var hovered: Int?
     @State private var rowSpot = PointerSpot()
-    @State private var coverPreviews: (revision: UInt64, images: [Int: CGImage]) = (0, [:])
+    @State private var coverPreviews: [RollCoverStore.PreviewSource: CGImage] = [:]
 
     private static let rowSurfaceHorizontalInset: CGFloat = 12
     private static let rowSurfaceVerticalInset: CGFloat = 8
 
     private var isHighlighted: Bool { overRow || focused }
     private var offline: Bool { model.unavailableRolls.contains(roll.id) }
-    private var covers: [CGImage]? { model.rollCovers[roll.id] }
-    private var coverRevision: UInt64 { model.coverStore.revision(for: roll.id) }
-    private var displayedCovers: [CGImage]? {
-        guard layout == .covers, let base = covers, !base.isEmpty else { return covers }
-        let store = model.coverStore, id = roll.id, revision = coverRevision
-        let current = coverPreviews.revision == revision ? coverPreviews.images : [:]
-        var resolved = base
-        for index in LibrarySample.mosaic(count: base.count, selected: hovered) where resolved.indices.contains(index) {
-            if let high = current[index] ?? store.cachedPreview(for: id, at: index) {
-                resolved[index] = high
-            }
-        }
-        return resolved
+    private var covers: [RollCoverStore.Cover]? { model.rollCovers[roll.id] }
+    private var mosaicSources: [RollCoverStore.PreviewSource] {
+        guard layout == .covers, let covers else { return [] }
+        return LibrarySample.mosaic(count: covers.count, selected: hovered).compactMap { covers[$0].source }
     }
+
+    private var displayedCovers: [CGImage]? {
+        covers?.map { cover in
+            guard layout == .covers, let source = cover.source else { return cover.thumbnail }
+            return coverPreviews[source] ?? cover.thumbnail
+        }
+    }
+
     private var frameCount: String { roll.framesShown.map(RollModel.framesText) ?? "Not read yet" }
     private var canPreview: Bool { covers?.isEmpty == false }
     private var canAct: Bool { !model.isSheetShown && !model.isImportSourceShown && model.renamingRoll == nil }
@@ -73,6 +72,7 @@ struct LibraryRollCell: View {
     }
 
     var body: some View {
+        let sources = mosaicSources
         Group {
             switch layout {
             case .filmstrips: strip
@@ -91,7 +91,6 @@ struct LibraryRollCell: View {
         .onChange(of: layout) {
             hovered = nil
             rowSpot.isInside = false
-            if layout != .covers { coverPreviews = (coverRevision, [:]) }
         }
         .onChange(of: metrics.width) {
             hovered = nil
@@ -99,43 +98,17 @@ struct LibraryRollCell: View {
         }
         .onDisappear {
             rowSpot.isInside = false
-            coverPreviews = (coverRevision, [:])
+            coverPreviews = [:]
         }
-        .task(id: layout == .covers ? "\(roll.id.uuidString)-\(coverRevision)-\(covers?.count ?? 0)-\(hovered ?? -1)" : "strip") {
-            let revision = coverRevision
-            guard layout == .covers, let base = covers, !base.isEmpty else {
-                coverPreviews = (revision, [:])
-                return
+        .task(id: sources, priority: .utility) {
+            let store = model.coverStore
+            var loaded: [RollCoverStore.PreviewSource: CGImage] = [:]
+            for source in sources {
+                guard !Task.isCancelled else { return }
+                loaded[source] = await store.preview(for: source)
             }
-            let indices = LibrarySample.mosaic(count: base.count, selected: hovered)
-            let store = model.coverStore, id = roll.id
-            let existing = coverPreviews.revision == revision ? coverPreviews.images : [:]
-            let missing = indices.filter { existing[$0] == nil && store.cachedPreview(for: id, at: $0) == nil }
-            guard !missing.isEmpty else {
-                var kept: [Int: CGImage] = [:]
-                for index in indices {
-                    if let cached = existing[index] ?? store.cachedPreview(for: id, at: index) { kept[index] = cached }
-                }
-                coverPreviews = (revision, kept)
-                return
-            }
-            let loaded = await Task.detached(priority: .utility) {
-                var images: [Int: CGImage] = [:]
-                for index in missing {
-                    guard !Task.isCancelled else { break }
-                    if let image = store.preview(for: id, at: index) { images[index] = image }
-                }
-                return images
-            }.value
-            guard !Task.isCancelled, store.revision(for: id) == revision else { return }
-            let latest = coverPreviews.revision == revision ? coverPreviews.images : [:]
-            var kept: [Int: CGImage] = [:]
-            for index in indices {
-                if let image = loaded[index] ?? latest[index] ?? store.cachedPreview(for: id, at: index) {
-                    kept[index] = image
-                }
-            }
-            coverPreviews = (revision, kept)
+            guard !Task.isCancelled, sources.allSatisfy({ store.isCurrent($0) }) else { return }
+            coverPreviews = loaded
         }
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: overRow)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: focused)

@@ -394,7 +394,7 @@ final class RollModel {
     @ObservationIgnored var librarySearch = RollSearchIndex()
     @ObservationIgnored var rollRestorations: [UUID: Task<Void, Never>] = [:]
     var library: [BookmarkStore.LibraryRoll] = []
-    var rollCovers: [UUID: [CGImage]] = [:]
+    var rollCovers: [UUID: [RollCoverStore.Cover]] = [:]
     var unavailableRolls: Set<UUID> = []
     @ObservationIgnored var libraryAvailabilityTask: Task<Void, Never>?
     @ObservationIgnored var coverReads: Set<UUID> = []

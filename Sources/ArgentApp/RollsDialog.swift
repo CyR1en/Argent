@@ -16,7 +16,7 @@ struct RollsDialog: View {
             } else if let roll = model.library.first(where: { $0.id == presentation.rollID }) {
                 switch presentation {
                 case .preview(_, let index):
-                    RollQuickLook(rollID: roll.id, name: roll.displayName, covers: model.rollCovers[roll.id] ?? [], index: index)
+                    RollQuickLook(name: roll.displayName, covers: model.rollCovers[roll.id] ?? [], index: index)
                 case .offline: offline(roll)
                 case .info: information(roll)
                 case .remove: removal(roll)
@@ -67,7 +67,7 @@ struct RollsDialog: View {
                 HStack(spacing: 4) {
                     ForEach(RollCoverStore.spread(covers.count, 3), id: \.self) { index in
                         Color.clear.overlay {
-                            Image(decorative: covers[index], scale: 1)
+                            Image(decorative: covers[index].thumbnail, scale: 1)
                                 .resizable()
                                 .interpolation(.high)
                                 .scaledToFill()
@@ -206,25 +206,19 @@ struct RollsDialog: View {
 }
 
 private struct RollQuickLook: View {
-    let rollID: UUID
     let name: String
-    let covers: [CGImage]
+    let covers: [RollCoverStore.Cover]
     @State var index: Int
-    @State private var fullPreview: (index: Int, revision: UInt64, image: CGImage)?
+    @State private var fullPreview: (source: RollCoverStore.PreviewSource, image: CGImage)?
     @Environment(RollModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let current = covers.isEmpty ? 0 : min(max(0, index), covers.count - 1)
-        let revision = model.coverStore.revision(for: rollID)
-        let displayed: CGImage? = if covers.isEmpty {
-            nil
-        } else if let fullPreview, fullPreview.index == current, fullPreview.revision == revision {
-            fullPreview.image
-        } else {
-            model.coverStore.cachedPreview(for: rollID, at: current) ?? covers[current]
-        }
+        let cover = covers.isEmpty ? nil : covers[current]
+        let source = cover?.source
+        let displayed = fullPreview.flatMap { $0.source == source ? $0.image : nil } ?? cover?.thumbnail
         return VStack(spacing: 14) {
             HStack {
                 Text(verbatim: name)
@@ -268,21 +262,12 @@ private struct RollQuickLook: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: "\(rollID.uuidString)-\(revision)-\(current)-\(covers.count)") {
-            guard !covers.isEmpty else {
-                fullPreview = nil
-                return
-            }
-            let store = model.coverStore
-            if let cached = store.cachedPreview(for: rollID, at: current) {
-                fullPreview = (current, revision, cached)
-                return
-            }
-            let loaded = await Task.detached(priority: .userInitiated) {
-                store.preview(for: rollID, at: current)
-            }.value
-            guard !Task.isCancelled, store.revision(for: rollID) == revision, let loaded else { return }
-            fullPreview = (current, revision, loaded)
+        .task(id: source, priority: .userInitiated) {
+            guard !Task.isCancelled else { return }
+            fullPreview = nil
+            guard let source, let image = await model.coverStore.preview(for: source),
+                  !Task.isCancelled, model.coverStore.isCurrent(source) else { return }
+            fullPreview = (source, image)
         }
         .background {
             Button("Close Quick Look") { dismiss() }

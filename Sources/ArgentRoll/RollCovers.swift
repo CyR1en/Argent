@@ -20,6 +20,38 @@ public final class RollCoverStore: @unchecked Sendable {
         }
     }
 
+    public struct PreviewSource: Hashable, Sendable {
+        fileprivate let roll: UUID
+        fileprivate let revision: UInt64
+        fileprivate let url: URL
+        fileprivate let stamp: SourceStamp
+    }
+
+    public struct Cover: Sendable {
+        public let thumbnail: CGImage
+        public let source: PreviewSource?
+
+        public init(thumbnail: CGImage) {
+            self.thumbnail = thumbnail
+            source = nil
+        }
+
+        fileprivate init(thumbnail: CGImage, source: PreviewSource) {
+            self.thumbnail = thumbnail
+            self.source = source
+        }
+    }
+
+    private final class CachedPreview {
+        let source: PreviewSource
+        let image: CGImage
+
+        init(source: PreviewSource, image: CGImage) {
+            self.source = source
+            self.image = image
+        }
+    }
+
     public static let count = 10
     public static let pixelSize = 800
     public static let thumbnailPixelSize = 320
@@ -37,25 +69,27 @@ public final class RollCoverStore: @unchecked Sendable {
     }
     private var states: [UUID: State] = [:]
     private var revisions: [UUID: UInt64] = [:]
-    private let previewCache: NSCache<NSString, CGImage>
+    private let previewCache = NSCache<NSURL, CachedPreview>()
 
     public init(folder: URL) {
         self.folder = folder
-        let cache = NSCache<NSString, CGImage>()
-        cache.totalCostLimit = Self.previewCacheCostLimit
-        self.previewCache = cache
+        previewCache.totalCostLimit = Self.previewCacheCostLimit
     }
 
-    private func bumpRevisionLocked(for id: UUID) {
-        revisions[id, default: 0] &+= 1
+    @discardableResult
+    private func bumpRevisionLocked(for id: UUID) -> UInt64 {
+        let next = (revisions[id] ?? 0) &+ 1
+        revisions[id] = next
+        return next
     }
 
-    public func revision(for id: UUID) -> UInt64 {
-        lock.withLock { revisions[id] ?? 0 }
+    private func revisionLocked(for id: UUID) -> UInt64? {
+        if case .pendingRemoval = states[id] { return nil }
+        return revisions[id] ?? 0
     }
 
-    private func cacheKey(for id: UUID, revision: UInt64, index: Int, maxPixelSize: Int) -> NSString {
-        "\(id.uuidString)|\(revision)|\(index)|\(maxPixelSize)" as NSString
+    public func isCurrent(_ source: PreviewSource) -> Bool {
+        lock.withLock { revisionLocked(for: source.roll) == source.revision }
     }
 
     private static func decodeJPEG(at url: URL, maxPixelSize: Int) -> CGImage? {
@@ -106,6 +140,9 @@ public final class RollCoverStore: @unchecked Sendable {
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { return image }
+        let (byteCount, overflow) = context.bytesPerRow.multipliedReportingOverflow(by: context.height)
+        guard !overflow, let pixels = context.data else { return image }
+        memset(pixels, 0, byteCount)
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         return context.makeImage() ?? image
@@ -124,51 +161,41 @@ public final class RollCoverStore: @unchecked Sendable {
         lock.withLock { states[id] == .reading(generation) }
     }
 
-    public func covers(for id: UUID, maxPixelSize: Int = RollCoverStore.thumbnailPixelSize) -> [CGImage] {
-        guard folder.isFileURL else { return [] }
+    public func covers(for id: UUID) -> [Cover] {
+        guard folder.isFileURL, let revision = lock.withLock({ revisionLocked(for: id) }) else { return [] }
         let directory = folder.appendingPathComponent(id.uuidString, isDirectory: true)
-        let names = lock.withLock { () -> [String] in
-            if case .pendingRemoval = states[id] { return [] }
-            return (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        var covers: [Cover] = []
+        for name in names.filter({ $0.hasSuffix(".jpg") }).sorted() {
+            guard !Task.isCancelled, lock.withLock({ revisionLocked(for: id) == revision }) else { return [] }
+            let url = directory.appendingPathComponent(name)
+            guard let stamp = SourceStamp.of(url),
+                  let image = Self.decodeJPEG(at: url, maxPixelSize: Self.thumbnailPixelSize),
+                  SourceStamp.of(url) == stamp else { continue }
+            let source = PreviewSource(roll: id, revision: revision, url: url, stamp: stamp)
+            covers.append(Cover(thumbnail: image, source: source))
         }
-        return names.filter { $0.hasSuffix(".jpg") }.sorted().compactMap { name in
-            Self.decodeJPEG(at: directory.appendingPathComponent(name), maxPixelSize: maxPixelSize)
-        }
+        return lock.withLock { revisionLocked(for: id) == revision ? covers : [] }
     }
 
-    public func cachedPreview(for id: UUID, at index: Int, maxPixelSize: Int = RollCoverStore.pixelSize) -> CGImage? {
-        guard index >= 0 else { return nil }
-        let key = lock.withLock { () -> NSString? in
-            if case .pendingRemoval = states[id] { return nil }
-            return cacheKey(for: id, revision: revisions[id] ?? 0, index: index, maxPixelSize: maxPixelSize)
-        }
-        guard let key else { return nil }
-        return previewCache.object(forKey: key)
+    func cachedPreview(for source: PreviewSource) -> CGImage? {
+        guard !Task.isCancelled, let cached = previewCache.object(forKey: source.url as NSURL),
+              cached.source == source, SourceStamp.of(source.url) == source.stamp,
+              isCurrent(source), !Task.isCancelled else { return nil }
+        return cached.image
     }
 
-    public func preview(for id: UUID, at index: Int, maxPixelSize: Int = RollCoverStore.pixelSize) -> CGImage? {
-        guard folder.isFileURL, index >= 0 else { return nil }
-        let directory = folder.appendingPathComponent(id.uuidString, isDirectory: true)
-        let target = lock.withLock { () -> (revision: UInt64, url: URL)? in
-            if case .pendingRemoval = states[id] { return nil }
-            let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
-                .filter { $0.hasSuffix(".jpg") }
-                .sorted()
-            guard names.indices.contains(index) else { return nil }
-            return (revisions[id] ?? 0, directory.appendingPathComponent(names[index]))
+    @concurrent public func preview(for source: PreviewSource) async -> CGImage? {
+        if let cached = cachedPreview(for: source) { return cached }
+        guard !Task.isCancelled, isCurrent(source), SourceStamp.of(source.url) == source.stamp,
+              let image = Self.decodeJPEG(at: source.url, maxPixelSize: Self.pixelSize) else { return nil }
+        return lock.withLock {
+            guard revisionLocked(for: source.roll) == source.revision,
+                  SourceStamp.of(source.url) == source.stamp, !Task.isCancelled else { return nil }
+            let cached = CachedPreview(source: source, image: image)
+            previewCache.setObject(cached, forKey: source.url as NSURL, cost: image.bytesPerRow * image.height)
+            return image
         }
-        guard let target else { return nil }
-        let key = cacheKey(for: id, revision: target.revision, index: index, maxPixelSize: maxPixelSize)
-        if let cached = previewCache.object(forKey: key) { return cached }
-        guard let image = Self.decodeJPEG(at: target.url, maxPixelSize: maxPixelSize) else { return nil }
-        let shouldCache = lock.withLock { () -> Bool in
-            if case .pendingRemoval = states[id] { return false }
-            return (revisions[id] ?? 0) == target.revision
-        }
-        if shouldCache {
-            previewCache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
-        }
-        return image
     }
 
     public func needsUpgrade(for id: UUID) -> Bool {
@@ -183,54 +210,54 @@ public final class RollCoverStore: @unchecked Sendable {
         return urls.contains { Self.coverVersion(at: $0) < Self.formatVersion }
     }
 
-    public func keep(_ covers: [CGImage], for id: UUID, generation: UUID? = nil, replacing: Bool = true) {
-        guard folder.isFileURL else { return }
+    @discardableResult
+    public func keep(_ covers: [CGImage], for id: UUID, generation: UUID? = nil, replacing: Bool = true) -> [Cover]? {
+        guard folder.isFileURL, !covers.isEmpty else { return nil }
         let directory = folder.appendingPathComponent(id.uuidString, isDirectory: true)
-        let shouldWrite = lock.withLock { () -> Bool in
-            if case .pendingRemoval = states[id] { return false }
+        func canWriteLocked() -> Bool {
+            if Task.isCancelled { return false }
             if let generation, states[id] != .reading(generation) { return false }
-            if !replacing, FileManager.default.fileExists(atPath: directory.path) { return false }
-            return true
+            return replacing || !FileManager.default.fileExists(atPath: directory.path)
         }
-        guard shouldWrite else { return }
+        guard let revision = lock.withLock({ canWriteLocked() ? revisionLocked(for: id) : nil }),
+              let staging = try? Self.makePrivateStagingDirectory(in: folder, id: id) else { return nil }
+        var committed = false
+        defer { if !committed { try? FileManager.default.removeItem(at: staging) } }
 
-        // Encode JPEGs (with embedded format version metadata) into a private mkdtemp staging folder outside the lock.
-        let staging: URL
-        do {
-            staging = try Self.makePrivateStagingDirectory(in: folder, id: id)
-        } catch {
-            return
+        var properties: [String: Any] = [kCGImageDestinationLossyCompressionQuality as String: Self.jpegQuality]
+        // Undo can supply only browsing thumbnails. Leave them unversioned until a full scan replaces them.
+        if replacing {
+            properties[kCGImagePropertyExifDictionary as String] = [kCGImagePropertyExifUserComment as String: Self.formatTag]
         }
-        var staged = false
-        defer { if !staged { try? FileManager.default.removeItem(at: staging) } }
-
-        let imageProperties: [String: Any] = [
-            kCGImageDestinationLossyCompressionQuality as String: Self.jpegQuality,
-            kCGImagePropertyExifDictionary as String: [kCGImagePropertyExifUserComment as String: Self.formatTag],
-        ]
+        var staged: [(thumbnail: CGImage, name: String, stamp: SourceStamp)] = []
         for (index, image) in covers.enumerated() {
-            let url = staging.appendingPathComponent(String(format: "%02d.jpg", index))
-            guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
-                return
-            }
-            CGImageDestinationAddImage(destination, image, imageProperties as CFDictionary)
-            guard CGImageDestinationFinalize(destination) else { return }
+            let name = String(format: "%02d.jpg", index)
+            let url = staging.appendingPathComponent(name)
+            guard !Task.isCancelled,
+                  let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+            else { return nil }
+            CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+            guard CGImageDestinationFinalize(destination), let stamp = SourceStamp.of(url) else { return nil }
+            staged.append((Self.thumbnail(image), name, stamp))
         }
 
-        lock.withLock {
-            if case .pendingRemoval = states[id] { return }
-            if let generation, states[id] != .reading(generation) { return }
-            if !replacing, FileManager.default.fileExists(atPath: directory.path) { return }
+        return lock.withLock {
+            guard revisionLocked(for: id) == revision, canWriteLocked() else { return nil }
             do {
-                if FileManager.default.fileExists(atPath: directory.path) {
+                if replacing, FileManager.default.fileExists(atPath: directory.path) {
                     _ = try FileManager.default.replaceItemAt(directory, withItemAt: staging)
                 } else {
                     try FileManager.default.moveItem(at: staging, to: directory)
                 }
-                staged = true
-                bumpRevisionLocked(for: id)
             } catch {
-                // Leave any prior directory intact on swap failure.
+                return nil
+            }
+            committed = true
+            let committedRevision = bumpRevisionLocked(for: id)
+            return staged.map { item in
+                let source = PreviewSource(roll: id, revision: committedRevision,
+                                           url: directory.appendingPathComponent(item.name), stamp: item.stamp)
+                return Cover(thumbnail: item.thumbnail, source: source)
             }
         }
     }
@@ -256,7 +283,11 @@ public final class RollCoverStore: @unchecked Sendable {
 
     @concurrent func removeExpired(_ ids: Set<UUID>) async -> Set<UUID> {
         ids.filter { id in
-            lock.withLock { states[id] == nil && deleteDirectory(for: id) }
+            lock.withLock {
+                guard states[id] == nil, deleteDirectory(for: id) else { return false }
+                bumpRevisionLocked(for: id)
+                return true
+            }
         }
     }
 

@@ -66,7 +66,7 @@ struct RollsPage: View {
                         CloseButton(help: "Dismiss") { self.removed = nil }
                     }
                     .footNotice()
-                    .task(id: removed.entry.id) {
+                    .task(id: removed.undoID) {
                         try? await Task.sleep(for: .seconds(9))
                         if !Task.isCancelled { self.removed = nil }
                     }

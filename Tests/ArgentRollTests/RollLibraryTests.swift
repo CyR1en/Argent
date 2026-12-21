@@ -125,22 +125,111 @@ import Testing
         let store = RollCoverStore(folder: base.appendingPathComponent("Roll Covers"))
         let id = UUID()
         #expect(store.covers(for: id).isEmpty)
-        func image(width: Int) -> CGImage {
-            let context = CGContext(data: nil, width: width, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
-                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-            context.setFillColor(red: 0.5, green: 0.4, blue: 0.3, alpha: 1)
-            context.fill(CGRect(x: 0, y: 0, width: width, height: 20))
-            return context.makeImage()!
-        }
         store.keep((1...12).map { image(width: 10 + $0) }, for: id)
-        #expect(store.covers(for: id).map(\.width) == (1...12).map { 10 + $0 })
+        #expect(store.covers(for: id).map(\.thumbnail.width) == (1...12).map { 10 + $0 })
         store.keep([image(width: 40)], for: id)
-        #expect(store.covers(for: id).map(\.width) == [40])
+        #expect(store.covers(for: id).map(\.thumbnail.width) == [40])
         store.remove(id)
         #expect(store.covers(for: id).isEmpty)
     }
 
-    @Test func coversStoreHighResolutionWithEmbeddedVersionAndBoundedPreviews() throws {
+    private func image(width: Int, height: Int = 20) -> CGImage {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(red: 0.5, green: 0.4, blue: 0.3, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()!
+    }
+
+    @Test func previewFollowsTheDecodedThumbnailPastACorruptJPEG() async throws {
+        let base = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = RollCoverStore(folder: base), id = UUID()
+        store.keep([image(width: 400), image(width: 500), image(width: 600)], for: id)
+        try Data("damaged".utf8).write(to: base.appendingPathComponent("\(id)/00.jpg"))
+        let covers = store.covers(for: id)
+        try #require(covers.count == 2)
+        let first = try #require(covers[0].source)
+        let second = try #require(covers[1].source)
+        #expect(await store.preview(for: first)?.width == 500)
+        #expect(await store.preview(for: second)?.width == 600)
+    }
+
+    @Test func cachedPreviewsRequireTheOriginalJPEG() async throws {
+        let base = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = RollCoverStore(folder: base), id = UUID()
+        store.keep([image(width: 800), image(width: 600)], for: id)
+        let first = base.appendingPathComponent("\(id)/00.jpg")
+        let second = base.appendingPathComponent("\(id)/01.jpg")
+        let covers = store.covers(for: id)
+        let replaced = try #require(covers.first?.source)
+        let deleted = try #require(covers.last?.source)
+        try #require(await store.preview(for: replaced)?.width == 800)
+        try #require(await store.preview(for: deleted)?.width == 600)
+        try Data(contentsOf: second).write(to: first, options: .atomic)
+        try FileManager.default.removeItem(at: second)
+        #expect(await store.preview(for: replaced) == nil)
+        #expect(await store.preview(for: deleted) == nil)
+        let replacement = try #require(store.covers(for: id).first?.source)
+        #expect(await store.preview(for: replacement)?.width == 600)
+        #expect(await store.removeExpired([id]) == [id])
+        #expect(!store.isCurrent(replacement))
+        #expect(await store.preview(for: replacement) == nil)
+    }
+
+    @Test func undoThumbnailFallbackStaysUpgradeableAcrossLaunches() throws {
+        let base = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = RollCoverStore(folder: base), id = UUID()
+        store.keep([image(width: 320)], for: id, replacing: false)
+        let reopened = RollCoverStore(folder: base)
+        #expect(reopened.covers(for: id).count == 1)
+        #expect(reopened.needsUpgrade(for: id))
+        reopened.keep([image(width: 800)], for: id)
+        #expect(!reopened.needsUpgrade(for: id))
+    }
+
+    @Test func cancelledRequestsAndPreUndoSourcesCannotPopulateThePreviewCache() async throws {
+        let base = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = RollCoverStore(folder: base), id = UUID()
+        let source = try #require(store.keep([image(width: 720)], for: id)?.first?.source)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await store.preview(for: source)
+        }
+        #expect(await cancelled.value == nil)
+        #expect(store.cachedPreview(for: source) == nil)
+
+        let removed = store.setAsideForUndo(id)
+        #expect(await store.preview(for: source) == nil)
+        removed.restore()
+        let restored = try #require(store.covers(for: id).first?.source)
+        #expect(await store.preview(for: source) == nil)
+        #expect(store.cachedPreview(for: restored) == nil)
+        #expect(await store.preview(for: restored)?.width == 720)
+    }
+
+    @Test func transparentThumbnailIsBlackWithZeroedRowPadding() throws {
+        let context = try #require(CGContext(data: nil, width: 38, height: 18, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.clear(CGRect(x: 0, y: 0, width: 38, height: 18))
+        let input = try #require(context.makeImage())
+        let thumb = RollCoverStore.thumbnail(input, maxPixelSize: 19)
+        let bytes = try #require(thumb.dataProvider?.data) as Data
+        try #require(thumb.width == 19 && thumb.height == 9)
+        try #require(bytes.count >= thumb.bytesPerRow * thumb.height)
+        for y in 0..<thumb.height {
+            let start = y * thumb.bytesPerRow
+            let row = bytes[start..<(start + thumb.bytesPerRow)]
+            #expect(row.dropFirst(thumb.width * 4).allSatisfy { $0 == 0 })
+            #expect(row.prefix(thumb.width * 4).enumerated().allSatisfy { $0.offset % 4 == 3 || $0.element == 0 })
+        }
+    }
+
+    @Test func coversStoreHighResolutionWithEmbeddedVersionAndBoundedPreviews() async throws {
         let base = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: base) }
         #expect(RollCoverStore.pixelSize == 800)
@@ -149,13 +238,6 @@ import Testing
 
         let store = RollCoverStore(folder: base.appendingPathComponent("Roll Covers"))
         let id = UUID()
-        func image(width: Int, height: Int = 20) -> CGImage {
-            let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-            context.setFillColor(red: 0.5, green: 0.4, blue: 0.3, alpha: 1)
-            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-            return context.makeImage()!
-        }
 
         let directory = store.folder.appendingPathComponent(id.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -170,11 +252,12 @@ import Testing
         store.keep([image(width: 800, height: 533)], for: id)
         // Browsing thumbnails decode at <= thumbnailPixelSize, while on-demand preview returns full 800px.
         let thumb = try #require(store.covers(for: id).first)
-        #expect(thumb.width == RollCoverStore.thumbnailPixelSize)
-        #expect(store.cachedPreview(for: id, at: 0) == nil)
-        let full = try #require(store.preview(for: id, at: 0))
+        #expect(thumb.thumbnail.width == RollCoverStore.thumbnailPixelSize)
+        let source = try #require(thumb.source)
+        #expect(store.cachedPreview(for: source) == nil)
+        let full = try #require(await store.preview(for: source))
         #expect(full.width == 800)
-        #expect(store.cachedPreview(for: id, at: 0)?.width == 800)
+        #expect(store.cachedPreview(for: source)?.width == 800)
 
         #expect(!store.needsUpgrade(for: id))
         let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
@@ -184,13 +267,14 @@ import Testing
         #expect(!reopened.needsUpgrade(for: id))
 
         // Replacing covers bumps revision and invalidates prior cached high-res previews.
-        store.keep([image(width: 600, height: 400)], for: id)
-        #expect(store.cachedPreview(for: id, at: 0) == nil)
-        #expect(store.preview(for: id, at: 0)?.width == 600)
+        let replaced = try #require(store.keep([image(width: 600, height: 400)], for: id)?.first?.source)
+        #expect(await store.preview(for: source) == nil)
+        #expect(store.cachedPreview(for: replaced) == nil)
+        #expect(await store.preview(for: replaced)?.width == 600)
 
         store.remove(id)
         #expect(store.covers(for: id).isEmpty)
-        #expect(store.cachedPreview(for: id, at: 0) == nil)
+        #expect(store.cachedPreview(for: replaced) == nil)
         #expect(!store.needsUpgrade(for: id))
     }
 
