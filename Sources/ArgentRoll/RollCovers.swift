@@ -89,7 +89,8 @@ public final class RollCoverStore: @unchecked Sendable {
     }
 
     public func isCurrent(_ source: PreviewSource) -> Bool {
-        lock.withLock { revisionLocked(for: source.roll) == source.revision }
+        guard SourceStamp.of(source.url) == source.stamp else { return false }
+        return lock.withLock { revisionLocked(for: source.roll) == source.revision }
     }
 
     private static func decodeJPEG(at url: URL, maxPixelSize: Int) -> CGImage? {
@@ -180,14 +181,13 @@ public final class RollCoverStore: @unchecked Sendable {
 
     func cachedPreview(for source: PreviewSource) -> CGImage? {
         guard !Task.isCancelled, let cached = previewCache.object(forKey: source.url as NSURL),
-              cached.source == source, SourceStamp.of(source.url) == source.stamp,
-              isCurrent(source), !Task.isCancelled else { return nil }
+              cached.source == source, isCurrent(source), !Task.isCancelled else { return nil }
         return cached.image
     }
 
     @concurrent public func preview(for source: PreviewSource) async -> CGImage? {
         if let cached = cachedPreview(for: source) { return cached }
-        guard !Task.isCancelled, isCurrent(source), SourceStamp.of(source.url) == source.stamp,
+        guard !Task.isCancelled, isCurrent(source),
               let image = Self.decodeJPEG(at: source.url, maxPixelSize: Self.pixelSize) else { return nil }
         return lock.withLock {
             guard revisionLocked(for: source.roll) == source.revision,

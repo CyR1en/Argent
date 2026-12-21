@@ -6,9 +6,13 @@ import Testing
 @testable import ArgentRoll
 
 @MainActor @Suite(.serialized) struct ImportRecordTests {
-    @Test func anImportedThumbnailHasItsFullPreviewWhenPublished() async throws {
+    @Test(arguments: [false, true])
+    func anImportedThumbnailOnlyReferencesASavedPreview(writeFails: Bool) async throws {
         try await Self.withCard { fixture in
             let model = fixture.model
+            if writeFails {
+                try Data().write(to: URL(fileURLWithPath: model.coverStore.folder.path, isDirectory: false))
+            }
             let context = try #require(CGContext(data: nil, width: 800, height: 400, bitsPerComponent: 8, bytesPerRow: 0,
                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
             context.fill(CGRect(x: 0, y: 0, width: 800, height: 400))
@@ -17,6 +21,11 @@ import Testing
             let roll = try await fixture.importCard()
             let cover = try #require(model.rollCovers[roll.id]?.first)
             #expect(cover.thumbnail.width == 320)
+            if writeFails {
+                #expect(cover.source == nil)
+                #expect(model.coverUpgradesNeeded.contains(roll.id))
+                return
+            }
             let source = try #require(cover.source)
             #expect(await model.coverStore.preview(for: source)?.width == 800)
         }

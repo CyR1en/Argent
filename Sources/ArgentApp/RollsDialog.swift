@@ -218,7 +218,10 @@ private struct RollQuickLook: View {
         let current = covers.isEmpty ? 0 : min(max(0, index), covers.count - 1)
         let cover = covers.isEmpty ? nil : covers[current]
         let source = cover?.source
-        let displayed = fullPreview.flatMap { $0.source == source ? $0.image : nil } ?? cover?.thumbnail
+        let displayed = cover?.displayImage(in: model.coverStore) { requested in
+            guard let fullPreview, fullPreview.source == requested else { return nil }
+            return fullPreview.image
+        }
         return VStack(spacing: 14) {
             HStack {
                 Text(verbatim: name)

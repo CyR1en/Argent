@@ -1,6 +1,13 @@
 import ArgentRoll
 import SwiftUI
 
+extension RollCoverStore.Cover {
+    func displayImage(in store: RollCoverStore, preview: (RollCoverStore.PreviewSource) -> CGImage?) -> CGImage {
+        guard let source, let image = preview(source), store.isCurrent(source) else { return thumbnail }
+        return image
+    }
+}
+
 struct LibrarySample {
     let index: Int
     let edge: String

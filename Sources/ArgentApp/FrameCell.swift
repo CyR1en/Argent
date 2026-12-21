@@ -344,4 +344,3 @@ struct NoPreview: View {
         .accessibilityLabel("No preview")
     }
 }
-

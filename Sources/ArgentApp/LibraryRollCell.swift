@@ -57,9 +57,9 @@ struct LibraryRollCell: View {
     }
 
     private var displayedCovers: [CGImage]? {
-        covers?.map { cover in
-            guard layout == .covers, let source = cover.source else { return cover.thumbnail }
-            return coverPreviews[source] ?? cover.thumbnail
+        guard layout == .covers else { return covers?.map(\.thumbnail) }
+        return covers?.map { cover in
+            cover.displayImage(in: model.coverStore) { coverPreviews[$0] }
         }
     }
 
@@ -107,8 +107,8 @@ struct LibraryRollCell: View {
                 guard !Task.isCancelled else { return }
                 loaded[source] = await store.preview(for: source)
             }
-            guard !Task.isCancelled, sources.allSatisfy({ store.isCurrent($0) }) else { return }
-            coverPreviews = loaded
+            guard !Task.isCancelled else { return }
+            coverPreviews = loaded.filter { store.isCurrent($0.key) }
         }
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: overRow)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: focused)

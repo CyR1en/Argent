@@ -169,6 +169,8 @@ import Testing
         try #require(await store.preview(for: deleted)?.width == 600)
         try Data(contentsOf: second).write(to: first, options: .atomic)
         try FileManager.default.removeItem(at: second)
+        #expect(!store.isCurrent(replaced))
+        #expect(!store.isCurrent(deleted))
         #expect(await store.preview(for: replaced) == nil)
         #expect(await store.preview(for: deleted) == nil)
         let replacement = try #require(store.covers(for: id).first?.source)

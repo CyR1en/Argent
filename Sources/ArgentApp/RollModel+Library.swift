@@ -224,13 +224,10 @@ extension RollModel {
                 return reader(folder)
             }.value
         }
-        return Task {
+        return Task(priority: .utility) {
             let read = await scan.value
-            let kept = await Task.detached(priority: .utility) { () -> [RollCoverStore.Cover]? in
-                guard let read, !read.covers.isEmpty else { return [] }
-                return store.keep(read.covers, for: id, generation: generation)
-            }.value
-            guard publishCovers(kept, for: id, generation: generation), let read else { return }
+            let batch = await Self.prepareCovers(in: store, for: id, generation: generation) { read?.covers ?? [] }
+            guard publishCovers(batch, for: id, generation: generation), let read else { return }
             bookmarks.updateRoll(id: id) {
                 $0.count(raws: read.frameCount, shown: read.shownFrameCount)
                 $0.firstCapture = $0.firstCapture ?? read.firstCapture
@@ -267,15 +264,38 @@ extension RollModel {
         }
     }
 
+    private enum CoverBatch: Sendable {
+        case empty
+        case committed([RollCoverStore.Cover])
+        case fallback([RollCoverStore.Cover])
+    }
+
+    @concurrent private nonisolated static func prepareCovers(
+        in store: RollCoverStore, for id: UUID, generation: UUID, _ make: @Sendable () -> [CGImage]
+    ) async -> CoverBatch {
+        guard !Task.isCancelled, store.isCurrent(generation, for: id) else { return .empty }
+        let images = make()
+        guard !images.isEmpty else { return .empty }
+        if let kept = store.keep(images, for: id, generation: generation) { return .committed(kept) }
+        guard !Task.isCancelled, store.isCurrent(generation, for: id) else { return .empty }
+        return .fallback(images.map { .init(thumbnail: RollCoverStore.thumbnail($0)) })
+    }
+
     @discardableResult
-    private func publishCovers(_ kept: [RollCoverStore.Cover]?, for id: UUID, generation: UUID) -> Bool {
+    private func publishCovers(_ batch: CoverBatch, for id: UUID, generation: UUID) -> Bool {
         guard coverStore.isCurrent(generation, for: id) else { return false }
         coverReads.remove(id)
-        if let kept {
-            if !kept.isEmpty { coverUpgradesNeeded.remove(id) }
-            if !kept.isEmpty || rollCovers[id] == nil { rollCovers[id] = kept }
-        } else {
+        switch batch {
+        case .empty:
+            guard !Task.isCancelled else { return false }
+            if rollCovers[id] == nil { rollCovers[id] = [] }
+        case .committed(let kept):
+            coverUpgradesNeeded.remove(id)
+            rollCovers[id] = kept
+        case .fallback(let thumbnails):
+            guard !Task.isCancelled else { return false }
             coverUpgradesNeeded.insert(id)
+            if (rollCovers[id] ?? []).allSatisfy({ $0.source == nil }) { rollCovers[id] = thumbnails }
         }
         return true
     }
@@ -286,12 +306,9 @@ extension RollModel {
         coverReads.insert(id)
         let store = coverStore
         let generation = store.beginRead(for: id)
-        return Task {
-            let kept = await Task.detached(priority: .utility) { () -> [RollCoverStore.Cover]? in
-                let covers = make()
-                return covers.isEmpty ? [] : store.keep(covers, for: id, generation: generation)
-            }.value
-            publishCovers(kept, for: id, generation: generation)
+        return Task(priority: .utility) {
+            let batch = await Self.prepareCovers(in: store, for: id, generation: generation, make)
+            publishCovers(batch, for: id, generation: generation)
         }
     }
 
@@ -315,6 +332,7 @@ extension RollModel {
         let history: ImportHistoryStore.RollRemoval
         let savedCovers: RollCoverStore.RemovedCovers
         let covers: [CGImage]
+        let neededCoverUpgrade: Bool
         let wasOffline: Bool
     }
 
@@ -323,6 +341,7 @@ extension RollModel {
         let removed = RemovedLibraryRoll(entry: entry, recent: bookmarks.recents.first { $0.path == entry.path },
                                          history: importHistory.removal(of: id), savedCovers: coverStore.setAsideForUndo(id),
                                          covers: rollCovers[id]?.map(\.thumbnail) ?? [],
+                                         neededCoverUpgrade: coverUpgradesNeeded.contains(id),
                                          wasOffline: unavailableRolls.contains(id))
         forgetLibraryRoll(entry, undo: removed)
         return removed
@@ -370,15 +389,14 @@ extension RollModel {
             let saved = store.covers(for: id)
             if saved.isEmpty {
                 store.keep(covers, for: id, generation: generation, replacing: false)
-                return (saved, true)
             }
-            return (saved, store.needsUpgrade(for: id))
+            return (saved, saved.count < covers.count || store.needsUpgrade(for: id))
         }.value
         guard store.isCurrent(generation, for: id) else { return }
         coverReads.remove(id)
         guard !Task.isCancelled else { return }
-        if !saved.isEmpty { rollCovers[id] = saved }
-        if stale {
+        if saved.count >= covers.count { rollCovers[id] = saved }
+        if stale || removed.neededCoverUpgrade {
             coverUpgradesNeeded.insert(id)
             if !unavailableRolls.contains(id) { _ = readFolderCovers(id) }
         }
