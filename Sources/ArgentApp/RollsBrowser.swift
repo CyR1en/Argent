@@ -104,7 +104,7 @@ struct RollsResults {
     var summary: String {
         let rolls = Self.rollCount(count)
         if count > 0, frames == 0 { return rolls }
-        return rolls + (frames == 1 ? "  ·  1 frame" : "  ·  \(frames.formatted()) frames")
+        return rolls + (frames == 1 ? " · 1 frame" : " · \(frames.formatted()) frames")
     }
 }
 

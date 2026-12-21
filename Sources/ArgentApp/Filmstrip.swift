@@ -116,10 +116,11 @@ private struct Filmstrip: View {
             .frame(height: FilmstripWindow.thumbnail * 2 / 3 + 2 * FilmstripWindow.inset)
             .overlay(alignment: .topLeading) {
                 if let open = frames.firstIndex(where: { $0.id == selection }) {
-                    RoundedRectangle(cornerRadius: Metrics.cornerRadius + 2, style: .continuous)
-                        .strokeBorder(Graphite.dockAccent, lineWidth: 1.5)
-                        .frame(width: FilmstripWindow.thumbnail + 4, height: FilmstripWindow.thumbnail * 2 / 3 + 4)
-                        .offset(x: FilmstripWindow.inset + CGFloat(open) * FilmstripWindow.pitch - 2, y: FilmstripWindow.inset - 2)
+                    Capsule()
+                        .fill(Graphite.dockAccent)
+                        .frame(width: 18, height: 2)
+                        .offset(x: FilmstripWindow.inset + CGFloat(open) * FilmstripWindow.pitch + (FilmstripWindow.thumbnail - 18) / 2,
+                                y: FilmstripWindow.inset + FilmstripWindow.thumbnail * 2 / 3 + (FilmstripWindow.inset - 2) / 2)
                         .animation(reduceMotion ? nil : Graphite.Motion.glide, value: open)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -168,8 +169,8 @@ private struct FilmstripThumbnail: View {
     let position: String
     let isOpen: Bool
     @Environment(RollModel.self) private var model
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var isHovered = false
     @State private var isMenuShown = false
     @State private var menuAnchor = ContextMenuAnchor()
@@ -182,11 +183,6 @@ private struct FilmstripThumbnail: View {
         } else {
             model.selection = frame.id
         }
-    }
-
-    private var ringColor: Color {
-        if isMenuShown { return Graphite.dockAccent }
-        return contrast == .increased ? Graphite.strongBorder : Graphite.secondaryText.opacity(0.6)
     }
 
     private var picture: some View {
@@ -221,7 +217,6 @@ private struct FilmstripThumbnail: View {
     private func thumbnail(hasOwn: Bool, isFlagged: Bool) -> some View {
         let insets = FrameAspect.wellInsets(aspectRatio: FrameAspect.ratio(for: frame, geometry: model.manualAdjustments(for: frame).geometry),
                                            wellWidth: FilmstripWindow.thumbnail)
-        let ring = RoundedRectangle(cornerRadius: Metrics.cornerRadius + 2, style: .continuous)
         return picture
             .overlay(alignment: .bottomTrailing) {
                 if hasOwn {
@@ -240,11 +235,6 @@ private struct FilmstripThumbnail: View {
                 }
             }
             .overlay(alignment: .topTrailing) { mergedMark(insets: insets) }
-            .overlay {
-                ring.strokeBorder(ringColor, lineWidth: 1)
-                    .padding(-2)
-                    .opacity(!isOpen && (isHovered || isMenuShown) ? 1 : 0)
-            }
     }
 
     var body: some View {
@@ -253,8 +243,12 @@ private struct FilmstripThumbnail: View {
             thumbnail(hasOwn: hasOwn, isFlagged: isFlagged)
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .opacity(isOpen || isHovered || isMenuShown || contrast == .increased ? 1 : 0.62)
         .animation(reduceMotion ? nil : Graphite.Motion.land, value: isFlagged)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isOpen)
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isMenuShown)
         .overlay {
             ContextMenuArea(entries: { FrameMenu.entries(for: frame, on: .filmstrip, model: model) },
                             isOpen: { isMenuShown = $0 }, anchor: menuAnchor)

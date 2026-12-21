@@ -3,8 +3,6 @@ import SwiftUI
 
 struct TitleStrip: View {
     var stockBuilder: StockBuilderSession?
-    let browser: RollsBrowser
-    let rollsNavigation: RollsNavigation?
     @Environment(RollModel.self) private var model
     @Environment(AgentState.self) private var agents: AgentState?
 
@@ -19,8 +17,6 @@ struct TitleStrip: View {
                                  subtitle: [stockBuilder.shownName, stockBuilder.frame?.name].compactMap { $0 }.joined(separator: " · "))
                     if AgentTitleButton.isVisible(in: agents) { AgentTitleButton(compact: false) }
                 }
-            } else if let rollsNavigation {
-                RollsTopBar(browser: browser, navigation: rollsNavigation)
             } else if model.workspacePage == .roll || model.workspacePage == .develop, model.roll != nil {
                 WorkspaceTopBar()
             } else if model.workspacePage == .importReview {

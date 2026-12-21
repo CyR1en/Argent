@@ -50,6 +50,7 @@ struct PresetLibrarySheet: View {
         }
         .padding(24)
         .frame(width: 500)
+        .focusEffectDisabled()
         .onAppear { reload() }
         .onChange(of: presets) {
             if selected == nil { selection = presets.first?.id }

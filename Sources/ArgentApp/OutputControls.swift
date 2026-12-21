@@ -82,6 +82,7 @@ private struct OutputSizeControl: View {
                         Spacer()
                         TextField("Long edge in pixels", text: $draft)
                             .focused($focused)
+                            .focusEffectDisabled()
                             .textFieldStyle(.roundedBorder)
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
@@ -229,6 +230,7 @@ struct QualityControl: View {
                     .textFieldStyle(.plain)
                     .multilineTextAlignment(.center)
                     .focused($isTyping)
+                    .focusEffectDisabled()
                     .task {
                         // After the window has made the field its first responder.
                         await Task.yield()

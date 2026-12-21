@@ -282,6 +282,7 @@ private struct PointNumberField<Field: View>: View {
                 .textFieldStyle(.plain)
                 .font(Graphite.Typeface.number)
                 .multilineTextAlignment(.leading)
+                .focusEffectDisabled()
                 .frame(maxWidth: .infinity, alignment: .leading)
             VStack(spacing: 0) {
                 stepButton("chevron.up", delta: 1, label: "Increase")

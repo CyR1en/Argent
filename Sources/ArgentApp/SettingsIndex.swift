@@ -29,7 +29,7 @@ extension SettingsPane {
     var note: String {
         switch self {
         case .appearance: "Choose a light or dark appearance, or follow your Mac."
-        case .workspace: "Customize the window, the area around your photos and the Rolls backdrop."
+        case .workspace: "Customize the window, the area around your photos and the Rolls library."
         case .models: "Manage optional downloads for Masks and Remove."
         case .develop: "Set how much memory Argent can use while developing a roll."
         case .agents: "Turn agent access on or off and manage connections."
@@ -186,17 +186,11 @@ struct SettingsIndex: View {
 }
 
 private struct SettingsIndexLens: View {
-    @Environment(\.colorSchemeContrast) private var contrast
-
     var body: some View {
         let isDark = Graphite.isDark
         let shape = RoundedRectangle(cornerRadius: SettingsIndex.rowRadius, style: .continuous)
         shape
             .fill(Color.white.opacity(SettingsIndex.lensLight(isDark: isDark)))
-            .overlay {
-                shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
-                                   lineWidth: contrast == .increased ? 1 : 0.5)
-            }
             .shadow(color: Color.black.opacity(isDark ? 0.22 : 0.10), radius: 2, y: 1)
     }
 }

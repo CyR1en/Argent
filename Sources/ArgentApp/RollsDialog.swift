@@ -7,6 +7,7 @@ struct RollsDialog: View {
     let onRemove: (UUID) -> Void
     @Environment(RollModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         Group {
@@ -27,21 +28,26 @@ struct RollsDialog: View {
         }
         .foregroundStyle(Graphite.text)
         .padding(24)
-        .background(RollsStyle.ground)
+        .background(Graphite.workspace)
         .preferredColorScheme(Graphite.isDark ? .dark : .light)
+        .focusEffectDisabled()
     }
 
-    private func heading(_ title: String) -> some View {
+    private func heading(_ title: String, cancelShortcut: Bool = true) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(verbatim: title)
-                .font(DisplayFace.font(size: 24, face: "SemiBold"))
-                .tracking(-0.5)
+                .font(DisplayFace.font(size: 22, face: "SemiBold"))
+                .tracking(-0.4)
                 .lineLimit(2)
                 .truncationMode(.middle)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            CloseButton(help: "Close") { dismiss() }
-                .keyboardShortcut(.cancelAction)
+            if cancelShortcut {
+                CloseButton(help: "Close") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            } else {
+                CloseButton(help: "Close") { dismiss() }
+            }
         }
     }
 
@@ -49,33 +55,50 @@ struct RollsDialog: View {
         let covers = model.rollCovers[roll.id] ?? []
         let offline = model.unavailableRolls.contains(roll.id)
         let date = roll.date.formatted(RollDates.style(roll).month(.wide).day().year())
-        let frames = roll.framesShown.map { "  ·  \(RollModel.framesText($0))" } ?? ""
+        let frames = roll.framesShown.map { " · \(RollModel.framesText($0))" } ?? ""
+        let previewShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let folderShape = RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
         return VStack(alignment: .leading, spacing: 14) {
             heading(roll.name)
             Text(verbatim: date + frames)
+                .font(Graphite.Typeface.body.monospacedDigit())
                 .foregroundStyle(Graphite.secondaryText)
             if !covers.isEmpty {
                 HStack(spacing: 4) {
                     ForEach(RollCoverStore.spread(covers.count, 3), id: \.self) { index in
                         Color.clear.overlay {
-                            Image(decorative: covers[index], scale: 1).resizable().scaledToFill()
+                            Image(decorative: covers[index], scale: 1)
+                                .resizable()
+                                .interpolation(.high)
+                                .scaledToFill()
                         }
                         .clipped()
                     }
                 }
                 .frame(height: 102)
-                .clipShape(.rect(cornerRadius: 7))
+                .clipShape(previewShape)
+                .overlay { previewShape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.10), lineWidth: 1) }
             }
             Text(verbatim: roll.sourceDescription + (offline ? " · Offline" : ""))
+                .font(Graphite.Typeface.body)
                 .foregroundStyle(Graphite.secondaryText)
-            Label {
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                Image(systemName: "folder")
+                    .font(.system(size: 15, weight: .light))
+                    .foregroundStyle(Graphite.secondaryText)
+                    .accessibilityHidden(true)
                 Text(verbatim: DevelopStatusText.abbreviated(URL(fileURLWithPath: roll.path)))
+                    .font(Graphite.Typeface.label)
                     .lineLimit(3)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
-            } icon: {
-                Image(systemName: "folder")
+                    .help(roll.path)
+                Spacer(minLength: 0)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(folderShape.fill(Graphite.ink(0.05)))
+            .overlay { folderShape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1) }
             HStack {
                 Button("Show in Finder") { model.showLibraryRollInFinder(id: roll.id) }
                     .buttonStyle(.graphite(.secondary))
@@ -107,6 +130,7 @@ struct RollsDialog: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .lineLimit(5)
                 .truncationMode(.middle)
+            SectionDivider()
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }
@@ -117,32 +141,32 @@ struct RollsDialog: View {
                         .keyboardShortcut(.defaultAction)
                 }
             }
-            .padding(.top, 8)
         }
         .frame(width: 404)
     }
 
     private func removal(_ roll: BookmarkStore.LibraryRoll) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Remove from Rolls?")
-                .font(DisplayFace.font(size: 24, face: "SemiBold"))
+            heading("Remove from Rolls?", cancelShortcut: false)
             Text("Argent will forget “\(roll.displayName)” and its import history. The folder and its photos will stay where they are.")
                 .font(Graphite.Typeface.row)
                 .foregroundStyle(Graphite.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
                 .lineLimit(5)
                 .truncationMode(.middle)
+            SectionDivider()
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
+                    .buttonStyle(.graphite(.secondary))
                     .keyboardShortcut(.cancelAction)
                 Button("Remove", role: .destructive) {
                     dismiss()
                     onRemove(roll.id)
                 }
+                .buttonStyle(DestructiveGraphiteButtonStyle())
             }
-            .controlSize(.large)
-            .padding(.top, 8)
+            .padding(.top, 2)
         }
         .frame(width: 404)
     }
@@ -150,19 +174,30 @@ struct RollsDialog: View {
     private var shortcuts: some View {
         let keys = [
             ("Search rolls", "⌘ F  or  /"), ("Import roll", "⌘ I"), ("Add existing folder", "⌘ O"),
-            ("Quick Look", "Space"), ("Browse previews", "←  →"), ("Open focused roll", "Return"), ("Close preview", "Esc")
+            ("Quick Look", "Space"), ("Browse cover previews", "←  →"), ("Open focused roll", "Return"),
+            ("Close preview", "Esc"), ("Keyboard shortcuts", "?")
         ]
-        return VStack(alignment: .leading, spacing: 13) {
+        return VStack(alignment: .leading, spacing: 14) {
             heading("Keyboard shortcuts")
-            ForEach(keys, id: \.0) { title, key in
-                HStack {
-                    Text(verbatim: title)
-                    Spacer()
-                    Text(verbatim: key)
-                        .font(Graphite.Typeface.number)
-                        .padding(.horizontal, 8)
-                        .frame(minHeight: 24)
-                        .background(Graphite.hoverFill, in: .rect(cornerRadius: 5))
+            VStack(spacing: 0) {
+                ForEach(keys.indices, id: \.self) { index in
+                    if index > 0 { SectionDivider() }
+                    HStack {
+                        Text(verbatim: keys[index].0)
+                            .font(Graphite.Typeface.label)
+                        Spacer()
+                        Text(verbatim: keys[index].1)
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Graphite.text)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Graphite.ink(0.09), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 0.75)
+                            }
+                    }
+                    .frame(height: 34)
                 }
             }
         }
@@ -175,6 +210,7 @@ private struct RollQuickLook: View {
     let covers: [CGImage]
     @State var index: Int
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         VStack(spacing: 14) {
@@ -190,22 +226,35 @@ private struct RollQuickLook: View {
             }
             if !covers.isEmpty {
                 let current = min(max(0, index), covers.count - 1)
-                Image(decorative: covers[current], scale: 1)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel("Preview \(current + 1) of \(covers.count)")
+                let previewShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                let stageShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                ZStack {
+                    stageShape.fill(Graphite.well)
+                    Image(decorative: covers[current], scale: 1)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .clipShape(previewShape)
+                        .overlay { previewShape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.12), lineWidth: 1) }
+                        .shadow(color: Color.black.opacity(Graphite.isDark ? 0.35 : 0.12), radius: 10, y: 4)
+                        .padding(18)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Preview \(current + 1) of \(covers.count)")
                 HStack(spacing: 18) {
-                    arrow("chevron.left", title: "Previous preview", step: -1)
+                    arrow("chevron.left", title: "Previous preview", current: current, step: -1)
                     Text("Preview \(current + 1) of \(covers.count)")
                         .font(Graphite.Typeface.number)
                         .foregroundStyle(Graphite.secondaryText)
                         .frame(minWidth: 114)
-                    arrow("chevron.right", title: "Next preview", step: 1)
+                    arrow("chevron.right", title: "Next preview", current: current, step: 1)
                 }
                 .disabled(covers.count == 1)
             } else {
                 ContentUnavailableView("No previews available", systemImage: "photo")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background {
@@ -213,16 +262,60 @@ private struct RollQuickLook: View {
                 .keyboardShortcut(.space, modifiers: [])
                 .hidden()
         }
-        .frame(width: 540, height: 386)
+        .frame(width: 580, height: 420)
     }
 
-    private func arrow(_ symbol: String, title: String, step: Int) -> some View {
-        Button { index = (index + step + covers.count) % covers.count } label: {
+    private func arrow(_ symbol: String, title: String, current: Int, step: Int) -> some View {
+        Button { index = (current + step + covers.count) % covers.count } label: {
             Image(systemName: symbol).frame(width: 30, height: 28)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.graphite(.icon, size: .small))
         .keyboardShortcut(step < 0 ? .leftArrow : .rightArrow, modifiers: [])
         .accessibilityLabel(title)
         .help(title)
+    }
+}
+
+private struct DestructiveGraphiteButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        DestructiveGraphiteButton(configuration: configuration)
+    }
+}
+
+private struct DestructiveGraphiteButton: View {
+    let configuration: ButtonStyle.Configuration
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var spot = PointerSpot()
+
+    var body: some View {
+        let pressed = configuration.isPressed
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
+        let fill: Color = pressed
+            ? Color(red: 0.65, green: 0.12, blue: 0.11)
+            : spot.isInside ? Color(red: 0.82, green: 0.19, blue: 0.17) : Color(red: 0.75, green: 0.16, blue: 0.14)
+        configuration.label
+            .font(Graphite.Typeface.action)
+            .lineLimit(1)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .frame(minHeight: Graphite.Metric.actionHeight)
+            .background(shape.fill(fill))
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5)
+                }
+            }
+            .overlay {
+                PointerLight(spot: spot, shape: shape, isPressed: pressed, reach: 70, bloom: 44)
+            }
+            .contentShape(shape)
+            .opacity(isEnabled ? 1 : 0.42)
+            .onContinuousHover { spot.follow($0) }
+            .animation(reduceMotion ? nil : Graphite.Motion.quick, value: spot.isInside)
+            .animation(reduceMotion ? nil : Graphite.Motion.ease(pressed ? 0.07 : 0.35), value: pressed)
+            .focusEffectDisabled()
+            .pressSpring(pressed)
     }
 }

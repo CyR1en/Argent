@@ -312,7 +312,6 @@ private struct StockSample: View {
     let isExpanded: Bool
     let hover: StockShelfHover
     @Environment(RollModel.self) private var model
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -339,7 +338,7 @@ private struct StockSample: View {
                         }
                     }
                 Text(verbatim: name)
-                    .font(.system(size: 12, weight: current ? .semibold : .medium))
+                    .font(.system(size: 12, weight: current ? .semibold : previewed ? .medium : .regular))
                     .foregroundStyle(current ? Graphite.dockAccent : Graphite.text)
                     .lineLimit(1)
                     .frame(height: 15, alignment: .leading)
@@ -348,14 +347,10 @@ private struct StockSample: View {
             .padding(4)
             .frame(width: width, height: StockShelfLayout.sampleHeight, alignment: .leading)
             .background(shape.fill(current ? Graphite.dockAccent.opacity(0.08) : Graphite.ink(hovered || previewed ? 0.07 : 0)))
-            .overlay {
-                shape.strokeBorder(current ? Graphite.dockAccent.opacity(contrast == .increased ? 1 : 0.7)
-                                   : previewed ? Graphite.text : contrast == .increased ? Graphite.strongBorder : Color.clear,
-                                   lineWidth: contrast == .increased ? 2 : 1)
-            }
             .contentShape(shape)
         }
         .buttonStyle(StockSampleStyle())
+        .focusEffectDisabled()
         .onContinuousHover { phase in
             guard isExpanded else { return }
             switch phase {
@@ -364,6 +359,7 @@ private struct StockSample: View {
             }
         }
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: hovered)
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: previewed)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: current)
         .help([StockCharacter.sentence(forStock: stock), stock.afterLine ?? name].compactMap { $0 }.joined(separator: " · "))
         .accessibilityLabel(name)

@@ -434,6 +434,7 @@ private struct ImportGrid: NSViewRepresentable {
         collection.delegate = self
         collection.backgroundColors = [.clear]
         collection.isSelectable = false
+        collection.focusRingType = .none
         collection.autoresizingMask = [.width]
 
         let scroller = NSScrollView()
@@ -618,6 +619,7 @@ struct ImportPanel: View {
                 .padding(.top, 14)
             TextField(review.defaultName, text: Binding(get: { review.name }, set: { name in model.reviewImport { $0.name = name } }))
                 .textFieldStyle(.roundedBorder)
+                .focusEffectDisabled()
                 .font(Graphite.Typeface.label)
                 .help("The roll's name, and its folder's. The day of the first frame to import until changed.")
                 .accessibilityLabel("Name")

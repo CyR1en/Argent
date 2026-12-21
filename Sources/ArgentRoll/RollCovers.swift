@@ -20,7 +20,9 @@ public final class RollCoverStore: @unchecked Sendable {
     }
 
     public static let count = 10
-    public static let pixelSize = 320
+    public static let pixelSize = 800
+    public static let formatVersion = 2
+    private static let jpegQuality: Double = 0.85
 
     public let folder: URL
     private let lock = NSLock()
@@ -29,6 +31,38 @@ public final class RollCoverStore: @unchecked Sendable {
         case pendingRemoval(UUID)
     }
     private var states: [UUID: State] = [:]
+    private var cachedVersions: [String: Int]?
+    private var cachedVersionsStamp: Date?
+
+    private var versionsURL: URL {
+        folder.appendingPathComponent("versions.json", isDirectory: false)
+    }
+
+    private func loadVersionsLocked() -> [String: Int] {
+        let stamp = (try? versionsURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        if let cachedVersions, cachedVersionsStamp == stamp { return cachedVersions }
+        var loaded: [String: Int] = [:]
+        if let data = try? Data(contentsOf: versionsURL),
+           let decoded = try? JSONDecoder().decode([String: Int].self, from: data) {
+            loaded = decoded
+        }
+        cachedVersions = loaded
+        cachedVersionsStamp = stamp
+        return loaded
+    }
+
+    private func saveVersionsLocked(_ versions: [String: Int]) {
+        cachedVersions = versions
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            try encoder.encode(versions).write(to: versionsURL, options: .atomic)
+            cachedVersionsStamp = (try? versionsURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        } catch {
+            // A read-only cover folder keeps the in-memory version for this session.
+        }
+    }
 
     public init(folder: URL) {
         self.folder = folder
@@ -60,23 +94,61 @@ public final class RollCoverStore: @unchecked Sendable {
         }
     }
 
+    public func needsUpgrade(for id: UUID) -> Bool {
+        let directory = folder.appendingPathComponent(id.uuidString, isDirectory: true)
+        return lock.withLock {
+            if case .pendingRemoval = states[id] { return false }
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+            guard names.contains(where: { $0.hasSuffix(".jpg") }) else { return false }
+            let version = loadVersionsLocked()[id.uuidString] ?? 1
+            return version < Self.formatVersion
+        }
+    }
+
     public func keep(_ covers: [CGImage], for id: UUID, generation: UUID? = nil, replacing: Bool = true) {
         let directory = folder.appendingPathComponent(id.uuidString, isDirectory: true)
+        let shouldWrite = lock.withLock { () -> Bool in
+            if case .pendingRemoval = states[id] { return false }
+            if let generation, states[id] != .reading(generation) { return false }
+            if !replacing, FileManager.default.fileExists(atPath: directory.path) { return false }
+            return true
+        }
+        guard shouldWrite else { return }
+
+        // Encode JPEGs into a sibling staging folder outside the lock so concurrent scans and UI actions don't block.
+        let staging = folder.appendingPathComponent(".staging-\(id.uuidString)-\(UUID().uuidString)", isDirectory: true)
+        var staged = false
+        defer { if !staged { try? FileManager.default.removeItem(at: staging) } }
+        do {
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            for (index, image) in covers.enumerated() {
+                let url = staging.appendingPathComponent(String(format: "%02d.jpg", index))
+                guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+                    return
+                }
+                CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: Self.jpegQuality] as CFDictionary)
+                guard CGImageDestinationFinalize(destination) else { return }
+            }
+        } catch {
+            return
+        }
+
         lock.withLock {
             if case .pendingRemoval = states[id] { return }
             if let generation, states[id] != .reading(generation) { return }
-            if replacing {
-                try? FileManager.default.removeItem(at: directory)
-            } else if FileManager.default.fileExists(atPath: directory.path) {
-                return
-            }
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            for (index, image) in covers.enumerated() {
-                let url = directory.appendingPathComponent(String(format: "%02d.jpg", index))
-                guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
-                else { continue }
-                CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
-                CGImageDestinationFinalize(destination)
+            if !replacing, FileManager.default.fileExists(atPath: directory.path) { return }
+            do {
+                if FileManager.default.fileExists(atPath: directory.path) {
+                    _ = try FileManager.default.replaceItemAt(directory, withItemAt: staging)
+                } else {
+                    try FileManager.default.moveItem(at: staging, to: directory)
+                }
+                staged = true
+                var versions = loadVersionsLocked()
+                versions[id.uuidString] = Self.formatVersion
+                saveVersionsLocked(versions)
+            } catch {
+                // Leave any prior directory and version entry intact on swap failure.
             }
         }
     }
@@ -91,12 +163,18 @@ public final class RollCoverStore: @unchecked Sendable {
     private func deleteDirectory(for id: UUID) -> Bool {
         do {
             try FileManager.default.removeItem(at: folder.appendingPathComponent(id.uuidString, isDirectory: true))
-            return true
         } catch CocoaError.fileNoSuchFile {
-            return true
+            // Already gone; still clear any recorded version below.
         } catch {
             return false
         }
+        let hasVersionsFile = FileManager.default.fileExists(atPath: versionsURL.path)
+        var versions = loadVersionsLocked()
+        let hadVersion = versions.removeValue(forKey: id.uuidString) != nil
+        if hadVersion || hasVersionsFile {
+            saveVersionsLocked(versions)
+        }
+        return true
     }
 
     @concurrent func removeExpired(_ ids: Set<UUID>) async -> Set<UUID> {

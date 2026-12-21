@@ -1,22 +1,14 @@
 import SwiftUI
 
-@MainActor enum RollsStyle {
-    private static var graphite: Bool { AppearanceSettings.shared.themeID == "graphite" && Graphite.isDark }
-    static var ground: Color { Graphite.workspace }
-    static var accent: Color { graphite ? Color(red: 0.94, green: 0.69, blue: 0.44) : Graphite.selection }
-    static var primary: Color { graphite ? Color(red: 0.97, green: 0.90, blue: 0.80) : Graphite.primaryTop }
-    static var field: Color { Graphite.isDark ? .black.opacity(0.22) : .white.opacity(0.52) }
-}
-
 struct RollsMetrics {
     let width: CGFloat
 
-    var compact: Bool { width <= 860 }
-    var wide: Bool { width >= 1660 }
-    var stacked: Bool { width < 918 }
+    var compact: Bool { width <= 800 }
+    var wide: Bool { width >= 1580 }
+    var stacked: Bool { width < 900 }
     var margin: CGFloat {
-        let inset = compact ? 0.037 : width <= 1060 ? 0.04 : width < 1280 ? 0.045 : 0.054
-        return max(24, width * inset, (width - 1420) / 2)
+        let inset = compact ? 0.032 : width <= 1020 ? 0.036 : width < 1260 ? 0.04 : 0.046
+        return max(24, width * inset, (width - 1380) / 2)
     }
     var column: CGFloat { max(0, width - 2 * margin) }
     var meta: CGFloat {
@@ -32,63 +24,15 @@ struct RollsMetrics {
         let picture = (column - meta - gutter - (edges ? 14 : 0) - CGFloat(slots - 1) * 5) / CGFloat(slots)
         return max(edges ? 94 : 80, (picture * 2 / 3).rounded() + (edges ? 30 : 0))
     }
-    var coverColumns: Int { width <= 775 ? 2 : 3 }
-    var coverGap: CGFloat { compact ? 16 : width <= 1060 ? 20 : 26 }
+    var coverColumns: Int { width <= 760 ? 2 : 3 }
+    var coverGap: CGFloat { compact ? 16 : width <= 1020 ? 20 : 24 }
     var rowSpacing: CGFloat { compact ? 17 : min(27, max(20, width * 0.017)) }
-    var top: CGFloat { compact ? 11 : min(36, max(17, width * 0.0295 - 13)) }
-    var toolbarHeight: CGFloat { stacked ? 86 : 74 }
-    var controlHeight: CGFloat { compact ? 33 : wide ? 38 : 37 }
-    var smallType: CGFloat { compact ? 12 : width < 1280 ? 13 : wide ? 15 : 14 }
-    var controlType: CGFloat { compact ? 13 : wide ? 15 : 14 }
-}
-
-struct RollsOptionsMenu: View {
-    let browser: RollsBrowser
-    @Environment(RollModel.self) private var model
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorSchemeContrast) private var contrast
-    @State private var hovered = false
-
-    var body: some View {
-        @Bindable var settings = AppearanceSettings.shared
-        let active = hovered && isEnabled
-        Menu {
-            Toggle("Use side rail", isOn: $settings.rollsUseSideRail)
-            Section("Filmstrip appearance") {
-                Toggle("Show film edges", isOn: $settings.showsFilmEdges)
-                Toggle("Show import sources", isOn: $settings.showsRollSources)
-            }
-            .disabled(settings.rollsLayout != .filmstrips)
-            Divider()
-            Button("Keyboard shortcuts") { browser.presentation = .shortcuts }
-            Button("Settings…") { model.toggleSettingsPage() }
-        } label: {
-            RailGlyph(symbol: "gearshape", size: Graphite.Metric.actionHeight, iconSize: 16, isActive: active,
-                      progress: model.modelPacksFraction, wantsAttention: model.modelPacksWantAttention)
-                .background {
-                    if reduceTransparency {
-                        Circle().fill(Graphite.floatingOpaque)
-                    }
-                    Circle().fill(Graphite.ink(active ? 0.06 : 0))
-                }
-                .overlay {
-                    if contrast == .increased {
-                        Circle().strokeBorder(Graphite.strongBorder, lineWidth: 1)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .glassEffect(reduceTransparency ? .identity : Graphite.controlGlass(isEnabled: isEnabled), in: Circle())
-                .contentShape(Circle())
-        }
-        .graphiteMenu()
-        .opacity(isEnabled ? 1 : 0.42)
-        .onHover { hovered = $0 }
-        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: active)
-        .accessibilityLabel("Library options and settings")
-        .help("Library options and settings")
-    }
+    var top: CGFloat { compact ? 10 : 16 }
+    var toolbarHeight: CGFloat { stacked ? 76 : 62 }
+    var headerHeight: CGFloat { top + toolbarHeight }
+    var controlHeight: CGFloat { Graphite.Metric.actionHeight }
+    var smallType: CGFloat { compact ? 12 : width < 1240 ? 12.5 : wide ? 14 : 13 }
+    var controlType: CGFloat { compact ? 12.5 : 13 }
 }
 
 struct RollsToolbar: View {
@@ -99,51 +43,43 @@ struct RollsToolbar: View {
     @Environment(RollModel.self) private var model
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @FocusState.Binding var focus: RollsPage.Focus?
-    @State private var hovered: Control?
+    @State private var orderHovered = false
+    @State private var spot = PointerSpot()
 
-    private enum Control: Hashable { case order, layout(RollsLayout), add }
     private var focused: Bool { focus == .search }
 
     var body: some View {
-        HStack(spacing: metrics.compact ? 7 : 10) {
-            heading
-            Spacer(minLength: 2)
-            if !model.library.isEmpty {
-                search
-                order
-                layoutPicker
-            }
-            Button { model.showImportSource() } label: {
-                HStack(spacing: metrics.compact ? 5 : 8) {
-                    Image(systemName: "plus").font(.system(size: 13, weight: .semibold))
-                    Text("Import roll")
-                        .font(DisplayFace.font(size: metrics.controlType, face: "SemiBold"))
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: Graphite.Metric.s) {
+                heading
+                Spacer(minLength: Graphite.Metric.s)
+                GlassEffectContainer(spacing: Graphite.Metric.s) {
+                    HStack(spacing: Graphite.Metric.s) {
+                        if !model.library.isEmpty {
+                            search
+                            order
+                            layoutPicker
+                        }
+                        importButton
+                    }
                 }
-                .foregroundStyle(Graphite.onPrimary)
-                .padding(.horizontal, metrics.compact ? 11 : 16)
-                .frame(height: metrics.controlHeight)
-                .background(RollsStyle.primary, in: .rect(cornerRadius: 9))
-                .brightness(hovered == .add ? (Graphite.isDark ? 0.06 : -0.06) : 0)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .onHover { hovered = $0 ? .add : nil }
-            .disabled(!model.canShowImportSource)
-            .help(model.importSourceHelp)
-            .padding(.leading, metrics.compact ? 0 : 6)
+            .frame(width: metrics.column)
+            .frame(maxWidth: .infinity)
+            .frame(height: metrics.toolbarHeight)
+            .padding(.top, pinned ? 0 : metrics.top)
         }
-        .frame(width: metrics.column, height: metrics.toolbarHeight)
         .frame(maxWidth: .infinity)
         .background {
             if pinned {
-                RollsStyle.ground
-                    .overlay(alignment: .bottom) { Graphite.hairline.frame(height: 1) }
+                pinnedBackdrop
+                    .transition(.opacity)
             }
         }
+        .contentShape(Rectangle())
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: pinned)
-        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: hovered)
         .background {
             if !focused && !model.isSheetShown && !model.isImportSourceShown && browser.presentation == nil && model.renamingRoll == nil {
                 Group {
@@ -159,38 +95,46 @@ struct RollsToolbar: View {
     }
 
     private var heading: some View {
-        let size = pinned && !metrics.stacked ? 26 : max(35, min(49, metrics.width * 0.0315))
+        let size: CGFloat = pinned && !metrics.stacked ? 22 : metrics.compact ? 26 : 32
         let layout = metrics.stacked
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
         return layout {
             Text("Rolls")
                 .font(DisplayFace.font(size: size, face: "SemiBold"))
                 .tracking(-size * 0.044)
                 .foregroundStyle(Graphite.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.9)
+                .layoutPriority(1)
                 .accessibilityAddTraits(.isHeader)
             Text(verbatim: summary)
                 .foregroundStyle(Graphite.secondaryText)
-                .font(DisplayFace.font(size: metrics.compact ? 12.5 : metrics.controlType).monospacedDigit())
+                .font(Graphite.Typeface.body.monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.86)
         }
     }
 
     private var search: some View {
-        HStack(spacing: 7) {
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
+        let borderColor = contrast == .increased ? Graphite.strongBorder : Graphite.border
+        return HStack(spacing: 7) {
             Button { focus = .search } label: {
                 Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium))
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .keyboardShortcut("f")
-            .disabled(model.isSheetShown || model.isImportSourceShown)
+            .disabled(model.isSheetShown || model.isImportSourceShown || browser.presentation != nil || model.renamingRoll != nil)
             .accessibilityLabel("Search rolls")
             TextField("Search rolls", text: $browser.query)
                 .textFieldStyle(.plain)
                 .foregroundStyle(Graphite.text)
+                .focusEffectDisabled()
                 .focused($focus, equals: .search)
                 .onExitCommand {
+                    guard !model.isImportSourceShown else { return }
                     if browser.query.isEmpty { focus = .library } else { browser.query = "" }
                 }
             if !browser.query.isEmpty {
@@ -198,27 +142,37 @@ struct RollsToolbar: View {
                     Image(systemName: "xmark.circle.fill").font(.system(size: 12))
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
                 .accessibilityLabel("Clear search")
             } else if !focused {
                 Text("⌘F")
-                    .font(.system(size: 11))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Graphite.tertiaryText)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Graphite.ink(0.09), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
                     .accessibilityHidden(true)
             }
         }
         .font(DisplayFace.font(size: metrics.controlType))
         .foregroundStyle(Graphite.tertiaryText)
         .padding(.horizontal, 11)
-        .frame(width: metrics.compact ? 154 : min(280, max(181, metrics.width * 0.176)))
-        .frame(height: metrics.controlHeight)
-        .background(RollsStyle.field, in: .rect(cornerRadius: 9))
-        .overlay { border(focused: focused) }
-        .contentShape(Rectangle())
+        .frame(width: metrics.compact ? 156 : min(244, max(176, metrics.width * 0.175)))
+        .frame(height: Graphite.Metric.actionHeight)
+        .background(shape.fill(Graphite.isDark ? Color.black.opacity(0.20) : Graphite.well.opacity(0.65)))
+        .overlay {
+            shape.strokeBorder(borderColor, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .contentShape(shape)
         .onTapGesture { focus = .search }
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: focused)
         .help("Search by roll name, date or source (⌘F)")
     }
 
     private var order: some View {
         let title = browser.oldestFirst ? "Oldest first" : "Newest first"
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
         return Menu {
             Picker("Sort rolls", selection: $browser.oldestFirst) {
                 Text("Newest first").tag(false)
@@ -227,107 +181,93 @@ struct RollsToolbar: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } label: {
-            HStack(spacing: metrics.compact ? 6 : 9) {
+            HStack(spacing: metrics.compact ? 6 : 8) {
                 if !metrics.compact {
-                    RollsGlyph.sort
-                        .stroke(style: RollsGlyph.stroke)
-                        .frame(width: 16, height: 16)
-                        .scaleEffect(x: 1, y: browser.oldestFirst ? -1 : 1)
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 12.5, weight: .regular))
                         .accessibilityHidden(true)
                 }
                 Text(verbatim: title)
-                    .font(DisplayFace.font(size: metrics.controlType, face: "Medium"))
+                    .font(Graphite.Typeface.secondaryAction)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(Graphite.secondaryText)
             }
             .foregroundStyle(Graphite.text)
-            .padding(.horizontal, metrics.compact ? 10 : 14)
-            .frame(height: metrics.controlHeight)
-            .background(Graphite.ink(hovered == .order ? 0.095 : 0.052), in: .rect(cornerRadius: 9))
-            .overlay { border() }
-            .contentShape(Rectangle())
+            .padding(.horizontal, metrics.compact ? 10 : 12)
+            .frame(height: Graphite.Metric.actionHeight)
+            .background {
+                if reduceTransparency {
+                    shape.fill(Graphite.floatingOpaque)
+                }
+                shape.fill(Graphite.ink(orderHovered ? 0.06 : 0))
+            }
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(Graphite.strongBorder, lineWidth: 1)
+                }
+            }
+            .overlay {
+                PointerLight(spot: spot, shape: shape)
+            }
+            .glassEffect(reduceTransparency ? .identity : Graphite.controlGlass(isEnabled: true), in: shape)
+            .contentShape(shape)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(title)
         }
         .graphiteMenu()
-        .onHover { hovered = $0 ? .order : nil }
+        .onHover { orderHovered = $0 }
+        .onContinuousHover { spot.follow($0) }
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: orderHovered)
         .accessibilityLabel("Sort rolls")
         .accessibilityValue(title)
         .help("Sort rolls")
     }
 
     private var layoutPicker: some View {
-        HStack(spacing: 1) {
-            ForEach(RollsLayout.allCases, id: \.self) { layout in
-                let selected = AppearanceSettings.shared.rollsLayout == layout
-                Button {
-                    browser.switchLayout(to: layout, settings: .shared, model: model)
-                } label: {
-                    Group {
-                        if layout == .filmstrips {
-                            RollsGlyph.strips.stroke(style: RollsGlyph.stroke)
-                                .frame(width: 19, height: 19)
-                        } else {
-                            Image(systemName: "square.grid.2x2")
-                                .font(.system(size: 14, weight: .medium))
-                        }
-                    }
-                    .frame(width: metrics.compact ? 30 : 34, height: metrics.controlHeight - 6)
-                    .foregroundStyle(selected ? Graphite.text : Graphite.tertiaryText)
-                    .background(Graphite.ink(selected ? 0.16 : hovered == .layout(layout) ? 0.08 : 0), in: .rect(cornerRadius: 6))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { hovered = $0 ? .layout(layout) : nil }
-                .accessibilityLabel(layout.title)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .help(layout.title)
-            }
-        }
-        .padding(3)
-        .background(RollsStyle.field, in: .rect(cornerRadius: 9))
-        .overlay { border() }
-        .accessibilityElement(children: .contain)
+        GraphiteSegmented(
+            selection: Binding(
+                get: { AppearanceSettings.shared.rollsLayout },
+                set: { browser.switchLayout(to: $0, settings: .shared, model: model) }
+            ),
+            segments: [
+                .init(value: .filmstrips, title: RollsLayout.filmstrips.title,
+                      help: "Browse rolls as filmstrips", symbol: "film"),
+                .init(value: .covers, title: RollsLayout.covers.title,
+                      help: "Browse rolls as cover mosaics", symbol: "square.grid.2x2"),
+            ],
+            size: .regular
+        )
+        .fixedSize()
         .accessibilityLabel("Roll layout")
     }
 
-    private func border(focused: Bool = false) -> some View {
-        RoundedRectangle(cornerRadius: 9, style: .continuous)
-            .strokeBorder(focused ? RollsStyle.accent : contrast == .increased ? Graphite.strongBorder : Graphite.border,
-                          lineWidth: focused ? 1.5 : 1)
-            .allowsHitTesting(false)
+    private var importButton: some View {
+        Button { model.showImportSource() } label: {
+            Label("Import roll", systemImage: "plus")
+                .labelStyle(GraphiteActionLabelStyle())
+        }
+        .buttonStyle(.graphite(.primary))
+        .fixedSize()
+        .disabled(!model.canShowImportSource)
+        .help(model.importSourceHelp)
     }
-}
 
-private enum RollsGlyph: Shape {
-    case strips, sort
-
-    static let stroke = StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        switch self {
-        case .strips:
-            for y: CGFloat in [4, 14] {
-                path.addRoundedRect(in: CGRect(x: 2.5, y: y, width: 19, height: 6), cornerSize: CGSize(width: 1.5, height: 1.5))
-                for x: CGFloat in [9, 15] {
-                    path.move(to: CGPoint(x: x, y: y))
-                    path.addLine(to: CGPoint(x: x, y: y + 6))
+    private var pinnedBackdrop: some View {
+        ZStack(alignment: .bottom) {
+            if reduceTransparency || contrast == .increased {
+                Graphite.workspace
+            } else {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    Graphite.workspace.opacity(Graphite.isDark ? 0.80 : 0.84)
                 }
             }
-        case .sort:
-            for i in 0...2 {
-                let y = 5 + CGFloat(i) * 5.5
-                path.move(to: CGPoint(x: 3, y: y))
-                path.addLine(to: CGPoint(x: CGFloat(15 - i * 4), y: y))
-            }
-            path.move(to: CGPoint(x: 17, y: 9))
-            path.addLine(to: CGPoint(x: 17, y: 20))
-            path.move(to: CGPoint(x: 13, y: 16))
-            path.addLine(to: CGPoint(x: 17, y: 20))
-            path.addLine(to: CGPoint(x: 21, y: 16))
+            (contrast == .increased ? Graphite.strongBorder : Graphite.hairline)
+                .frame(height: 1)
         }
-        return path.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .shadow(color: Color.black.opacity(Graphite.isDark ? 0.18 : 0.05), radius: 6, y: 2)
+        .accessibilityHidden(true)
     }
 }

@@ -559,6 +559,7 @@ struct AdjustValueFieldStyle: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         content
             .textFieldStyle(.plain)
+            .focusEffectDisabled()
             .font(font)
             .multilineTextAlignment(.trailing)
             .foregroundStyle(!showsText ? AnyShapeStyle(Color.clear) : AnyShapeStyle(isZero && !isFocused ? Graphite.tertiaryText : Graphite.text))

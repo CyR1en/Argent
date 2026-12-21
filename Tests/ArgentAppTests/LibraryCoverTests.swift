@@ -26,6 +26,14 @@ import Testing
         var scanned: [URL] { lock.withLock { folders } }
     }
 
+    private final class ReaderCalls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        func record() { lock.withLock { count += 1 } }
+        var value: Int { lock.withLock { count } }
+    }
+
     private func model(in folder: URL) -> RollModel {
         RollModel(bookmarks: BookmarkStore(file: folder.appendingPathComponent("bookmarks.json"), securityScoped: false),
                   stocksDirectory: folder, decisions: AutoDecisionStore(library: folder),
@@ -37,6 +45,18 @@ import Testing
     private nonisolated static func image(width: Int = 8) -> CGImage {
         CGContext(data: nil, width: width, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!.makeImage()!
+    }
+
+    private nonisolated static func writeJPEG(_ image: CGImage, to url: URL) throws {
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+    }
+
+    private func writeLegacyCover(for id: UUID, in model: RollModel) throws {
+        let directory = model.coverStore.folder.appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Self.writeJPEG(Self.image(width: 8), to: directory.appendingPathComponent("00.jpg"))
     }
 
     private nonisolated static func previewARW(frame: Int) -> Data {
@@ -361,5 +381,74 @@ import Testing
             #expect(model.bookmarks.roll(id: entry.id)?.frameCount == unbounded.frameCount)
             #expect(model.bookmarks.roll(id: entry.id)?.firstCapture == unbounded.firstCapture)
         }
+    }
+
+    @Test func onlineLegacyCoverIsUpgradedInTheBackground() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-legacy-online-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let roll = folder.appendingPathComponent("Roll")
+        try FileManager.default.createDirectory(at: roll, withIntermediateDirectories: true)
+        try Self.previewARW(frame: 10).write(to: roll.appendingPathComponent("frame.ARW"))
+        let model = model(in: folder)
+        let id = try #require(model.bookmarks.addRoll(roll, origin: .inPlace)?.id)
+        model.library = model.bookmarks.rolls
+        try writeLegacyCover(for: id, in: model)
+        #expect(!FileManager.default.fileExists(atPath: model.coverStore.folder.appendingPathComponent("versions.json").path))
+        #expect(model.coverStore.covers(for: id).first?.width == 8)
+        #expect(model.coverStore.needsUpgrade(for: id))
+
+        await model.loadLibraryCovers().value
+        #expect(model.rollCovers[id]?.first?.width == 18)
+        #expect(!model.coverStore.needsUpgrade(for: id))
+    }
+
+    @Test func offlineLegacyCoverStaysDisplayedAndIsNotRescanned() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-legacy-offline-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let roll = folder.appendingPathComponent("Roll")
+        try FileManager.default.createDirectory(at: roll, withIntermediateDirectories: true)
+        try Self.previewARW(frame: 10).write(to: roll.appendingPathComponent("frame.ARW"))
+        let model = model(in: folder)
+        let id = try #require(model.bookmarks.addRoll(roll, origin: .inPlace)?.id)
+        model.library = model.bookmarks.rolls
+        try writeLegacyCover(for: id, in: model)
+        model.unavailableRolls.insert(id)
+        let calls = ReaderCalls()
+        model.libraryCoverReader = { _ in
+            calls.record()
+            return nil
+        }
+
+        await model.loadLibraryCovers().value
+        #expect(model.rollCovers[id]?.first?.width == 8)
+        #expect(calls.value == 0)
+        #expect(model.coverStore.needsUpgrade(for: id))
+    }
+
+    @Test func reconnectingAnOfflineLegacyRollUpgradesItsCoversInSession() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-legacy-reconnect-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let roll = folder.appendingPathComponent("Roll")
+        try FileManager.default.createDirectory(at: roll, withIntermediateDirectories: true)
+        try Self.previewARW(frame: 10).write(to: roll.appendingPathComponent("frame.ARW"))
+        let model = model(in: folder)
+        let id = try #require(model.bookmarks.addRoll(roll, origin: .inPlace)?.id)
+        model.library = model.bookmarks.rolls
+        try writeLegacyCover(for: id, in: model)
+        model.unavailableRolls.insert(id)
+
+        await model.loadLibraryCovers().value
+        #expect(model.rollCovers[id]?.first?.width == 8)
+        #expect(model.coverStore.needsUpgrade(for: id))
+
+        model.refreshLibraryAvailability()
+        for _ in 0..<200 where model.rollCovers[id]?.first?.width != 18 || model.coverStore.needsUpgrade(for: id) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.rollCovers[id]?.first?.width == 18)
+        #expect(!model.coverStore.needsUpgrade(for: id))
     }
 }

@@ -166,10 +166,11 @@ struct MaskPicker: View {
     }
 
     private func face(_ tile: MaskTile) -> some View {
-        HStack(spacing: 7) {
+        let isChosen = MaskCopy.isChosen(tile, tool: model.maskEditor.tool, operation: model.maskEditor.pendingOperation)
+        return HStack(spacing: 7) {
             Image(systemName: tile.symbol)
                 .font(.system(size: 13, weight: .light))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(isChosen ? AnyShapeStyle(Graphite.selection) : AnyShapeStyle(.secondary))
                 .frame(width: 16)
                 .accessibilityHidden(true)
             Text(verbatim: tile.title)
@@ -231,12 +232,10 @@ struct MaskTileStyle: ButtonStyle {
             configuration.label
                 .foregroundStyle(isEnabled ? Graphite.text : Graphite.tertiaryText)
                 .background {
-                    shape.fill(Graphite.ink(!isEnabled ? disabledInk : configuration.isPressed ? pressedInk : isHovered ? hoverInk : restInk))
+                    shape.fill(Graphite.ink(!isEnabled ? disabledInk : configuration.isPressed || isChosen ? pressedInk : isHovered ? hoverInk : restInk))
                 }
                 .overlay {
-                    if isChosen {
-                        shape.strokeBorder(Graphite.selection, lineWidth: Graphite.Metric.selectionWidth)
-                    } else if !isEnabled {
+                    if !isEnabled {
                         shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border,
                                            style: StrokeStyle(lineWidth: 1, dash: disabledDash))
                     } else {
@@ -245,6 +244,7 @@ struct MaskTileStyle: ButtonStyle {
                 }
                 .contentShape(shape)
                 .onHover { isHovered = $0 }
+                .focusEffectDisabled()
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
         }
     }

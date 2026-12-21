@@ -81,9 +81,13 @@ struct RollsPage: View {
         .background {
             ZStack {
                 if AppearanceSettings.shared.showsOpenRollBackdrop, contrast != .increased {
-                    OpenRollBackdrop(column: headerFrame, heroZone: model.openRollHero == .dropTargeted ? dropFrame : nil,
+                    // Off-screen rect when rolls are shown keeps OpenRollBackdropView ready with calm = 1 everywhere.
+                    let calmColumn = showsFirstRoll ? headerFrame : CGRect(x: -10_000, y: -10_000, width: 1, height: 1)
+                    OpenRollBackdrop(column: calmColumn,
+                                     heroZone: model.openRollHero == .dropTargeted ? dropFrame : nil,
                                      hero: model.openRollHero, reduceMotion: reduceMotion)
-                        .opacity(showsFirstRoll ? 1 : 0.12)
+                        .opacity(showsFirstRoll ? 1 : 0.48)
+                        .animation(reduceMotion ? nil : Graphite.Motion.panel, value: showsFirstRoll)
                         .accessibilityHidden(true)
                 }
                 Color.clear
@@ -101,6 +105,7 @@ struct RollsPage: View {
         .onAppear {
             model.refreshLibraryAvailability()
             model.loadLibraryCovers(oldestFirst: browser.oldestFirst)
+            consumePendingRequests()
             #if DEBUG
             model.applyOpenRollDebugStates()
             #endif
@@ -139,14 +144,7 @@ struct RollsPage: View {
     private func library(in size: CGSize) -> some View {
         let metrics = RollsMetrics(width: size.width)
         let results = browser.results(in: model)
-        return VStack(spacing: 0) {
-            if !showsFirstRoll {
-                RollsToolbar(browser: browser, metrics: metrics,
-                             summary: model.library.isEmpty ? "Importing your first roll" : results.summary, pinned: pinned,
-                             focus: $focus)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { headerFrame = $0 }
-                    .padding(.top, pinned ? 0 : metrics.top)
-            }
+        return ZStack(alignment: .top) {
             ScrollView {
                 if showsFirstRoll {
                     VStack(spacing: 0) {
@@ -173,10 +171,12 @@ struct RollsPage: View {
                         }
                     }
                     .frame(width: metrics.column, alignment: .leading)
+                    .padding(.top, metrics.headerHeight)
                     .padding(.bottom, 104)
                     .frame(maxWidth: .infinity)
                 }
             }
+            .overlay(alignment: .bottom) { edgeFade(height: 28, from: .bottom, to: .top) }
             .focusable()
             .focusEffectDisabled()
             .focused($focus, equals: .library)
@@ -200,10 +200,36 @@ struct RollsPage: View {
                 browser.visible.removeAll()
                 browser.position.scrollTo(y: browser.offset)
             }
+            if !showsFirstRoll {
+                edgeFade(height: 18, from: .top, to: .bottom)
+                    .padding(.top, metrics.toolbarHeight)
+                    .opacity(pinned ? 1 : 0)
+                    .animation(reduceMotion ? nil : Graphite.Motion.quick, value: pinned)
+                RollsToolbar(browser: browser, metrics: metrics,
+                             summary: model.library.isEmpty ? "Importing your first roll" : results.summary,
+                             pinned: pinned, focus: $focus)
+            }
+        }
+        .onChange(of: model.rollsTopRequests) { browser.scrollToTop() }
+        .onChange(of: model.pendingRollsShortcuts) { consumePendingRequests() }
+        .onChange(of: model.pendingRollsLayout) { consumePendingRequests() }
+        .onChange(of: model.isImportSourceShown) { _, shown in
+            if shown { focus = nil }
         }
         .task { if !showsFirstRoll { focus = .library } }
         .allowsHitTesting(!model.isImportSourceShown)
         .accessibilityHidden(model.isImportSourceShown)
+    }
+
+    private func consumePendingRequests() {
+        if let layout = model.pendingRollsLayout {
+            model.pendingRollsLayout = nil
+            browser.switchLayout(to: layout, settings: .shared, model: model)
+        }
+        if model.pendingRollsShortcuts {
+            model.pendingRollsShortcuts = false
+            browser.presentation = .shortcuts
+        }
     }
 
     private func rolls(in month: RollMonth, metrics: RollsMetrics) -> some View {
@@ -228,35 +254,9 @@ struct RollsPage: View {
     }
 
     private func monthHeader(_ month: RollMonth, metrics: RollsMetrics) -> some View {
-        let closed = browser.isCollapsed(month)
-        return HStack(spacing: 15) {
-            Button {
-                withAnimation(reduceMotion ? nil : Graphite.Motion.quick) { browser.toggle(month) }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Graphite.secondaryText)
-                        .frame(width: 14)
-                        .rotationEffect(.degrees(closed ? -90 : 0))
-                    Text(verbatim: month.title)
-                        .font(DisplayFace.font(size: metrics.compact ? 16 : 18, face: "SemiBold"))
-                        .tracking(-0.42)
-                        .foregroundStyle(Graphite.text)
-                    Text(verbatim: RollsResults.rollCount(month.rolls.count))
-                        .font(DisplayFace.font(size: metrics.compact ? 12 : 13))
-                        .foregroundStyle(Graphite.tertiaryText)
-                }
-                .frame(minHeight: 25)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityValue(closed ? "Collapsed" : "Expanded")
-            .help(closed ? "Show \(month.title)" : "Hide \(month.title)")
-            (contrast == .increased ? Graphite.strongBorder : Graphite.hairline).frame(height: 1)
+        MonthSectionHeader(month: month, collapsed: browser.isCollapsed(month), metrics: metrics) {
+            browser.toggle(month)
         }
-        .padding(.top, metrics.compact ? 12 : 19)
     }
 
     @ViewBuilder private var notices: some View {
@@ -290,22 +290,92 @@ struct RollsPage: View {
     }
 
     private var noMatches: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: Graphite.Metric.s) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 28, weight: .light))
-                .foregroundStyle(Graphite.tertiaryText)
+                .font(.system(size: 22, weight: .light))
+                .foregroundStyle(Graphite.secondaryText)
+                .frame(width: 48, height: 48)
+                .background(Graphite.ink(0.06), in: Circle())
+                .overlay {
+                    Circle().strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.hairline, lineWidth: 1)
+                }
                 .accessibilityHidden(true)
+                .padding(.bottom, Graphite.Metric.xs)
             Text("No matching rolls")
-                .font(DisplayFace.font(size: 24, face: "SemiBold"))
+                .font(Graphite.Typeface.panelTitle)
+                .foregroundStyle(Graphite.text)
+                .accessibilityAddTraits(.isHeader)
             Text("Try a roll name, a date or an import source.")
                 .font(Graphite.Typeface.body)
                 .foregroundStyle(Graphite.secondaryText)
             Button("Clear search") { browser.query = "" }
                 .buttonStyle(.graphite(.secondary))
-                .padding(.top, 6)
+                .padding(.top, Graphite.Metric.m)
         }
+        .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .padding(.top, 64)
+        .padding(.top, 72)
+    }
+
+    private func edgeFade(height: CGFloat, from: UnitPoint, to: UnitPoint) -> some View {
+        LinearGradient(stops: [.init(color: Graphite.workspace, location: 0),
+                               .init(color: Graphite.workspace.opacity(0.86), location: 0.25),
+                               .init(color: Graphite.workspace.opacity(0.5), location: 0.5),
+                               .init(color: Graphite.workspace.opacity(0.14), location: 0.75),
+                               .init(color: Graphite.workspace.opacity(0), location: 1)],
+                       startPoint: from, endPoint: to)
+            .frame(height: height)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct MonthSectionHeader: View {
+    let month: RollMonth
+    let collapsed: Bool
+    let metrics: RollsMetrics
+    let toggle: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                withAnimation(reduceMotion ? nil : Graphite.Motion.quick) { toggle() }
+            } label: {
+                HStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(isHovered ? Graphite.text : Graphite.secondaryText)
+                            .frame(width: 14)
+                            .rotationEffect(.degrees(collapsed ? -90 : 0))
+                        Text(verbatim: month.title)
+                            .font(DisplayFace.font(size: metrics.compact ? 15.5 : 17, face: "SemiBold"))
+                            .tracking(-0.35)
+                            .foregroundStyle(Graphite.text)
+                    }
+                    Text(verbatim: RollsResults.rollCount(month.rolls.count))
+                        .font(DisplayFace.font(size: metrics.compact ? 12 : 12.5).monospacedDigit())
+                        .foregroundStyle(Graphite.tertiaryText)
+                }
+                .frame(minHeight: 25)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Graphite.ink(isHovered ? 0.06 : 0)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, -8)
+            .onHover { isHovered = $0 }
+            .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+            .help(collapsed ? "Show \(month.title)" : "Hide \(month.title)")
+            (contrast == .increased ? Graphite.strongBorder : Graphite.hairline).frame(height: 1)
+        }
+        .padding(.top, metrics.compact ? 12 : 19)
     }
 }
 
@@ -330,7 +400,7 @@ private struct PendingRollRow: View {
                     .foregroundStyle(Graphite.secondaryText)
                 ProgressView(value: progress)
                     .progressViewStyle(.linear)
-                    .tint(RollsStyle.accent)
+                    .tint(Graphite.selection)
             }
             .frame(width: metrics.meta, alignment: .leading)
             LibraryArtwork(layout: .filmstrips, covers: visible == 0 ? nil : Array(covers.prefix(visible)),
@@ -349,7 +419,6 @@ private struct CardBanner: View {
     @Environment(RollModel.self) private var model
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         HStack(spacing: 14) {
             Image(systemName: "sdcard")
                 .font(.system(size: 17, weight: .light))
@@ -357,7 +426,7 @@ private struct CardBanner: View {
                 .frame(width: 34, height: 34)
                 .background(Graphite.ink(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(alignment: .topTrailing) {
-                    Circle().fill(RollsStyle.accent).frame(width: 8, height: 8).offset(x: 2, y: -2)
+                    Circle().fill(Graphite.selection).frame(width: 8, height: 8).offset(x: 2, y: -2)
                 }
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -382,8 +451,7 @@ private struct CardBanner: View {
         .padding(.leading, 14)
         .padding(.trailing, 12)
         .frame(minHeight: 58)
-        .background { shape.fill(Graphite.chrome.opacity(0.6)) }
-        .overlay { shape.strokeBorder(Graphite.ink(0.3), style: StrokeStyle(lineWidth: 1, dash: [5, 4])) }
+        .graphiteCard(cornerRadius: 12)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(RollModel.offerText(card))
     }
@@ -436,7 +504,7 @@ private struct EmptyLibrary: View {
         VStack(spacing: 0) {
             LibraryArtwork(layout: .filmstrips, covers: Self.samples, frames: Self.samples.count, slots: 5,
                            hovered: .constant(nil), peek: { _ in })
-                .frame(height: 106)
+                .frame(height: AppearanceSettings.shared.showsFilmEdges ? 106 : 78)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .padding(.bottom, 26)

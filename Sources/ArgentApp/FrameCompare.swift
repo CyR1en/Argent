@@ -167,7 +167,7 @@ struct SplitDivider: View {
 
     private var handleView: some View {
         let moves = !reduceMotion
-        let grown: CGFloat = !moves ? 1 : isDragging ? 1.36 : isHovered ? 1.18 : 1
+        let grown: CGFloat = !moves ? 1 : isDragging ? 1.36 : isHovered || focused ? 1.18 : 1
         return HStack(spacing: isDragging && moves ? 5.8 : 1) {
             Image(systemName: "chevron.left")
             Image(systemName: "chevron.right")
@@ -177,12 +177,11 @@ struct SplitDivider: View {
         .frame(width: Self.handle, height: Self.handle)
         .glassEffect(Glass.regular.interactive(), in: Circle())
         .overlay {
-            Circle().strokeBorder(Graphite.selection.opacity(focused || isDragging ? 1 : 0.8),
-                                  lineWidth: focused ? Graphite.Metric.focusRing : 1)
+            Circle().strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.24), lineWidth: 1)
         }
         .shadow(color: Graphite.shadow, radius: isDragging && moves ? 7 : 4, y: isDragging && moves ? 2 : 1)
         .scaleEffect(x: grown * (1 + lean), y: grown * (1 - lean / 2))
-        .animation(moves ? (isDragging ? Graphite.Motion.grab : isHovered ? Graphite.Motion.swell : Graphite.Motion.release) : nil,
+        .animation(moves ? (isDragging ? Graphite.Motion.grab : isHovered || focused ? Graphite.Motion.swell : Graphite.Motion.release) : nil,
                    value: grown)
         .animation(moves ? Graphite.Motion.swell : nil, value: lean)
         .accessibilityHidden(true)

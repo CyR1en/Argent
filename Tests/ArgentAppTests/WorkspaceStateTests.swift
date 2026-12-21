@@ -422,13 +422,9 @@ import Testing
         }
     }
 
-    @Test func rollsWorkspaceFloatsOverTransparentChromeWithUniformInsets() async throws {
+    @Test func rollsWorkspaceAlwaysSitsBesideAppRailOverTransparentChrome() async throws {
         try await Self.withRoll { model in
-            let wasSideRail = AppearanceSettings.shared.rollsUseSideRail
-            defer { AppearanceSettings.shared.rollsUseSideRail = wasSideRail }
-            AppearanceSettings.shared.rollsUseSideRail = false
             model.showWorkspacePage(.rolls)
-            #expect(RollsStyle.ground == Graphite.workspace)
 
             _ = NSApplication.shared
             let size = NSSize(width: 1280, height: 860)
@@ -448,26 +444,21 @@ import Testing
                 for _ in 0..<200 {
                     root.layoutSubtreeIfNeeded()
                     if let scroller = scrollViews(in: root).first {
-                        let rect = scroller.convert(scroller.bounds, to: nil)
+                        let rect = scroller.convert(scroller.bounds, to: nil).intersection(window.contentLayoutRect)
                         if abs(rect.minX - expectedMinX) < 1 { return rect }
                     }
                     try await Task.sleep(for: .milliseconds(10))
                 }
+                root.layoutSubtreeIfNeeded()
                 let scroller = try #require(scrollViews(in: root).first, "no scroll view on Rolls")
-                return scroller.convert(scroller.bounds, to: nil)
+                return scroller.convert(scroller.bounds, to: nil).intersection(window.contentLayoutRect)
             }
 
-            let topNavRect = try await waitForScroll(minX: inset)
-            #expect(abs(topNavRect.minX - inset) < 1)
-            #expect(abs(topNavRect.maxX - (size.width - inset)) < 1)
-            #expect(abs(topNavRect.minY - inset) < 1)
-            #expect(topNavRect.maxY <= size.height - Graphite.Metric.titleStripHeight)
-
-            AppearanceSettings.shared.rollsUseSideRail = true
-            let sideRailRect = try await waitForScroll(minX: Graphite.Metric.railWidth)
-            #expect(abs(sideRailRect.minX - Graphite.Metric.railWidth) < 1)
-            #expect(abs(sideRailRect.maxX - (size.width - inset)) < 1)
-            #expect(abs(sideRailRect.minY - inset) < 1)
+            let rect = try await waitForScroll(minX: Graphite.Metric.railWidth)
+            #expect(abs(rect.minX - Graphite.Metric.railWidth) < 1)
+            #expect(abs(rect.maxX - (size.width - inset)) < 1)
+            #expect(abs(rect.minY - inset) < 1)
+            #expect(rect.maxY <= size.height - Graphite.Metric.titleStripHeight)
         }
     }
 }

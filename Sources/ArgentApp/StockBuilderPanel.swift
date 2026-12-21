@@ -315,6 +315,7 @@ private struct StockBuilderIdentity: View {
                             }
                         }
                         .focused($focus, equals: .name)
+                        .focusEffectDisabled()
                         .onSubmit { focus = nil }
                         .accessibilityLabel("Stock name")
                         .help("The stock’s name on your shelf. Click to write it.")
@@ -337,10 +338,11 @@ private struct StockBuilderIdentity: View {
                     .font(Graphite.Typeface.small)
                     .foregroundStyle(Graphite.secondaryText)
                     .focused($focus, equals: .character)
+                    .focusEffectDisabled()
                     .onSubmit { focus = nil }
                     .accessibilityLabel("Description")
                     .help("A line on the stock’s character, shown with it on your shelf: “Warm skin, soft highlights”.")
-                (focus == nil ? Graphite.hairline : Graphite.selection.opacity(0.7))
+                Graphite.hairline
                     .frame(height: 1)
                     .padding(.top, 5)
                     .animation(reduceMotion ? nil : Graphite.Motion.quick, value: focus)
@@ -374,6 +376,8 @@ private struct StockBuilderIdentity: View {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 8), count: 6), spacing: 8) {
                 ForEach(Self.colors, id: \.name) { color in
                     let isChosen = session.recipe.canisterColor == color.rgb
+                    let luminance = 0.2126 * Double(color.rgb[0]) + 0.7152 * Double(color.rgb[1]) + 0.0722 * Double(color.rgb[2])
+                    let isBright = luminance > 0.52
                     Button {
                         session.recipe.canisterColor = color.rgb
                     } label: {
@@ -381,11 +385,18 @@ private struct StockBuilderIdentity: View {
                             .fill(Color(.sRGB, red: Double(color.rgb[0]), green: Double(color.rgb[1]), blue: Double(color.rgb[2])))
                             .frame(width: 20, height: 20)
                             .overlay { Circle().strokeBorder(.black.opacity(0.2), lineWidth: 0.5) }
-                            .padding(3)
-                            .overlay { Circle().strokeBorder(Graphite.selection.opacity(isChosen ? 0.9 : 0), lineWidth: 1.5) }
+                            .overlay {
+                                if isChosen {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .foregroundStyle(isBright ? Color.black.opacity(0.82) : Color.white)
+                                        .shadow(color: isBright ? Color.white.opacity(0.25) : Color.black.opacity(0.45), radius: 1, y: 0.5)
+                                }
+                            }
                             .contentShape(Circle())
                     }
                     .buttonStyle(MaskPressStyle())
+                    .focusEffectDisabled()
                     .help(color.name)
                     .accessibilityLabel(color.name)
                     .accessibilityAddTraits(isChosen ? .isSelected : [])
@@ -631,6 +642,7 @@ private struct StockBuilderBoxSpeed: View {
                 .font(Graphite.Typeface.number)
                 .foregroundStyle(Graphite.text)
                 .focused($isTyping)
+                .focusEffectDisabled()
                 .onSubmit { commit() }
                 .onExitCommand { leave() }
                 .accessibilityLabel("Custom box speed")
@@ -641,8 +653,7 @@ private struct StockBuilderBoxSpeed: View {
         .frame(minHeight: Graphite.Metric.controlHeight)
         .background(shape.fill(isTyping ? Graphite.control : Graphite.ink(0.05)))
         .overlay {
-            shape.strokeBorder(isTyping ? Graphite.selection.opacity(0.7)
-                               : contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
+            shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
         }
         .onAppear { isTyping = true }
     }

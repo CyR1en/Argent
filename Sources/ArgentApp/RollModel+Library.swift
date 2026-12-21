@@ -113,19 +113,33 @@ extension RollModel {
         }
         unavailableRolls.remove(entry.id)
         library = bookmarks.rolls
-        guard rollCovers[entry.id]?.isEmpty ?? true, !coverReads.contains(entry.id) else { return }
         let id = entry.id, store = coverStore
+        let hasCovers = !(rollCovers[id]?.isEmpty ?? true)
+        let wantsUpgrade = coverUpgradesNeeded.contains(id)
+        guard (!hasCovers || wantsUpgrade), !coverReads.contains(id) else { return }
+        let picked = RollCoverStore.spread(roll.frames.count, RollCoverStore.count).map { roll.frames[$0] }
+        if hasCovers {
+            readCovers(for: id) {
+                picked.compactMap { frame in
+                    frame.info.preview.flatMap {
+                        try? EmbeddedJPEG.image(at: $0, in: frame.baseURL, maxPixelSize: RollCoverStore.pixelSize, orientation: frame.info.orientation)
+                    }
+                }
+            }
+            return
+        }
         coverReads.insert(id)
         let generation = store.beginRead(for: id)
-        let picked = RollCoverStore.spread(roll.frames.count, RollCoverStore.count).map { roll.frames[$0] }
         Task {
-            let kept = await Task.detached(priority: .utility) { store.covers(for: id) }.value
+            let cached = await Task.detached(priority: .utility) {
+                let kept = store.covers(for: id)
+                return (kept: kept, needsUpgrade: !kept.isEmpty && store.needsUpgrade(for: id))
+            }.value
             guard store.isCurrent(generation, for: id) else { return }
             coverReads.remove(id)
-            guard kept.isEmpty else {
-                rollCovers[id] = kept
-                return
-            }
+            if !cached.kept.isEmpty { rollCovers[id] = cached.kept }
+            if cached.needsUpgrade { coverUpgradesNeeded.insert(id) }
+            guard cached.kept.isEmpty || cached.needsUpgrade else { return }
             readCovers(for: id) {
                 picked.compactMap { frame in
                     frame.info.preview.flatMap {
@@ -152,7 +166,12 @@ extension RollModel {
                 self.message = nil
             }
             for id in recovered where rollCovers[id]?.isEmpty == true { rollCovers[id] = nil }
-            if !recovered.isEmpty { loadLibraryCovers() }
+            if !recovered.isEmpty {
+                loadLibraryCovers()
+                for id in recovered where coverUpgradesNeeded.contains(id) {
+                    _ = readFolderCovers(id)
+                }
+            }
         }
     }
 
@@ -164,11 +183,15 @@ extension RollModel {
             coverReads.insert(entry.id)
             let id = entry.id, generation = store.beginRead(for: entry.id)
             let read = Task {
-                let kept = await Task.detached(priority: .utility) { store.covers(for: id) }.value
+                let cached = await Task.detached(priority: .utility) {
+                    let kept = store.covers(for: id)
+                    return (kept: kept, needsUpgrade: !kept.isEmpty && store.needsUpgrade(for: id))
+                }.value
                 guard store.isCurrent(generation, for: id) else { return false }
                 coverReads.remove(id)
-                if !kept.isEmpty || rollCovers[id] == nil { rollCovers[id] = kept }
-                return kept.isEmpty
+                if !cached.kept.isEmpty || rollCovers[id] == nil { rollCovers[id] = cached.kept }
+                if cached.needsUpgrade { coverUpgradesNeeded.insert(id) }
+                return cached.kept.isEmpty || cached.needsUpgrade
             }
             return (id, generation, read)
         }
@@ -211,7 +234,8 @@ extension RollModel {
             guard store.isCurrent(generation, for: id) else { return }
             coverReads.remove(id)
             guard let read else { return }
-            rollCovers[id] = read.covers
+            if !read.covers.isEmpty { coverUpgradesNeeded.remove(id) }
+            if !read.covers.isEmpty || rollCovers[id] == nil { rollCovers[id] = read.covers }
             bookmarks.updateRoll(id: id) {
                 $0.count(raws: read.frameCount, shown: read.shownFrameCount)
                 $0.firstCapture = $0.firstCapture ?? read.firstCapture
@@ -262,7 +286,8 @@ extension RollModel {
             }.value
             guard store.isCurrent(generation, for: id) else { return }
             coverReads.remove(id)
-            rollCovers[id] = covers
+            if !covers.isEmpty { coverUpgradesNeeded.remove(id) }
+            if !covers.isEmpty || rollCovers[id] == nil { rollCovers[id] = covers }
         }
     }
 
@@ -330,7 +355,18 @@ extension RollModel {
         if !covers.isEmpty {
             rollCovers[id] = covers
             let store = coverStore, generation = store.beginRead(for: id)
-            Task.detached(priority: .utility) { store.keep(covers, for: id, generation: generation, replacing: false) }
+            let isOffline = unavailableRolls.contains(id)
+            Task {
+                let stale = await Task.detached(priority: .utility) {
+                    store.keep(covers, for: id, generation: generation, replacing: false)
+                    return store.needsUpgrade(for: id)
+                }.value
+                guard stale else { return }
+                self.coverUpgradesNeeded.insert(id)
+                if !isOffline, !self.unavailableRolls.contains(id) {
+                    _ = self.readFolderCovers(id)
+                }
+            }
         }
         library = bookmarks.rolls
         recents = bookmarks.recents
@@ -367,6 +403,7 @@ extension RollModel {
 
     private func forgetLoadedCovers(_ id: UUID) {
         coverReads.remove(id)
+        coverUpgradesNeeded.remove(id)
         rollCovers[id] = nil
     }
 

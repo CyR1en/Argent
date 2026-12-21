@@ -388,6 +388,7 @@ final class SheetGridLayout: NSCollectionViewLayout {
         collection.delegate = self
         collection.backgroundColors = [.clear]
         collection.isSelectable = false
+        collection.focusRingType = .none
         collection.autoresizingMask = [.width]
         collection.addGestureRecognizer(NSMagnificationGestureRecognizer(target: self, action: #selector(magnified(_:))))
 

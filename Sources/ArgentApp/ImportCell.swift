@@ -31,6 +31,7 @@ struct ImportCell: View {
     var press: () -> Void = {}
     var select: () -> Void = {}
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
     @State private var thumbnail: (url: URL, image: CGImage?)?
 
@@ -50,7 +51,10 @@ struct ImportCell: View {
                 }
             }
             .frame(width: inputs.width, height: inputs.width * 2 / 3)
-            .wellOutline(isSelected: inputs.isSelected, isHovered: isHovered && !inputs.isSelected)
+            .shadow(color: Color.black.opacity(inputs.isSelected ? 0.30 : isHovered ? 0.18 : 0),
+                    radius: inputs.isSelected ? 8 : 5, y: inputs.isSelected ? 3 : 2)
+            .animation(reduceMotion ? nil : Graphite.Motion.quick, value: inputs.isSelected)
+            .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
             fileName
         }
         .frame(width: inputs.width)
@@ -127,6 +131,13 @@ struct ImportCell: View {
                 Image(decorative: glyph, scale: displayScale)
                     .help(Self.glyphHelp(match))
                     .accessibilityHidden(true)
+            }
+        }
+        .background {
+            if inputs.isSelected {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(Graphite.ink(0.13))
+                    .padding(.horizontal, -2)
             }
         }
         .frame(width: inputs.width - 4, height: SheetGeometry.labelHeight, alignment: .leading)

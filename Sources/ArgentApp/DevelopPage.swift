@@ -265,6 +265,7 @@ struct DevelopFolderField: View {
             if choice.usesSubfolder {
                 TextField("Subfolder name", text: $choice.subfolderName)
                     .textFieldStyle(.roundedBorder)
+                    .focusEffectDisabled()
                     .font(Graphite.Typeface.body)
                     .accessibilityLabel("Subfolder name")
                 if choice.destination == nil {
@@ -427,6 +428,7 @@ private struct PanelActionButton: View {
             .animation(Graphite.Motion.quick, value: isHovered)
             .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isPrimary)
             .pressSpring(configuration.isPressed, depth: 0.97)
+            .focusEffectDisabled()
     }
 }
 

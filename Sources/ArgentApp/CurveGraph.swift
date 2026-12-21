@@ -57,7 +57,7 @@ struct CurveGraph: NSViewRepresentable {
     var shapeMenu: (@MainActor () -> [MenuEntry])? = nil
     @Environment(\.isEnabled) private var isEnabled
 
-    func makeNSView(context: Context) -> CurveGraphView { CurveGraphView() }
+    func makeNSView(context: Context) -> CurveGraphView { CurveGraphView(frame: .zero) }
     func updateNSView(_ view: CurveGraphView, context: Context) {
         _ = Graphite.palette
         view.curve = curve; view.selectedPoint = selectedPoint; view.channel = channel; view.version = version
@@ -82,6 +82,13 @@ struct CurveGraph: NSViewRepresentable {
 }
 
 final class CurveGraphView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        focusRingType = .none
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
     var curve: ChannelCurve = .identity
     var selectedPoint = -1
     var channel: ToneCurves.Channel = .tone

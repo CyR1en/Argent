@@ -140,6 +140,49 @@ import Testing
         #expect(store.covers(for: id).isEmpty)
     }
 
+    @Test func coversAreHighResolutionAndTrackedInAVersionManifest() throws {
+        let base = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: base) }
+        #expect(RollCoverStore.pixelSize == 800)
+        #expect(RollCoverStore.formatVersion == 2)
+
+        let store = RollCoverStore(folder: base.appendingPathComponent("Roll Covers"))
+        let id = UUID()
+        func image(width: Int) -> CGImage {
+            let context = CGContext(data: nil, width: width, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            context.setFillColor(red: 0.5, green: 0.4, blue: 0.3, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: 20))
+            return context.makeImage()!
+        }
+
+        let directory = store.folder.appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let legacyJPEG = directory.appendingPathComponent("00.jpg")
+        let destination = try #require(CGImageDestinationCreateWithURL(legacyJPEG as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image(width: 8), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        #expect(!FileManager.default.fileExists(atPath: store.folder.appendingPathComponent("versions.json").path))
+
+        #expect(store.covers(for: id).count == 1)
+        #expect(store.needsUpgrade(for: id))
+
+        store.keep([image(width: 40)], for: id)
+        #expect(store.covers(for: id).first?.width == 40)
+        #expect(!store.needsUpgrade(for: id))
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(!names.isEmpty)
+        #expect(names.allSatisfy { $0.hasSuffix(".jpg") && !$0.hasPrefix(".") })
+        #expect(!names.contains("versions.json"))
+        #expect(FileManager.default.fileExists(atPath: store.folder.appendingPathComponent("versions.json").path))
+        let reopened = RollCoverStore(folder: store.folder)
+        #expect(!reopened.needsUpgrade(for: id))
+
+        store.remove(id)
+        #expect(store.covers(for: id).isEmpty)
+        #expect(!store.needsUpgrade(for: id))
+    }
+
     @Test func aFolderWithoutRawsHasNoCovers() throws {
         let base = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: base) }

@@ -453,6 +453,7 @@ private struct MaskShapeRows: View, Equatable {
 struct MaskPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
+            .focusEffectDisabled()
     }
 }
 

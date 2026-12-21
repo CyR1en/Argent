@@ -59,7 +59,7 @@ import Testing
             let palette = version.palette
             let ink: UInt32 = palette.isDark ? 0xffffff : 0x000000
             for ground in [palette.workspace, palette.chrome] {
-                for fill in [0, 0.06] {
+                for fill in [0, MaskRow.restInk, MaskRow.hoverInk, MaskRow.selectedInk] {
                     let row = Self.over(ink, fill, ground)
                     #expect(Self.contrast(palette.text, row) >= 4.5, "\(name) row name at \(fill)")
                     #expect(Self.contrast(Self.over(palette.text, palette.secondaryOpacity, row), row) >= 4.5, "\(name) row summary at \(fill)")
@@ -70,11 +70,11 @@ import Testing
         }
     }
 
-    @Test func everyPalettesSelectionRingReads() {
+    @Test func everyPalettesSelectionAccentReads() {
         for (name, version) in Self.allVersions {
             let palette = version.palette
             for ground in [palette.workspace, palette.chrome] {
-                #expect(Self.contrast(palette.selection, ground) >= 3, "\(name) selection ring")
+                #expect(Self.contrast(palette.selection, ground) >= 3, "\(name) selection accent")
             }
         }
     }
@@ -372,14 +372,13 @@ import Testing
         let defaults = Self.defaults()
         let first = AppearanceSettings(defaults: defaults, systemIsDark: true)
         #expect(first.rollsLayout == .filmstrips)
-        #expect(!first.rollsUseSideRail && first.showsFilmEdges && first.showsRollSources)
+        #expect(first.showsFilmEdges && first.showsRollSources)
         first.rollsLayout = .covers
-        first.rollsUseSideRail = true
         first.showsFilmEdges = false
         first.showsRollSources = false
         let second = AppearanceSettings(defaults: defaults, systemIsDark: false)
         #expect(second.rollsLayout == .covers)
-        #expect(second.rollsUseSideRail && !second.showsFilmEdges && !second.showsRollSources)
+        #expect(!second.showsFilmEdges && !second.showsRollSources)
         defaults.set("unknown", forKey: "rollsLayout")
         defaults.set("wrong", forKey: "rollsShowFilmEdges")
         let recovered = AppearanceSettings(defaults: defaults, systemIsDark: true)

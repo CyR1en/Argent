@@ -79,6 +79,7 @@ struct InspectorQuietStyle: ButtonStyle {
                 }
                 .onHover { isHovered = $0 }
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
+                .focusEffectDisabled()
         }
     }
 }
