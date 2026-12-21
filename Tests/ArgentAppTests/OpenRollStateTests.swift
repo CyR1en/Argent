@@ -548,7 +548,7 @@ import Testing
     @Test func rollsResultsSummaryCountsRollsAndFrames() {
         #expect(RollsResults(months: [], count: 0, frames: 0).summary == "0 rolls · 0 frames")
         #expect(RollsResults(months: [], count: 1, frames: 1).summary == "1 roll · 1 frame")
-        #expect(RollsResults(months: [], count: 2, frames: 1054).summary == "2 rolls · 1,054 frames")
+        #expect(RollsResults(months: [], count: 2, frames: 1054).summary == "2 rolls · \(1054.formatted()) frames")
         #expect(RollsResults(months: [], count: 2, frames: 0).summary == "2 rolls")
     }
 }

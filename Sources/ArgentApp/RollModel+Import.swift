@@ -913,7 +913,8 @@ extension RollModel {
                 picks.map { raws in
                     raws.compactMap { raw -> CGImage? in
                         guard let info = try? ARWFrameInfo.read(from: raw), let preview = info.preview else { return nil }
-                        return try? EmbeddedJPEG.image(at: preview, in: raw, maxPixelSize: RollCoverStore.pixelSize, orientation: info.orientation)
+                        return try? EmbeddedJPEG.image(at: preview, in: raw, maxPixelSize: RollCoverStore.thumbnailPixelSize,
+                                                       orientation: info.orientation)
                     }
                 }
             }.value
@@ -1026,15 +1027,16 @@ extension RollModel {
         let existing = bookmarks.roll(atPath: folder.path)?.id
         await frameMoveTask?.value
         let readFolder = libraryCoverReader
-        let (read, copies) = await Task.detached(priority: .userInitiated) {
+        let (read, thumbnails, copies) = await Task.detached(priority: .userInitiated) {
             let read = readFolder(folder)
+            let thumbnails = (read?.covers ?? []).map { RollCoverStore.thumbnail($0) }
             let copies = outcomes.compactMap { raw, outcome -> (URL, ImportedFrameFingerprint, String?)? in
                 guard outcome.isInFolder,
                       let fingerprint = ImportedFrameFingerprint.forVerifiedCopy(at: folder.appendingPathComponent(raw.lastPathComponent))
                 else { return nil }
                 return (raw, fingerprint, outcome.sha256)
             }
-            return (read, copies)
+            return (read, thumbnails, copies)
         }.value
         guard !copies.isEmpty else {
             if let existing, bookmarks.updateRoll(id: existing, { $0.count(raws: nil, shown: nil) }) != nil {
@@ -1054,7 +1056,7 @@ extension RollModel {
         }
         invalidateLibraryCovers(id)
         let covers = read?.covers ?? []
-        rollCovers[id] = covers
+        rollCovers[id] = thumbnails
         if !covers.isEmpty {
             let store = coverStore, generation = store.beginRead(for: id)
             Task.detached(priority: .utility) { store.keep(covers, for: id, generation: generation) }

@@ -171,9 +171,17 @@ struct RollsPage: View {
                         }
                     }
                     .frame(width: metrics.column, alignment: .leading)
-                    .padding(.top, metrics.headerHeight)
+                    .padding(.top, metrics.top)
                     .padding(.bottom, 104)
                     .frame(maxWidth: .infinity)
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !showsFirstRoll {
+                    Color.clear
+                        .frame(height: metrics.toolbarHeight)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
             .overlay(alignment: .bottom) { edgeFade(height: 28, from: .bottom, to: .top) }

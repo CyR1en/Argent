@@ -451,4 +451,61 @@ import Testing
         #expect(model.rollCovers[id]?.first?.width == 18)
         #expect(!model.coverStore.needsUpgrade(for: id))
     }
+
+    @Test func undoRestoreUpgradesLegacyCoversWhenRollReconnects() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-undo-reconnect-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let roll = folder.appendingPathComponent("Roll")
+        try FileManager.default.createDirectory(at: roll, withIntermediateDirectories: true)
+        try Self.previewARW(frame: 10).write(to: roll.appendingPathComponent("frame.ARW"))
+        let model = model(in: folder)
+        let id = try #require(model.bookmarks.addRoll(roll, origin: .inPlace)?.id)
+        model.library = model.bookmarks.rolls
+        try writeLegacyCover(for: id, in: model)
+        model.unavailableRolls.insert(id)
+        await model.loadLibraryCovers().value
+        #expect(model.rollCovers[id]?.first?.width == 8)
+
+        let removed = try #require(model.removeLibraryRollWithUndo(id: id))
+        let restore = try #require(model.restoreLibraryRoll(removed))
+        await restore.value
+        model.refreshLibraryAvailability()
+        for _ in 0..<200 where model.rollCovers[id]?.first?.width != 18 || model.coverStore.needsUpgrade(for: id) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.rollCovers[id]?.first?.width == 18)
+        #expect(!model.coverStore.needsUpgrade(for: id))
+    }
+
+    @Test func invalidatingCoversDuringUndoRestoreDoesNotRestartUpgrade() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-undo-invalidate-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let roll = folder.appendingPathComponent("Roll")
+        try FileManager.default.createDirectory(at: roll, withIntermediateDirectories: true)
+        try Self.previewARW(frame: 10).write(to: roll.appendingPathComponent("frame.ARW"))
+        let model = model(in: folder)
+        let id = try #require(model.bookmarks.addRoll(roll, origin: .inPlace)?.id)
+        model.library = model.bookmarks.rolls
+        try writeLegacyCover(for: id, in: model)
+        model.unavailableRolls.insert(id)
+        await model.loadLibraryCovers().value
+        #expect(model.rollCovers[id]?.first?.width == 8)
+
+        let calls = ReaderCalls()
+        model.libraryCoverReader = { _ in
+            calls.record()
+            return nil
+        }
+        let removed = try #require(model.removeLibraryRollWithUndo(id: id))
+        let restore = try #require(model.restoreLibraryRoll(removed))
+        await restore.value
+        model.unavailableRolls.remove(id)
+        model.invalidateLibraryCovers(id)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(model.rollCovers[id] == nil)
+        #expect(calls.value == 0)
+        #expect(model.coverStore.covers(for: id).isEmpty)
+    }
 }

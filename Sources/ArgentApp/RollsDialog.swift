@@ -16,7 +16,7 @@ struct RollsDialog: View {
             } else if let roll = model.library.first(where: { $0.id == presentation.rollID }) {
                 switch presentation {
                 case .preview(_, let index):
-                    RollQuickLook(name: roll.displayName, covers: model.rollCovers[roll.id] ?? [], index: index)
+                    RollQuickLook(rollID: roll.id, name: roll.displayName, covers: model.rollCovers[roll.id] ?? [], index: index)
                 case .offline: offline(roll)
                 case .info: information(roll)
                 case .remove: removal(roll)
@@ -206,14 +206,26 @@ struct RollsDialog: View {
 }
 
 private struct RollQuickLook: View {
+    let rollID: UUID
     let name: String
     let covers: [CGImage]
     @State var index: Int
+    @State private var fullPreview: (index: Int, revision: UInt64, image: CGImage)?
+    @Environment(RollModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        VStack(spacing: 14) {
+        let current = covers.isEmpty ? 0 : min(max(0, index), covers.count - 1)
+        let revision = model.coverStore.revision(for: rollID)
+        let displayed: CGImage? = if covers.isEmpty {
+            nil
+        } else if let fullPreview, fullPreview.index == current, fullPreview.revision == revision {
+            fullPreview.image
+        } else {
+            model.coverStore.cachedPreview(for: rollID, at: current) ?? covers[current]
+        }
+        return VStack(spacing: 14) {
             HStack {
                 Text(verbatim: name)
                     .font(DisplayFace.font(size: 21, face: "SemiBold"))
@@ -224,13 +236,12 @@ private struct RollQuickLook: View {
                 CloseButton(help: "Close Quick Look") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
-            if !covers.isEmpty {
-                let current = min(max(0, index), covers.count - 1)
+            if let displayed {
                 let previewShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
                 let stageShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
                 ZStack {
                     stageShape.fill(Graphite.well)
-                    Image(decorative: covers[current], scale: 1)
+                    Image(decorative: displayed, scale: 1)
                         .resizable()
                         .interpolation(.high)
                         .scaledToFit()
@@ -256,6 +267,22 @@ private struct RollQuickLook: View {
                 ContentUnavailableView("No previews available", systemImage: "photo")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+        .task(id: "\(rollID.uuidString)-\(revision)-\(current)-\(covers.count)") {
+            guard !covers.isEmpty else {
+                fullPreview = nil
+                return
+            }
+            let store = model.coverStore
+            if let cached = store.cachedPreview(for: rollID, at: current) {
+                fullPreview = (current, revision, cached)
+                return
+            }
+            let loaded = await Task.detached(priority: .userInitiated) {
+                store.preview(for: rollID, at: current)
+            }.value
+            guard !Task.isCancelled, store.revision(for: rollID) == revision, let loaded else { return }
+            fullPreview = (current, revision, loaded)
         }
         .background {
             Button("Close Quick Look") { dismiss() }

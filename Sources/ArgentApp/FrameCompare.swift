@@ -173,7 +173,7 @@ struct SplitDivider: View {
             Image(systemName: "chevron.right")
         }
         .font(.system(size: 8, weight: .semibold))
-        .foregroundStyle(Graphite.text)
+        .foregroundStyle(focused ? Graphite.selection : Graphite.text)
         .frame(width: Self.handle, height: Self.handle)
         .glassEffect(Glass.regular.interactive(), in: Circle())
         .overlay {

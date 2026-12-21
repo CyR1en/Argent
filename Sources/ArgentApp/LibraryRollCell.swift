@@ -43,6 +43,7 @@ struct LibraryRollCell: View {
     @State private var overMenu = false
     @State private var hovered: Int?
     @State private var rowSpot = PointerSpot()
+    @State private var coverPreviews: (revision: UInt64, images: [Int: CGImage]) = (0, [:])
 
     private static let rowSurfaceHorizontalInset: CGFloat = 12
     private static let rowSurfaceVerticalInset: CGFloat = 8
@@ -50,6 +51,19 @@ struct LibraryRollCell: View {
     private var isHighlighted: Bool { overRow || focused }
     private var offline: Bool { model.unavailableRolls.contains(roll.id) }
     private var covers: [CGImage]? { model.rollCovers[roll.id] }
+    private var coverRevision: UInt64 { model.coverStore.revision(for: roll.id) }
+    private var displayedCovers: [CGImage]? {
+        guard layout == .covers, let base = covers, !base.isEmpty else { return covers }
+        let store = model.coverStore, id = roll.id, revision = coverRevision
+        let current = coverPreviews.revision == revision ? coverPreviews.images : [:]
+        var resolved = base
+        for index in LibrarySample.mosaic(count: base.count, selected: hovered) where resolved.indices.contains(index) {
+            if let high = current[index] ?? store.cachedPreview(for: id, at: index) {
+                resolved[index] = high
+            }
+        }
+        return resolved
+    }
     private var frameCount: String { roll.framesShown.map(RollModel.framesText) ?? "Not read yet" }
     private var canPreview: Bool { covers?.isEmpty == false }
     private var canAct: Bool { !model.isSheetShown && !model.isImportSourceShown && model.renamingRoll == nil }
@@ -77,12 +91,52 @@ struct LibraryRollCell: View {
         .onChange(of: layout) {
             hovered = nil
             rowSpot.isInside = false
+            if layout != .covers { coverPreviews = (coverRevision, [:]) }
         }
         .onChange(of: metrics.width) {
             hovered = nil
             rowSpot.isInside = false
         }
-        .onDisappear { rowSpot.isInside = false }
+        .onDisappear {
+            rowSpot.isInside = false
+            coverPreviews = (coverRevision, [:])
+        }
+        .task(id: layout == .covers ? "\(roll.id.uuidString)-\(coverRevision)-\(covers?.count ?? 0)-\(hovered ?? -1)" : "strip") {
+            let revision = coverRevision
+            guard layout == .covers, let base = covers, !base.isEmpty else {
+                coverPreviews = (revision, [:])
+                return
+            }
+            let indices = LibrarySample.mosaic(count: base.count, selected: hovered)
+            let store = model.coverStore, id = roll.id
+            let existing = coverPreviews.revision == revision ? coverPreviews.images : [:]
+            let missing = indices.filter { existing[$0] == nil && store.cachedPreview(for: id, at: $0) == nil }
+            guard !missing.isEmpty else {
+                var kept: [Int: CGImage] = [:]
+                for index in indices {
+                    if let cached = existing[index] ?? store.cachedPreview(for: id, at: index) { kept[index] = cached }
+                }
+                coverPreviews = (revision, kept)
+                return
+            }
+            let loaded = await Task.detached(priority: .utility) {
+                var images: [Int: CGImage] = [:]
+                for index in missing {
+                    guard !Task.isCancelled else { break }
+                    if let image = store.preview(for: id, at: index) { images[index] = image }
+                }
+                return images
+            }.value
+            guard !Task.isCancelled, store.revision(for: id) == revision else { return }
+            let latest = coverPreviews.revision == revision ? coverPreviews.images : [:]
+            var kept: [Int: CGImage] = [:]
+            for index in indices {
+                if let image = loaded[index] ?? latest[index] ?? store.cachedPreview(for: id, at: index) {
+                    kept[index] = image
+                }
+            }
+            coverPreviews = (revision, kept)
+        }
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: overRow)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: focused)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: overMenu)
@@ -128,7 +182,7 @@ struct LibraryRollCell: View {
     }
 
     private var artwork: some View {
-        LibraryArtwork(layout: layout, covers: covers, frames: roll.framesShown, slots: metrics.slots,
+        LibraryArtwork(layout: layout, covers: displayedCovers, frames: roll.framesShown, slots: metrics.slots,
                        hovered: $hovered, peek: peek, isRowHovered: isHighlighted)
             .saturation(offline ? 0.42 : 1)
             .opacity(offline ? 0.63 : 1)
