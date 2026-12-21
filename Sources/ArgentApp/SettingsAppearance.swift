@@ -140,14 +140,8 @@ private struct ThemeProof: View {
         return showing ? "\(version.title), showing" : version.title
     }
 
-    @ViewBuilder private var outline: some View {
-        if showing {
-            RoundedRectangle(cornerRadius: Graphite.Metric.railItemRadius + 4)
-                .strokeBorder(Graphite.selection, lineWidth: Graphite.Metric.selectionWidth)
-                .padding(-4)
-        } else {
-            shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
-        }
+    private var outline: some View {
+        shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
     }
 
     private var missingLightProof: some View {
@@ -249,8 +243,7 @@ private struct ThemeTile: View {
             .frame(height: 56)
             .background(shape.fill(Graphite.ink(isHovered ? SettingsAppearance.tileHoverInk : SettingsAppearance.tileRestInk)))
             .overlay {
-                shape.strokeBorder(isSelected ? Graphite.selection : contrast == .increased ? Graphite.strongBorder : Graphite.border,
-                                   lineWidth: isSelected ? 1.5 : 1)
+                shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
             }
             .contentShape(shape)
         }

@@ -216,7 +216,7 @@ import Testing
             #expect(model.unavailableRolls == [gone.id] && model.message == "Roll is not available")
             let bitmap = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-            model.rollCovers[gone.id] = [try #require(bitmap.makeImage())]
+            model.rollCovers[gone.id] = [.init(thumbnail: try #require(bitmap.makeImage()))]
             entries = LibraryRollMenu.entries(for: gone, model: model, present: present)
             #expect(entries.entry("roll.showInFinder")?.isEnabled == false)
             #expect(entries.entry("roll.open")?.title == "Check Connection")
@@ -284,7 +284,7 @@ import Testing
             let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
             let cover = try #require(context.makeImage())
-            model.rollCovers[entry.id] = [cover]
+            model.rollCovers[entry.id] = [.init(thumbnail: cover)]
 
             try FileManager.default.removeItem(at: roll)
             let changes = NSWorkspace.shared.notificationCenter
@@ -309,7 +309,7 @@ import Testing
             #expect(model.unavailableRolls.isEmpty)
             #expect(model.message == nil)
             #expect(model.roll == nil)
-            #expect(model.rollCovers[entry.id]?.first === cover)
+            #expect(model.rollCovers[entry.id]?.first?.thumbnail === cover)
 
             try FileManager.default.removeItem(at: roll)
             changes.post(name: NSWorkspace.didUnmountNotification, object: nil,
@@ -318,7 +318,7 @@ import Testing
                 try await Task.sleep(for: .milliseconds(10))
             }
             #expect(model.unavailableRolls == [entry.id])
-            #expect(model.rollCovers[entry.id]?.first === cover)
+            #expect(model.rollCovers[entry.id]?.first?.thumbnail === cover)
         }
     }
 
@@ -471,5 +471,84 @@ import Testing
     @Test func frameCounts() {
         #expect(RollModel.framesText(1) == "1 frame")
         #expect(RollModel.framesText(24) == "24 frames")
+    }
+
+    @Test func selectRailRollsOnlyScrollsToTopWhenRollsIsAlreadyShown() async throws {
+        try await Self.withModel { model, roll, _ in
+            await model.open(roll)
+            #expect(model.workspacePage == .roll)
+            let start = model.rollsTopRequests
+            model.selectRailRolls()
+            #expect(model.workspacePage == .rolls)
+            #expect(model.rollsTopRequests == start)
+
+            model.selectRailRolls()
+            #expect(model.rollsTopRequests == start + 1)
+
+            model.showImportSource()
+            #expect(model.isImportSourceShown)
+            let beforeImportClick = model.rollsTopRequests
+            model.selectRailRolls()
+            #expect(model.workspacePage == .rolls)
+            #expect(model.rollsTopRequests == beforeImportClick)
+        }
+    }
+
+    @Test func showRollsShortcutsOpensRollsAndDismissesImportSource() async throws {
+        try await Self.withModel { model, roll, _ in
+            await model.open(roll)
+            #expect(model.workspacePage == .roll)
+            #expect(!model.pendingRollsShortcuts)
+            model.showRollsShortcuts()
+            #expect(model.workspacePage == .rolls)
+            #expect(model.pendingRollsShortcuts)
+            model.pendingRollsShortcuts = false
+
+            model.showImportSource()
+            #expect(model.isImportSourceShown)
+            model.showRollsShortcuts()
+            #expect(!model.isImportSourceShown)
+            #expect(model.pendingRollsShortcuts)
+            model.pendingRollsShortcuts = false
+
+            model.showRoll()
+            #expect(model.workspacePage == .roll)
+            model.showOnboarding()
+            #expect(model.onboarding.isPresented)
+            model.showRollsShortcuts()
+            #expect(model.workspacePage == .roll)
+            #expect(!model.pendingRollsShortcuts)
+            model.onboarding.complete()
+        }
+    }
+
+    @Test func requestRollsLayoutQueuesOnRollsAndAppliesDirectlyElsewhere() async throws {
+        try await Self.withModel { model, roll, _ in
+            let saved = AppearanceSettings.shared.rollsLayout
+            defer { AppearanceSettings.shared.rollsLayout = saved }
+            AppearanceSettings.shared.rollsLayout = .filmstrips
+
+            await model.open(roll)
+            #expect(model.workspacePage == .roll)
+            model.requestRollsLayout(.covers)
+            #expect(AppearanceSettings.shared.rollsLayout == .covers)
+            #expect(model.pendingRollsLayout == nil)
+
+            model.showWorkspacePage(.rolls)
+            model.requestRollsLayout(.filmstrips)
+            #expect(model.pendingRollsLayout == .filmstrips)
+            #expect(AppearanceSettings.shared.rollsLayout == .covers)
+
+            #expect(model.menuState.rollsLayout == .covers)
+            AppearanceSettings.shared.rollsLayout = .filmstrips
+            #expect(model.menuState.rollsLayout == .filmstrips)
+        }
+    }
+
+    @Test func rollsResultsSummaryCountsRollsAndFrames() {
+        #expect(RollsResults(months: [], count: 0, frames: 0).summary == "0 rolls · 0 frames")
+        #expect(RollsResults(months: [], count: 1, frames: 1).summary == "1 roll · 1 frame")
+        #expect(RollsResults(months: [], count: 2, frames: 1054).summary == "2 rolls · \(1054.formatted()) frames")
+        #expect(RollsResults(months: [], count: 2, frames: 0).summary == "2 rolls")
     }
 }

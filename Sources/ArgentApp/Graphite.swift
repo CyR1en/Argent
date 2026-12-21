@@ -93,7 +93,6 @@ import SwiftUI
         static let controlHeight: CGFloat = 28
         static let controlRadius: CGFloat = 7
         static let segmentRadius: CGFloat = 6
-        static let focusRing: CGFloat = 2
 
         static let dockHeight: CGFloat = 54
         static let dockRadius: CGFloat = 13
@@ -114,7 +113,6 @@ import SwiftUI
         static let adjustFoot: CGFloat = 56
 
         static let thumbnailRadius: CGFloat = 4
-        static let selectionWidth: CGFloat = 2
 
         static let xs: CGFloat = 4
         static let s: CGFloat = 8
@@ -261,6 +259,7 @@ private struct GraphiteButton: View {
             .animation(reduceMotion ? nil : Graphite.Motion.ease(pressed ? 0.07 : 0.35), value: pressed)
             .pressSpring(pressed)
             .joinsHoverGlide(radius: radius, isPressed: pressed, isJoined: glides)
+            .focusEffectDisabled()
     }
 
     private var glass: Glass {
@@ -295,7 +294,7 @@ private struct GraphiteButton: View {
         switch style.kind {
         case .primary: contrast == .increased
         case .secondary, .icon: isOnGlass || contrast == .increased
-        case .quiet: (isHovered && !glides) || style.isOn
+        case .quiet: false
         }
     }
 
@@ -875,6 +874,7 @@ private struct SegmentButton: View {
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isSelected)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: title)
+        .focusEffectDisabled()
     }
 }
 

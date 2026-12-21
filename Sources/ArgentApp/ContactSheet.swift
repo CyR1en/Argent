@@ -224,6 +224,7 @@ struct SheetCell: View {
     var showMenu: () -> Void = {}
     @Environment(RollModel.self) private var model
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     var body: some View {
@@ -262,7 +263,10 @@ struct SheetCell: View {
                 }
                 .animation(lands ? Graphite.Motion.land : nil, value: isFlagged)
                 .animation(lands ? Graphite.Motion.land : nil, value: mark)
-                .wellOutline(isSelected: isSelected, isHovered: isHovered && !isSelected)
+                .shadow(color: Color.black.opacity(isSelected ? 0.30 : isHovered ? 0.18 : 0),
+                        radius: isSelected ? 8 : 5, y: isSelected ? 3 : 2)
+                .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isSelected)
+                .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
                 .overlay {
                     if bracket.leading || bracket.trailing {
                         SheetBracketShape(leading: bracket.leading, trailing: bracket.trailing)
@@ -311,6 +315,14 @@ struct SheetCell: View {
                     .help(isAdjusted ? "This frame has its own adjustments" : "This frame has its own Rated at or Lab balance")
                     .accessibilityHidden(true)
                     .offset(x: CGFloat(image?.width ?? 0) / displayScale + 6)
+            }
+        }
+        .background {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(model.graySurround ? Color.black.opacity(0.18) : Graphite.ink(0.13))
+                    .padding(.leading, -2)
+                    .padding(.trailing, isOverridden ? -13 : -2)
             }
         }
         .frame(width: width - 4, height: SheetGeometry.labelHeight, alignment: .leading)

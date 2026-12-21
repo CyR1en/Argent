@@ -75,5 +75,6 @@ struct AgentKnockNotice: View {
             .help("Open Agents in Settings")
             .accessibilityLabel("Open Agents in Settings")
         }
+        .focusEffectDisabled()
     }
 }

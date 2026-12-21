@@ -196,6 +196,10 @@ final class RollModel {
     var maskModelsRemovalError: String?
     var settingsPane: SettingsPane = .appearance
     var settingsTopRequests = 0
+    var rollsTopRequests = 0
+    var pendingRollsShortcuts = false
+    var pendingRollsLayout: RollsLayout?
+    @ObservationIgnored var coverUpgradesNeeded: Set<UUID> = []
     var pendingSettingsSection: SettingsSection?
     @ObservationIgnored var cachedMaskModelsInstallState: (version: Int, state: MaskModelsInstallState)?
     @ObservationIgnored var maskModelsInstallStateOverride: (() -> MaskModelsInstallState)?
@@ -390,7 +394,7 @@ final class RollModel {
     @ObservationIgnored var librarySearch = RollSearchIndex()
     @ObservationIgnored var rollRestorations: [UUID: Task<Void, Never>] = [:]
     var library: [BookmarkStore.LibraryRoll] = []
-    var rollCovers: [UUID: [CGImage]] = [:]
+    var rollCovers: [UUID: [RollCoverStore.Cover]] = [:]
     var unavailableRolls: Set<UUID> = []
     @ObservationIgnored var libraryAvailabilityTask: Task<Void, Never>?
     @ObservationIgnored var coverReads: Set<UUID> = []
@@ -1685,6 +1689,7 @@ final class RollModel {
         let open = shownFrame, selected = selectionFlag
         let developing = isDeveloping
         let canManageStocks = canShowStockBuilder
+        let appearance = AppearanceSettings.shared
         return MenuState(hasRoll: roll != nil, openFrame: open, rollUsesOnlyMonochrome: rollUsesOnlyMonochrome,
                          frameUsesMonochrome: shownStock?.monochrome != nil, frameIsOverridden: open.map(isOverridden) ?? false,
                          canResetManual: open.map(canResetManual) == true,
@@ -1731,7 +1736,10 @@ final class RollModel {
                          canEditStock: canManageStocks && shownStock?.isUserStock == true && shownStock?.hasSpec == true,
                          canExportStock: canManageStocks && shownStock?.isUserStock == true,
                          canCheckForUpdates: updates.canCheckForUpdates,
-                         merge: merging.facts)
+                         merge: merging.facts,
+                         rollsLayout: appearance.rollsLayout,
+                         showsFilmEdges: appearance.showsFilmEdges,
+                         showsRollSources: appearance.showsRollSources)
     }
 
     var canOpenFrame: Bool { roll != nil && !isFrameOpen && frameMove == nil && (selectionFlag.isSelected || !shownFrames.isEmpty) }

@@ -163,12 +163,12 @@ struct ImportSourceRow: View {
                 shape.fill(Graphite.ink(isChosen ? 0.09 : isHovered && isEnabled ? 0.06 : 0.03))
             }
             .overlay {
-                shape.strokeBorder(isChosen ? Graphite.selection : contrast == .increased ? Graphite.strongBorder : Graphite.border,
-                                   lineWidth: isChosen ? 1.5 : 1)
+                shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
             }
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
         .opacity(isEnabled ? 1 : 0.45)
         .onHover { isHovered = $0 }
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)

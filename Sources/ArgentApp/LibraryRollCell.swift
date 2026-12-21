@@ -36,13 +36,21 @@ struct LibraryRollCell: View {
     let present: (RollPresentation) -> Void
     @Environment(RollModel.self) private var model
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @FocusState private var focused: Bool
     @State private var overRow = false
     @State private var overMenu = false
     @State private var hovered: Int?
+    @State private var rowSpot = PointerSpot()
 
+    private static let rowSurfaceHorizontalInset: CGFloat = 12
+    private static let rowSurfaceVerticalInset: CGFloat = 8
+
+    private var isHighlighted: Bool { overRow || focused }
     private var offline: Bool { model.unavailableRolls.contains(roll.id) }
-    private var covers: [CGImage]? { model.rollCovers[roll.id] }
+    private var covers: [RollCoverStore.Cover]? { model.rollCovers[roll.id] }
+
     private var frameCount: String { roll.framesShown.map(RollModel.framesText) ?? "Not read yet" }
     private var canPreview: Bool { covers?.isEmpty == false }
     private var canAct: Bool { !model.isSheetShown && !model.isImportSourceShown && model.renamingRoll == nil }
@@ -64,18 +72,24 @@ struct LibraryRollCell: View {
             overRow = inside
             if !inside { hovered = nil }
         }
-        .onChange(of: layout) { hovered = nil }
-        .onChange(of: metrics.width) { hovered = nil }
+        .onChange(of: focused) { _, on in
+            if !on && !overRow { hovered = nil }
+        }
+        .onChange(of: layout) {
+            hovered = nil
+            rowSpot.isInside = false
+        }
+        .onChange(of: metrics.width) {
+            hovered = nil
+            rowSpot.isInside = false
+        }
+        .onDisappear { rowSpot.isInside = false }
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: overRow)
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: focused)
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: overMenu)
         .focusable()
         .focused($focused)
         .focusEffectDisabled()
-        .overlay {
-            if focused {
-                RoundedRectangle(cornerRadius: 10).strokeBorder(RollsStyle.accent, lineWidth: 2)
-                    .padding(-6)
-                    .allowsHitTesting(false)
-            }
-        }
         .onKeyPress(.return) {
             guard canAct else { return .ignored }
             openRoll()
@@ -116,7 +130,7 @@ struct LibraryRollCell: View {
 
     private var artwork: some View {
         LibraryArtwork(layout: layout, covers: covers, frames: roll.framesShown, slots: metrics.slots,
-                       hovered: $hovered, peek: peek)
+                       hovered: $hovered, peek: peek, isRowHovered: isHighlighted)
             .saturation(offline ? 0.42 : 1)
             .opacity(offline ? 0.63 : 1)
     }
@@ -128,21 +142,21 @@ struct LibraryRollCell: View {
                     Text(verbatim: roll.dateStamp.uppercased())
                         .font(.system(size: metrics.compact ? 10 : metrics.wide ? 12 : 11, weight: .medium, design: .monospaced))
                         .tracking(0.7)
-                        .foregroundStyle(Graphite.tertiaryText)
+                        .foregroundStyle(isHighlighted ? Graphite.secondaryText : Graphite.tertiaryText)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                     if isOpen { openLabel.fixedSize() }
+                    Spacer(minLength: 4)
+                    actions
                 }
                 .frame(height: 16)
-                .padding(.trailing, 24)
                 Text(verbatim: roll.displayName)
                     .font(DisplayFace.font(size: metrics.compact ? 18.5 : min(26, max(20, metrics.width * 0.0162)), face: "SemiBold"))
                     .tracking(-0.62)
                     .lineLimit(2)
                     .truncationMode(.middle)
-                    .foregroundStyle(Graphite.text)
-                    .padding(.trailing, 15)
-                HStack(spacing: metrics.compact ? 6 : 8) {
+                    .foregroundStyle(isHighlighted && Graphite.isDark ? Graphite.shellText : Graphite.text)
+                HStack(spacing: 5) {
                     Text(verbatim: frameCount)
                         .fixedSize()
                     if offline || AppearanceSettings.shared.showsRollSources {
@@ -153,7 +167,7 @@ struct LibraryRollCell: View {
                             Text(verbatim: offline ? "Offline" : roll.sourceLabel)
                                 .truncationMode(.middle)
                         }
-                        .foregroundStyle(offline ? RollsStyle.accent : Graphite.tertiaryText)
+                        .foregroundStyle(offline ? Graphite.selection : Graphite.tertiaryText)
                     }
                 }
                 .font(DisplayFace.font(size: metrics.smallType).monospacedDigit())
@@ -162,67 +176,142 @@ struct LibraryRollCell: View {
                 .padding(.top, 2)
             }
             .frame(width: metrics.meta, alignment: .leading)
-            .overlay(alignment: .topTrailing) { actions.offset(x: 6, y: -6) }
             .overlay(alignment: .leading) {
                 if isOpen {
-                    Capsule().fill(RollsStyle.accent)
-                        .frame(width: 2, height: metrics.compact ? 58 : 66)
-                        .offset(x: metrics.compact ? -10 : -15)
+                    Capsule().fill(Graphite.selection)
+                        .frame(width: 2.5, height: metrics.compact ? 58 : 66)
+                        .offset(x: -8)
                 }
             }
-            artwork.frame(height: metrics.stripHeight(edges: AppearanceSettings.shared.showsFilmEdges))
+            artwork
+                .frame(height: metrics.stripHeight(edges: AppearanceSettings.shared.showsFilmEdges))
+                .scaleEffect(isHighlighted && !reduceMotion ? 1.007 : 1.0)
+                .offset(y: isHighlighted && !reduceMotion ? -1 : 0)
+                .shadow(
+                    color: Color.black.opacity(isHighlighted ? (Graphite.isDark ? 0.42 : 0.14) : (Graphite.isDark ? 0.18 : 0.05)),
+                    radius: isHighlighted ? 14 : 4,
+                    y: isHighlighted ? 6 : 1.5
+                )
+                .shadow(
+                    color: Color.black.opacity(isHighlighted ? (Graphite.isDark ? 0.30 : 0.08) : 0),
+                    radius: isHighlighted ? 3 : 0,
+                    y: isHighlighted ? 1.5 : 0
+                )
+                .animation(reduceMotion ? nil : Graphite.Motion.swell, value: isHighlighted)
+        }
+        .background { stripSurface }
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let point):
+                // PointerLight sits in the inset-expanded surface, whose origin is outside the row.
+                rowSpot.location = CGPoint(x: point.x + Self.rowSurfaceHorizontalInset,
+                                           y: point.y + Self.rowSurfaceVerticalInset)
+                if !rowSpot.isInside { rowSpot.isInside = true }
+            case .ended:
+                rowSpot.isInside = false
+            }
         }
     }
 
+    private var stripSurface: some View {
+        let rowShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return ZStack {
+            ZStack {
+                rowShape.fill(Graphite.ink(0.045))
+                rowShape.fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(Graphite.isDark ? 0.055 : 0.45), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            }
+            .shadow(color: Color.black.opacity(Graphite.isDark ? 0.22 : 0.06), radius: 10, y: 4)
+            PointerLight(spot: rowSpot, shape: rowShape, reach: 180)
+        }
+        .padding(.horizontal, -Self.rowSurfaceHorizontalInset)
+        .padding(.vertical, -Self.rowSurfaceVerticalInset)
+        .opacity(isHighlighted ? 1 : 0)
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHighlighted)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     private var cover: some View {
-        VStack(alignment: .leading, spacing: metrics.compact ? 9 : 12) {
+        VStack(alignment: .leading, spacing: metrics.compact ? 8 : 10) {
             artwork
                 .aspectRatio(2.25, contentMode: .fit)
-                .overlay {
-                    if isOpen {
-                        RoundedRectangle(cornerRadius: 12).stroke(RollsStyle.accent, lineWidth: contrast == .increased ? 3 : 1.5)
-                            .padding(-3)
-                    }
-                }
+                .shadow(
+                    color: Color.black.opacity(Graphite.isDark ? (isHighlighted ? 0.48 : 0.22) : (isHighlighted ? 0.18 : 0.07)),
+                    radius: isHighlighted ? 18 : 4,
+                    y: isHighlighted ? 8 : 1.5
+                )
+                .shadow(
+                    color: Color.black.opacity(Graphite.isDark ? (isHighlighted ? 0.32 : 0.12) : (isHighlighted ? 0.10 : 0.04)),
+                    radius: isHighlighted ? 4 : 1.5,
+                    y: isHighlighted ? 2 : 0.5
+                )
                 .overlay(alignment: .topLeading) {
                     if isOpen || offline {
                         HStack(spacing: 6) {
                             if isOpen { openLabel }
-                            if offline { Label("Offline", systemImage: "externaldrive.badge.xmark") }
+                            if offline {
+                                Label("Offline", systemImage: "externaldrive.badge.xmark")
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
                         }
                         .foregroundStyle(.white)
-                        .font(Graphite.Typeface.small)
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                        .background(.black.opacity(0.78), in: .rect(cornerRadius: 6))
-                        .padding(11)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background {
+                            if reduceTransparency {
+                                Capsule().fill(Color.black.opacity(0.82))
+                            } else {
+                                Capsule()
+                                    .fill(.ultraThinMaterial)
+                                    .overlay { Capsule().fill(Color.black.opacity(0.46)) }
+                            }
+                        }
+                        .overlay {
+                            Capsule().strokeBorder(Color.white.opacity(contrast == .increased ? 0.45 : 0.18), lineWidth: 0.75)
+                        }
+                        .shadow(color: Color.black.opacity(0.28), radius: 4, y: 1.5)
+                        .padding(9)
+                        .allowsHitTesting(false)
                     }
                 }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: roll.displayName)
-                    .font(DisplayFace.font(size: metrics.compact ? 17.5 : 20, face: "SemiBold"))
-                    .tracking(-0.5)
-                    .foregroundStyle(Graphite.text)
-                    .padding(.trailing, 30)
-                HStack(spacing: 8) {
-                    Text(verbatim: roll.dateStamp)
-                    dot
-                    Text(verbatim: frameCount)
+                .scaleEffect(isHighlighted && !reduceMotion ? 1.016 : 1.0)
+                .offset(y: isHighlighted && !reduceMotion ? -2 : 0)
+                .animation(reduceMotion ? nil : Graphite.Motion.swell, value: isHighlighted)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(verbatim: roll.displayName)
+                        .font(DisplayFace.font(size: metrics.compact ? 16.5 : 18.5, face: "SemiBold"))
+                        .tracking(-0.4)
+                        .foregroundStyle(isHighlighted && Graphite.isDark ? Graphite.shellText : Graphite.text)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    actions
                 }
-                .font(DisplayFace.font(size: metrics.compact ? 12 : 13).monospacedDigit())
-                .foregroundStyle(Graphite.secondaryText)
+                Text(verbatim: "\(roll.dateStamp) · \(frameCount)")
+                    .font(DisplayFace.font(size: metrics.compact ? 12 : 12.5).monospacedDigit())
+                    .foregroundStyle(Graphite.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .topTrailing) { actions.offset(y: -2) }
         }
     }
 
     private var openLabel: some View {
-        HStack(spacing: 5) {
-            Circle().fill(RollsStyle.accent).frame(width: 6, height: 6)
+        let dotColor: Color = (layout == .covers && !Graphite.isDark) ? .white : Graphite.selection
+        return HStack(spacing: 5) {
+            Circle().fill(dotColor).frame(width: 6, height: 6)
             Text("Open")
                 .font(DisplayFace.font(size: 12, face: "SemiBold"))
-                .foregroundStyle(layout == .covers ? Color.white : RollsStyle.accent)
+                .foregroundStyle(layout == .covers ? Color.white : Graphite.selection)
         }
     }
 
@@ -240,9 +329,9 @@ struct LibraryRollCell: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(overMenu || overRow ? Graphite.text : Graphite.tertiaryText)
-                .frame(width: 28, height: 28)
-                .background(overMenu ? Graphite.ink(0.09) : .clear, in: Circle())
+                .foregroundStyle(overMenu || isHighlighted ? Graphite.text : Graphite.tertiaryText)
+                .frame(width: 26, height: 26)
+                .background(overMenu ? Graphite.ink(0.11) : isHighlighted ? Graphite.ink(0.06) : .clear, in: Circle())
                 .contentShape(Rectangle())
         }
         .graphiteMenu()

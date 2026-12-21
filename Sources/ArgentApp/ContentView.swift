@@ -13,23 +13,20 @@ struct ContentView: View {
     var body: some View {
         @Bindable var model = model
         let stockBuilder = model.stockBuilderSession
-        let navigation = rollsNavigation
-        let rollsBlocked = navigation != nil && (model.isSheetShown || model.isImportSourceShown
+        let isRollsActive = model.workspacePage == .rolls && !model.onboarding.isPresented && stockBuilder == nil
+        let rollsBlocked = isRollsActive && (model.isSheetShown || model.isImportSourceShown
             || browser.presentation != nil || model.renamingRoll != nil)
         VStack(spacing: 0) {
-            TitleStrip(stockBuilder: stockBuilder, browser: browser, rollsNavigation: navigation)
+            TitleStrip(stockBuilder: stockBuilder)
                 .disabled(rollsBlocked)
                 // First for clicks: a scroll view beside it, the inspector's, runs up under the window's
                 // title bar, its clip hiding that part but not stopping it from taking them.
                 .zIndex(1)
             HStack(spacing: 0) {
-                if navigation != .top {
-                    AppRail()
-                        .disabled(rollsBlocked)
-                        .zIndex(1)
-                }
+                AppRail()
+                    .disabled(rollsBlocked)
+                    .zIndex(1)
                 workspace
-                    .padding(.leading, navigation == .top ? Graphite.Metric.workspaceInset : 0)
                     .padding(.bottom, Graphite.Metric.workspaceInset)
                     .padding(.trailing, stockBuilder != nil || showsInspector || showsDevelopPanel || showsImportPanel ? 0 : Graphite.Metric.workspaceInset)
                 if let stockBuilder {
@@ -141,11 +138,6 @@ struct ContentView: View {
         CGRect(x: row.minX + Graphite.Metric.railWidth, y: row.minY,
                width: max(0, row.width - Graphite.Metric.railWidth - Graphite.Metric.workspaceInset),
                height: max(0, row.height - Graphite.Metric.workspaceInset))
-    }
-
-    private var rollsNavigation: RollsNavigation? {
-        guard model.workspacePage == .rolls, !model.onboarding.isPresented, model.stockBuilderSession == nil else { return nil }
-        return AppearanceSettings.shared.rollsUseSideRail ? .side : .top
     }
 
     private var workspace: some View {

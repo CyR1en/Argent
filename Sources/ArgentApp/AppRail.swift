@@ -9,6 +9,7 @@ struct AppRail: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.isEnabled) private var isEnabled
     @Namespace private var glassNamespace
 
     @State private var railFrames: [RailPlace: CGRect] = [:]
@@ -26,7 +27,7 @@ struct AppRail: View {
         let hasRoll = model.roll != nil
         let here = RailPlace.page(page, isFrameOpen: model.isFrameOpen)
         let showsBackPod = RailPlace.showsBackPod(page: page, isFrameOpen: model.isFrameOpen, hasRoll: hasRoll)
-        let isRailDisabled = model.onboarding.isPresented || model.activeStockBuilder != nil
+        let isRailDisabled = !isEnabled || model.onboarding.isPresented || model.activeStockBuilder != nil
         let isRollRoomDisabled = !hasRoll || page == .importReview
 
         GlassEffectContainer(spacing: 14) {
@@ -66,7 +67,11 @@ struct AppRail: View {
         }
         .disabled(isRailDisabled)
         .onChange(of: isRailDisabled) { _, disabled in
-            if disabled { hovered = nil }
+            if disabled {
+                hovered = nil
+                shownTip = nil
+                pressed = nil
+            }
         }
         .frame(width: Graphite.Metric.railWidth)
         .frame(maxHeight: .infinity)
@@ -132,7 +137,7 @@ struct AppRail: View {
                 wantsAttention: false,
                 onHover: { setHovered(.rolls, isOver: $0) },
                 pressed: { setPressed(.rolls, isDown: $0) },
-                action: { model.showWorkspacePage(.rolls) }
+                action: { model.selectRailRolls() }
             )
             .reportRailFrame(.rolls, in: railCapsuleSpace) { capsuleFrames[.rolls] = $0 }
             .reportRailFrame(.rolls, in: appRailSpace) { railFrames[.rolls] = $0 }
@@ -589,6 +594,7 @@ private struct RailCapsuleItemStyle: ButtonStyle {
             configuration.label
                 .pressSpring(configuration.isPressed, depth: 0.88)
                 .joinsHoverGlide(radius: Graphite.Metric.railSlot / 2, isPressed: configuration.isPressed, isJoined: style.isJoined)
+                .focusEffectDisabled()
                 .onChange(of: configuration.isPressed) { _, isDown in style.pressed(isDown) }
         }
     }
@@ -636,6 +642,7 @@ private struct RailCircularPodStyle: ButtonStyle {
                 }
                 .glassEffect(style.showsGlass && !style.reduceTransparency ? Graphite.controlGlass(isEnabled: isEnabled) : .identity, in: Circle())
                 .pressSpring(pressed, depth: 0.88)
+                .focusEffectDisabled()
                 .onChange(of: pressed) { _, isDown in style.onPress(isDown) }
         }
     }

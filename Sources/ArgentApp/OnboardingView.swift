@@ -532,11 +532,6 @@ private struct StepChip: View {
             .background {
                 shape.fill(Graphite.ink(isActive ? SettingsAppearance.tileRestInk : isHovered ? SettingsAppearance.tileHoverInk : 0))
             }
-            .overlay {
-                if isActive {
-                    shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
-                }
-            }
             .contentShape(shape)
         }
         .buttonStyle(.plain)

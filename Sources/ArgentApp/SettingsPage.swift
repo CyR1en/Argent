@@ -67,6 +67,7 @@ struct SettingsPage: View {
         }
         .onChange(of: model.maskModels.noticeKind) { _, _ in model.maskModels.markStatusSeen() }
         .onChange(of: model.removeModel.noticeKind) { _, _ in model.removeModel.markStatusSeen() }
+        .focusEffectDisabled()
     }
 
     private func paneScroll(_ pane: SettingsPane) -> some View {
@@ -108,7 +109,7 @@ struct SettingsPage: View {
                     isEnabled: !settings.frameSurroundIsAtDefaults, action: settings.resetFrameSurround))
                 FrameSurroundCard(settings: settings)
                 sectionHeading("Rolls")
-                RollsBackdropCard(settings: settings)
+                RollsSettingsCard(settings: settings)
             case .models:
                 SettingsPaneHeading(pane: pane)
                 sectionHeading("Mask models", isFirst: true)
@@ -401,7 +402,7 @@ struct SplitCardLayout: Layout {
     }
 }
 
-private struct RollsBackdropCard: View {
+private struct RollsSettingsCard: View {
     let settings: AppearanceSettings
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -409,25 +410,44 @@ private struct RollsBackdropCard: View {
 
     var body: some View {
         let allowsBackdrop = contrast != .increased
-        SettingsRow(title: "Backdrop",
-                    note: allowsBackdrop ? "Grain drifts behind the Rolls page and follows the pointer"
-                        : "Increase Contrast hides the backdrop") {
-            InspectorSwitch(title: "Rolls backdrop", isOn: settings.showsOpenRollBackdrop,
-                            help: "On shows grain drifting behind the Rolls page; Off leaves the page plain") {
-                settings.setShowsOpenRollBackdrop(!settings.showsOpenRollBackdrop)
+        VStack(spacing: 0) {
+            SettingsRow(title: "Backdrop",
+                        note: allowsBackdrop ? "Grain drifts behind the Rolls page and follows the pointer"
+                            : "Increase Contrast hides the backdrop") {
+                InspectorSwitch(title: "Rolls backdrop", isOn: settings.showsOpenRollBackdrop,
+                                help: "On shows grain drifting behind the Rolls page; Off leaves the page plain") {
+                    settings.setShowsOpenRollBackdrop(!settings.showsOpenRollBackdrop)
+                }
+                .disabled(!allowsBackdrop)
             }
-            .disabled(!allowsBackdrop)
-        }
-        .background {
-            if isVisible && settings.showsOpenRollBackdrop && allowsBackdrop {
-                OpenRollBackdrop(column: .zero, heroZone: nil, hero: .ready, reduceMotion: reduceMotion)
-                    .mask {
-                        LinearGradient(stops: [.init(color: .clear, location: 0.36), .init(color: .white, location: 0.78)],
-                                       startPoint: .leading, endPoint: .trailing)
-                    }
-                    .opacity(0.75)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            .background {
+                if isVisible && settings.showsOpenRollBackdrop && allowsBackdrop {
+                    OpenRollBackdrop(column: .zero, heroZone: nil, hero: .ready, reduceMotion: reduceMotion)
+                        .mask {
+                            LinearGradient(stops: [.init(color: .clear, location: 0.36), .init(color: .white, location: 0.78)],
+                                           startPoint: .leading, endPoint: .trailing)
+                        }
+                        .opacity(0.75)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .clipped()
+            SectionDivider()
+            SettingsRow(title: "Film edges",
+                        note: "Show sprocket holes and frame numbers in Filmstrips view") {
+                InspectorSwitch(title: "Show film edges", isOn: settings.showsFilmEdges,
+                                help: "Show filmstrip perforations and frame numbers when browsing Rolls as filmstrips") {
+                    settings.showsFilmEdges.toggle()
+                }
+            }
+            SectionDivider()
+            SettingsRow(title: "Import sources",
+                        note: "Show the source card or volume beside each roll in Filmstrips view") {
+                InspectorSwitch(title: "Show import sources", isOn: settings.showsRollSources,
+                                help: "Show where each roll was imported from when browsing Rolls as filmstrips") {
+                    settings.showsRollSources.toggle()
+                }
             }
         }
         .graphiteCard(cornerRadius: Graphite.Metric.m)

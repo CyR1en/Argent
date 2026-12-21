@@ -126,7 +126,6 @@ struct CropTileStyle: ButtonStyle {
         let radius: CGFloat
         @State private var isHovered = false
         @Environment(\.isEnabled) private var isEnabled
-        @Environment(\.colorSchemeContrast) private var contrast
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         var body: some View {
@@ -144,12 +143,12 @@ struct CropTileStyle: ButtonStyle {
                         shape.fill(Graphite.ink(configuration.isPressed ? 0.1 : lit ? CropTileStyle.hoverInk : 0))
                     }
                 }
-                .overlay { if chosen, contrast == .increased { shape.strokeBorder(Graphite.strongBorder, lineWidth: 1) } }
                 .contentShape(shape)
                 .onHover { isHovered = $0 }
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: chosen)
                 .pressSpring(configuration.isPressed, depth: 0.96)
+                .focusEffectDisabled()
         }
     }
 }
@@ -241,6 +240,7 @@ struct CropNumberField: View {
                 .font(isRatio ? Graphite.Typeface.label.monospacedDigit() : Graphite.Typeface.number)
                 .foregroundStyle(isEnabled ? Graphite.text : Graphite.tertiaryText)
                 .focused(focus, equals: axis)
+                .focusEffectDisabled()
                 .accessibilityLabel(title)
                 .frame(width: isRatio ? nil : Self.width(of: text))
         }
@@ -250,8 +250,7 @@ struct CropNumberField: View {
         .background {
             if isRatio {
                 shape.fill(focused ? Graphite.control : Graphite.ink(hovered ? 0.09 : 0.05))
-                shape.strokeBorder(focused ? Graphite.selection : contrast == .increased ? Graphite.strongBorder : Graphite.border,
-                                   lineWidth: focused ? 1.5 : 1)
+                shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
             } else {
                 shape.fill(focused ? Graphite.control : hovered && isEnabled ? Graphite.hoverFill : .clear)
             }

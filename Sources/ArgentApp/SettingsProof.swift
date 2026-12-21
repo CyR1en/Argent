@@ -148,18 +148,14 @@ struct DevelopProof: View {
                         .padding(5)
                 }
                 .clipShape(shape)
-                .overlay {
-                    if index == 1 {
-                        shape.strokeBorder(colors.workspace, lineWidth: 2)
-                            .padding(-2)
-                        RoundedRectangle(cornerRadius: Graphite.Metric.thumbnailRadius + 4)
-                            .strokeBorder(colors.selection, lineWidth: 2)
-                            .padding(-4)
-                    }
-                }
             Text(verbatim: "DSC0\(4051 + index)")
                 .font(Graphite.Typeface.caption.monospacedDigit())
                 .foregroundStyle(index == 1 ? colors.text : colors.secondaryText)
+                .background {
+                    if index == 1 {
+                        RoundedRectangle(cornerRadius: 2).fill(colors.ink.opacity(0.14))
+                    }
+                }
         }
     }
 

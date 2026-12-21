@@ -267,7 +267,7 @@ struct GraphiteColors {
                        backdropKey = "appearanceOpenRollBackdrop"
     private static let transparencyKey = "appearanceShellTransparency", saturationKey = "appearanceShellTintSaturation"
     private static let inactiveTransparencyKey = "appearanceShellKeepsTransparencyWhenInactive"
-    private static let rollsLayoutKey = "rollsLayout", sideRailKey = "rollsUseSideRail",
+    private static let rollsLayoutKey = "rollsLayout",
                        filmEdgesKey = "rollsShowFilmEdges", sourcesKey = "rollsShowSources"
     private static let ambientSurroundKey = "appearanceAmbientSurround",
                        ambientIntensityKey = "appearanceAmbientSurroundIntensity",
@@ -290,9 +290,6 @@ struct GraphiteColors {
     private(set) var showsOpenRollBackdrop: Bool
     var rollsLayout: RollsLayout {
         didSet { defaults.set(rollsLayout.rawValue, forKey: Self.rollsLayoutKey) }
-    }
-    var rollsUseSideRail: Bool {
-        didSet { defaults.set(rollsUseSideRail, forKey: Self.sideRailKey) }
     }
     var showsFilmEdges: Bool {
         didSet { defaults.set(showsFilmEdges, forKey: Self.filmEdgesKey) }
@@ -349,7 +346,6 @@ struct GraphiteColors {
         }
         showsOpenRollBackdrop = savedBool(Self.backdropKey, fallback: true)
         rollsLayout = RollsLayout(rawValue: defaults.string(forKey: Self.rollsLayoutKey) ?? "") ?? .filmstrips
-        rollsUseSideRail = savedBool(Self.sideRailKey, fallback: false)
         showsFilmEdges = savedBool(Self.filmEdgesKey, fallback: true)
         showsRollSources = savedBool(Self.sourcesKey, fallback: true)
         keepsTransparencyWhenInactive = savedBool(Self.inactiveTransparencyKey, fallback: Self.defaultKeepsTransparencyWhenInactive)

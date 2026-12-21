@@ -95,6 +95,7 @@ struct ImportStockSheet: View {
         }
         .padding(24)
         .frame(width: source.isCube ? 730 : 480)
+        .focusEffectDisabled()
         .interactiveDismissDisabled(isWorking)
         .task { if source.isCube { await loadCube() } }
         .task(id: previewRequest) { await updatePreview(previewRequest) }

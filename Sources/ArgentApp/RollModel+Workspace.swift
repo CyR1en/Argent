@@ -209,6 +209,30 @@ extension RollModel {
         if restoreFrame, !isFrameOpen { openFrame() }
     }
 
+    func selectRailRolls() {
+        if workspacePage == .rolls, !isImportSourceShown {
+            rollsTopRequests &+= 1
+        } else {
+            showWorkspacePage(.rolls)
+        }
+    }
+
+    func showRollsShortcuts() {
+        guard !onboarding.isPresented, !isSheetShown, renamingRoll == nil, workspacePage != .importReview else { return }
+        isImportSourceShown = false
+        pendingRollsShortcuts = true
+        showWorkspacePage(.rolls)
+    }
+
+    func requestRollsLayout(_ layout: RollsLayout) {
+        guard !onboarding.isPresented else { return }
+        if workspacePage == .rolls {
+            pendingRollsLayout = layout
+        } else {
+            AppearanceSettings.shared.rollsLayout = layout
+        }
+    }
+
     func toggleSettingsPage() {
         if requestedPage == .settings { closeSettingsPage() } else { showWorkspacePage(.settings) }
     }

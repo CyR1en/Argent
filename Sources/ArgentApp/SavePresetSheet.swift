@@ -51,6 +51,7 @@ struct SavePresetSheet: View {
         }
         .padding(24)
         .frame(width: 380)
+        .focusEffectDisabled()
     }
 
     private func part(_ title: String, _ part: PresetParts) -> some View {

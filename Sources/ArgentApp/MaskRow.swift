@@ -111,8 +111,7 @@ struct MaskRow: View, Equatable {
     }
 
     static let radius: CGFloat = 9
-    static let restInk = 0.04, hoverInk = 0.065, selectedInk = 0.075
-    static let ring: CGFloat = 1.5
+    static let restInk = 0.035, hoverInk = 0.055, selectedInk = 0.07
 
     var body: some View {
         let editor = model.maskEditor, isSelected = editor.selection?.mask == mask.id
@@ -126,7 +125,11 @@ struct MaskRow: View, Equatable {
         .padding(.trailing, 2)
         .frame(height: Self.height(for: status), alignment: .top)
         .background { shape.fill(Graphite.ink(isSelected ? Self.selectedInk : isHovered ? Self.hoverInk : Self.restInk)) }
-        .overlay { if isSelected { shape.strokeBorder(Graphite.selection, lineWidth: Self.ring) } }
+        .overlay(alignment: .topLeading) {
+            if isSelected {
+                Capsule().fill(Graphite.selection).frame(width: 2.5, height: 18).padding(.leading, 2).padding(.top, (Self.height - 18) / 2).allowsHitTesting(false)
+            }
+        }
         .rowMenu(isActive: editor.renaming != mask.id, onOpen: { select(); onMenu?() }, entries: menuEntries)
         .contentShape(shape)
         .onTapGesture { select() }
@@ -282,6 +285,7 @@ struct MaskRow: View, Equatable {
             .font(Graphite.Typeface.label)
             .foregroundStyle(Graphite.text)
             .focused($nameFocused)
+            .focusEffectDisabled()
             // The field's prompt is no label of VoiceOver's.
             .accessibilityLabel("Mask name")
             .onAppear {
@@ -348,11 +352,11 @@ struct MaskComponentRow: View, Equatable {
         HStack(spacing: Graphite.Metric.s) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .light))
-                .foregroundStyle(Graphite.secondaryText)
+                .foregroundStyle(isSelected && !isOnly ? Graphite.selection : Graphite.secondaryText)
                 .frame(width: 18)
                 .accessibilityHidden(true)
             Text(verbatim: title)
-                .font(Graphite.Typeface.label)
+                .font(Graphite.Typeface.label.weight(isSelected && !isOnly ? .medium : .regular))
                 .foregroundStyle(Graphite.text)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -366,8 +370,7 @@ struct MaskComponentRow: View, Equatable {
         .padding(.leading, 9)
         .padding(.trailing, 4)
         .frame(height: Self.height)
-        .background { shape.fill(Graphite.ink(isHovered ? MaskRow.hoverInk : 0.045)) }
-        .overlay { if isSelected, !isOnly { shape.strokeBorder(Graphite.selection, lineWidth: MaskRow.ring) } }
+        .background { shape.fill(Graphite.ink(isSelected && !isOnly ? MaskRow.selectedInk : isHovered ? MaskRow.hoverInk : 0.045)) }
         .rowMenu(onOpen: select, entries: menuEntries)
         .contentShape(shape)
         .onTapGesture { select() }

@@ -38,6 +38,7 @@ struct AgentsPopover: View {
         .padding(Graphite.Metric.l)
         .frame(width: 360)
         .foregroundStyle(Graphite.text)
+        .focusEffectDisabled()
     }
 
     private func connections(undoableIDs: Set<UUID>) -> some View {

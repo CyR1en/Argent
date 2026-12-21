@@ -87,16 +87,10 @@ struct AdjustSpine: View {
 }
 
 private struct SpineLens: View {
-    @Environment(\.colorSchemeContrast) private var contrast
-
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: AdjustSpine.lensRadius, style: .continuous)
         let isDark = Graphite.isDark
         shape.fill(Color.white.opacity(isDark ? 0.11 : 0.62))
-            .overlay {
-                shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : isDark ? Color.white.opacity(0.15) : Color.black.opacity(0.08),
-                                   lineWidth: contrast == .increased ? 1 : 0.5)
-            }
             .shadow(color: Color.black.opacity(0.16), radius: 2, y: 1)
     }
 }

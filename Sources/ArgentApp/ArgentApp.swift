@@ -173,6 +173,9 @@ struct MenuState: Equatable {
     }
     var canCheckForUpdates = false
     var merge = MergeFacts()
+    var rollsLayout = RollsLayout.filmstrips
+    var showsFilmEdges = true
+    var showsRollSources = true
     var actsOnRoll: Bool { page == .roll && !isSheetShown }
     var canSetRollLabBalance: Bool { actsOnRoll && !rollUsesOnlyMonochrome }
     var canSetFrameLabBalance: Bool { actsOnRoll && openFrame != nil && !frameUsesMonochrome }
@@ -241,6 +244,12 @@ struct ArgentCommands: Commands {
                 openWindow(id: "main")
                 model.showOnboarding()
             }
+            Divider()
+            Button("Rolls Keyboard Shortcuts…") {
+                openWindow(id: "main")
+                model.showRollsShortcuts()
+            }
+            .disabled(state.isSheetShown || state.page == .importReview)
         }
         CommandGroup(replacing: .newItem) {
             Button("Import Roll…") { model.showImportSource() }
@@ -547,6 +556,30 @@ struct ArgentCommands: Commands {
             Toggle("Gray Surround", isOn: Binding(get: { model.graySurround }, set: { model.graySurround = $0 }))
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 .disabled(state.isShowingOnboarding)
+            Divider()
+            Menu("Rolls") {
+                Picker("Layout", selection: Binding(
+                    get: { state.rollsLayout },
+                    set: { model.requestRollsLayout($0) }
+                )) {
+                    ForEach(RollsLayout.allCases, id: \.self) { layout in
+                        Text(layout.title).tag(layout)
+                    }
+                }
+                .pickerStyle(.inline)
+                Divider()
+                Toggle("Show Film Edges", isOn: Binding(
+                    get: { state.showsFilmEdges },
+                    set: { AppearanceSettings.shared.showsFilmEdges = $0 }
+                ))
+                .disabled(state.rollsLayout != .filmstrips)
+                Toggle("Show Import Sources", isOn: Binding(
+                    get: { state.showsRollSources },
+                    set: { AppearanceSettings.shared.showsRollSources = $0 }
+                ))
+                .disabled(state.rollsLayout != .filmstrips)
+            }
+            .disabled(state.isShowingOnboarding)
             Divider()
         }
     }

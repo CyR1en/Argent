@@ -80,7 +80,7 @@ struct MaskBrushPendingRow: View {
         .padding(.leading, 6)
         .padding(.trailing, 8)
         .frame(height: isMask ? MaskRow.height : Graphite.Metric.controlHeight)
-        .overlay { shape.strokeBorder(Graphite.selection, style: StrokeStyle(lineWidth: Graphite.Metric.selectionWidth, dash: [4, 3])) }
+        .background { shape.fill(Graphite.selection.opacity(0.09)) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(MaskCopy.brushPending)

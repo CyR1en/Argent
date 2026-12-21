@@ -46,6 +46,7 @@ struct AgentTitleButton: View {
             .onChange(of: model.isSheetShown) { _, shown in
                 if shown { isShown = false }
             }
+            .focusEffectDisabled()
         }
     }
 }

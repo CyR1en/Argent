@@ -795,10 +795,13 @@ private struct HalationScrubberBar: View {
         GeometryReader { proxy in
             let size = proxy.size
             let fillWidth = fraction * size.width
-            let needleWidth: CGFloat = (isHovered || isDragging) ? 3 : 2.5
+            let needleWidth: CGFloat = (isHovered || isDragging || showsKeyboardFocus) ? 3 : 2.5
 
             ZStack(alignment: .leading) {
                 shape.fill(Graphite.ink(isDark ? 0.055 : 0.045))
+                if showsKeyboardFocus {
+                    shape.fill(Graphite.dockAccent.opacity(0.10))
+                }
                 LinearGradient(
                     colors: [Color.black.opacity(isDark ? 0.22 : 0.06), .clear],
                     startPoint: .top,
@@ -841,8 +844,8 @@ private struct HalationScrubberBar: View {
                     let needleX = min(size.width - 1 - needleWidth / 2,
                                       max(1 + needleWidth / 2, fillWidth - needleWidth / 2))
                     Capsule()
-                        .fill(showsTint ? Graphite.dockAccent : Graphite.selection)
-                        .opacity(isHovered || isDragging ? 1 : (showsTint ? 0.92 : 0.70))
+                        .fill(showsTint || showsKeyboardFocus ? Graphite.dockAccent : Graphite.selection)
+                        .opacity(isHovered || isDragging || showsKeyboardFocus ? 1 : (showsTint ? 0.92 : 0.70))
                         .frame(width: needleWidth, height: max(0, size.height - 10))
                         .position(x: needleX, y: size.height / 2)
                 }
@@ -853,16 +856,14 @@ private struct HalationScrubberBar: View {
     }
 
     private func borderOverlay(shape: RoundedRectangle) -> some View {
-        let strokeColor: Color = if showsKeyboardFocus {
-            Graphite.dockAccent.opacity(0.85)
-        } else if contrast == .increased {
+        let strokeColor: Color = if contrast == .increased {
             Graphite.strongBorder
         } else if isHovered || isDragging {
             Graphite.ink(Graphite.isDark ? 0.22 : 0.20)
         } else {
             Graphite.border
         }
-        return shape.strokeBorder(strokeColor, lineWidth: showsKeyboardFocus ? 1.5 : 1)
+        return shape.strokeBorder(strokeColor, lineWidth: 1)
     }
 
     private var resetButton: some View {
@@ -896,8 +897,8 @@ private struct HalationScrubberBar: View {
             .padding(.horizontal, 5)
             .frame(width: 40, height: 20)
             .background(fieldShape.fill(Graphite.control))
-            .overlay { fieldShape.strokeBorder(Graphite.dockAccent.opacity(0.75), lineWidth: 1) }
             .focused($numberFocused)
+            .focusEffectDisabled()
             .accessibilityFocused($numberAccessibilityFocused)
             .opacity(numberFocused ? 1 : 0)
             .allowsHitTesting(numberFocused)
@@ -915,7 +916,7 @@ private struct HalationScrubberBar: View {
 
     private func valueReadout(glides: Bool, showsTint: Bool) -> some View {
         let textColor: Color = showsTint ? Graphite.dockAccent
-            : (isDragging || isHovered ? Graphite.text : Graphite.secondaryText)
+            : (isDragging || isHovered || showsKeyboardFocus ? Graphite.text : Graphite.secondaryText)
         return Animated(value: CGFloat(current)) { counted in
             Text(verbatim: spec.formatted(spec.snapped(Float(counted))))
                 .font(Graphite.Typeface.number.weight(.medium))

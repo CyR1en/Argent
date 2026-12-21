@@ -913,7 +913,8 @@ extension RollModel {
                 picks.map { raws in
                     raws.compactMap { raw -> CGImage? in
                         guard let info = try? ARWFrameInfo.read(from: raw), let preview = info.preview else { return nil }
-                        return try? EmbeddedJPEG.image(at: preview, in: raw, maxPixelSize: RollCoverStore.pixelSize, orientation: info.orientation)
+                        return try? EmbeddedJPEG.image(at: preview, in: raw, maxPixelSize: RollCoverStore.thumbnailPixelSize,
+                                                       orientation: info.orientation)
                     }
                 }
             }.value
@@ -1048,20 +1049,19 @@ extension RollModel {
         else { return (nil, recordedURLs) }
         let id = entry.id
         importHistory.record(copies.map { ImportHistoryStore.Record(fingerprint: $0.1, sha256: $0.2, rollID: id) })
-        let updated = bookmarks.updateRoll(id: id) {
+        bookmarks.updateRoll(id: id) {
             $0.count(raws: read?.frameCount ?? copies.count, shown: read?.shownFrameCount)
             $0.firstCapture = read?.firstCapture ?? $0.firstCapture
         }
-        invalidateLibraryCovers(id)
-        let covers = read?.covers ?? []
-        rollCovers[id] = covers
-        if !covers.isEmpty {
-            let store = coverStore, generation = store.beginRead(for: id)
-            Task.detached(priority: .utility) { store.keep(covers, for: id, generation: generation) }
-        }
         unavailableRolls.remove(id)
         library = bookmarks.rolls
-        return (updated, recordedURLs)
+        if let covers = read?.covers, !covers.isEmpty {
+            await readCovers(for: id, superseding: true) { covers }?.value
+        } else {
+            invalidateLibraryCovers(id)
+            rollCovers[id] = []
+        }
+        return (bookmarks.roll(id: id), recordedURLs)
     }
 
     private static func copyStopText(_ error: Error, card: Card, folder: URL) -> String {

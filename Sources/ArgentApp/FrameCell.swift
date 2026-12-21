@@ -344,28 +344,3 @@ struct NoPreview: View {
         .accessibilityLabel("No preview")
     }
 }
-
-struct WellOutline: ViewModifier {
-    var isSelected: Bool
-    var isHovered = false
-    var outset: CGFloat = 3
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    func body(content: Content) -> some View {
-        content.overlay {
-            if isSelected || isHovered {
-                RoundedRectangle(cornerRadius: Graphite.Metric.thumbnailRadius + outset, style: .continuous)
-                    .strokeBorder(isSelected ? Graphite.selection : Graphite.ink(contrast == .increased ? 0.7 : 0.3),
-                                  lineWidth: isSelected ? Graphite.Metric.selectionWidth : 1)
-                    .padding(-outset)
-                    .allowsHitTesting(false)
-            }
-        }
-    }
-}
-
-extension View {
-    func wellOutline(isSelected: Bool, isHovered: Bool = false, outset: CGFloat = 3) -> some View {
-        modifier(WellOutline(isSelected: isSelected, isHovered: isHovered, outset: outset))
-    }
-}
