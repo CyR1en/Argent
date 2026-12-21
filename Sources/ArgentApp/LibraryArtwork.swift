@@ -1,25 +1,31 @@
 import ArgentRoll
 import SwiftUI
 
+struct LibraryCoverDisplay: Equatable, Sendable {
+    let image: CGImage
+    let completedSource: RollCoverStore.PreviewSource?
+}
+
 struct LibraryCoverPreview<Content: View>: View {
     let cover: RollCoverStore.Cover
     var priority: TaskPriority = .utility
-    let content: (CGImage) -> Content
+    let content: (LibraryCoverDisplay) -> Content
     @Environment(RollModel.self) private var model
-    @State private var loaded: (source: RollCoverStore.PreviewSource, image: CGImage)?
+    @State private var result: (source: RollCoverStore.PreviewSource, image: CGImage?)?
 
     var body: some View {
         let source = cover.source
-        let image = loaded.flatMap { $0.source == source ? $0.image : nil } ?? cover.thumbnail
-        content(image)
+        let current = result.flatMap { $0.source == source ? $0 : nil }
+        content(LibraryCoverDisplay(image: current?.image ?? cover.thumbnail, completedSource: current?.source))
             .task(id: source, priority: priority) {
                 guard !Task.isCancelled else { return }
-                loaded = nil
-                guard let source, let preview = await model.coverStore.preview(for: source),
-                      !Task.isCancelled else { return }
-                loaded = (source, preview)
+                result = nil
+                guard let source else { return }
+                let preview = await model.coverStore.preview(for: source)
+                guard !Task.isCancelled else { return }
+                result = (source, preview)
             }
-            .onDisappear { loaded = nil }
+            .onDisappear { result = nil }
     }
 }
 
@@ -301,8 +307,8 @@ struct LibraryArtwork: View {
 
     private func mosaicTile(_ cover: RollCoverStore.Cover, sampleIndex: Int) -> some View {
         ZStack {
-            LibraryCoverPreview(cover: cover) { image in
-                photo(image, blankFill: Graphite.placeholder,
+            LibraryCoverPreview(cover: cover) { display in
+                photo(display.image, blankFill: Graphite.placeholder,
                       zoom: isRowHovered && !reduceMotion ? 1.025 : 1.0)
             }
             .id(sampleIndex)

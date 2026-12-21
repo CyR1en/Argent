@@ -231,8 +231,8 @@ private struct RollQuickLook: View {
                 let stageShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
                 ZStack {
                     stageShape.fill(Graphite.well)
-                    LibraryCoverPreview(cover: cover, priority: .userInitiated) { image in
-                        Image(decorative: image, scale: 1)
+                    LibraryCoverPreview(cover: cover, priority: .userInitiated) { display in
+                        Image(decorative: display.image, scale: 1)
                             .resizable()
                             .interpolation(.high)
                             .scaledToFit()

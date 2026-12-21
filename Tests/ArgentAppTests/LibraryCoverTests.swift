@@ -300,19 +300,20 @@ import Testing
 
     private struct PreviewProbe: View {
         let id: UUID
-        let displayed: (CGImage) -> Void
+        let displayed: AsyncStream<LibraryCoverDisplay>.Continuation
         @Environment(RollModel.self) private var model
 
         var body: some View {
             if let cover = model.rollCovers[id]?.first {
-                LibraryCoverPreview(cover: cover) { image in
-                    Color.clear.onChange(of: ObjectIdentifier(image), initial: true) { displayed(image) }
+                LibraryCoverPreview(cover: cover) { display in
+                    Color.clear.onChange(of: display, initial: true) { displayed.yield(display) }
                 }
             }
         }
     }
 
-    @Test func switchingPreviewsShowsOnlyTheRequestedThumbnailUntilValidation() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func switchingPreviewsShowsOnlyTheRequestedThumbnailUntilValidation() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-view-preview-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -320,34 +321,40 @@ import Testing
         let store = model.coverStore, id = UUID()
         let pair = try #require(store.keep([Self.image(width: 640), Self.image(width: 720)], for: id))
         let first = try #require(pair.first), last = try #require(pair.last)
-        var displayed: [CGImage] = []
+        let (updates, signal) = AsyncStream<LibraryCoverDisplay>.makeStream()
+        defer { signal.finish() }
         model.rollCovers[id] = [first]
-        let probe = PreviewProbe(id: id) { displayed.append($0) }.environment(model)
-        let (window, host) = ContextMenuTests.window(probe)
+        let probe = PreviewProbe(id: id, displayed: signal).environment(model)
+        let (window, _) = ContextMenuTests.window(probe)
         defer { window.close() }
-        func waitForWidth(_ width: Int) async throws {
-            for _ in 0..<200 where displayed.last?.width != width {
-                try await Task.sleep(for: .milliseconds(10))
+        func imagesThroughValidation(of cover: RollCoverStore.Cover) async throws -> [CGImage] {
+            let source = try #require(cover.source)
+            var images: [CGImage] = []
+            for await display in updates {
+                images.append(display.image)
+                if display.completedSource == source { return images }
             }
-            try #require(displayed.last?.width == width)
+            throw CancellationError()
         }
-        try await waitForWidth(640)
-        #expect(displayed.first === first.thumbnail)
-        displayed.removeAll()
+        let initial = try await imagesThroughValidation(of: first)
+        #expect(initial.first === first.thumbnail)
+        #expect(initial.last?.width == 640)
+
         model.rollCovers[id] = [last]
-        try await waitForWidth(720)
-        #expect(displayed.first === last.thumbnail)
-        #expect(!displayed.contains { $0.width == 640 })
+        let switched = try await imagesThroughValidation(of: last)
+        #expect(switched.first === last.thumbnail)
+        #expect(switched.last?.width == 720)
+        #expect(!switched.contains { $0.width == 640 })
 
         try FileManager.default.removeItem(at: store.folder.appendingPathComponent("\(id)/00.jpg"))
         model.rollCovers[id] = [first]
-        try await waitForWidth(320)
-        ContextMenuTests.settle(host)
-        #expect(displayed.last === first.thumbnail)
+        let deleted = try await imagesThroughValidation(of: first)
+        #expect(deleted.allSatisfy { $0 === first.thumbnail })
+
         store.setAsideForUndo(id).restore()
         model.rollCovers[id] = [last]
-        ContextMenuTests.settle(host)
-        #expect(displayed.last === last.thumbnail)
+        let invalidated = try await imagesThroughValidation(of: last)
+        #expect(invalidated.allSatisfy { $0 === last.thumbnail })
     }
 
     @Test(arguments: [false, true])
