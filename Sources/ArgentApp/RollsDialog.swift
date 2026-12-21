@@ -209,19 +209,12 @@ private struct RollQuickLook: View {
     let name: String
     let covers: [RollCoverStore.Cover]
     @State var index: Int
-    @State private var fullPreview: (source: RollCoverStore.PreviewSource, image: CGImage)?
-    @Environment(RollModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let current = covers.isEmpty ? 0 : min(max(0, index), covers.count - 1)
         let cover = covers.isEmpty ? nil : covers[current]
-        let source = cover?.source
-        let displayed = cover?.displayImage(in: model.coverStore) { requested in
-            guard let fullPreview, fullPreview.source == requested else { return nil }
-            return fullPreview.image
-        }
         return VStack(spacing: 14) {
             HStack {
                 Text(verbatim: name)
@@ -233,20 +226,22 @@ private struct RollQuickLook: View {
                 CloseButton(help: "Close Quick Look") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
-            if let displayed {
+            if let cover {
                 let previewShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
                 let stageShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
                 ZStack {
                     stageShape.fill(Graphite.well)
-                    Image(decorative: displayed, scale: 1)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .clipShape(previewShape)
-                        .overlay { previewShape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.12), lineWidth: 1) }
-                        .shadow(color: Color.black.opacity(Graphite.isDark ? 0.35 : 0.12), radius: 10, y: 4)
-                        .padding(18)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    LibraryCoverPreview(cover: cover, priority: .userInitiated) { image in
+                        Image(decorative: image, scale: 1)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .clipShape(previewShape)
+                            .overlay { previewShape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.12), lineWidth: 1) }
+                            .shadow(color: Color.black.opacity(Graphite.isDark ? 0.35 : 0.12), radius: 10, y: 4)
+                            .padding(18)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityElement(children: .ignore)
@@ -264,13 +259,6 @@ private struct RollQuickLook: View {
                 ContentUnavailableView("No previews available", systemImage: "photo")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }
-        .task(id: source, priority: .userInitiated) {
-            guard !Task.isCancelled else { return }
-            fullPreview = nil
-            guard let source, let image = await model.coverStore.preview(for: source),
-                  !Task.isCancelled, model.coverStore.isCurrent(source) else { return }
-            fullPreview = (source, image)
         }
         .background {
             Button("Close Quick Look") { dismiss() }

@@ -285,15 +285,14 @@ extension RollModel {
     private func publishCovers(_ batch: CoverBatch, for id: UUID, generation: UUID) -> Bool {
         guard coverStore.isCurrent(generation, for: id) else { return false }
         coverReads.remove(id)
+        guard !Task.isCancelled else { return false }
         switch batch {
         case .empty:
-            guard !Task.isCancelled else { return false }
             if rollCovers[id] == nil { rollCovers[id] = [] }
         case .committed(let kept):
             coverUpgradesNeeded.remove(id)
             rollCovers[id] = kept
         case .fallback(let thumbnails):
-            guard !Task.isCancelled else { return false }
             coverUpgradesNeeded.insert(id)
             if (rollCovers[id] ?? []).allSatisfy({ $0.source == nil }) { rollCovers[id] = thumbnails }
         }

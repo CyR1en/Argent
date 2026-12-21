@@ -43,7 +43,6 @@ struct LibraryRollCell: View {
     @State private var overMenu = false
     @State private var hovered: Int?
     @State private var rowSpot = PointerSpot()
-    @State private var coverPreviews: [RollCoverStore.PreviewSource: CGImage] = [:]
 
     private static let rowSurfaceHorizontalInset: CGFloat = 12
     private static let rowSurfaceVerticalInset: CGFloat = 8
@@ -51,17 +50,6 @@ struct LibraryRollCell: View {
     private var isHighlighted: Bool { overRow || focused }
     private var offline: Bool { model.unavailableRolls.contains(roll.id) }
     private var covers: [RollCoverStore.Cover]? { model.rollCovers[roll.id] }
-    private var mosaicSources: [RollCoverStore.PreviewSource] {
-        guard layout == .covers, let covers else { return [] }
-        return LibrarySample.mosaic(count: covers.count, selected: hovered).compactMap { covers[$0].source }
-    }
-
-    private var displayedCovers: [CGImage]? {
-        guard layout == .covers else { return covers?.map(\.thumbnail) }
-        return covers?.map { cover in
-            cover.displayImage(in: model.coverStore) { coverPreviews[$0] }
-        }
-    }
 
     private var frameCount: String { roll.framesShown.map(RollModel.framesText) ?? "Not read yet" }
     private var canPreview: Bool { covers?.isEmpty == false }
@@ -72,7 +60,6 @@ struct LibraryRollCell: View {
     }
 
     var body: some View {
-        let sources = mosaicSources
         Group {
             switch layout {
             case .filmstrips: strip
@@ -96,20 +83,7 @@ struct LibraryRollCell: View {
             hovered = nil
             rowSpot.isInside = false
         }
-        .onDisappear {
-            rowSpot.isInside = false
-            coverPreviews = [:]
-        }
-        .task(id: sources, priority: .utility) {
-            let store = model.coverStore
-            var loaded: [RollCoverStore.PreviewSource: CGImage] = [:]
-            for source in sources {
-                guard !Task.isCancelled else { return }
-                loaded[source] = await store.preview(for: source)
-            }
-            guard !Task.isCancelled else { return }
-            coverPreviews = loaded.filter { store.isCurrent($0.key) }
-        }
+        .onDisappear { rowSpot.isInside = false }
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: overRow)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: focused)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: overMenu)
@@ -155,7 +129,7 @@ struct LibraryRollCell: View {
     }
 
     private var artwork: some View {
-        LibraryArtwork(layout: layout, covers: displayedCovers, frames: roll.framesShown, slots: metrics.slots,
+        LibraryArtwork(layout: layout, covers: covers, frames: roll.framesShown, slots: metrics.slots,
                        hovered: $hovered, peek: peek, isRowHovered: isHighlighted)
             .saturation(offline ? 0.42 : 1)
             .opacity(offline ? 0.63 : 1)

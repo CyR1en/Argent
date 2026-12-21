@@ -4,6 +4,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Observation
+import SwiftUI
 import Testing
 @testable import ArgentApp
 
@@ -256,6 +257,35 @@ import Testing
         #expect(!model.coverReads.contains(id))
     }
 
+    @Test func cancellingAfterTheJPEGCommitDoesNotPublishTheRead() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-cancel-cover-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = model(in: folder)
+        let id = try #require(model.bookmarks.addRoll(folder, origin: .inPlace)?.id)
+        model.coverUpgradesNeeded.insert(id)
+        let release = DispatchSemaphore(value: 0)
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let read = try #require(model.readCovers(for: id) {
+            signal.yield(())
+            release.wait()
+            return [Self.image(width: 720)]
+        })
+        for await _ in started { break }
+
+        // Hold the main actor until the background write has committed, before the read can publish.
+        let jpeg = model.coverStore.folder.appendingPathComponent("\(id)/00.jpg")
+        let deadline = ContinuousClock.now + .seconds(3)
+        release.signal()
+        while !FileManager.default.fileExists(atPath: jpeg.path), .now < deadline { usleep(1_000) }
+        read.cancel()
+        await read.value
+        try #require(model.coverStore.covers(for: id).count == 1)
+        #expect(!model.coverReads.contains(id))
+        #expect(model.rollCovers[id] == nil)
+        #expect(model.coverUpgradesNeeded.contains(id))
+    }
+
     @Test func emptyProductionFinishesWithoutPersisting() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-covers-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -268,25 +298,56 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: model.coverStore.folder.appendingPathComponent(id.uuidString).path))
     }
 
-    @Test func aRetainedPreviewFallsBackToItsThumbnailAfterFileOrRevisionChanges() async throws {
+    private struct PreviewProbe: View {
+        let id: UUID
+        let displayed: (CGImage) -> Void
+        @Environment(RollModel.self) private var model
+
+        var body: some View {
+            if let cover = model.rollCovers[id]?.first {
+                LibraryCoverPreview(cover: cover) { image in
+                    Color.clear.onChange(of: ObjectIdentifier(image), initial: true) { displayed(image) }
+                }
+            }
+        }
+    }
+
+    @Test func switchingPreviewsShowsOnlyTheRequestedThumbnailUntilValidation() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-view-preview-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let store = RollCoverStore(folder: folder), id = UUID()
+        let model = model(in: folder)
+        let store = model.coverStore, id = UUID()
         let pair = try #require(store.keep([Self.image(width: 640), Self.image(width: 720)], for: id))
         let first = try #require(pair.first), last = try #require(pair.last)
-        let firstSource = try #require(first.source), lastSource = try #require(last.source)
-        let firstPreview = try #require(await store.preview(for: firstSource))
-        let lastPreview = try #require(await store.preview(for: lastSource))
-        let retained = [firstSource: firstPreview, lastSource: lastPreview]
-        func displayed(_ cover: RollCoverStore.Cover) -> CGImage {
-            cover.displayImage(in: store) { retained[$0] }
+        var displayed: [CGImage] = []
+        model.rollCovers[id] = [first]
+        let probe = PreviewProbe(id: id) { displayed.append($0) }.environment(model)
+        let (window, host) = ContextMenuTests.window(probe)
+        defer { window.close() }
+        func waitForWidth(_ width: Int) async throws {
+            for _ in 0..<200 where displayed.last?.width != width {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(displayed.last?.width == width)
         }
-        #expect(displayed(first) === firstPreview)
-        try FileManager.default.removeItem(at: folder.appendingPathComponent("\(id)/00.jpg"))
-        #expect(displayed(first) === first.thumbnail)
-        #expect(displayed(last) === lastPreview)
+        try await waitForWidth(640)
+        #expect(displayed.first === first.thumbnail)
+        displayed.removeAll()
+        model.rollCovers[id] = [last]
+        try await waitForWidth(720)
+        #expect(displayed.first === last.thumbnail)
+        #expect(!displayed.contains { $0.width == 640 })
+
+        try FileManager.default.removeItem(at: store.folder.appendingPathComponent("\(id)/00.jpg"))
+        model.rollCovers[id] = [first]
+        try await waitForWidth(320)
+        ContextMenuTests.settle(host)
+        #expect(displayed.last === first.thumbnail)
         store.setAsideForUndo(id).restore()
-        #expect(displayed(last) === last.thumbnail)
+        model.rollCovers[id] = [last]
+        ContextMenuTests.settle(host)
+        #expect(displayed.last === last.thumbnail)
     }
 
     @Test(arguments: [false, true])

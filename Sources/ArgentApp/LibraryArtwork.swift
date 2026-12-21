@@ -1,10 +1,25 @@
 import ArgentRoll
 import SwiftUI
 
-extension RollCoverStore.Cover {
-    func displayImage(in store: RollCoverStore, preview: (RollCoverStore.PreviewSource) -> CGImage?) -> CGImage {
-        guard let source, let image = preview(source), store.isCurrent(source) else { return thumbnail }
-        return image
+struct LibraryCoverPreview<Content: View>: View {
+    let cover: RollCoverStore.Cover
+    var priority: TaskPriority = .utility
+    let content: (CGImage) -> Content
+    @Environment(RollModel.self) private var model
+    @State private var loaded: (source: RollCoverStore.PreviewSource, image: CGImage)?
+
+    var body: some View {
+        let source = cover.source
+        let image = loaded.flatMap { $0.source == source ? $0.image : nil } ?? cover.thumbnail
+        content(image)
+            .task(id: source, priority: priority) {
+                guard !Task.isCancelled else { return }
+                loaded = nil
+                guard let source, let preview = await model.coverStore.preview(for: source),
+                      !Task.isCancelled else { return }
+                loaded = (source, preview)
+            }
+            .onDisappear { loaded = nil }
     }
 }
 
@@ -71,7 +86,7 @@ enum LibraryArtworkFraming {
 
 struct LibraryArtwork: View {
     let layout: RollsLayout
-    let covers: [CGImage]?
+    let covers: [RollCoverStore.Cover]?
     let frames: Int?
     let slots: Int
     @Binding var hovered: Int?
@@ -98,7 +113,7 @@ struct LibraryArtwork: View {
         }
     }
 
-    private func strip(_ images: [CGImage], edges: Bool) -> some View {
+    private func strip(_ images: [RollCoverStore.Cover], edges: Bool) -> some View {
         let samples = LibrarySample.strip(count: images.count, frames: frames, slots: slots)
         let frameShape = RoundedRectangle(cornerRadius: edges ? 2.5 : 5, style: .continuous)
         let stripShape = RoundedRectangle(cornerRadius: edges ? 8 : 6, style: .continuous)
@@ -107,7 +122,7 @@ struct LibraryArtwork: View {
                 let sample = samples.indices.contains(slot) ? samples[slot] : nil
                 Group {
                     if let sample {
-                        negative(images[sample.index], index: sample.index, edges: edges)
+                        negative(images[sample.index].thumbnail, index: sample.index, edges: edges)
                     } else {
                         frameShape
                             .fill(edges ? Self.filmBlank : Graphite.placeholder)
@@ -191,7 +206,7 @@ struct LibraryArtwork: View {
             .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isRowHovered)
     }
 
-    private func mosaic(_ images: [CGImage]) -> some View {
+    private func mosaic(_ images: [RollCoverStore.Cover]) -> some View {
         let activeIndex = hovered ?? (isQuickLookHovered ? lastScrubIndex : nil)
         let samples = LibrarySample.mosaic(count: images.count, selected: activeIndex)
         let cardShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -284,12 +299,14 @@ struct LibraryArtwork: View {
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: images.isEmpty)
     }
 
-    private func mosaicTile(_ image: CGImage, sampleIndex: Int) -> some View {
+    private func mosaicTile(_ cover: RollCoverStore.Cover, sampleIndex: Int) -> some View {
         ZStack {
-            photo(image, blankFill: Graphite.placeholder,
-                  zoom: isRowHovered && !reduceMotion ? 1.025 : 1.0)
-                .id(sampleIndex)
-                .transition(.opacity)
+            LibraryCoverPreview(cover: cover) { image in
+                photo(image, blankFill: Graphite.placeholder,
+                      zoom: isRowHovered && !reduceMotion ? 1.025 : 1.0)
+            }
+            .id(sampleIndex)
+            .transition(.opacity)
         }
         .clipped()
         .brightness(isRowHovered ? 0.025 : 0)

@@ -411,7 +411,7 @@ private struct PendingRollRow: View {
                     .tint(Graphite.selection)
             }
             .frame(width: metrics.meta, alignment: .leading)
-            LibraryArtwork(layout: .filmstrips, covers: visible == 0 ? nil : Array(covers.prefix(visible)),
+            LibraryArtwork(layout: .filmstrips, covers: visible == 0 ? nil : covers.prefix(visible).map(RollCoverStore.Cover.init(thumbnail:)),
                            frames: total, slots: metrics.slots, hovered: .constant(nil), peek: { _ in })
                 .frame(height: metrics.stripHeight(edges: AppearanceSettings.shared.showsFilmEdges))
                 .allowsHitTesting(false)
@@ -507,6 +507,7 @@ private struct EmptyLibrary: View {
 
     private static let samples = ["TrainWindow", "CliffCoast", "Portrait", "DesertRoad", "NightDiner"]
         .compactMap { bundledProofPhotograph($0, subdirectory: "Resources/AppearanceSamples") }
+        .map(RollCoverStore.Cover.init(thumbnail:))
 
     var body: some View {
         VStack(spacing: 0) {

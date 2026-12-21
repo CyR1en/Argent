@@ -88,7 +88,7 @@ public final class RollCoverStore: @unchecked Sendable {
         return revisions[id] ?? 0
     }
 
-    public func isCurrent(_ source: PreviewSource) -> Bool {
+    func isCurrent(_ source: PreviewSource) -> Bool {
         guard SourceStamp.of(source.url) == source.stamp else { return false }
         return lock.withLock { revisionLocked(for: source.roll) == source.revision }
     }
