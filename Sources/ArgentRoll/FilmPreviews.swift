@@ -209,7 +209,10 @@ public final class FilmPreviews: @unchecked Sendable {
     private var cropSessionHits = 0
     private var cropSessionMisses = 0
     private var cropSessionGeneration: UInt64 = 0
-    private var maskInput: (key: String, picture: MaskInputPicture)?
+    /// Least recently used first, at most `maskInputsKept`: this frame's and the one stepped from.
+    private var maskInputs: [(key: String, picture: MaskInputPicture)] = []
+    private static let maskInputsKept = 2
+    private let maskInputWork = SharedWork<String, MaskInputPicture>()
     private var refinedOverlays: [(key: RefinedOverlayKey, values: [UInt8])] = []
     static let refinedOverlaysKept = 4
     private var refinedOverlayCounts = (made: 0, kept: 0)
@@ -1170,7 +1173,7 @@ public final class FilmPreviews: @unchecked Sendable {
 
     var heldBytes: Int {
         lock.withLock {
-            frameLinear.reduce(0) { $0 + $1.entry.heldBytes } + (maskInput?.picture.byteCount ?? 0)
+            frameLinear.reduce(0) { $0 + $1.entry.heldBytes } + maskInputs.reduce(0) { $0 + $1.picture.byteCount }
                 + refinedOverlays.reduce(0) { $0 + $1.values.count }
                 + (cropSessionFilm.map { $0.texture.width * $0.texture.height * 8 } ?? 0)
         }
@@ -1459,7 +1462,7 @@ public final class FilmPreviews: @unchecked Sendable {
             if diskCache != nil { linear.removeAllObjects() }
             frameLinear.removeAll()
             invalidateCropSession()
-            maskInput = nil
+            maskInputs.removeAll()
             refinedOverlays.removeAll()
         }
         decoder.trim()
@@ -1493,7 +1496,7 @@ public final class FilmPreviews: @unchecked Sendable {
             renderedImages.removeAll()
             frameLinear.removeAll()
             invalidateCropSession()
-            maskInput = nil
+            maskInputs.removeAll()
             refinedOverlays.removeAll()
             frameDecodes.removeAll()
             sheetDecodes.removeAll()
@@ -2104,10 +2107,29 @@ extension FilmPreviews {
     func maskInputPicture(_ request: MaskInputRequest, lens: LensSettings,
                           priority: Operation.QueuePriority = .high) async -> MaskInputPicture? {
         guard !Task.isCancelled, isCurrent(request) else { return nil }
+        if let kept = keptMaskInput(request, lens: lens) { return kept }
+        let made = await maskInputWork.value(for: "\(request.generation)|\(key(request.snapshot, lens: lens))") { [self] in
+            await makeMaskInputPicture(request, lens: lens, priority: priority)
+        }
+        return Task.isCancelled ? nil : made
+    }
+
+    private func keptMaskInput(_ request: MaskInputRequest, lens: LensSettings) -> MaskInputPicture? {
+        let key = cachedKey(request.snapshot.frame, lens: lens, source: request.snapshot.source)
+        return lock.withLock {
+            guard decodeGeneration == request.generation, let index = maskInputs.firstIndex(where: { $0.key == key }) else { return nil }
+            let found = maskInputs.remove(at: index)
+            maskInputs.append(found)
+            return found.picture
+        }
+    }
+
+    private func makeMaskInputPicture(_ request: MaskInputRequest, lens: LensSettings,
+                                      priority: Operation.QueuePriority) async -> MaskInputPicture? {
+        if let kept = keptMaskInput(request, lens: lens) { return kept }
         let snapshot = request.snapshot, generation = request.generation
         let frame = snapshot.frame
         let decodeKey = cachedKey(frame, lens: lens, source: snapshot.source)
-        if let kept = lock.withLock({ decodeGeneration == generation ? maskInput : nil }), kept.key == decodeKey { return kept.picture }
         let held = peekFrameEntry(decodeKey).flatMap { entry in
             MaskInputPicture.canBeMade(fromDecodeLongSide: entry.longSide, scale: entry.frame.scale) && entry.source != nil ? entry : nil
         }
@@ -2146,7 +2168,10 @@ extension FilmPreviews {
             guard let picture, !halted(), SourceStamp.of(frame.url) == snapshot.source, snapshot.membersAreCurrent else { return nil }
             return lock.withLock {
                 guard !stopped(), decodeGeneration == generation else { return nil }
-                maskInput = (keepKey(frame, madeFrom: entry), picture)
+                let key = keepKey(frame, madeFrom: entry)
+                maskInputs.removeAll { $0.key == key }
+                maskInputs.append((key, picture))
+                if maskInputs.count > Self.maskInputsKept { maskInputs.removeFirst() }
                 return picture
             }
         }

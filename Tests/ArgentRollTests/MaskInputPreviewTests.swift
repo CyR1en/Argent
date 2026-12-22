@@ -1,5 +1,6 @@
 import ArgentCore
 import Foundation
+import Synchronization
 import Testing
 @testable import ArgentRoll
 
@@ -54,5 +55,36 @@ import Testing
         #expect(mean < 3)
         large.removeAll()
         #expect(large.heldBytes == 0)
+    }
+
+    @Test(.enabled(if: MaskInputPreviewTests.hasSamples))
+    func askersAtOnceShareOneDecodeAndTheFrameSteppedFromIsKept() async throws {
+        let frames = await RollScanner.scan(Self.samples).frames
+        let first = try #require(frames.first { $0.name.contains("DSC06673") })
+        let second = try #require(frames.first { $0.name.contains("DSC06674") })
+        let films = try FilmPreviews(stocks: [], decoderChoices: DecoderChoices(route: .apple))
+        let decodes = Mutex(0)
+        films.observeWork = { event in
+            if event.hasPrefix("mask-input-decode"), event.hasSuffix("+") { decodes.withLock { $0 += 1 } }
+        }
+        async let one = films.maskInputPicture(first, lens: .default)
+        async let two = films.maskInputPicture(first, lens: .default)
+        async let left = films.maskInputPicture(first, lens: .default)
+        let asked = await (one, two, left)
+        let picture = try #require(asked.0)
+        #expect(asked.1?.image === picture.image && asked.2?.image === picture.image)
+        #expect(decodes.withLock { $0 } == 1)
+
+        _ = try #require(await films.maskInputPicture(second, lens: .default))
+        #expect(await films.maskInputPicture(first, lens: .default)?.image === picture.image)
+        #expect(decodes.withLock { $0 } == 2)
+
+        films.trimForDevelop()
+        #expect(films.heldBytes == 0)
+        let leaving = Task { await films.maskInputPicture(first, lens: .default) }
+        async let staying = films.maskInputPicture(first, lens: .default)
+        leaving.cancel()
+        #expect(await leaving.value == nil)
+        #expect(await staying?.digest == picture.digest)
     }
 }
