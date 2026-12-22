@@ -47,10 +47,14 @@ enum AgentFrameLook {
         else { throw AgentCode.stockMissing }
         let committed = AgentReferences.committedEdit(for: frame, in: model)
         var edit = startingPoint ? committed?.startingPointForComparison : committed
+        if let trial, let held = edit?.adjustments {
+            edit?.adjustments = try trial.applying(to: held, for: frame)
+            // Saving an edit that changes nothing drops it, and with it the Auto and stock it was pinned to.
+            if edit?.isEmpty == true { edit = nil }
+        }
         let (resolved, digest) = model.archivedBaselineStock(for: usePinnedStock ? edit : nil,
                                                             installed: installedStock, digest: installedDigest)
         try trial?.checkBalance(on: resolved)
-        if let trial, let held = edit?.adjustments { edit?.adjustments = try trial.applying(to: held, for: frame) }
         let aim = model.printAim(for: frame)
         var settings = try DevelopmentResolver.resolve(
             stock: resolved, stockDigest: digest, controls: model.controls(for: frame), aim: aim,
@@ -60,8 +64,10 @@ enum AgentFrameLook {
         )
         if edit == nil, let trial, !trial.isEmpty {
             let adjustments = try trial.applying(to: .identity, for: frame)
-            if resolved.monochrome == nil { settings.labBalance += adjustments.balance.paperStops }
-            settings.manual = try ManualRenderSettings(adjustments: adjustments, referenceStops: aim.level, version: settings.manual.version)
+            if !adjustments.isIdentity {
+                if resolved.monochrome == nil { settings.labBalance += adjustments.balance.paperStops }
+                settings.manual = try ManualRenderSettings(adjustments: adjustments, referenceStops: aim.level, version: settings.manual.version)
+            }
         }
         settings.outputGamut = model.outputGamut(for: frame)
         return .film(stock: stock, settings: settings, stockOverride: digest == installedDigest ? nil : (resolved, digest))

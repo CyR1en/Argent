@@ -385,8 +385,12 @@ private struct BatchFrameAdjustment {
         let now = AgentResultBuilder.double(current)
         let value = Float(now + delta)
         guard range.contains(value) else {
-            let minimum = ((Double(range.lowerBound) - now) * 1e6).rounded() / 1e6
-            let maximum = ((Double(range.upperBound) - now) * 1e6).rounded() / 1e6
+            // Six decimals, and never so many that the limit itself would be refused.
+            func room(to bound: Float) -> Double {
+                let exact = (Double(bound) - now) * 1e6, near = exact.rounded() / 1e6
+                return range.contains(Float(now + near)) ? near : exact.rounded(.towardZero) / 1e6
+            }
+            let minimum = room(to: range.lowerBound), maximum = room(to: range.upperBound)
             throw AgentFrameEditRefusal(code: .outOfRange, fields: [
                 "field": .string("arguments.\(group)_offset.\(key)"),
                 "minimum": .number(minimum), "maximum": .number(maximum),

@@ -414,24 +414,30 @@ struct AgentBatchTests {
                 return try #require(AgentEditedPart(rawValue: raw))
             }
         }
+        func edit(_ patch: AgentObject) async throws {
+            let result = try fixture.outcomes(await fixture.adjust([fixture.reference(frame)], patch))[0]
+            #expect(result["outcome"] == .string("applied"), "\(result)")
+        }
+        // Other tests save the roll's output, and a frame's own grain is dropped where it is the roll's.
+        let grain: OutputSettings.Grain = model.output.grain == .off ? .natural : .off
         #expect(try parts().isEmpty)
-        _ = try await fixture.adjust([fixture.reference(frame)], [
+        try await edit([
             "lens": .object(["vignetting": .object(["amount": .integer(-12)])]),
             "geometry": .object(["crop": .object(["x": .number(0.1), "y": .number(0.1), "width": .number(0.8), "height": .number(0.8)])]),
         ])
         #expect(try parts() == [.lens, .geometry])
 
-        _ = try await fixture.adjust([fixture.reference(frame)], [
+        try await edit([
             "light": .object(["contrast": .integer(3)]), "presence": .object(["clarity": .integer(3)]),
-            "balance": .object(["warmth": .integer(3)]), "look": .object(["grain": .string("off")]),
+            "balance": .object(["warmth": .integer(3)]), "look": .object(["grain": .string(grain.rawValue)]),
             "curves": .object(["red": .object(["regions": .object(["lights": .integer(3)])])]),
         ])
         #expect(try parts() == [.light, .presence, .balance, .curves, .lens, .geometry, .look])
-        var edit = try #require(model.manualEdits[frame.url])
-        edit.adjustments = .identity.settingMasks(try MaskSet(masks: [
+        var masked = try #require(model.manualEdits[frame.url])
+        masked.adjustments = .identity.settingMasks(try MaskSet(masks: [
             Mask(components: [MaskComponent(shape: .linear(.init(full: .init(x: 0, y: 0), zero: .init(x: 1, y: 1))))]),
         ]))
-        model.manualEdits[frame.url] = edit
+        model.manualEdits[frame.url] = masked
         #expect(try parts() == [.masks, .look])
     }
 
@@ -468,6 +474,22 @@ struct AgentBatchTests {
         let edge = try await fixture.adjust([fixture.reference(frame)], ["light_offset": .object(["exposure": .number(0.1)])])
         #expect(try fixture.outcomes(edge)[0]["outcome"] == .string("applied"))
         #expect(fixture.model.manualAdjustments(for: frame).exposureEV == 5)
+    }
+
+    @Test(arguments: [1.0 / 3, 2.0 / 3, -1.0 / 7, 4.123_456_7])
+    func theLimitsOfARefusedOffsetAreAccepted(exposure: Double) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        for name in ["minimum", "maximum"] {
+            _ = try await fixture.adjust([fixture.reference(frame)], ["light": .object(["exposure": .number(exposure)])])
+            let far: AgentObject = ["light_offset": .object(["exposure": .number(name == "minimum" ? -10 : 10)])]
+            let refused = try fixture.outcomes(await fixture.adjust([fixture.reference(frame)], far))[0]
+            let limit = try #require(refused[name])
+            let applied = try await fixture.adjust([fixture.reference(frame)], ["light_offset": .object(["exposure": limit])])
+            #expect(try fixture.outcomes(applied)[0]["outcome"] == .string("applied"), "\(name) \(limit)")
+            #expect(abs(abs(fixture.model.manualAdjustments(for: frame).exposureEV) - 5) < 0.00001)
+        }
     }
 
     @Test func curvesAndHuePairsReplaceWholeAndLookFollowsTheRollAgain() async throws {
