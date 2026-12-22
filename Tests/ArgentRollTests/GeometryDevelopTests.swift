@@ -1,8 +1,8 @@
-import ArgentCore
 import CoreGraphics
 import Foundation
 import ImageIO
 import Testing
+@testable import ArgentCore
 @testable import ArgentRoll
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
@@ -299,6 +299,23 @@ struct GeometryDevelopTests {
         #expect(FilmPreviews.frameDecodeSide(forPixels: 1000, geometry: crop) == 2000)
         #expect(FilmPreviews.frameDecodeSide(forPixels: 1000, geometry: crop, cropped: false) == 1000)
         #expect(FilmPreviews.frameDecodeSide(forPixels: 7008, geometry: crop) == 7008)
+    }
+
+    @Test func aCropOfItsDecodeHasThePixelsAskedFor() throws {
+        for (width, height) in [(0.98, 0.98), (0.8, 0.8), (0.77, 0.77), (0.5, 1), (0.49, 0.98), (0.3, 0.6)] as [(Float, Float)] {
+            for turns in [0, 1] {
+                let geometry = try GeometrySettings(crop: .init(width: turns == 0 ? width : height, height: turns == 0 ? height : width),
+                                                    orientation: .init(quarterTurns: turns))
+                let missed = (200...1536).filter { pixels in
+                    let side = FilmPreviews.frameDecodeSide(forPixels: pixels, geometry: geometry)
+                    let decode = InHouseDecoder.scaledSize(width: 7008, height: 4672, scale: Float(side) / 7008)
+                    let (long, short) = (decode.width, decode.height)
+                    let crop = geometry.crop.pixelSize(canvasWidth: turns == 0 ? long : short, canvasHeight: turns == 0 ? short : long)
+                    return max(crop.width, crop.height) != pixels
+                }
+                #expect(missed.isEmpty, "\(width) by \(height), \(turns) turns: \(missed.prefix(5))")
+            }
+        }
     }
 
     @Test func frameDecodeSideAccountsForCanvasAspectAndActualSize() throws {
