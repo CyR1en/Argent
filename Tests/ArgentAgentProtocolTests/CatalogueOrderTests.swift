@@ -15,6 +15,26 @@ struct CatalogueOrderTests {
         #expect(AgentCatalogue.all.map(\.name) == stageOne + stageTwo + stageThree)
     }
 
+    @Test func aSchemaTheListShortensIsStillCheckedWhole() throws {
+        func child(_ schema: AgentObject, _ path: [String]) throws -> AgentObject {
+            try path.reduce(schema) { try #require($0["properties"]?.object?[$1]?.object) }
+        }
+        let short = [("adjust_frames", ["curves", "blue"], ["curves", "tone"]),
+                     ("view_frame", ["try_settings", "geometry"], nil), ("view_frame", ["try_settings", "light"], nil)]
+            as [(String, [String], [String]?)]
+        for (name, path, like) in short {
+            let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == name })
+            let listed = try child(tool.inputSchema.listedJSON(at: .two), path), whole = try child(tool.inputSchema.json(at: .two), path)
+            #expect(listed["type"] == .string("object") && listed["properties"] == nil && whole["properties"] != nil)
+            if let like { #expect(try child(tool.inputSchema.listedJSON(at: .two), like) == whole) }
+            let unknown = path.reversed().reduce(AgentValue.object(["other": .integer(1)])) { .object([$1: $0]) }
+            var arguments = try #require(unknown.object)
+            if name == "adjust_frames" { arguments["references"] = tool.example?.arguments["references"] }
+            let issue = MCPValidation.validate(.object(arguments), against: tool.inputSchema.json(at: .two))
+            #expect(issue?.field == "arguments.\(path.joined(separator: ".")).other")
+        }
+    }
+
     @Test func stageOneListKeepsItsOriginalWireBytes() throws {
         func entry(_ tool: ToolDescriptor) -> AgentObject {
             ["name": .string(tool.name), "description": .string(tool.description),

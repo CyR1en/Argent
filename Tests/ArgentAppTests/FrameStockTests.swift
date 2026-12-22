@@ -376,7 +376,7 @@ import Testing
             #expect(model.previewStock(for: frame, stock: stockIndex)?.digest == legacyDigest)
             #expect(model.filmStockKey(for: frame, at: stockIndex)?.digest == legacyDigest)
             for starting in [true, false] {
-                let look = try AgentFrameLook.film(for: frame, stock: stockIndex, startingPoint: starting, exposure: nil, in: model)
+                let look = try AgentFrameLook.film(for: frame, stock: stockIndex, startingPoint: starting, in: model)
                 guard case .film(_, let settings, let pin) = look else {
                     Issue.record("Expected the archived film")
                     return

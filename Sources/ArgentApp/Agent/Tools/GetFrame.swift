@@ -47,6 +47,7 @@ extension AgentToolHandler {
             "presence": .object(AgentObject(uniqueKeysWithValues: Presence.Control.allCases.map {
                 ($0.rawValue, AgentResultBuilder.decimal(adjustments.presence.value(for: $0)))
             })),
+            "balance": AgentResultBuilder.balance(adjustments.balance),
             "curves": .object(AgentObject(uniqueKeysWithValues: ToneCurves.Channel.allCases.map { channel in
                 let curve = adjustments.curves.curve(for: channel)
                 return (channel.rawValue, .object([

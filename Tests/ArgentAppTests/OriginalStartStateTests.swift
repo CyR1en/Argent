@@ -57,7 +57,7 @@ import Testing
             #expect(edited.labBalance != before.labBalance)
             #expect(model.automaticSettings(for: frame, stock: stock) == before)
             for starting in [true, false] {
-                let look = try AgentFrameLook.film(for: frame, stock: stock, startingPoint: starting, exposure: nil, in: model)
+                let look = try AgentFrameLook.film(for: frame, stock: stock, startingPoint: starting, in: model)
                 guard case .film(_, let settings, _) = look else {
                     Issue.record("Expected the frame's film")
                     return

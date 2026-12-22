@@ -1,4 +1,6 @@
 import ArgentAgent
+import ArgentCore
+import ArgentRoll
 import Foundation
 import os
 
@@ -29,6 +31,28 @@ enum AgentResultBuilder {
 
     static func double(_ value: Float) -> Double { Double(value.description) ?? Double(value) }
 
+    static func balance(_ balance: PrintBalance) -> AgentValue {
+        .object(AgentObject(uniqueKeysWithValues: PrintBalance.Control.allCases.map { ($0.rawValue, decimal(balance.value(for: $0))) }))
+    }
+
+    /// The parts of a frame's committed edit and its own look, named without their values.
+    @MainActor
+    static func editedParts(of frame: Frame, in model: RollModel) -> AgentValue {
+        var parts: Set<AgentEditedPart> = []
+        if let edit = AgentReferences.committedEdit(for: frame, in: model) {
+            if edit.baseline.origin == .original { parts.insert(.startingPoint) }
+            let held = edit.adjustments.heldParts
+            let named: [(ManualAdjustments.Parts, AgentEditedPart)] = [
+                (.light, .light), (.presence, .presence), (.balance, .balance), (.curves, .curves), (.lens, .lens), (.geometry, .geometry),
+            ]
+            for (part, name) in named where held.contains(part) { parts.insert(name) }
+            if !edit.adjustments.lens.removals.isEmpty { parts.insert(.removals) }
+            if !edit.adjustments.masks.masks.isEmpty { parts.insert(.masks) }
+        }
+        if !model.frameControls(frame).isEmpty { parts.insert(.look) }
+        return .array(AgentEditedPart.allCases.filter(parts.contains).map { .string($0.rawValue) })
+    }
+
     static func optionalLabel(_ value: String?) -> AgentValue { value.map { label($0) } ?? .null }
 
     enum RefusalAdvice: String {
@@ -39,11 +63,16 @@ enum AgentResultBuilder {
         case renderingPreviews = "Argent is preparing other previews. Wait for them to finish, then try again."
         case preparingDevelop = "Argent is preparing the roll for develop. Wait a moment, then try again."
         case retryAdjustmentPreparation = "Ask the person to use Retry in this frame’s Adjust inspector. Read the frame again if preparation succeeds."
+        case balanceOnMonochrome = "This frame's stock is black-and-white, where Warmth and Magenta have no effect. Leave balance out for this frame."
+        case cropShapeDoesNotFit = "No crop of that shape fits this frame. Use a shape nearer the frame's own, or less straighten or warp."
+        case cropLeavesPicture = "Keep crop inside the transformed image, omit crop to auto-constrain, or set constrain_to_image to false."
 
         var code: AgentCode {
             switch self {
             case .restoringRoll: .notReady
             case .retryAdjustmentPreparation: .sourceUnavailable
+            case .balanceOnMonochrome, .cropShapeDoesNotFit: .invalidArguments
+            case .cropLeavesPicture: .outOfRange
             default: .appBusy
             }
         }

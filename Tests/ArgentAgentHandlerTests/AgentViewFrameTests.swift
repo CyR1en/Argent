@@ -300,6 +300,74 @@ struct AgentViewFrameTests {
         #expect(!undo.canUndo && !undo.canRedo)
     }
 
+    @Test func aTriedEditIsThePictureTheSameEditGives() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let settled = fixture.frames[0], untouched = fixture.frames[1]
+        _ = try await fixture.adjust([fixture.reference(settled)], [
+            "light": .object(["contrast": .integer(12), "exposure": .number(0.3)]),
+            "geometry": .object(["straighten": .number(-1.31)]),
+        ])
+        let trial: AgentObject = [
+            "light": .object(["exposure": .number(0.7)]), "presence": .object(["clarity": .integer(-8)]),
+            "balance": .object(["warmth": .integer(9)]),
+            "geometry": .object(["crop_to": .object(["aspect": .string("3:4"), "center": .object(["x": .number(0.35), "y": .number(0.5)])])]),
+        ]
+        for frame in [settled, untouched] {
+            var seen: [DevelopSettings] = []
+            func view(_ arguments: AgentObject) async throws -> AgentToolResult {
+                let reference = try fixture.reference(frame)
+                let context = AgentToolContext(model: model, state: fixture.state, connectionID: fixture.connection,
+                                               openingID: reference.openingID, stage: .two,
+                                               deadline: ContinuousClock.now.advanced(by: .seconds(20)),
+                                               checkAccess: { _ in }, reportProgress: { _, _ in })
+                let handler = AgentFrameView.handler { _, request in
+                    guard case .film(_, let settings, _) = request.picture else { throw AgentCode.internalError }
+                    seen.append(settings)
+                    return .init(image: try Self.picture(width: 32, height: 32), source: try #require(SourceStamp.of(frame.url)))
+                }
+                let result = try await handler.run(.init(tool: "view_frame", arguments: ["reference": reference.value]
+                    .merging(arguments) { $1 }), context)
+                let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "view_frame" })
+                return AgentResultBuilder.build(result, for: descriptor, stage: .two)
+            }
+            let before = model.manualAdjustments(for: frame), edits = model.manualEdits[frame.url]
+            let tried = try await view(["try_settings": .object(trial)])
+            try #require(tried.code == nil)
+            #expect(model.manualAdjustments(for: frame) == before && model.manualEdits[frame.url] == edits)
+
+            let written = try await fixture.adjust([fixture.reference(frame)], trial)
+            #expect(try fixture.outcomes(written)[0]["outcome"] == .string("applied"))
+            let after = try await view([:])
+            #expect(after.fields["geometry"] == nil)
+            #expect(tried.fields["geometry"] == AgentGeometryCodec.encode(model.manualAdjustments(for: frame).geometry))
+            try #require(seen.count == 2)
+            #expect(seen[0] == seen[1])
+        }
+    }
+
+    @Test func triedSettingsAreRefusedByTheirOwnField() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        func refuse(_ trial: AgentObject) async throws -> AgentToolResult {
+            try await fixture.run(["reference": fixture.reference.value, "try_settings": .object(trial)], stage: .two) { _, _ in
+                Issue.record("Refused settings reached the renderer")
+                throw AgentCode.internalError
+            }
+        }
+        let twice = try await refuse(["exposure": .integer(1), "light": .object(["exposure": .integer(1)])])
+        #expect(twice.code == .invalidArguments && twice.fields["field"] == .string("try_settings.exposure"))
+        let far = try await refuse(["light": .object(["contrast": .integer(120)])])
+        #expect(far.code == .outOfRange && far.fields["field"] == .string("try_settings.light.contrast"))
+        #expect(far.fields["maximum"] == .integer(100))
+        let outside = try await refuse(["geometry": .object([
+            "straighten": .integer(20), "crop": .object(["x": .integer(0), "y": .integer(0), "width": .integer(1), "height": .integer(1)]),
+        ])])
+        #expect(outside.code == .outOfRange && outside.fields["field"] == .string("try_settings.geometry.crop"))
+        #expect(outside.fields["next"] == .string(AgentResultBuilder.RefusalAdvice.cropLeavesPicture.rawValue))
+    }
+
     @Test func onlyLaterStagesSeeAnUnopenedFrameOrItsCover() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }

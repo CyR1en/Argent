@@ -41,14 +41,16 @@ enum AgentFrameLook {
     }
 
     @MainActor
-    static func film(for frame: Frame, stock: Int, startingPoint: Bool, exposure: Float?,
+    static func film(for frame: Frame, stock: Int, startingPoint: Bool, trial: AgentFrameValues? = nil,
                      usePinnedStock: Bool = true, in model: RollModel) throws -> OffWindowPreviews.Picture {
         guard let installedStock = model.installedStocks[safe: stock], let installedDigest = model.stockDigests[safe: stock]
         else { throw AgentCode.stockMissing }
         let committed = AgentReferences.committedEdit(for: frame, in: model)
-        let edit = startingPoint ? committed?.startingPointForComparison : committed
+        var edit = startingPoint ? committed?.startingPointForComparison : committed
         let (resolved, digest) = model.archivedBaselineStock(for: usePinnedStock ? edit : nil,
                                                             installed: installedStock, digest: installedDigest)
+        try trial?.checkBalance(on: resolved)
+        if let trial, let held = edit?.adjustments { edit?.adjustments = try trial.applying(to: held, for: frame) }
         let aim = model.printAim(for: frame)
         var settings = try DevelopmentResolver.resolve(
             stock: resolved, stockDigest: digest, controls: model.controls(for: frame), aim: aim,
@@ -56,11 +58,10 @@ enum AgentFrameLook {
             halation: OutputSettings.halationAmount(model.halation(for: frame)), grainSeed: frame.grainSeed,
             isStockTrial: !usePinnedStock
         )
-        if let exposure {
-            let adjustments = try settings.manual.adjustments.setting(.exposure, to: exposure)
-            settings.manual = try ManualRenderSettings(adjustments: adjustments,
-                                                       referenceStops: edit?.baseline.aim.level ?? aim.level,
-                                                       version: edit?.curveVersion ?? settings.manual.version)
+        if edit == nil, let trial, !trial.isEmpty {
+            let adjustments = try trial.applying(to: .identity, for: frame)
+            if resolved.monochrome == nil { settings.labBalance += adjustments.balance.paperStops }
+            settings.manual = try ManualRenderSettings(adjustments: adjustments, referenceStops: aim.level, version: settings.manual.version)
         }
         settings.outputGamut = model.outputGamut(for: frame)
         return .film(stock: stock, settings: settings, stockOverride: digest == installedDigest ? nil : (resolved, digest))

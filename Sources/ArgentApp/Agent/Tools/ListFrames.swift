@@ -125,6 +125,7 @@ private func frameListItem(_ frame: Frame, reference: AgentFrameReference, previ
         } ?? .null,
         "flagged": .bool(model.isFlagged(frame)),
         "edited": .bool(!own.isEmpty || edit != nil),
+        "edited_parts": AgentResultBuilder.editedParts(of: frame, in: model),
         "has_own_stock": .bool(own.stock != nil),
         "has_develop_receipt": .bool(model.manualRecipes[frame.url]?.develops.isEmpty == false),
         "has_issue": .bool(hasIssue),

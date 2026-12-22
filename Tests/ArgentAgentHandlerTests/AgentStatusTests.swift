@@ -69,6 +69,7 @@ struct AgentStatusTests {
         #expect(open["can_adjust"] == .bool(false))
         #expect(try agentTestObject(open["light"])["exposure"] == .number(1.25))
         #expect(try agentTestObject(open["presence"])["texture"] == .number(-3))
+        #expect(open["edited_parts"] == .array([.string("light"), .string("presence")]))
         #expect(result.fields["permissions"] == .object(["change_edits": .bool(true), "see_previews": .bool(false)]))
         #expect(result.fields["newest_step"] == .string(mine.id.uuidString))
         #expect(try agentTestObject(result.fields["newest_job"])["id"] == .string(last.id.uuidString))

@@ -575,6 +575,17 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
         (try? GeometrySolver.constrainedCrop(self, sourceWidth: sourceWidth, sourceHeight: sourceHeight)) ?? crop
     }
 
+    /// These settings with the largest crop of their aspect lock the picture holds, as near `centre` as it fits. The centre is in the
+    /// crop's fractions of the canvas.
+    public func settingLargestCrop(around centre: MaskPoint, sourceWidth: Int, sourceHeight: Int) throws -> GeometrySettings {
+        let crop = try GeometrySolver.constrainedCrop(self, sourceWidth: sourceWidth, sourceHeight: sourceHeight, around: centre)
+        let canvas = try ResolvedGeometry(self, sourceWidth: sourceWidth, sourceHeight: sourceHeight, applyCrop: false)
+        guard !constrainToImage || canvas.containsCrop(crop) else {
+            throw ManualDevelopmentError.invalidGeometry("No crop of this shape fits inside this warp.")
+        }
+        return settingCrop(crop)
+    }
+
     public func constrained(sourceWidth: Int, sourceHeight: Int) -> GeometrySettings {
         constrainToImage ? settingCrop(constrainedCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight)) : self
     }

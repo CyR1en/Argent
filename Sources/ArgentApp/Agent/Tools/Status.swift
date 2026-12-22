@@ -31,6 +31,7 @@ extension AgentToolHandler {
                 "name": AgentResultBuilder.label(frame.name),
                 "light": .object(AgentObject(uniqueKeysWithValues: light)),
                 "presence": .object(AgentObject(uniqueKeysWithValues: presence)),
+                "edited_parts": AgentResultBuilder.editedParts(of: frame, in: model),
                 "can_adjust": .bool(busy == nil && !model.agentFrameHasGesture(frame) && model.canAdjust(frame)),
             ])
         } else {

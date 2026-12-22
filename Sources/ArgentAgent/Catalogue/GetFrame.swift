@@ -33,6 +33,7 @@ extension AgentCatalogue {
             ])),
             "light": readRequired(.object(light)),
             "presence": readRequired(.object(presence)),
+            "balance": readRequired(.object(["warmth": slider, "magenta": slider])),
             "curves": readRequired(.object(Dictionary(uniqueKeysWithValues: ["tone", "red", "green", "blue"].map {
                 ($0, readRequired(channelCurve))
             }))),
@@ -82,6 +83,7 @@ extension AgentCatalogue {
             "starting_point": .object(["kind": .string("auto"), "pinned": .bool(false), "aim": .null]),
             "light": .object(light.mapValues { _ in .number(0) }),
             "presence": .object(presence.mapValues { _ in .number(0) }),
+            "balance": .object(["warmth": .number(0), "magenta": .number(0)]),
             "curves": .object(Dictionary(uniqueKeysWithValues: ["tone", "red", "green", "blue"].map {
                 ($0, .object([
                     "points": .array([

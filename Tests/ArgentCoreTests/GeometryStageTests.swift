@@ -297,6 +297,37 @@ import Testing
         #expect(loose.constrained(sourceWidth: 600, sourceHeight: 400) == loose)
     }
 
+    @Test func theLargestCropAroundAPointKeepsItsShapeAndStaysInside() throws {
+        let start = try G(crop: .init(x: 0.4, y: 0.4, width: 0.1, height: 0.1), aspectLock: .threeByFour)
+        func crop(_ x: Float, _ y: Float = 0.5, of settings: G = start) throws -> G.CropRect {
+            try settings.settingLargestCrop(around: MaskPoint(x: x, y: y), sourceWidth: 6000, sourceHeight: 4000).crop
+        }
+        let aside = try crop(0.6)
+        #expect(abs(aside.x - 0.35) < 1e-6 && aside.y == 0 && aside.width == 0.5 && aside.height == 1)
+        #expect(try crop(0.02, 0.9) == .init(x: 0, y: 0, width: 0.5, height: 1))
+        #expect(try crop(1, 0) == .init(x: 0.5, y: 0, width: 0.5, height: 1))
+        #expect(try crop(0.3, of: start.settingAspectLock(.original)) == .full)
+        #expect(throws: ManualDevelopmentError.self) { try crop(0.5, of: start.settingAspectLock(.custom(width: 90, height: 1))) }
+
+        for (width, height) in [(6000, 4000), (4000, 6000)] {
+            for (degrees, tilt) in [(-1.31, .identity), (12, .identity), (0, try .init(vertical: 30)), (3, try .init(horizontal: -40))]
+                as [(Float, G.Perspective)] {
+                let settings = try start.settingStraighten(degrees).settingPerspective(tilt)
+                for x: Float in [0.1, 0.5, 0.8] {
+                    let fit = try settings.settingLargestCrop(around: MaskPoint(x: x, y: 0.5), sourceWidth: width, sourceHeight: height)
+                    let resolved = try ResolvedGeometry(fit, sourceWidth: width, sourceHeight: height)
+                    #expect(resolved.containsCrop(fit.crop))
+                    #expect(abs(Double(resolved.outputWidth) / Double(resolved.outputHeight) - 0.75) < 1e-3)
+                    let centred = settings.settingCrop(.full).constrainedCrop(sourceWidth: width, sourceHeight: height)
+                    #expect(fit.crop.height >= centred.height - 1e-4)
+                }
+            }
+        }
+        let turned = try start.settingStraighten(-1.31)
+        #expect(try abs(crop(0.4, of: turned).midX - 0.4) < 0.01)
+        #expect(try crop(0.4, of: turned.settingConstrainToImage(false)) == .init(x: 0.15, y: 0, width: 0.5, height: 1))
+    }
+
     @Test func singularWarpsAreRefused() throws {
         let wedge = try G.CornerQuad(topLeft: MaskPoint(x: 0.45, y: 0.4), topRight: MaskPoint(x: 0.55, y: 0.4),
                                      bottomRight: MaskPoint(x: 1, y: 1), bottomLeft: MaskPoint(x: 0, y: 1))

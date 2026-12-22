@@ -12,6 +12,9 @@ struct GuideBudgetTests {
         #expect(guide.contains("internal_error"))
         #expect(guide.contains("view_roll") == (stage >= .two))
         #expect(guide.contains("develop_status") == (stage >= .three))
+        #expect(guide.contains("Argent has Warmth and Magenta") && !guide.contains("no white balance"))
+        #expect(guide.contains("Only the person can set them") == (stage == .one))
+        #expect(guide.contains("Set balance for warmth") == (stage >= .two))
 
         let tools = try #require(replies[1]["tools"]?.array)
         #expect(tools.compactMap { $0.object?["name"]?.string } == AgentCatalogue.tools(at: stage).map(\.name))
