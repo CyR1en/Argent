@@ -76,6 +76,10 @@ struct ContentView: View {
         .containerBackground(.clear, for: .window)
         .navigationTitle("Argent")
         .overlay { AgentQuestionLayer() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
+            model.followKeyWindow($0.object as? NSWindow)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in model.followKeyWindow(nil) }
         .onAppear { model.manualUndoManager = undoManager }
         .onChange(of: undoManager) { _, manager in model.manualUndoManager = manager }
         .dropDestination(for: URL.self) { urls, _ in
