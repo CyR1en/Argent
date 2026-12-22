@@ -169,6 +169,142 @@ import Testing
         #expect(!states.all.contains { if case .preparing = $0 { true } else { false } }, "\(states.all)")
     }
 
+    @Test func aSizeAnnouncedWhileTheProcessStartsIsCompiled() async throws {
+        let root = try Helper.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = Helper(["--fake", "--fake-load-seconds", "0.3", "--fake-compile-seconds", "0.3"])
+        defer { helper.stopAll() }
+        let engine = FolderEngine(root: root, launcher: helper.launcher, unloadLimit: 20)
+        let states = StateLog(engine)
+        engine.load()
+        engine.prepare(width: 96, height: 64)
+        #expect(Helper.engineFile(root) == nil, "announced before the process has said a word")
+        await Helper.until("it compiles for the size", seconds: 5) { states.all.contains(where: \.isPreparing) }
+        states.stop()
+    }
+
+    @Test func aSizeWrittenBeforeTheHelperStartsIsCompiled() async throws {
+        let root = try Helper.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("loaded".utf8).write(to: root.appendingPathComponent(RemovalFolder.wantFile))
+        try JSONEncoder().encode(RemovalFolder.Prepare(width: 96, height: 64)).write(to: root.appendingPathComponent(RemovalFolder.prepareFile))
+        let helper = Helper(["--fake", "--fake-compile-seconds", "0.5"])
+        defer { helper.stopAll() }
+        _ = try helper.launcher(root)
+        await Helper.until("it compiles for the size", seconds: 5) { Helper.engineFile(root)?.state == .preparing }
+    }
+
+    @Test func aJobOfAnotherSizeDoesNotWaitForTheCompileItHasNoUseFor() async throws {
+        let root = try Helper.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = Helper(["--fake", "--fake-compile-seconds", "3"])
+        defer { helper.stopAll() }
+        let engine = FolderEngine(root: root, launcher: helper.launcher, unloadLimit: 20)
+        engine.load()
+        await Helper.until("ready") { engine.state == .ready }
+        engine.prepare(width: 96, height: 64)
+        await Helper.until("it compiles for the first size") { engine.state.isPreparing }
+        let started = ContinuousClock.now
+        _ = try await engine.run(try Helper.job(width: 64, height: 96, steps: 2)) { _, _ in }
+        let took = (ContinuousClock.now - started).seconds
+        #expect(took < 5, "its own compile of 3 s and not what was left of the other: \(took) s")
+        #expect(helper.processes.count == 2 && !helper.processes[0].isRunning, "a new process, for the call that compiles cannot be stopped")
+
+        engine.prepare(width: 96, height: 64)
+        await Helper.until("it compiles for a size again") { engine.state.isPreparing }
+        engine.prepare(width: 96, height: 64)
+        await Helper.until("compiled") { engine.state == .ready }
+        #expect(helper.processes.count == 2, "the size it is at already breaks nothing off")
+        engine.prepare(width: 64, height: 96)
+        await Helper.until("it compiles for the other") { engine.state.isPreparing }
+        engine.prepare(width: 96, height: 96)
+        await engine.unload()
+        #expect(helper.processes.count == 3 && !helper.processes.contains(where: \.isRunning), "an unload leaves none of them")
+    }
+
+    @Test func aCompileThatAJobWaitsForIsNotBrokenOffByAnotherSize() async throws {
+        let root = try Helper.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = Helper(["--fake", "--fake-compile-seconds", "1.5"])
+        defer { helper.stopAll() }
+        let engine = FolderEngine(root: root, launcher: helper.launcher, unloadLimit: 20)
+        engine.load()
+        await Helper.until("ready") { engine.state == .ready }
+        let run = Task { try await engine.run(try Helper.job(width: 64, height: 96, steps: 2)) { _, _ in } }
+        await Helper.until("it compiles for the job") { engine.state.isPreparing }
+        engine.prepare(width: 96, height: 64)
+        #expect(try await run.value.width == 64)
+        #expect(helper.processes.count == 1)
+    }
+
+    @Test func aWarmHelperOutlivesItsOwnIdleTimeAndComesBackWhenItDies() async throws {
+        let root = try Helper.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = Helper(["--fake", "--idle", "3"])
+        defer { helper.stopAll() }
+        let engine = FolderEngine(root: root, launcher: helper.launcher, unloadLimit: 20, wishAgain: 1)
+        let queue = RemovalQueue(engine: engine)
+        queue.warm(size: (96, 64))
+        await Helper.until("ready") { engine.state == .ready }
+        try await Task.sleep(for: .seconds(8))
+        #expect(helper.processes.count == 1 && helper.processes[0].isRunning, "wanted, so not idle")
+
+        kill(helper.processes[0].processIdentifier, SIGKILL)
+        await Helper.until("another has taken its place") { helper.processes.count == 2 && engine.state == .ready }
+        #expect(try await queue.run(try Helper.job(width: 96, height: 64, steps: 2)) { _ in }.width == 96)
+        queue.cool()
+        await Helper.until("the helper leaves by itself once it is let cool", seconds: 30) { !helper.processes[1].isRunning }
+        #expect(helper.processes.count == 2)
+    }
+
+    @Test func aHelperGoesWithTheProcessThatStartedIt() async throws {
+        let root = try Helper.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for lives in ["0", "1"] {
+            let shell = Process(), said = Pipe()
+            shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+            shell.arguments = ["-c", "\"$0\" --root \"$1\" --fake >/dev/null 2>&1 & echo $!; sleep \(lives)", Helper.executable.path, root.path]
+            shell.standardOutput = said
+            try shell.run()
+            let pid = try #require(Int32(String(decoding: said.fileHandleForReading.availableData, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)))
+            await Helper.until("the helper left behind has gone", seconds: 20) { kill(pid, 0) != 0 }
+        }
+    }
+
+    @Test func anEngineLetGoTakesItsProcessWithIt() async throws {
+        let root = try Helper.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = Helper(["--fake"])
+        defer { helper.stopAll() }
+        do {
+            let engine = FolderEngine(root: root, launcher: helper.launcher)
+            engine.load()
+            await Helper.until("ready") { engine.state == .ready }
+        }
+        await Helper.until("the process has gone", seconds: 10) { !helper.processes[0].isRunning }
+    }
+
+    @Test func aJobMadeByHandWithPNGsIsAnsweredWithPNGs() async throws {
+        let root = try Helper.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = Helper(["--fake"])
+        defer { helper.stopAll() }
+        _ = try helper.launcher(root)
+        let job = try Helper.job(), folder = root.appendingPathComponent("jobs/by-hand", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Pictures.png(job.image, width: job.width, height: job.height, channels: 3).write(to: folder.appendingPathComponent(RemovalFolder.imageFile))
+        try Pictures.png(job.mask, width: job.width, height: job.height, channels: 1).write(to: folder.appendingPathComponent(RemovalFolder.maskFile))
+        try JSONEncoder().encode(RemovalFolder.Job(job)).write(to: folder.appendingPathComponent(RemovalFolder.jobFile), options: .atomic)
+        await Helper.until("it is done", seconds: 20) {
+            (try? Data(contentsOf: folder.appendingPathComponent(RemovalFolder.statusFile)))
+                .flatMap { try? JSONDecoder().decode(RemovalFolder.Status.self, from: $0) }?.state == .done
+        }
+        let expected = try await FakeRemovalEngine().run(job) { _, _ in }
+        #expect(Pictures.pixels(of: folder.appendingPathComponent(RemovalFolder.outputFile), width: job.width, height: job.height, channels: 3) == expected.image)
+        #expect(Pictures.pixels(of: folder.appendingPathComponent(RemovalFolder.attentionFile), width: job.width, height: job.height, channels: 1) == expected.attention)
+    }
+
     @Test func theOneTimePreparationSaysPreparingWithItsFraction() async throws {
         let root = try Helper.folder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -311,6 +447,10 @@ final class Helper: @unchecked Sendable {
         }
         Issue.record("timed out waiting until \(what)", sourceLocation: sourceLocation)
     }
+}
+
+extension RemovalEngineState {
+    var isPreparing: Bool { if case .preparing = self { true } else { false } }
 }
 
 final class StepPairs: @unchecked Sendable {

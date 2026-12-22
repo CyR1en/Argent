@@ -346,6 +346,130 @@ import Testing
         #expect(heard.all == [.waiting(.preparing(0.25), forDevelop: false)] + Self.steps(0...3, of: 3))
     }
 
+    @Test func aWarmEngineOutlivesTheIdleTimeUntilItIsLetCool() async throws {
+        let engine = SizedRemovalEngine(), clock = RemovalHandClock()
+        let queue = RemovalQueue(engine: engine, clock: clock.clock, statePoll: .milliseconds(1))
+        queue.warm(size: (512, 640))
+        await RemovalProof.until("the engine is ready") { engine.state == .ready }
+        #expect(engine.sizes == ["512x640"], "loaded, and told its size")
+        for _ in 0..<5 {
+            await clock.waitForSleepers(1)
+            clock.advance(by: RemovalQueue.idleUnload)
+        }
+        queue.noteUse()
+        _ = try await queue.run(try Self.job()) { _ in }
+        await clock.waitForSleepers(1)
+        clock.advance(by: RemovalQueue.idleUnload)
+        await clock.waitForSleepers(1)
+        #expect(engine.fake.counts == .init(loads: 1, unloads: 0, runs: 1), "neither a use nor a run starts the idle time")
+
+        queue.cool()
+        await RemovalProof.until("only the idle time runs") { [now = clock.now] in clock.deadlines == [now + RemovalQueue.idleUnload] }
+        #expect(engine.state == .ready, "let cool, not put out")
+        clock.advance(by: RemovalQueue.idleUnload)
+        await RemovalProof.until("the engine is unloaded") { engine.fake.counts.unloads == 1 }
+    }
+
+    @Test func aLaterSizeReplacesTheEarlierAndNoneIsSaidWhileAJobRunsOrWaits() async throws {
+        let engine = SizedRemovalEngine(), clock = RemovalHandClock()
+        let queue = RemovalQueue(engine: engine, clock: clock.clock, statePoll: .milliseconds(1))
+        queue.warm(size: nil)
+        #expect(engine.fake.counts.loads == 1 && engine.sizes.isEmpty, "no size only loads")
+        queue.warm(size: (512, 640))
+        queue.prepare(width: 768, height: 512)
+        #expect(engine.sizes == ["512x640", "768x512"])
+
+        let gate = RemovalGate()
+        let first = Task { try await queue.run(try Self.job()) { if $0 == .step(1, of: 4) { gate.hold() } } }
+        await RemovalProof.until("the run is at its first step") { gate.isReached }
+        #expect(engine.sizes.last == "16x16", "the job's own size goes before every other")
+        let heard = RemovalProgressLog()
+        let second = Task { try await queue.run(try Self.job()) { heard.add($0) } }
+        await RemovalProof.until("the second is queued") { heard.all == [.queued] }
+        queue.warm(size: (640, 640))
+        queue.warm(size: (1024, 640))
+        #expect(engine.sizes.last == "16x16", "compiling for another size would put out the jobs' own")
+        gate.open()
+        _ = try await (first.value, second.value)
+        #expect(engine.sizes == ["512x640", "768x512", "16x16", "16x16", "1024x640"], "\(engine.sizes)")
+    }
+
+    @Test func aDevelopEmptiesAWarmEngineAndItIsWarmAgainAfter() async throws {
+        let engine = SizedRemovalEngine(), clock = RemovalHandClock()
+        let queue = RemovalQueue(engine: engine, clock: clock.clock, statePoll: .milliseconds(1))
+        queue.warm(size: (512, 640))
+        await RemovalProof.until("the engine is ready") { engine.state == .ready }
+        await queue.developWillStart()
+        #expect(engine.state == .idle && engine.fake.counts.unloads == 1)
+        await clock.waitForSleepers(1)
+        clock.advance(by: 100)
+        await clock.waitForSleepers(1)
+        queue.warm(size: (768, 512))
+        #expect(engine.state == .idle && engine.fake.counts.loads == 1, "nothing loads under a develop, whoever asks")
+        queue.developDidEnd()
+        #expect(engine.fake.counts.loads == 2 && engine.sizes == ["512x640", "768x512"], "warm again, for the newest size")
+
+        await queue.developWillStart()
+        queue.cool()
+        queue.developDidEnd()
+        #expect(engine.fake.counts.loads == 2 && engine.state == .idle, "let cool during a develop, it stays out")
+    }
+
+    @Test func aJobWaitingForADevelopGoesBeforeTheWarming() async throws {
+        let engine = SizedRemovalEngine(), clock = RemovalHandClock()
+        let queue = RemovalQueue(engine: engine, clock: clock.clock, statePoll: .milliseconds(1))
+        await queue.developWillStart()
+        queue.warm(size: (512, 640))
+        let heard = RemovalProgressLog()
+        let run = Task { try await queue.run(try Self.job()) { heard.add($0) } }
+        await RemovalProof.until("the job waits") { heard.all == [.waiting(.idle, forDevelop: true)] }
+        queue.developDidEnd()
+        _ = try await run.value
+        #expect(engine.sizes.first == "16x16" && !engine.sizes.contains("512x640"), "\(engine.sizes)")
+    }
+
+    @Test func aWarmEngineThatDiesIsStartedAgainAFewTimesAndNoMore() async throws {
+        let engine = SizedRemovalEngine(), clock = RemovalHandClock()
+        let queue = RemovalQueue(engine: engine, clock: clock.clock, statePoll: .milliseconds(1))
+        queue.warm(size: (512, 640))
+        var waits: [TimeInterval] = []
+        for revival in 1...RemovalQueue.warmTries {
+            await RemovalProof.until("the engine is ready") { engine.state == .ready }
+            await engine.die()
+            await clock.waitForSleepers(1)
+            waits.append(clock.deadlines[0] - clock.now)
+            clock.advance(by: waits.last!)
+            await RemovalProof.until("it is started again") { engine.fake.counts.loads == 1 + revival }
+        }
+        #expect(waits == [2, 8, 32], "each time later: \(waits)")
+        #expect(engine.sizes == Array(repeating: "512x640", count: 1 + RemovalQueue.warmTries), "and for the same size")
+        await RemovalProof.until("the engine is ready") { engine.state == .ready }
+        await engine.die()
+        await clock.waitForSleepers(1)
+        clock.advance(by: 1000)
+        await clock.waitForSleepers(0)
+        #expect(engine.fake.counts.loads == 1 + RemovalQueue.warmTries, "an engine that keeps dying is left alone")
+        _ = try await queue.run(try Self.job()) { _ in }
+        #expect(engine.fake.counts.loads == 2 + RemovalQueue.warmTries, "until something is asked of it")
+    }
+
+    @Test func aWarmEngineThatStayedUpHasItsTriesBack() async throws {
+        let engine = SizedRemovalEngine(), clock = RemovalHandClock()
+        let queue = RemovalQueue(engine: engine, clock: clock.clock, statePoll: .milliseconds(1))
+        queue.warm(size: nil)
+        for death in 1...(2 * RemovalQueue.warmTries) {
+            await RemovalProof.until("the engine is ready") { engine.state == .ready }
+            for _ in 0..<2 {
+                await clock.waitForSleepers(1)
+                clock.advance(by: 100)
+            }
+            await clock.waitForSleepers(1)
+            await engine.die()
+            clock.advance(by: 100)
+            await RemovalProof.until("it is started again") { engine.fake.counts.loads == 1 + death }
+        }
+    }
+
     @Test func anAbsentEngineAndAFailedRunSayWhyAndTheQueueGoesOn() async throws {
         let absent = Self.make(FakeRemovalEngine(state: .absent("no bridge is running")))
         absent.queue.noteUse()
@@ -481,6 +605,20 @@ private final class StubbornRemovalEngine: RemovalEngine, @unchecked Sendable {
         }
         throw CancellationError()
     }
+}
+
+private final class SizedRemovalEngine: RemovalEngine, @unchecked Sendable {
+    let fake = FakeRemovalEngine()
+    private let lock = NSLock()
+    private var said: [String] = []
+
+    var state: RemovalEngineState { fake.state }
+    var sizes: [String] { lock.withLock { said } }
+    func load() { fake.load() }
+    func unload() async { await fake.unload() }
+    func die() async { await fake.unload() }
+    func prepare(width: Int, height: Int) { lock.withLock { said.append("\(width)x\(height)") } }
+    func run(_ job: RemovalJob, step: @escaping @Sendable (Int, Int) -> Void) async throws -> RemovalOutput { try await fake.run(job, step: step) }
 }
 
 final class RemovalTaskBox: @unchecked Sendable {
