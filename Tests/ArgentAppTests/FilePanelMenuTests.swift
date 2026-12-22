@@ -23,14 +23,16 @@ struct FilePanelMenuTests {
         override var sheetParent: NSWindow? { panel }
     }
 
-    @Test func aSheetOnAFilePanelIsStillThePanels() {
-        let model = RollModel(), sheet = Sheet()
-        sheet.panel = NSOpenPanel()
-        model.followKeyWindow(sheet)
-        #expect(model.isFilePanelKey)
-        sheet.panel = NSWindow()
-        model.followKeyWindow(sheet)
-        #expect(!model.isFilePanelKey)
+    @Test func aSheetOnAFilePanelIsStillThePanels() async throws {
+        try await AutoDecisionStateTests.withRoll { fixture in
+            let model = fixture.model(), sheet = Sheet()
+            sheet.panel = NSOpenPanel()
+            model.followKeyWindow(sheet)
+            #expect(model.isFilePanelKey)
+            sheet.panel = NSWindow()
+            model.followKeyWindow(sheet)
+            #expect(!model.isFilePanelKey)
+        }
     }
 
     @Test func theWindowFollowsAPanelThatTakesTheKeyboard() async throws {
