@@ -49,12 +49,13 @@ struct EntryField: NSViewRepresentable {
             coordinator.known = text
             if field.stringValue != text { field.stringValue = text }
         }
-        if field.isEnabled, !environment.isEnabled {
+        field.isEnabled = environment.isEnabled
+        if !environment.isEnabled {
             // A develop turns its settings off, however it was started. A number typed out of range settles on the one it uses.
+            // SwiftUI may already have turned the field off, which ends its editing without the delegate hearing of it.
             field.abortEditing()
             coordinator.finish(field)
         }
-        field.isEnabled = environment.isEnabled
         field.textColor = NSColor(color)
         field.alignment = switch environment.multilineTextAlignment {
         case .leading: .natural
