@@ -413,10 +413,12 @@ class WireGateTests(unittest.TestCase):
         suite = json.loads((folder / "adjust_frames.json").read_text())
         case = next(item for item in suite["cases"] if item["name"] == "set_contrast_on_a_frame_that_is_not_open")
         references = [{"opening_id": str(UUID(int=1)), "frame_id": str(UUID(int=index)), "revision": "a" * 64} for index in (2, 3)]
-        for opened, expected in [(references[0], references[1]), (references[1], references[0]), (None, references[0])]:
+        unread = dict(references[0], revision=None)
+        for opened, first, expected in [(references[0], references[0], references[1]), (references[1], references[0], references[0]),
+                                        (None, references[0], references[0]), (None, unread, references[1])]:
             replies = {"view_roll": {}, "status": {"open_frame": opened and {"reference": opened}},
-                       "list_frames": {"frames": [{"reference": reference} for reference in references]}}
-            with self.subTest(opened=opened):
+                       "list_frames": {"frames": [{"reference": reference} for reference in (first, references[1])]}}
+            with self.subTest(opened=opened, first=first):
                 arguments = gate["prepare_case"](None, folder, "adjust_frames", case, lambda name, _=None: (replies[name], None))
                 self.assertEqual(arguments["reference"], expected)
 
