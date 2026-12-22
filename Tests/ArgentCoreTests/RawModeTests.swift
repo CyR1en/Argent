@@ -430,6 +430,85 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
         }
     }
 
+    /// Core Image rounds a scaled decode's sides up and blends what the picture leaves uncovered of the
+    /// last row, the sensor's top, with black: at 2312 pixels the lossless L sample's keeps 0.23 of its
+    /// light with RAW 8 and 0.04 with RAW 9 (measured 2026-12-21, macOS 27.2.1). The decoder repeats the
+    /// row beside it there and leaves every other pixel as Core Image made it, but for the last bit's rounding.
+    @Test(.enabled(if: RawModeSampleTests.hasSamples))
+    func aScaledDecodesLastRowIsNotDark() throws {
+        let gpu = try GPU()
+        let decoder = AppleRawDecoder(gpu: gpu, contextPerDecode: true)
+        let large = Self.sample("DSC06674_FullFrame-LossLess-Compressed-Large")
+        func rows(_ rows: Range<Int>, of texture: MTLTexture) -> [Float16] {
+            var halves = [Float16](repeating: 0, count: rows.count * texture.width * 4)
+            halves.withUnsafeMutableBytes {
+                texture.getBytes($0.baseAddress!, bytesPerRow: texture.width * 8,
+                                 from: MTLRegionMake2D(0, rows.lowerBound, texture.width, rows.count), mipmapLevel: 0)
+            }
+            return halves
+        }
+        func same(_ a: [Float16], _ b: [Float16]) -> Bool {
+            a.withUnsafeBytes { a in b.withUnsafeBytes { b in a.count == b.count && memcmp(a.baseAddress!, b.baseAddress!, a.count) == 0 } }
+        }
+        func brightness(_ texture: MTLTexture, row: Int) -> Double {
+            let halves = rows(row..<(row + 1), of: texture)
+            return stride(from: 1, to: halves.count, by: 4).reduce(0) { $0 + Double(halves[$1]) } / Double(texture.width)
+        }
+        for (url, version, side) in [(large, AppleDecoderVersion.classic, 2312), (large, .learned, 2312), (large, .classic, 1600),
+                                     (large, .learned, 1600), (Self.medium, .classic, 1600)] {
+            var options = DecodeOptions()
+            options.maxLongSide = side
+            options.appleDecoder = version
+            options.lensCorrection = false
+            let name = "\(url.lastPathComponent), RAW \(version.rawValue) at \(side)"
+            let frame = try decoder.decode(url, options: options)
+
+            let filter = try #require(CIRAWFilter(imageURL: url))
+            filter.orientation = .up
+            let native = filter.nativeSize
+            AppleRawDecoder.configure(filter, options: options, iso: AppleRawDecoder.isoSpeed(of: filter), layout: try ARWLayout.read(from: url))
+            let image = try #require(filter.outputImage)
+            let (width, height) = (Int(image.extent.width), Int(image.extent.height))
+            try #require(Double(height) - Double(native.height) * Double(filter.scaleFactor) > 0.3, "\(name) covers its last row")
+            try #require(frame.width == width && frame.height == height, "\(name): \(frame.width) by \(frame.height)")
+            let apples = try gpu.texturePool.acquire(width: width, height: height)
+            let destination = CIRenderDestination(mtlTexture: apples.texture, commandBuffer: nil)
+            destination.colorSpace = gpu.workingColorSpace
+            let context = version == .learned ? gpu.makeLearnedContext() : gpu.makeContext()
+            _ = try context.startTask(toRender: image, from: image.extent, to: destination, at: .zero).waitUntilCompleted()
+
+            // Core Image writes a picture into a texture bottom up, so the sensor's top is the last row.
+            let last = height - 1
+            #expect(brightness(apples.texture, row: last) < 0.9 * brightness(apples.texture, row: last - 1),
+                    "\(name): Core Image no longer darkens a part-covered row; drop `repeatingWholeEdges`")
+            let made = rows(0..<last, of: frame.texture), given = rows(0..<last, of: apples.texture)
+            let most = made.withUnsafeBufferPointer { made in
+                given.withUnsafeBufferPointer { given in
+                    var most = 0
+                    for i in made.indices where made[i].bitPattern != given[i].bitPattern {
+                        most = max(most, abs(Int(made[i].bitPattern) - Int(given[i].bitPattern)))
+                    }
+                    return most
+                }
+            }
+            #expect(most <= 1, "\(name): a pixel below the last row is \(most) bits from Core Image's")
+            let repeats = same(rows(last..<height, of: frame.texture), rows((last - 1)..<last, of: frame.texture))
+            #expect(repeats, "\(name): the last row is not the one beside it")
+        }
+
+        for longSide in [1300, 1690, 2190, 2312, 2600] {
+            var options = DecodeOptions()
+            options.maxLongSide = longSide
+            options.lensCorrection = false
+            for fills in [false, true] {
+                options.fillsMaxLongSide = fills
+                let texture = try decoder.decode(Self.small, options: options).texture
+                let ratio = brightness(texture, row: texture.height - 1) / brightness(texture, row: texture.height - 2)
+                #expect(abs(ratio - 1) < 0.08, "lossless S at \(longSide), filled \(fills): the last row is \(ratio) of the next")
+            }
+        }
+    }
+
     @Test(.enabled(if: RawModeSampleTests.hasSamples))
     func applesDecoderStillReadsPastFullFrameSmall() throws {
         let filter = try #require(CIRAWFilter(imageURL: Self.small))

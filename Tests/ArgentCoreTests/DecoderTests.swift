@@ -252,6 +252,41 @@ import Testing
         }
     }
 
+    @Test func onlyAPartCoveredRowOrColumnIsRepeated() throws {
+        let gpu = try GPU()
+        // Each pixel its own value, and Core Image's y up, as `values` reads its rows.
+        func picture(_ width: Int, _ height: Int) -> CIImage {
+            (0..<(width * height)).reduce(CIImage.empty()) { picture, i in
+                CIImage(color: CIColor(red: CGFloat(i + 1) / 64, green: 0, blue: 0))
+                    .cropped(to: CGRect(x: i % width, y: i / width, width: 1, height: 1)).composited(over: picture)
+            }
+        }
+        func values(_ image: CIImage) throws -> [[Float]] {
+            let extent = image.extent
+            let texture = try gpu.texturePool.acquire(width: Int(extent.width), height: Int(extent.height)).texture
+            let destination = CIRenderDestination(mtlTexture: texture, commandBuffer: nil)
+            destination.colorSpace = gpu.workingColorSpace
+            _ = try gpu.ciContext.startTask(toRender: image, from: extent, to: destination, at: .zero).waitUntilCompleted()
+            let pixels = ExposureAnalyzer.pixels(of: texture)
+            return (0..<texture.height).map { y in (0..<texture.width).map { Float(pixels[(y * texture.width + $0) * 4]) } }
+        }
+        let image = picture(6, 5), given = try values(image)
+        func repaired(_ native: CGSize, _ scale: Float) throws -> [[Float]] {
+            let repaired = AppleRawDecoder.repeatingWholeEdges(of: image, native: native, scale: scale)
+            #expect(repaired.extent == image.extent)
+            return try values(repaired)
+        }
+        #expect(try repaired(CGSize(width: 12, height: 8.7), 0.5) == Array(given[0..<4]) + [given[3]])
+        #expect(try repaired(CGSize(width: 11, height: 10), 0.5) == given.map { Array($0[0..<5]) + [$0[4]] })
+        let both = given.map { Array($0[0..<5]) + [$0[4]] }
+        #expect(try repaired(CGSize(width: 11, height: 9), 0.5) == Array(both[0..<4]) + [both[3]])
+        // Whole sides, a side a Float's rounding short of whole, one the native size does not explain, and full size.
+        for (native, scale) in [(CGSize(width: 12, height: 10), Float(0.5)), (CGSize(width: 11.9999, height: 9.9999), 0.5),
+                                (CGSize(width: 8, height: 6), 0.5), (CGSize(width: 5.5, height: 4.5), 1)] {
+            #expect(try repaired(native, scale) == given, "\(native) at \(scale)")
+        }
+    }
+
     @Test(.enabled(if: AppleRawDecoderTests.hasSample))
     func configureAppliesEveryPinAndReadsThemBack() throws {
         let filter = try #require(CIRAWFilter(imageURL: Self.sample))
