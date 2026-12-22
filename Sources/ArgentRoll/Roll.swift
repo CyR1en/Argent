@@ -262,6 +262,11 @@ public enum RollScanner {
 
 extension URL {
     public var canonicalPath: String { standardizedFileURL.resolvingSymlinksInPath().path }
+
+    /// Inside a Trash: `.Trash` in the home folder and in iCloud Drive, `.Trashes` on every other volume.
+    public var isInTrash: Bool {
+        !Set(URL(fileURLWithPath: canonicalPath).pathComponents).isDisjoint(with: [".Trash", ".Trashes"])
+    }
 }
 
 extension String {

@@ -263,6 +263,7 @@ final class RollModel {
     var dismissedUnreadable: [URL]?
     var isIssueDetailsShown = false
     var chosenDevelopFolder: DevelopFolder?
+    var trashedDevelopFolder: String?
     var quickDevelop: QuickDevelop? {
         didSet {
             let isUp = quickDevelop != nil

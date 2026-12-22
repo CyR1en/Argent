@@ -529,4 +529,55 @@ import Testing
             #expect(model.developDestination?.canonicalPath == destination.canonicalPath)
         }
     }
+
+    enum Trashed: CaseIterable, Sendable { case subfolder, parent, external }
+
+    @Test(arguments: Trashed.allCases)
+    func aDevelopFolderInTheTrashIsNotRestored(_ trashed: Trashed) async throws {
+        try await Self.withExportModel(before: { roll, base, library in
+            let destination = base.appendingPathComponent("2026-12-01", isDirectory: true)
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            let file = destination.appendingPathComponent("DSC1.jpg")
+            try Data("developed".utf8).write(to: file)
+            let raw = roll.appendingPathComponent("DSC1.ARW")
+            try await Self.saveReceipt(for: Frame(id: 0, url: raw, info: ARWFrameInfo()), file: file, revision: 1, library: library)
+        }) { model, base in
+            let roll = try #require(model.roll)
+            let destination = base.appendingPathComponent("2026-12-01", isDirectory: true)
+            model.rememberDestination(base)
+            model.rememberDestination(destination, forRoll: roll.folder, usesSubfolder: true)
+            func reopen() async {
+                await model.open(roll.folder)
+                await model.manualRestoreTask?.value
+            }
+            await reopen()
+            #expect(model.developDestination?.canonicalPath == destination.canonicalPath)
+            #expect(model.developFolder.trashedName == nil)
+
+            let trash = base.deletingLastPathComponent()
+                .appendingPathComponent(trashed == .external ? ".Trashes/501" : ".Trash", isDirectory: true)
+            try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+            let kept = trashed == .parent ? base : destination
+            let moved = trash.appendingPathComponent(kept.lastPathComponent, isDirectory: true)
+            try FileManager.default.moveItem(at: kept, to: moved)
+            for _ in 0..<2 {
+                await reopen()
+                #expect(model.chosenDevelopFolder == nil)
+                #expect(model.developFolder.base == RollModel.argentDeveloped)
+                #expect(model.developFolder.usesSubfolder && model.developFolder.subfolderName == model.developRollName)
+                #expect(model.developFolder.trashedName == "2026-12-01")
+            }
+
+            var chosen = model.developFolder
+            chosen.usesSubfolder = false
+            #expect(chosen.trashedName == "2026-12-01")
+            chosen.base = base
+            #expect(chosen.trashedName == nil)
+
+            try FileManager.default.moveItem(at: moved, to: kept)
+            await reopen()
+            #expect(model.developDestination?.canonicalPath == destination.canonicalPath)
+            #expect(model.developFolder.trashedName == nil)
+        }
+    }
 }

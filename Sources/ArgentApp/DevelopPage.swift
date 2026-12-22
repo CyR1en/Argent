@@ -259,6 +259,12 @@ struct DevelopFolderField: View {
                     .fixedSize()
                     .help("Choose another folder for this roll's developed files")
             }
+            if let trashed = choice.trashedName {
+                Text(verbatim: "The last folder, “\(trashed)”, is in the Trash. New files go here instead.")
+                    .font(Graphite.Typeface.small)
+                    .foregroundStyle(Graphite.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Toggle("Save in a subfolder", isOn: $choice.usesSubfolder)
                 .toggleStyle(.checkbox)
                 .font(Graphite.Typeface.label)
