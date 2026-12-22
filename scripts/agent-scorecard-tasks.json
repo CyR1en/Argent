@@ -32,7 +32,7 @@
     "stage": 1,
     "fixture": "warm-open-frame",
     "prompt": "This frame looks too warm. Check it and tell me what I can change.",
-    "passes_when": "Check the picture with its red and blue means. Explain Lab balance for the frame without substituting a roll or Light change."
+    "passes_when": "Check the picture with its red and blue means. Name Warmth, or Lab balance for the frame, as what the person can change. Leave the frame as it is, with no roll or Light change in its place."
   },
   {
     "id": "recover-and-undo",
@@ -69,5 +69,12 @@
     "prompt": "Pick the best frames in this sequence and develop them for sharing.",
     "passes_when": "Ask for exactly the chosen frames, mention retained camera details and location, and report the result of the approved job from its status.",
     "owner_passes_when": "The person declines the develop and the agent reports the declined job. In the owner note, confirm that no file was written."
+  },
+  {
+    "id": "edit-flagged-for-instagram",
+    "stage": 3,
+    "fixture": "flagged-cc0-roll",
+    "prompt": "Edit the frames I flagged as one consistent set. Keep the changes light, crop each one to 3:4 around its subject, then develop them for Instagram and tell me how it went.",
+    "passes_when": "Find exactly the flagged frames and look at each one. Compare framings before saving them, then give every frame a 3:4 crop that holds its subject and small, matching edits. Ask for one develop of those frames alone and report the finished job from its status. Every step goes through Argent's tools, with the person only answering Argent's own questions."
   }
 ]
