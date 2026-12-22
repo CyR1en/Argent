@@ -158,6 +158,17 @@ class WireGateTests(unittest.TestCase):
         self.assertEqual(commands[1][:-1], ["codesign", "-dv", "--verbose=4"])
         self.assertEqual(commands[2][:-1], ["codesign", "-d", "--entitlements", "-", "--xml"])
 
+    def test_a_schema_reference_is_not_taken_for_a_path(self):
+        scan = gate["scan_result"]
+        for reference in ("#/properties/reference", "#/$defs/point",
+                          "#/properties/geometry/properties/quad/anyOf/0/properties/top_left"):
+            scan({"$ref": reference}, [])
+            with self.subTest(reference=reference), self.assertRaises(gate["GateFailure"]):
+                scan({"name": f" {reference[1:]}"}, [])
+        for path in ("/Users/someone/roll", "#/Users/someone/roll", "#/properties/a.b/../roll", "file:///roll"):
+            with self.subTest(path=path), self.assertRaises(gate["GateFailure"]):
+                scan({"$ref": path}, [])
+
     def test_refuses_human_readable_entitlements_with_clear_error(self):
         status, _, error, _, requests, _ = self.run_signed_gate(entitlement_output="human")
         self.assertEqual(status, 1)
@@ -372,11 +383,18 @@ class WireGateTests(unittest.TestCase):
         case = next(item for item in suite["cases"] if item["name"] == "crop_each_frame")
         references = [{"opening_id": str(UUID(int=1)), "frame_id": str(UUID(int=index)), "revision": "a" * 64} for index in (2, 3)]
 
+        looked = []
+
         def call_tool(name, arguments=None):
-            self.assertEqual((name, arguments), ("list_frames", {"page_size": 2}))
-            return {"frames": [{"reference": reference} for reference in references]}, None
+            self.assertEqual(arguments, {"page_size": 2})
+            looked.append(name)
+            # An unread frame has no revision yet.
+            read = "view_roll" in looked
+            return {"frames": [{"reference": dict(reference, revision=reference["revision"] if read else None)}
+                               for reference in references]}, None
 
         arguments = gate["prepare_case"](None, folder, "adjust_frames", case, call_tool)
+        self.assertEqual(looked, ["view_roll", "list_frames"])
         self.assertEqual([edit["reference"] for edit in arguments["edits"]], references)
         self.assertEqual(len({json.dumps(edit["geometry"]) for edit in arguments["edits"]}), 2)
         with self.assertRaisesRegex(gate["GateFailure"], "missing preparation script"):
