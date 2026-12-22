@@ -12,9 +12,9 @@ extension AgentCatalogue {
 
     private static let batchAdjustFrames: ToolDescriptor = {
         let batchFields = [
-            "light_offset": batchField(adjustmentControls(lightLimits, required: false, offset: true)),
-            "presence_offset": batchField(adjustmentControls(presenceLimits, required: false, offset: true)),
-            "balance_offset": batchField(adjustmentControls(balanceLimits, required: false, offset: true)),
+            "light_offset": batchField(adjustmentControls(lightLimits, required: false, offset: true).listed(as: "As light.")),
+            "presence_offset": batchField(adjustmentControls(presenceLimits, required: false, offset: true).listed(as: "As presence.")),
+            "balance_offset": batchField(adjustmentControls(balanceLimits, required: false, offset: true).listed(as: "As balance.")),
             "curves": batchField(adjustmentCurves),
             "lens": batchField(adjustmentLens),
             "look": batchField(adjustmentLook),
@@ -159,7 +159,7 @@ extension AgentCatalogue {
     private static let adjustmentReferences = ToolSchema([
         "type": .string("array"), "minItems": .integer(1), "maxItems": .integer(Int64(adjustmentBatchLimit)),
         "description": .string("Use up to \(adjustmentBatchLimit) distinct frames from this roll in place of reference. One edit applies to all. Offsets are read from each frame at the write."),
-    ], subschemas: ["items": adjustmentReference])
+    ], subschemas: ["items": adjustmentReference.listed(like: "#/properties/reference")])
 
     private static let adjustmentCurves: ToolSchema = {
         let coordinate = adjustmentField(adjustmentNumber(0, 255, integer: true))
@@ -181,7 +181,7 @@ extension AgentCatalogue {
         return adjustmentPatch([
             "distortion": adjustmentPatch(["on": ToolSchema(["type": .string("boolean")]), "amount": adjustmentNumber(0, 200)]),
             "defringe": adjustmentPatch(["purple_amount": adjustmentNumber(0, 20), "purple_hue": hue,
-                                         "green_amount": adjustmentNumber(0, 20), "green_hue": hue]),
+                                         "green_amount": adjustmentNumber(0, 20), "green_hue": hue.listed(like: "#/properties/lens/properties/defringe/properties/purple_hue")]),
             "vignetting": adjustmentPatch(["amount": adjustmentNumber(-100, 100), "midpoint": adjustmentNumber(0, 100)]),
         ])
     }()
@@ -190,6 +190,9 @@ extension AgentCatalogue {
         "x": ToolField(adjustmentNumber(-16, 16), stage: .two, required: true),
         "y": ToolField(adjustmentNumber(-16, 16), stage: .two, required: true),
     ])
+
+    private static let geometryRepeatedPointSchema =
+        geometryPointSchema.listed(like: "#/properties/geometry/properties/quad/anyOf/0/properties/top_left")
 
     static let geometryCropSchema: ToolSchema = .object([
         "x": ToolField(ToolSchema(["type": .string("number"), "minimum": .integer(0), "maximum": .number(0.95)]),
@@ -219,8 +222,8 @@ extension AgentCatalogue {
 
     static let geometryGuideLineSchema: ToolSchema = .object([
         "axis": ToolField(adjustmentChoice(["vertical", "horizontal"]), stage: .two, required: true),
-        "start": ToolField(geometryPointSchema, stage: .two, required: true),
-        "end": ToolField(geometryPointSchema, stage: .two, required: true),
+        "start": ToolField(geometryRepeatedPointSchema, stage: .two, required: true),
+        "end": ToolField(geometryRepeatedPointSchema, stage: .two, required: true),
     ])
 
     static let geometryGuidedLinesArraySchema: ToolSchema = ToolSchema([
@@ -229,9 +232,9 @@ extension AgentCatalogue {
 
     static let geometryQuadSchema: ToolSchema = .object([
         "top_left": ToolField(geometryPointSchema, stage: .two, required: true),
-        "top_right": ToolField(geometryPointSchema, stage: .two, required: true),
-        "bottom_right": ToolField(geometryPointSchema, stage: .two, required: true),
-        "bottom_left": ToolField(geometryPointSchema, stage: .two, required: true),
+        "top_right": ToolField(geometryRepeatedPointSchema, stage: .two, required: true),
+        "bottom_right": ToolField(geometryRepeatedPointSchema, stage: .two, required: true),
+        "bottom_left": ToolField(geometryRepeatedPointSchema, stage: .two, required: true),
     ])
 
     static func geometryNullable(_ schema: ToolSchema) -> ToolSchema {

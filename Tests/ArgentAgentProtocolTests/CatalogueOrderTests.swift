@@ -19,7 +19,8 @@ struct CatalogueOrderTests {
         func child(_ schema: AgentObject, _ path: [String]) throws -> AgentObject {
             try path.reduce(schema) { try #require($0["properties"]?.object?[$1]?.object) }
         }
-        let short = [("adjust_frames", ["curves", "blue"], ["curves", "tone"]),
+        let short = [("adjust_frames", ["curves", "blue"], ["curves", "tone"]), ("adjust_frames", ["light_offset"], nil),
+                     ("adjust_frames", ["presence_offset"], nil), ("adjust_frames", ["balance_offset"], nil),
                      ("view_frame", ["try_settings", "geometry"], nil), ("view_frame", ["try_settings", "light"], nil)]
             as [(String, [String], [String]?)]
         for (name, path, like) in short {
@@ -32,6 +33,33 @@ struct CatalogueOrderTests {
             if name == "adjust_frames" { arguments["references"] = tool.example?.arguments["references"] }
             let issue = MCPValidation.validate(.object(arguments), against: tool.inputSchema.json(at: .two))
             #expect(issue?.field == "arguments.\(path.joined(separator: ".")).other")
+        }
+    }
+
+    @Test func aSchemaTheListPointsElsewhereIsTheSameShapeThere() throws {
+        func value(_ root: AgentObject, at pointer: String) throws -> AgentValue {
+            try pointer.dropFirst(2).split(separator: "/").reduce(.object(root)) { value, key in
+                try #require(value.object?[String(key)] ?? Int(key).flatMap { value.array?[$0] }, "\(pointer)")
+            }
+        }
+        func pointers(_ listed: AgentValue, _ whole: AgentValue) -> [(String, AgentValue)] {
+            if let fields = listed.object, let shapes = whole.object {
+                if let pointer = fields["$ref"]?.string, shapes["$ref"] == nil { return [(pointer, whole)] }
+                return fields.flatMap { key, field in shapes[key].map { pointers(field, $0) } ?? [] }
+            }
+            if let items = listed.array, let shapes = whole.array { return zip(items, shapes).flatMap(pointers) }
+            return []
+        }
+        for stage in AgentStage.allCases {
+            var tools: Set<String> = []
+            for tool in AgentCatalogue.tools(at: stage) {
+                let listed = tool.inputSchema.listedJSON(at: stage), whole = tool.inputSchema.json(at: stage)
+                for (pointer, shape) in pointers(.object(listed), .object(whole)) {
+                    #expect(try value(listed, at: pointer) == shape, "\(tool.name) \(pointer)")
+                    tools.insert(tool.name)
+                }
+            }
+            #expect(tools == Set(stage == .one ? [] : ["adjust_frames", "paste_adjustments"] + (stage == .three ? ["add_mask"] : [])))
         }
     }
 
