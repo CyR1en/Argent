@@ -275,6 +275,15 @@ final class FakeRemovalSteps: RemovalSteps, @unchecked Sendable {
     private var announced: [[Int]] = []
     func prepareSize(width: Int, height: Int) { lock.withLock { announced.append([width, height]) } }
 
+    enum Warmth: Equatable { case models(compiles: Bool), frame(URL, LensSettings), coolFrame, cool }
+
+    var warmth: [Warmth] { lock.withLock { warmed } }
+    private var warmed: [Warmth] = []
+    func warm(for frame: Frame, lens: LensSettings) async { lock.withLock { warmed.append(.frame(frame.url, lens)) } }
+    func warmModels(compiles: Bool) async { lock.withLock { warmed.append(.models(compiles: compiles)) } }
+    func coolFrame() { lock.withLock { warmed.append(.coolFrame) } }
+    func cool() { lock.withLock { warmed.append(.cool) } }
+
     func developWillStart() async { lock.withLock { recorded.events.append(.developWillStart) } }
 
     func developDidEnd() { lock.withLock { recorded.events.append(.developDidEnd) } }

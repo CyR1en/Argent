@@ -38,6 +38,10 @@ protocol RemovalSteps: Sendable {
     func developDidEnd()
     /// Everything a removal on this frame waits for, made ready before it is asked for.
     func warm(for frame: Frame, lens: LensSettings) async
+    /// What no one frame needs: the engine loaded, and compiled for the likeliest size if asked, and Snap's own model.
+    func warmModels(compiles: Bool) async
+    /// Lets go what `warm(for:lens:)` holds of its frame alone.
+    func coolFrame()
     func cool()
 }
 
@@ -46,6 +50,8 @@ extension RemovalSteps {
     func forgetEngine() async {}
     func prepareSize(width: Int, height: Int) {}
     func warm(for frame: Frame, lens: LensSettings) async {}
+    func warmModels(compiles: Bool) async {}
+    func coolFrame() {}
     func cool() {}
     func heal(_ prepared: RemovalPipeline.Prepared, faces: [FaceMeasure]) throws -> RemovalPatch? { nil }
 }
@@ -107,9 +113,13 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
     private let lock = NSLock()
     private var made: RemovalQueue?
     private var madeWithoutModel = false
+    private var lastSize: (width: Int, height: Int)?
+    nonisolated(unsafe) private let defaults: UserDefaults
 
-    init(films: FilmPreviews, library: URL, models: RemoveModelFolders? = nil, makeEngine: (@Sendable () -> any RemovalEngine)? = nil) {
+    init(films: FilmPreviews, library: URL, models: RemoveModelFolders? = nil, defaults: UserDefaults = .standard,
+         makeEngine: (@Sendable () -> any RemovalEngine)? = nil) {
         self.films = films
+        self.defaults = defaults
         patches = PatchStore(library: library)
         if let makeEngine {
             self.makeEngine = { (makeEngine(), false) }
@@ -215,6 +225,7 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
         let (said, saying) = AsyncStream.makeStream(of: RemovalQueue.Progress.self)
         let reader = Task { for await word in said { await progress(word) } }
         defer { saying.finish() }
+        lock.withLock { lastSize = (job.width, job.height) }
         do {
             let output = try await queue.run(job) { saying.yield($0) }
             saying.finish()
@@ -238,7 +249,17 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
 
     func load(_ ref: PatchRef) throws -> RemovalPatch { try patches.load(ref) }
 
-    func snapAvailability() async -> ObjectSelector.Availability { await selector.availability() }
+    static let snapReadyKey = "removeSnapReadyOn"
+
+    /// Asking is what has macOS download Snap's model, and only an ask tells that it is here. So it is asked for ahead of a
+    /// person's own use only where this macOS has answered before.
+    private var hasSnapAnswered: Bool { defaults.string(forKey: Self.snapReadyKey) == MaskModels.osBuild }
+
+    func snapAvailability() async -> ObjectSelector.Availability {
+        let availability = await selector.availability()
+        if availability == .ready, !hasSnapAnswered { defaults.set(MaskModels.osBuild, forKey: Self.snapReadyKey) }
+        return availability
+    }
 
     func snap(_ prompt: ObjectSelector.Prompt, excluded: [CGPoint], on frame: Frame, lens: LensSettings) async throws -> RemovalPipeline.Selection {
         guard let picture = await films.maskInputPicture(frame, lens: lens) else {
@@ -268,12 +289,64 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
             made = nil
             madeWithoutModel = false
         }
+        // Kept warm, a queue nobody has any more would load its engine again.
+        queue.cool()
         queue.developDidEnd()
     }
 
     func noteUse() { queue.noteUse() }
 
-    func prepareSize(width: Int, height: Int) { queue.prepare(width: width, height: height) }
+    func prepareSize(width: Int, height: Int) {
+        lock.withLock { lastSize = (width, height) }
+        queue.prepare(width: width, height: height)
+    }
+
+    /// The size of the last selection, since the engine holds one size at a time and warming another would take that one away.
+    /// Before there is one, the size of everything up to 256 pixels long: `cropBox` gives it 128 around, and 512 at least.
+    static func likeliestSize(after last: (width: Int, height: Int)?) -> (width: Int, height: Int) {
+        last ?? (RemovalPatch.shortSide, RemovalPatch.shortSide)
+    }
+
+    private func warmQueue(compiles: Bool) {
+        let queue = queue
+        if case .absent = queue.state { return }
+        queue.warm(size: compiles ? Self.likeliestSize(after: lock.withLock { lastSize }) : nil)
+    }
+
+    func warmModels(compiles: Bool) async {
+        warmQueue(compiles: compiles)
+        guard hasSnapAnswered, let blank = Self.blank else { return }
+        await selector.warm(in: blank)
+    }
+
+    func warm(for frame: Frame, lens: LensSettings) async {
+        warmQueue(compiles: true)
+        guard let picture = await films.maskInputPicture(frame, lens: lens, priority: .veryLow), !Task.isCancelled else { return }
+        if hasSnapAnswered {
+            await selector.warm(in: picture.image)
+            #if DEBUG
+            ReadyProbe.note(.snap, on: frame.url)
+            #endif
+        }
+        guard !Task.isCancelled else { return }
+        await films.warmRemovalInput(frame, lens: lens)
+        #if DEBUG
+        if !Task.isCancelled { ReadyProbe.note(.crop, on: frame.url) }
+        #endif
+    }
+
+    func coolFrame() { films.coolRemovalInput() }
+
+    func cool() {
+        lock.withLock { made }?.cool()
+        films.coolRemovalInput()
+    }
+
+    private static let blank: CGImage? = {
+        let side = 512
+        return CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage()
+    }()
 
     func developWillStart() async { await lock.withLock { made }?.developWillStart() }
 
