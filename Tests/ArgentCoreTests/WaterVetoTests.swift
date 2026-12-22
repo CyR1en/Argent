@@ -63,6 +63,48 @@ private enum Scene {
         #expect(grown[1 * 15 + 7] && !grown[1 * 15 + 6] && !grown[0 * 15 + 7])
     }
 
+    @Test func theVetosMasksAreGrownAndShrunkPixelByPixel() {
+        var generator = SystemRandomNumberGenerator()
+        for (w, h) in [(1, 9), (9, 1), (2, 2), (17, 13), (70, 33)] {
+            for density in [0.02, 0.5, 0.95] {
+                let mask = (0..<(w * h)).map { _ in Double.random(in: 0..<1, using: &generator) < density }
+                /// Whether any (or every) pixel of `mask` that `reaches` from each pixel, and is in the frame, is set.
+                func joined(any: Bool, _ reaches: (Int, Int) -> Bool) -> [Bool] {
+                    (0..<(w * h)).map { i in
+                        var found = !any
+                        for dy in -6...6 { for dx in -6...6 where reaches(dx, dy) {
+                            let x = i % w + dx, y = i / w + dy
+                            guard x >= 0, x < w, y >= 0, y < h else { continue }
+                            found = any ? found || mask[y * w + x] : found && mask[y * w + x]
+                        } }
+                        return found
+                    }
+                }
+                #expect(WaterVeto.erode3x3(mask, width: w, height: h) == joined(any: false) { abs($0) <= 1 && abs($1) <= 1 })
+                #expect(WaterVeto.dilate3x3(mask, width: w, height: h) == joined(any: true) { abs($0) <= 1 && abs($1) <= 1 })
+                for radius in [0, 1, 6] {
+                    let half = WaterVeto.ellipseHalfWidths(radius: radius)
+                    #expect(WaterVeto.dilateEllipse(mask, width: w, height: h, radius: radius)
+                            == joined(any: true) { abs($1) <= radius && abs($0) <= half[$1 + radius] }, "\(w) × \(h), radius \(radius)")
+                }
+            }
+        }
+    }
+
+    @Test func theSeedsLoopsKeepTheirRounding() throws {
+        var generator = SystemRandomNumberGenerator()
+        let finite = MaskPlanesTests.edges.filter(\.isFinite) + (0...510).map { Float($0) / 510 } + (0..<500).map { _ in Float.random(in: -1...2, using: &generator) }
+        let padded = finite + [Float](repeating: 0, count: 16 * 80 - finite.count)
+        #expect(WaterVeto.quantize(padded, width: 16, height: 80).plane == padded.map { UInt8(min(max(($0 * 255).rounded(.toNearestOrEven), 0), 255)) })
+        let head = MaskPlanesTests.edges + finite
+        let seed = try SkySeed(skyHead: head + [Float](repeating: 0, count: 16 * 80 - head.count), width: 16, height: 80, model: Scene.model)
+        #expect(Array(seed.values.prefix(head.count)).map(\.bitPattern)
+                == head.map { ($0.isNaN ? 0 : min(max($0, 0), SkySeed.clip) / SkySeed.clip).bitPattern })
+        for wrong in [Float.nan, -0.1, (1 as Float).nextUp, .infinity, -.infinity] {
+            #expect(throws: MaskError.self) { try SkySeed(width: 16, height: 16, values: [Float](repeating: 1, count: 255) + [wrong], model: Scene.model) }
+        }
+    }
+
     @Test func theOpeningAndTheOnePercentMinimum() throws {
         let w = 100, h = 100
         let seed = [Float](repeating: 1, count: w * h)

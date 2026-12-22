@@ -33,7 +33,7 @@ public actor S3odModelRunner {
         guard masks.count == S3odOutputs.maskCount * plane, iou.count == S3odOutputs.maskCount else {
             throw MaskModelError.missingOutput("masks of \(S3odOutputs.maskCount) × \(Self.side) × \(Self.side) and \(S3odOutputs.maskCount) IoUs")
         }
-        guard masks.allSatisfy(\.isFinite), iou.allSatisfy(\.isFinite) else { throw MaskModelError.nonFinite("the Subject model's masks or IoUs") }
+        guard MaskPlanes.areFinite(masks), MaskPlanes.areFinite(iou) else { throw MaskModelError.nonFinite("the Subject model's masks or IoUs") }
         return S3odOutputs(layout: square.layout, masks: masks, iou: iou, seconds: (ContinuousClock.now - started).seconds)
     }
 
@@ -59,8 +59,7 @@ public struct S3odOutputs: Sendable {
     public var selectedIndex: Int { iou.indices.max { iou[$0] < iou[$1] } ?? 0 }
 
     public var selectedContent: [Float] {
-        let plane = S3odModelRunner.side * S3odModelRunner.side, k = selectedIndex
-        return ModelSquare.crop(Array(masks[(k * plane)..<((k + 1) * plane)]), planeSide: S3odModelRunner.side, layout: layout)
+        ModelSquare.crop(masks, plane: selectedIndex, planeSide: S3odModelRunner.side, layout: layout)
     }
 
     public var digest: String { MaskModelError.digest(ofHalves: [masks], thenFloats: [iou]) }

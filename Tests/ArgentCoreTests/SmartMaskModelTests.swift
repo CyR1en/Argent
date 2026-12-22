@@ -159,6 +159,34 @@ enum SmartMaskFixtures {
         #expect(Set(ModelSquare.areaResize(flat, width: 2560, height: 1707, toWidth: 756, height: 504)) == [77])
     }
 
+    /// OpenCV's INTER_AREA as it is written down: every row shrunk across, then the rows down, each addition in the table's order.
+    @Test func areaResizeIsTheTwoPassesOverAWholePicture() {
+        var generator = SystemRandomNumberGenerator()
+        for (w, h, toW, toH, bytesPerPixel) in [(257, 171, 103, 69, 4), (171, 257, 69, 103, 4), (37, 23, 16, 9, 3), (8, 8, 16, 16, 3), (30, 20, 30, 20, 4), (64, 1, 9, 1, 4)] {
+            let bytesPerRow = w * bytesPerPixel + 5
+            let source = (0..<(bytesPerRow * h)).map { _ in UInt8.random(in: 0...255, using: &generator) }
+            var rows = [Float](repeating: 0, count: h * toW * 3), sums = [Float](repeating: 0, count: toH * toW * 3)
+            for y in 0..<h { for t in ModelSquare.areaTable(srcSize: w, dstSize: toW) { for c in 0..<3 {
+                rows[(y * toW + t.dst) * 3 + c] += t.alpha * Float(source[y * bytesPerRow + t.src * bytesPerPixel + c])
+            } } }
+            for t in ModelSquare.areaTable(srcSize: h, dstSize: toH) { for i in 0..<(toW * 3) { sums[t.dst * toW * 3 + i] += t.alpha * rows[t.src * toW * 3 + i] } }
+            let expected = sums.map { UInt8(min(max($0.rounded(.toNearestOrEven), 0), 255)) }
+            let resized = source.withUnsafeBytes {
+                ModelSquare.areaResize($0, width: w, height: h, bytesPerPixel: bytesPerPixel, bytesPerRow: bytesPerRow, toWidth: toW, height: toH)
+            }
+            #expect(resized == expected, "\(w) × \(h) to \(toW) × \(toH)")
+        }
+    }
+
+    @Test func aPlaneIsCroppedFromAmongOthers() {
+        let layout = ModelSquareLayout(side: 8, contentWidth: 3, contentHeight: 4, originX: 2, originY: 1)
+        let planes = (0..<192).map { Float($0) }
+        for k in 0..<3 {
+            let expected = (0..<12).map { Float(k * 64 + ($0 / 3 + 1) * 8 + $0 % 3 + 2) }
+            #expect(ModelSquare.crop(planes, plane: k, planeSide: 8, layout: layout) == expected)
+        }
+    }
+
     @Test func cropAndResampleReadTheContentOnly() {
         let layout = ModelSquareLayout(side: 8, contentWidth: 8, contentHeight: 4, originX: 0, originY: 2)
         let plane: [Float] = (0..<64).map { (i: Int) -> Float in Float(i / 8) }
@@ -168,6 +196,64 @@ enum SmartMaskFixtures {
         let rows = ModelSquare.resample(quarter, planeSide: 2, layout: layout, toWidth: 2, height: 2)
         #expect(rows == [0.25, 0.25, 0.75, 0.75])
         #expect(Set(ModelSquare.resample([Float](repeating: 0.3, count: 4), planeSide: 2, layout: layout, toWidth: 5, height: 3)) == [0.3])
+    }
+}
+
+/// Each loop over a plane against the plain form it stands for, on values chosen to round and on random bits.
+@Suite struct MaskPlanesTests {
+    static let edges: [Float] = [0, -0.0, 1, -1, 0.5, 0.49999997, 0.6, (0.6 as Float).nextDown, (0.6 as Float).nextUp, 0.5 / 255, 1.5 / 255, 2.5 / 255, 2, 300,
+                                 .leastNonzeroMagnitude, -.leastNonzeroMagnitude, .leastNormalMagnitude, 65504, 65519.996, 65520, 1e10, .infinity, -.infinity, .nan, -.nan,
+                                 Float(bitPattern: 0x7F80_0001), Float(bitPattern: 0xFFC1_2345), 2.9802322e-8, 2.980233e-8, 8.940697e-8, 1.00048828125, 1.00146484375]
+    static let halves = (0...UInt16.max).map { Float16(bitPattern: $0) }
+
+    static func bits(_ values: [Float]) -> [UInt32] { values.map(\.bitPattern) }
+
+    @Test func everyHalfWidensAsItDoesAlone() throws {
+        let array = NDArray(scalars: Self.halves, shape: [4, 128, 128])
+        #expect(Self.bits(try MaskModelError.flatten(array)) == Self.halves.map { Float($0).bitPattern })
+    }
+
+    @Test func anOutputWithPaddedOrSpacedRowsIsReadInItsOwnOrder() throws {
+        for strides in [[15, 5, 1], [32, 8, 1], [30, 10, 2], [100, 5, 1]] {
+            var array = NDArray(shape: [2, 3, 5], scalarType: .float16, strides: strides)
+            array.mutableView(as: Float16.self).withUnsafeMutablePointer { pointer, _, _ in
+                for z in 0..<2 { for y in 0..<3 { for x in 0..<5 { pointer[z * strides[0] + y * strides[1] + x * strides[2]] = Float16(z * 100 + y * 10 + x) } } }
+            }
+            let expected = (0..<30).map { Float($0 / 15 * 100 + $0 / 5 % 3 * 10 + $0 % 5) }
+            #expect(try MaskModelError.flatten(array) == expected, "strides \(strides)")
+        }
+    }
+
+    @Test func aDigestHashesTheHalvesEachFloatRoundsTo() {
+        var generator = SystemRandomNumberGenerator()
+        var plane = Self.edges + (0..<40_003).map { _ in Float(bitPattern: UInt32.random(in: 0...UInt32.max, using: &generator)) }
+        for half in Self.halves where half.isFinite {
+            let value = Float(half)
+            plane += [value, value.nextUp, value.nextDown, (value + Float(half.nextUp)) / 2]
+        }
+        func plain(_ halves: [[Float]], _ floats: [[Float]]) -> String {
+            var hash = SHA256()
+            for plane in halves { plane.map { Float16($0) }.withUnsafeBytes { hash.update(bufferPointer: $0) } }
+            for plane in floats { plane.withUnsafeBytes { hash.update(bufferPointer: $0) } }
+            return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        }
+        #expect(MaskModelError.digest(of: [plane, Self.edges]) == plain([plane, Self.edges], []))
+        #expect(MaskModelError.digest(ofHalves: [plane], thenFloats: [Self.edges]) == plain([plane], [Self.edges]))
+    }
+
+    @Test func oneValueThatIsNotFiniteIsFoundWhereverItIs() {
+        for count in [1, 2, 8, 33] {
+            for edge in Self.edges {
+                var values = [Float](repeating: 1, count: count)
+                values[count - 1] = edge
+                #expect(MaskPlanes.areFinite(values) == edge.isFinite, "\(edge) last of \(count)")
+            }
+        }
+        #expect(MaskPlanes.areFinite([]))
+    }
+
+    @Test func aWholeNumberBecomesItsByte() {
+        for code in 0...255 { #expect(MaskPlanes.byte(Float(code)) == UInt8(code)) }
     }
 }
 

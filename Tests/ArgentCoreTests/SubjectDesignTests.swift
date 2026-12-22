@@ -132,6 +132,45 @@ import Testing
         #expect(SubjectDesign.stuff.contains(2) && !SubjectDesign.stuff.contains(12))
     }
 
+    @Test func aSelectionIsCountedAndStoredInEightBits() {
+        var generator = SystemRandomNumberGenerator()
+        let values = MaskPlanesTests.edges.filter(\.isFinite) + (0...510).map { Float($0) / 510 } + (0..<500).map { _ in Float.random(in: -1...2, using: &generator) }
+        #expect(SubjectDesign.eightBits(values) == values.map { UInt8((min(max($0, 0), 1) * 255).rounded()) })
+        #expect(SubjectDesign.selectedCount(values) == values.filter { $0 >= SubjectDesign.select }.count)
+    }
+
+    @Test func holesAreTheRegionsAFloodFinds() throws {
+        func flood(_ seed: [UInt8], _ w: Int, _ h: Int, _ vision: [UInt8]) -> [UInt8] {
+            var out = seed, visited = [Bool](repeating: false, count: w * h)
+            for start in 0..<(w * h) where seed[start] < 128 && !visited[start] {
+                var stack = [start], region: [Int] = []
+                visited[start] = true
+                while let i = stack.popLast() {
+                    region.append(i)
+                    let x = i % w, y = i / w
+                    for (n, isThere) in [(i - 1, x > 0), (i + 1, x < w - 1), (i - w, y > 0), (i + w, y < h - 1)] where isThere && seed[n] < 128 && !visited[n] {
+                        visited[n] = true
+                        stack.append(n)
+                    }
+                }
+                let touchesEdge = region.contains { $0 % w == 0 || $0 % w == w - 1 || $0 < w || $0 >= (h - 1) * w }
+                guard !touchesEdge, Double(region.filter { vision[$0] > 0 }.count) / Double(region.count) >= SubjectDesign.cover else { continue }
+                for i in region { out[i] = 255 }
+            }
+            return out
+        }
+        var generator = SystemRandomNumberGenerator(), filled = 0
+        for trial in 0..<200 {
+            let w = Int.random(in: 16...30, using: &generator), h = Int.random(in: 16...30, using: &generator), density = [0.4, 0.55, 0.62, 0.8][trial % 4]
+            let seed = (0..<(w * h)).map { _ in Double.random(in: 0..<1, using: &generator) < density ? UInt8.random(in: 128...255, using: &generator) : UInt8.random(in: 0...127, using: &generator) }
+            let vision = (0..<(w * h)).map { _ in Double.random(in: 0..<1, using: &generator) < 0.95 ? UInt8(255) : 0 }
+            let expected = flood(seed, w, h, vision)
+            filled += expected == seed ? 0 : 1
+            #expect(SubjectDesign.fillHoles(seed: seed, width: w, height: h, vision: try MaskRaster(width: w, height: h, plane: vision)) == expected)
+        }
+        #expect(filled > 20, "the seeds have holes to fill")
+    }
+
     @Test func aHoleInVisionsForegroundFillsAndAHoleBeyondItStays() throws {
         let w = 20, h = 20
         var seed = [UInt8](repeating: 255, count: w * h)
@@ -182,30 +221,24 @@ import Testing
         #expect(ramp[1023] == ramp[0] && ramp[896] == ramp[127])
     }
 
-    @Test func distanceTransformsAreExact() {
-        func brute(_ mask: [Bool], target: Bool, w: Int, h: Int) -> [Int32] {
-            var out = [Int32](repeating: Int32.max, count: w * h)
-            for y in 0..<h { for x in 0..<w where true {
-                var best = Int32.max
-                for y2 in 0..<h { for x2 in 0..<w where mask[y2 * w + x2] == target {
-                    best = min(best, Int32((x - x2) * (x - x2) + (y - y2) * (y - y2)))
-                } }
-                out[y * w + x] = best
-            } }
-            return out
+    @Test func distancesAcrossTheContourAreExactWithinTheReach() {
+        func brute(_ inside: [Bool], w: Int, h: Int) -> [Int] {
+            (0..<(w * h)).map { i in
+                var best = Int.max
+                for j in 0..<(w * h) where inside[j] != inside[i] { best = min(best, (i % w - j % w) * (i % w - j % w) + (i / w - j / w) * (i / w - j / w)) }
+                return best
+            }
         }
         var generator = SystemRandomNumberGenerator()
-        for trial in 0..<8 {
-            let w = Int.random(in: 3...40, using: &generator), h = Int.random(in: 3...40, using: &generator)
-            var mask = [Bool](repeating: false, count: w * h)
-            for i in mask.indices { mask[i] = Bool.random(using: &generator) || trial % 3 == 0 }
-            if !mask.contains(true) { mask[0] = true }
-            if !mask.contains(false) { mask[1] = false }
-            #expect(SubjectMatte.squaredDistances(mask: mask, target: true, width: w, height: h) == brute(mask, target: true, w: w, h: h))
-            #expect(SubjectMatte.squaredDistances(mask: mask, target: false, width: w, height: h) == brute(mask, target: false, w: w, h: h))
+        for trial in 0..<18 {
+            // Wide enough that a row has blocks beside the contour and blocks far from it.
+            let w = trial % 3 == 0 ? 210 : Int.random(in: 1...40, using: &generator), h = Int.random(in: 1...(trial % 3 == 0 ? 9 : 40), using: &generator)
+            let density = [0.5, 0.997, 0.003, 0.05, 0.9, 1][trial % 6], reach = trial % 2 == 0 ? 16 : 5
+            let inside = (0..<(w * h)).map { _ in Double.random(in: 0..<1, using: &generator) < density }
+            let distances = SubjectMatte.squaredDistances(across: inside, width: w, height: h, reach: reach)
+            let agree = zip(distances, brute(inside, w: w, h: h)).allSatisfy { $1 <= reach * reach ? Int($0) == $1 : Int($0) > reach * reach }
+            #expect(agree && distances.count == w * h, "\(w) × \(h) at \(density), reach \(reach)")
         }
-        let noTarget = SubjectMatte.squaredDistances(mask: [Bool](repeating: false, count: 400), target: true, width: 20, height: 20)
-        #expect(noTarget.allSatisfy { $0 > 256 })
     }
 
     @Test func theTrimapIsTheBandAboutTheSeedsContour() {
@@ -245,13 +278,29 @@ import Testing
 
     @Test func theCompositeBlendsAtTheBandsEdgeAndAppliesTheContrast() {
         let w = 5, h = 1
-        let t = SubjectMatte.Trimap(values: [128, 128, 128, 0, 255], inside: [true, true, false, false, true],
-                                    distancesIn: [16 * 16, 12 * 12, 0, 0, 200 * 200], distancesOut: [0, 0, 12 * 12, 17 * 17, 0])
+        let t = SubjectMatte.Trimap(values: [128, 128, 128, 0, 255], inside: [true, true, false, false, true], distances: [16 * 16, 12 * 12, 12 * 12, 17 * 17, 17 * 17])
         let alpha = [Float](repeating: 0.5, count: w * h)
         let out = SubjectMatte.composite(alpha: alpha, trimap: t, width: w, height: h)
         #expect(out[0] == 255)
         #expect(out[1] == 128 && out[2] == 128)
         #expect(out[3] == 0 && out[4] == 255)
+    }
+
+    @Test func theCompositeIsTheBlendOfEveryPixelByItsOwnDistance() {
+        var generator = SystemRandomNumberGenerator()
+        let w = 120, h = 40, inside = (0..<(w * h)).map { $0 % w + $0 / w < 70 }, t = SubjectMatte.makeTrimap(inside: inside, width: w, height: h)
+        let alpha = (0..<(w * h)).map { _ in Float.random(in: -0.1...1.1, using: &generator) }
+        let expected = (0..<(w * h)).map { i -> UInt8 in
+            let known: Double = inside[i] ? 1 : 0
+            var value = known
+            if t.values[i] == 128 {
+                let ws = min(max((16 - Double(t.distances[i]).squareRoot()) / 4 + 1e-6, 0), 1)
+                value = ws * Double(min(max(alpha[i], 0), 1)) + (1 - ws) * known
+            }
+            return UInt8((min(max(1.5 * (value - 0.5) + 0.5, 0), 1) * 255 + 0.5).rounded(.towardZero))
+        }
+        #expect(SubjectMatte.composite(alpha: alpha, trimap: t, width: w, height: h) == expected)
+        #expect(Set(expected).count > 100 && t.values.contains(0) && t.values.contains(255))
     }
 
     @Test func pillowsBilinearOnKnownSeeds() {
