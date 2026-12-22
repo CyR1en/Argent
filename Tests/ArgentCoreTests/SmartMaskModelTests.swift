@@ -511,6 +511,16 @@ enum SmartMaskFixtures {
         #expect(MaskModels.osBuild.count >= 5 && MaskModels.osBuild != "unknown")
     }
 
+    @Test func aPreparationNobodyWantsEndsBeforeItsNextModel() async throws {
+        let folder = try Self.fakeModels()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let models = MaskModels(directory: folder, ledgerFile: folder.appendingPathComponent("ledger.json"))
+        await #expect(throws: CancellationError.self) { try await models.prepare(stopped: { true }) }
+        #expect(models.needsPreparation && !FileManager.default.fileExists(atPath: models.ledgerFile.path))
+        await #expect("the next asker's own, which meets files Core AI cannot read") { try await models.prepare() } throws: { !($0 is CancellationError) }
+        #expect(models.needsPreparation)
+    }
+
     @Test func thePinsAreTheRecipes() throws {
         for model in BundledMaskModel.allCases {
             let script = try String(contentsOf: SmartMaskFixtures.root.appendingPathComponent(
@@ -657,6 +667,19 @@ struct MaskModelCanaryTests {
         print("MEASURE EoMT canary \(maps.digest), \(String(format: "%.3f", mapsAgain.seconds)) s warm")
         #expect(maps.digest == BundledMaskModel.water.canarySHA256 && mapsAgain.digest == maps.digest)
         #expect(maps.water.allSatisfy { $0 < 0.5 })
+    }
+
+    @Test func aModelLoadedByManyAtOnceIsLoadedOnceAndLetGoOnce() async throws {
+        let support = try SmartMaskFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let models = MaskModels(directory: SmartMaskFixtures.models, ledgerFile: support.appendingPathComponent("ledger.json"))
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<4 { group.addTask { try await models.load(.matte) } }
+            try await group.waitForAll()
+        }
+        #expect(await models.isLoaded(.matte))
+        await models.unload(.matte)
+        #expect(await !models.isLoaded(.matte))
     }
 }
 

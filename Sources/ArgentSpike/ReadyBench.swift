@@ -79,7 +79,14 @@ enum ReadyBench {
         let recorder = Recorder(section), raw = try url("raw"), runs = options["runs"].flatMap(Int.init)
         let frame = Frame(id: 0, url: raw, info: try ARWFrameInfo.read(from: raw))
         switch section {
-        case "masks": try await masks(recorder, frame: frame, models: try url("models"), runs: runs ?? 5)
+        case "masks":
+            let models = try url("models")
+            if options["warmed"] != nil {
+                try await warmedMasks(recorder, frame: frame, models: models)
+            } else {
+                try await masks(recorder, frame: frame, models: models, runs: runs ?? 5)
+                try inFreshProcess(recorder, ["masks", "--models", models.path, "--raw", raw.path, "--warmed", "yes"])
+            }
         case "render": try await render(recorder, frame: frame, stock: try url("stock"), runs: runs ?? 40)
         case "snap": try await snap(recorder, frame: frame, runs: runs ?? 8)
         case "crop": try await crop(recorder, frame: frame, runs: runs ?? 4)
@@ -99,6 +106,22 @@ enum ReadyBench {
         return folder
     }
 
+    /// A first click is the first of its process, so the ones after `warm` are taken in a process of their own.
+    private static func inFreshProcess(_ r: Recorder, _ arguments: [String]) throws {
+        let folder = try scratch(), out = folder.appendingPathComponent("result.json")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let process = Process()
+        process.executableURL = Bundle.main.executableURL
+        process.arguments = ["ready"] + arguments + ["--out", out.path]
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw Failure("the second process ended with \(process.terminationStatus)") }
+        let made = try JSONDecoder().decode(Result.self, from: Data(contentsOf: out))
+        for (name, values) in made.times { for value in values { r.time(name, value) } }
+        for (name, value) in made.digests { r.digest(name, value) }
+        r.result.notes.merge(made.notes) { _, new in new }
+    }
+
     private static func films(stocks: URL?) throws -> FilmPreviews {
         let loaded: [Stock] = try stocks.map { [try Stock.load(from: $0)] } ?? []
         return try FilmPreviews(stocks: loaded, decoderChoices: DecoderChoices(route: .raw9))
@@ -106,21 +129,34 @@ enum ReadyBench {
 
     // MARK: Masks
 
-    /// The Masks tab opened on a frame, then each kind clicked: the first of each as the tab has just opened, then again with the
-    /// answers forgotten, which is a click on a frame like it. `idle` is a click after the tab was closed and opened again.
-    private static func masks(_ r: Recorder, frame: Frame, models directory: URL, runs: Int) async throws {
-        let folder = try scratch()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let support = FileManager.default.temporaryDirectory.appendingPathComponent("argent-ready-ledger", isDirectory: true)
-        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        let models = MaskModels(directory: directory, ledgerFile: support.appendingPathComponent("Mask models.json"))
-        if models.needsPreparation { try await r.timed("masks.prepare.firstUse") { _ = try await models.prepare() } }
-        await models.unloadAll()
-        let films = try films(stocks: nil)
-        let engine = BundledSmartMasks(films: films, models: models, app: "ready-bench")
-        let inference = MaskInference(engine: engine, turns: films.decodeTurns)
-        for kind in [SmartKind.sky, .subject, .person] where !inference.availability(of: kind).isAvailable {
-            throw Failure("\(kind) \(inference.availability(of: kind).reason ?? "is not available")")
+    private struct MaskBench {
+        let r: Recorder
+        let frame: Frame
+        let models: MaskModels
+        let engine: BundledSmartMasks
+        let inference: MaskInference
+
+        init(_ r: Recorder, frame: Frame, models directory: URL) async throws {
+            self.r = r
+            self.frame = frame
+            let support = FileManager.default.temporaryDirectory.appendingPathComponent("argent-ready-ledger", isDirectory: true)
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            let models = MaskModels(directory: directory, ledgerFile: support.appendingPathComponent("Mask models.json"))
+            if models.needsPreparation { try await r.timed("masks.prepare.firstUse") { _ = try await models.prepare() } }
+            await models.unloadAll()
+            let films = try ReadyBench.films(stocks: nil)
+            self.models = models
+            engine = BundledSmartMasks(films: films, models: models, app: "ready-bench")
+            inference = MaskInference(engine: engine, turns: films.decodeTurns)
+            for kind in [SmartKind.sky, .subject, .person] where !inference.availability(of: kind).isAvailable {
+                throw Failure("\(kind) \(inference.availability(of: kind).reason ?? "is not available")")
+            }
+        }
+
+        func openTab(_ name: String) async {
+            inference.tabOpened()
+            inference.tabShows(frame, lens: .default)
+            await r.timed(name) { _ = await engine.picture(of: frame, lens: .default, stopped: { false }) }
         }
 
         func click(_ kind: SmartKind, _ name: String) async throws {
@@ -135,21 +171,46 @@ enum ReadyBench {
             }
         }
 
-        inference.tabOpened()
-        inference.tabShows(frame, lens: .default)
-        await r.timed("masks.picture.first") { _ = await engine.picture(of: frame, lens: .default, stopped: { false }) }
-        for kind in [SmartKind.subject, .sky, .person] { try await click(kind, "masks.\(kind.rawValue).first") }
+        func note(_ name: String) { r.result.notes[name] = "\(DevelopBudget.footprint() >> 20)" }
+    }
+
+    /// The panel shown and its models warmed, then the Masks tab opened and each kind clicked once.
+    private static func warmedMasks(_ r: Recorder, frame: Frame, models directory: URL) async throws {
+        let bench = try await MaskBench(r, frame: frame, models: directory)
+        bench.note("masks.footprint.before.MB")
+        // Notes, not times to compare: a build whose `warm` does nothing takes none.
+        for name in ["masks.warm.ms", "masks.warm.again.ms"] {
+            let start = ContinuousClock.now
+            await bench.inference.warm()
+            r.result.notes[name] = String(format: "%.1f", ms(ContinuousClock.now - start))
+        }
+        bench.note("masks.footprint.warmed.MB")
+        await bench.openTab("masks.picture.warmed")
+        for kind in [SmartKind.subject, .sky, .person] { try await bench.click(kind, "masks.\(kind.rawValue).warmed") }
+        bench.inference.tabClosed()
+        bench.inference.cool()
+        await bench.inference.waitUntilIdle()
+        try await Task.sleep(for: .seconds(MaskInference.unloadSettle))
+        bench.note("masks.footprint.cooled.MB")
+    }
+
+    /// The Masks tab opened on a frame, then each kind clicked: the first of each as the tab has just opened, then again with the
+    /// answers forgotten, which is a click on a frame like it.
+    private static func masks(_ r: Recorder, frame: Frame, models directory: URL, runs: Int) async throws {
+        let bench = try await MaskBench(r, frame: frame, models: directory), inference = bench.inference
+        await bench.openTab("masks.picture.first")
+        for kind in [SmartKind.subject, .sky, .person] { try await bench.click(kind, "masks.\(kind.rawValue).first") }
         for _ in 0..<runs {
             for kind in [SmartKind.subject, .sky, .person] {
                 inference.forget(frame.url)
-                try await click(kind, "masks.\(kind.rawValue).again")
+                try await bench.click(kind, "masks.\(kind.rawValue).again")
             }
         }
-        r.result.notes["masks.footprint.MB"] = "\(DevelopBudget.footprint() >> 20)"
+        bench.note("masks.footprint.MB")
         inference.tabClosed()
         await inference.waitUntilIdle()
         try await Task.sleep(for: .seconds(MaskInference.unloadSettle))
-        r.result.notes["masks.footprint.closed.MB"] = "\(DevelopBudget.footprint() >> 20)"
+        bench.note("masks.footprint.closed.MB")
     }
 
     // MARK: Render
