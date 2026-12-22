@@ -27,20 +27,53 @@ import Testing
         ))
     }
 
-    @Test func sampleExtractionPreservesAspectRatioAndAvoidsUpscaling() throws {
-        let landscape = try Self.solidImage(width: 300, height: 200, r: 200, g: 120, b: 60)
-        let lSample = try #require(FrameSurroundSample.extract(from: landscape, targetSpace: .displayP3))
-        #expect(lSample.width == 48 && lSample.height == 32)
-        #expect(lSample.space == .displayP3)
-        #expect(lSample.bytes.count == 48 * 32 * 4)
+    @Test func samplesStayBoundedAndUseTheRequestedSpace() throws {
+        let landscape = try Self.solidImage(width: 6000, height: 1200, r: 200, g: 120, b: 60)
+        let wide = try #require(FrameSurroundSample.extract(from: landscape, targetSpace: .displayP3))
+        #expect(wide.space == .displayP3)
+        #expect(wide.width == FrameSurroundSample.maxRimSide && wide.height == 819)
+        let rim = try #require(wide.rim)
+        #expect(rim.rows.width == FrameSurroundSample.maxRimSide && rim.rows.height == 2 * FrameSurroundSample.rimDepth)
+        #expect(rim.columns.width == 2 * FrameSurroundSample.rimDepth && rim.columns.height == 819)
+        #expect(wide.field.width == FrameSurroundSample.maxFieldSide && wide.field.height == 96)
+        for raster in [rim.rows, rim.columns, wide.field] {
+            #expect(raster.pixels.count == raster.width * raster.height)
+            #expect(raster.pixels.allSatisfy { $0 == raster.pixels[0] && $0 >> 24 == 0xff })
+        }
 
-        let portrait = try Self.solidImage(width: 200, height: 300, r: 40, g: 140, b: 220)
-        let pSample = try #require(FrameSurroundSample.extract(from: portrait, targetSpace: .sRGB))
-        #expect(pSample.width == 32 && pSample.height == 48)
+        let tiny = try Self.solidImage(width: 1, height: 1, r: 255, g: 0, b: 0)
+        let single = try #require(FrameSurroundSample.extract(from: tiny, targetSpace: .sRGB))
+        #expect(single.rim == .init(rows: single.field, columns: single.field))
+        #expect(single.field.pixels == [0xff00_00ff])
 
-        let tiny = try Self.solidImage(width: 12, height: 8, r: 100, g: 100, b: 100)
-        let tSample = try #require(FrameSurroundSample.extract(from: tiny, targetSpace: .sRGB))
-        #expect(tSample.width == 12 && tSample.height == 8)
+        let glow = try #require(FrameSurroundSample.extract(from: landscape, targetSpace: .displayP3, blends: false))
+        #expect(glow.rim == nil && !glow.blends && wide.blends)
+        #expect(glow.width == wide.width && glow.height == wide.height && glow.field == wide.field)
+    }
+
+    @Test func theRimHoldsThePhotographsOwnPixelsOnEverySide() throws {
+        let width = 700, height = 500
+        // Every pixel names its own position.
+        let pixels = (0..<height).flatMap { y in (0..<width).map { x in UInt32(x & 0xff) | UInt32(y & 0xff) << 8 | UInt32((x >> 8) << 4 | y >> 8) << 16 | 0xff00_0000 } }
+        let provider = try #require(CGDataProvider(data: pixels.withUnsafeBytes { Data($0) } as CFData))
+        let image = try #require(CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+            space: OutputSpace.sRGB.colorSpace, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        ))
+        let sample = try #require(FrameSurroundSample.extract(from: image, targetSpace: .sRGB))
+        let rim = try #require(sample.rim)
+        let depth = FrameSurroundSample.rimDepth
+        for row in 0..<2 * depth {
+            let y = row < depth ? row : height - 2 * depth + row
+            #expect(rim.rows.pixels[row * width..<(row + 1) * width] == pixels[y * width..<(y + 1) * width])
+        }
+        for y in stride(from: 0, to: height, by: 7) {
+            for column in 0..<2 * depth {
+                let x = column < depth ? column : width - 2 * depth + column
+                #expect(rim.columns.pixels[y * 2 * depth + column] == pixels[y * width + x])
+            }
+        }
     }
 
     @Test func motionEasesSmoothlyAndStopsAtSettlement() {
@@ -71,9 +104,9 @@ import Testing
     @Test func synchronousSeedInstallsImmediatelyAndDeduplicatesRepeatedSubmissions() throws {
         let controller = FrameSurroundController()
         let extractions = OSAllocatedUnfairLock(initialState: 0)
-        controller.extractor = { image, space in
+        controller.extractor = { image, space, blends in
             extractions.withLock { $0 += 1 }
-            return FrameSurroundSample.extract(from: image, targetSpace: space)
+            return FrameSurroundSample.extract(from: image, targetSpace: space, blends: blends)
         }
         var reasons: [FrameSurroundController.ChangeReason] = []
         controller.attach { reasons.append($0) }
@@ -112,7 +145,143 @@ import Testing
         #expect(controller.frameURL == thirdURL)
         #expect(controller.previousSample == firstSample)
         #expect(controller.lastPacing == .live)
-        #expect(controller.currentSample?.bytes.first ?? 0 > 180)
+        #expect(controller.currentSample == FrameSurroundSample.extract(from: img3, targetSpace: .sRGB))
+    }
+
+    /// A 120-point film and a 121-point neutral, and a controller that counts the times it samples either.
+    private static func comparing() throws -> (
+        controller: FrameSurroundController, film: CGImage, neutral: CGImage, extracted: OSAllocatedUnfairLock<[Int]>
+    ) {
+        let controller = FrameSurroundController()
+        let extracted = OSAllocatedUnfairLock(initialState: [Int]())
+        controller.extractor = { image, space, blends in
+            extracted.withLock { $0.append(image.width) }
+            return FrameSurroundSample.extract(from: image, targetSpace: space, blends: blends)
+        }
+        return (controller, try solidImage(width: 120, height: 80, r: 0, g: 0, b: 255),
+                try solidImage(width: 121, height: 80, r: 255, g: 0, b: 0), extracted)
+    }
+
+    @Test func movingOrDismissingTheDividerSamplesNeitherPictureAgain() async throws {
+        let (controller, film, neutral, extracted) = try Self.comparing()
+        let url = URL(fileURLWithPath: "/tmp/compare.ARW")
+        var reasons: [FrameSurroundController.ChangeReason] = []
+        controller.attach { reasons.append($0) }
+        func submit(_ image: CGImage, at fraction: CGFloat?) {
+            controller.submit(image: image, split: fraction.map { .init(left: neutral, fraction: $0) }, for: url,
+                              space: .sRGB, pacing: .instant)
+        }
+        submit(film, at: nil)
+        await controller.waitUntilIdle()
+        submit(film, at: 0.25)
+        await controller.waitUntilIdle()
+        #expect(controller.comparison == .init(left: try #require(.extract(from: neutral, targetSpace: .sRGB)), fraction: 0.25))
+        #expect(extracted.withLock { $0 } == [120, 121])
+        #expect(controller.sampleGeneration == 1 && controller.comparisonGeneration == 1)
+
+        submit(film, at: 0.75)
+        #expect(controller.comparison?.fraction == 0.75, "The divider should not wait for a worker")
+        submit(film, at: 0.75)
+        #expect(reasons == [.sample, .comparison, .comparison])
+
+        // An edit under the divider samples the new film and nothing else.
+        let edited = try Self.solidImage(width: 122, height: 80, r: 0, g: 255, b: 0)
+        submit(edited, at: 0.75)
+        await controller.waitUntilIdle()
+        #expect(controller.currentSample == FrameSurroundSample.extract(from: edited, targetSpace: .sRGB))
+        #expect(controller.comparison?.fraction == 0.75 && controller.previousSample == nil)
+        #expect(controller.sampleGeneration == 2 && controller.comparisonGeneration == 1)
+
+        submit(edited, at: nil)
+        #expect(controller.comparison == nil)
+        await controller.waitUntilIdle()
+        #expect(extracted.withLock { $0 } == [120, 121, 122])
+        #expect(reasons == [.sample, .comparison, .comparison, .sample, .comparison])
+    }
+
+    @Test(arguments: [true, false])
+    func aComparisonDismissedWhileItIsSampledNeverAppears(_ filmIsShown: Bool) async throws {
+        let (controller, film, neutral, _) = try Self.comparing()
+        let extract = controller.extractor
+        let (enteredStream, entered) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        controller.extractor = { image, space, blends in
+            if image.width == 121 {
+                entered.yield()
+                release.wait()
+            }
+            return extract(image, space, blends)
+        }
+        let url = URL(fileURLWithPath: "/tmp/compare.ARW")
+        if filmIsShown {
+            controller.submit(image: film, for: url, space: .sRGB, pacing: .instant)
+            await controller.waitUntilIdle()
+        }
+        var comparisons = 0
+        controller.attach { _ in comparisons += controller.comparison == nil ? 0 : 1 }
+        controller.submit(image: film, split: .init(left: neutral, fraction: 0.5), for: url, space: .sRGB, pacing: .instant)
+        var iterator = enteredStream.makeAsyncIterator()
+        _ = await iterator.next()
+        controller.submit(image: film, for: url, space: .sRGB, pacing: .instant)
+        release.signal()
+        await controller.waitUntilIdle()
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(comparisons == 0 && controller.comparison == nil)
+        #expect(controller.currentSample == FrameSurroundSample.extract(from: film, targetSpace: .sRGB))
+    }
+
+    @Test func aComparisonAskedForAgainWaitsForTheOneDismissed() async throws {
+        let (controller, film, neutral, extracted) = try Self.comparing()
+        let url = URL(fileURLWithPath: "/tmp/compare.ARW")
+        controller.submit(image: film, for: url, space: .sRGB, pacing: .instant)
+        await controller.waitUntilIdle()
+
+        let extract = controller.extractor
+        let (enteredStream, entered) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let active = OSAllocatedUnfairLock(initialState: (now: 0, most: 0))
+        controller.extractor = { image, space, blends in
+            active.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
+            defer { active.withLock { $0.now -= 1 } }
+            entered.yield()
+            release.wait()
+            return extract(image, space, blends)
+        }
+        var iterator = enteredStream.makeAsyncIterator()
+        for fraction in [CGFloat(0.2), 0.4, 0.6] {
+            controller.submit(image: film, split: .init(left: neutral, fraction: fraction), for: url, space: .sRGB, pacing: .instant)
+            if fraction == 0.2 { _ = await iterator.next() }
+            if fraction < 0.6 { controller.submit(image: film, for: url, space: .sRGB, pacing: .instant) }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        for _ in 0..<3 { release.signal() }
+        await controller.waitUntilIdle()
+        #expect(active.withLock { $0.most } == 1, "Only one picture should be sampled at a time")
+        #expect(controller.comparison?.fraction == 0.6)
+        #expect(extracted.withLock { $0 } == [120, 121, 121])
+    }
+
+    @Test func aDividerMovedWhileThePicturesAreSampledLandsWhereItIsNow() async throws {
+        let (controller, film, neutral, extracted) = try Self.comparing()
+        let url = URL(fileURLWithPath: "/tmp/compare.ARW")
+        for fraction in [CGFloat(0.2), 0.4, 0.6] {
+            controller.submit(image: film, split: .init(left: neutral, fraction: fraction), for: url, space: .sRGB, pacing: .instant)
+        }
+        await controller.waitUntilIdle()
+        #expect(controller.comparison?.fraction == 0.6)
+        #expect(extracted.withLock { $0 } == [120, 121])
+    }
+
+    @Test func switchingTheLookSamplesTheSamePhotographWithoutAFade() async throws {
+        let (controller, film, _, extracted) = try Self.comparing()
+        let url = URL(fileURLWithPath: "/tmp/look.ARW")
+        for blends in [true, false, false, true] {
+            controller.submit(image: film, for: url, space: .sRGB, blends: blends, pacing: .step)
+            await controller.waitUntilIdle()
+            #expect(controller.currentSample?.blends == blends)
+            #expect(controller.previousSample == nil && controller.lastPacing == .instant)
+        }
+        #expect(extracted.withLock { $0 } == [120, 120, 120])
     }
 
     @Test func occlusionDetectionAndTokenScopedDetach() throws {
@@ -173,7 +342,7 @@ import Testing
         let thirdRanWhileSecondActive = OSAllocatedUnfairLock(initialState: false)
         let secondActive = OSAllocatedUnfairLock(initialState: false)
 
-        controller.extractor = { image, space in
+        controller.extractor = { image, space, blends in
             if image.width == 60 {
                 enteredFirst.yield()
                 releaseFirst.wait()
@@ -187,7 +356,7 @@ import Testing
                     thirdRanWhileSecondActive.withLock { $0 = true }
                 }
             }
-            return FrameSurroundSample.extract(from: image, targetSpace: space)
+            return FrameSurroundSample.extract(from: image, targetSpace: space, blends: blends)
         }
 
         let url1 = URL(fileURLWithPath: "/tmp/worker-1.ARW")
@@ -219,7 +388,19 @@ import Testing
 
         #expect(!thirdRanWhileSecondActive.withLock { $0 })
         #expect(controller.frameURL == url3)
-        #expect(controller.currentSample?.bytes.first ?? 0 > 180)
+        #expect(controller.currentSample == FrameSurroundSample.extract(from: img3, targetSpace: .sRGB))
+    }
+
+    @Test func changingColorSpaceNeverBlendsDifferentPrimaries() async throws {
+        let controller = FrameSurroundController()
+        let url = URL(fileURLWithPath: "/tmp/frame.ARW")
+        let image = try Self.solidImage(width: 60, height: 40, r: 220, g: 80, b: 20)
+        controller.submit(image: image, for: url, space: .displayP3, pacing: .instant, seedSynchronously: true)
+        controller.submit(image: image, for: url, space: .adobeRGB, pacing: .step)
+        await controller.waitUntilIdle()
+        #expect(controller.currentSample?.space == .adobeRGB)
+        #expect(controller.previousSample == nil)
+        #expect(controller.lastPacing == .instant)
     }
 
     @Test func clampedShadowRectBoundsHighZoomAndOmitsFullyOccludedFrames() {

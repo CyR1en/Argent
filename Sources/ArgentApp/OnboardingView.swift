@@ -565,6 +565,7 @@ private struct OnboardingPreferencesContent: View {
                     palette: settings.palette,
                     ambient: ambientActive,
                     intensity: settings.ambientSurroundIntensity,
+                    blends: settings.blendsAmbientSurround,
                     showsShadow: ambientActive && settings.showsAmbientSurroundShadow
                 )
                 .overlay(alignment: .trailing) { Graphite.hairline.frame(width: 1) }
@@ -596,7 +597,7 @@ private struct OnboardingPreferencesContent: View {
                         InspectorSwitch(
                             title: "Ambient edge shadow",
                             isOn: settings.showsAmbientSurroundShadow,
-                            help: "Adds a soft grounding shadow outside the photograph's crisp edge while Ambient is on"
+                            help: "Adds a soft grounding shadow just outside the photograph while Ambient is on"
                         ) {
                             settings.setShowsAmbientSurroundShadow(!settings.showsAmbientSurroundShadow)
                         }

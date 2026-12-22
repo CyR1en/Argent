@@ -297,20 +297,21 @@ func temporaryFolder() throws -> URL {
         }
     }
 
-    @Test func anEntryFromBeforeVersion2IsNeverRead() throws {
+    @Test func anEntryFromAnEarlierVersionIsNeverRead() throws {
         let directory = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: directory) }
         let gpu = try GPU()
         let cache = LinearDiskCache(folder: directory)
         let sha256 = String(repeating: "ab", count: 32)
-        var hash = SHA256()
-        hash.update(data: Data("\(sha256)|\(DecodePins.currentVersion)|9|960|\(ProcessInfo.processInfo.operatingSystemVersionString)".utf8))
-        let before = hash.finalize().map { String(format: "%02x", $0) }.joined()
-        cache.store(LinearFrame(image: try gpu.texturePool.acquire(width: 4, height: 4), decoderVersion: "9", scale: 0.137), key: before)
-        cache.flush()
-        #expect(cache.load(before, pool: gpu.texturePool) != nil)
         let now = LinearDiskCache.key(sha256: sha256, longSide: 960, decoderVersion: "9")
-        #expect(now != before && cache.load(now, pool: gpu.texturePool) == nil)
+        for version in ["", "2|"] {
+            let context = "\(version)\(sha256)|\(DecodePins.currentVersion)|9|960|\(ProcessInfo.processInfo.operatingSystemVersionString)"
+            let before = SHA256.hash(data: Data(context.utf8)).map { String(format: "%02x", $0) }.joined()
+            cache.store(LinearFrame(image: try gpu.texturePool.acquire(width: 4, height: 4), decoderVersion: "9", scale: 0.137), key: before)
+            cache.flush()
+            #expect(cache.load(before, pool: gpu.texturePool) != nil)
+            #expect(now != before && cache.load(now, pool: gpu.texturePool) == nil)
+        }
     }
 }
 

@@ -148,7 +148,9 @@ public final class LinearDiskCache: @unchecked Sendable {
     /// The entries' version, in every key. 2 since 2026-10-29: before it, RAW 9 decodes made two at once
     /// could keep a tile of RAW 9's network black or garbled (`AppleRawDecoder`), as 36 of the 83 RAW 9
     /// entries in the owner's cache did, so no entry written before it is read (docs/decoder.md section 18).
-    public static let version = "2"
+    /// 3 since 2026-12-21: before it, a decode whose short side the preview size does not make whole kept a
+    /// dark last row (`AppleRawDecoder.repeatingWholeEdges`).
+    public static let version = "3"
 
     public static func key(sha256: String, longSide: Int, decoderVersion: String, lensCorrection: Bool = true,
                            mergeLaw: Int? = nil) -> String {

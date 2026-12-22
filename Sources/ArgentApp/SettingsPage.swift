@@ -327,6 +327,7 @@ private struct FrameSurroundCard: View {
             SplitCardLayout(leadingFraction: specimenFraction) {
                 FrameSurroundSpecimen(palette: settings.palette, ambient: ambientActive,
                                       intensity: settings.ambientSurroundIntensity,
+                                      blends: settings.blendsAmbientSurround,
                                       showsShadow: ambientActive && settings.showsAmbientSurroundShadow)
                     .overlay(alignment: .trailing) { Graphite.hairline.frame(width: 1) }
                     .allowsHitTesting(false)
@@ -348,6 +349,14 @@ private struct FrameSurroundCard: View {
                         .accessibilityLabel("Frame surround")
                     }
                     SectionDivider()
+                    SettingsRow(title: "Smooth blend", note: "The frame melts into its surround") {
+                        InspectorSwitch(title: "Smooth surround blend", isOn: settings.blendsAmbientSurround,
+                                        help: "Carries the photograph softly past its edges while Ambient is on; off keeps a crisp edge with a glow behind it") {
+                            settings.setBlendsAmbientSurround(!settings.blendsAmbientSurround)
+                        }
+                        .disabled(!ambientActive)
+                    }
+                    SectionDivider()
                     SettingsRow(title: "Intensity", note: "How strongly the frame tints it") {
                         SettingsPercentField(title: "Intensity", value: $settings.ambientSurroundIntensity,
                                              range: AppearanceSettings.ambientSurroundIntensityRange)
@@ -357,7 +366,7 @@ private struct FrameSurroundCard: View {
                     SectionDivider()
                     SettingsRow(title: "Edge shadow", note: "A soft shadow under the frame") {
                         InspectorSwitch(title: "Ambient edge shadow", isOn: settings.showsAmbientSurroundShadow,
-                                        help: "Adds a soft grounding shadow outside the photograph's crisp edge while Ambient is on") {
+                                        help: "Adds a soft grounding shadow just outside the photograph while Ambient is on") {
                             settings.setShowsAmbientSurroundShadow(!settings.showsAmbientSurroundShadow)
                         }
                         .disabled(!ambientActive)

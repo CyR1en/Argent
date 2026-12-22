@@ -8,10 +8,9 @@ struct FrameSurroundView: NSViewRepresentable {
     var controller: FrameSurroundController
     var workspaceSize: CGSize
     var palette: ThemePalette
-    var outputSpace: OutputSpace
     var intensity: Double
+    var showsShadow: Bool
     var reduceMotion: Bool
-    var fallbackImage: (frame: URL, image: CGImage)?
 
     func makeNSView(context: Context) -> FrameSurroundHostView {
         FrameSurroundHostView(controller: controller)
@@ -22,10 +21,9 @@ struct FrameSurroundView: NSViewRepresentable {
             controller: controller,
             workspaceSize: workspaceSize,
             palette: palette,
-            outputSpace: outputSpace,
             intensity: intensity,
-            reduceMotion: reduceMotion,
-            fallbackImage: fallbackImage
+            showsShadow: showsShadow,
+            reduceMotion: reduceMotion
         )
     }
 
@@ -51,11 +49,13 @@ final class FrameSurroundHostView: NSView {
     private var lastTimestamp: CFTimeInterval?
     private var drawnSize: CGSize = .zero
     private var uploadedGeneration: UInt64 = 0
+    private var uploadedComparison: UInt64 = 0
 
     private var workspaceSize: CGSize = .zero
     private var palette: ThemePalette = Graphite.palette
     private var outputSpace: OutputSpace = .sRGB
     private var intensity: Double = AppearanceSettings.defaultAmbientSurroundIntensity
+    private var showsShadow = false
     private var reduceMotion: Bool = false
 
     init(controller: FrameSurroundController) {
@@ -96,51 +96,33 @@ final class FrameSurroundHostView: NSView {
         controller: FrameSurroundController,
         workspaceSize: CGSize,
         palette: ThemePalette,
-        outputSpace: OutputSpace,
         intensity: Double,
-        reduceMotion: Bool,
-        fallbackImage: (frame: URL, image: CGImage)?
+        showsShadow: Bool,
+        reduceMotion: Bool
     ) {
         if controller !== self.controller {
             if let token = controllerToken { self.controller.detach(token, clearSamples: false) }
             self.controller = controller
-            textures.clear()
-            uploadedGeneration = 0
+            clearTextures()
             attach(to: controller)
         }
 
-        let spaceChanged = outputSpace != self.outputSpace
         let visualChanged = workspaceSize != self.workspaceSize
             || palette != self.palette
-            || spaceChanged
             || intensity != self.intensity
+            || showsShadow != self.showsShadow
             || reduceMotion != self.reduceMotion
 
         self.workspaceSize = workspaceSize
         self.palette = palette
-        self.outputSpace = outputSpace
         self.intensity = intensity
+        self.showsShadow = showsShadow
         self.reduceMotion = reduceMotion
 
-        if spaceChanged {
-            metalLayer?.colorspace = outputSpace.colorSpace
-        }
         updateFallbackBackgroundColor()
 
         if reduceMotion, motion.isAnimating {
             motion.finish()
-        }
-
-        let needsInitialSeed = controller.currentSample == nil
-        let needsSpaceReseed = spaceChanged && controller.currentSample?.space != outputSpace
-        if (needsInitialSeed || needsSpaceReseed), let fallback = fallbackImage {
-            controller.submit(
-                image: fallback.image,
-                for: fallback.frame,
-                space: outputSpace,
-                pacing: .instant,
-                seedSynchronously: needsInitialSeed
-            )
         }
 
         let needsUpload = controller.currentSample != nil && uploadedGeneration != controller.sampleGeneration
@@ -158,8 +140,13 @@ final class FrameSurroundHostView: NSView {
             controller.detach(token, clearSamples: true)
             controllerToken = nil
         }
+        clearTextures()
+    }
+
+    private func clearTextures() {
         textures.clear()
         uploadedGeneration = 0
+        uploadedComparison = 0
     }
 
     private func attach(to controller: FrameSurroundController) {
@@ -211,6 +198,7 @@ final class FrameSurroundHostView: NSView {
         link.add(to: .main, forMode: .common)
         self.link = link
         metalLayer?.contentsScale = window.backingScaleFactor
+        resizeDrawable()
         updateLinkState()
         if isReady {
             render(inTransaction: true)
@@ -219,7 +207,9 @@ final class FrameSurroundHostView: NSView {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        if let window { metalLayer?.contentsScale = window.backingScaleFactor }
+        guard let window else { return }
+        metalLayer?.contentsScale = window.backingScaleFactor
+        resizeDrawable()
     }
 
     private func stopDisplayLinkAndObservers() {
@@ -277,27 +267,33 @@ final class FrameSurroundHostView: NSView {
 
     override func layout() {
         super.layout()
-        guard let metalLayer, bounds.size != drawnSize else { return }
+        guard bounds.size != drawnSize else { return }
         drawnSize = bounds.size
-        let drawable = FrameSurroundRenderer.drawableSize(for: bounds.size)
+        resizeDrawable()
+        updateLinkState()
+        render(inTransaction: true)
+    }
+
+    private func resizeDrawable() {
+        guard let metalLayer else { return }
+        let blends = controller.currentSample?.blends ?? true
+        let drawable = FrameSurroundRenderer.drawableSize(for: bounds.size, backingScale: blends ? window?.backingScaleFactor ?? 1 : 1)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         metalLayer.frame = convertToLayer(bounds)
         metalLayer.drawableSize = CGSize(width: drawable.width, height: drawable.height)
         CATransaction.commit()
-        updateLinkState()
-        render(inTransaction: true)
     }
 
     private func handleControllerChange(_ reason: FrameSurroundController.ChangeReason, inTransaction: Bool) {
         switch reason {
         case .reset:
-            textures.clear()
-            uploadedGeneration = 0
+            clearTextures()
             motion.finish()
             updateLinkState()
             render(inTransaction: inTransaction)
-        case .geometry:
+        case .geometry, .comparison:
+            if reason == .comparison { motion.finish() }
             updateLinkState()
             if !isOccludedByPhoto {
                 render(inTransaction: false)
@@ -333,15 +329,30 @@ final class FrameSurroundHostView: NSView {
         let sampleToUpload = needsUpload ? controller.currentSample : nil
         let keepPrevious = textures.current != nil && controller.previousSample != nil && motion.isAnimating
 
+        if let sampleToUpload, sampleToUpload.blends != textures.current?.blends { resizeDrawable() }
         metalLayer.presentsWithTransaction = inTransaction
         guard let drawable = metalLayer.nextDrawable() else { return }
 
         var buffer: MTLCommandBuffer?
         if let sampleToUpload {
-            buffer = renderer.uploadAndBlur(sampleToUpload, into: textures, keepPrevious: keepPrevious)
+            buffer = renderer.upload(sampleToUpload, into: textures, keepPrevious: keepPrevious)
             if buffer != nil {
                 uploadedGeneration = controller.sampleGeneration
+                if outputSpace != sampleToUpload.space {
+                    outputSpace = sampleToUpload.space
+                    metalLayer.colorspace = outputSpace.colorSpace
+                }
             }
+        }
+
+        if let comparison = controller.comparison {
+            if uploadedComparison != controller.comparisonGeneration,
+               let uploaded = renderer.uploadLeft(comparison.left, into: textures, on: buffer) {
+                buffer = uploaded
+                uploadedComparison = controller.comparisonGeneration
+            }
+        } else {
+            textures.left = nil
         }
 
         let state = FrameSurroundDrawState(
@@ -354,7 +365,9 @@ final class FrameSurroundHostView: NSView {
             intensity: Float(intensity),
             blend: motion.blend,
             hasCurrent: textures.current != nil,
-            hasPrevious: textures.previous != nil && motion.isAnimating
+            hasPrevious: textures.previous != nil && motion.isAnimating,
+            showsShadow: showsShadow,
+            divider: textures.left == nil ? nil : controller.comparison?.fraction
         )
 
         guard let finalBuffer = renderer.draw(state, textures: textures, to: drawable.texture, on: buffer) else {

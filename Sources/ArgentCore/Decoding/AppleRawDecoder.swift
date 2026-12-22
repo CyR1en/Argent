@@ -152,7 +152,8 @@ public final class AppleRawDecoder: RawDecoder {
         let configured = Self.configure(filter, options: request, iso: iso, layout: layout, sensorSize: native)
         var pins = configured.pins
 
-        guard let sensorImage = filter.outputImage else { throw DecodeError.noOutput(url) }
+        guard let output = filter.outputImage else { throw DecodeError.noOutput(url) }
+        let sensorImage = Self.repeatingWholeEdges(of: output, native: native, scale: pins.scale)
         let sensorPicture: CIImage
         if let filled {
             sensorPicture = Self.cut(filled, from: sensorImage)
@@ -248,6 +249,34 @@ public final class AppleRawDecoder: RawDecoder {
 
         return LinearFrame(image: frameTexture, decoderVersion: pins.decoderVersion, scale: pins.scale,
                            pins: pins, readback: prepared.readback, picture: prepared.picture)
+    }
+
+    /// Core Image rounds a scaled decode's sides up and blends what the picture leaves uncovered of the
+    /// last row and column, the sensor's top and right, with black: a7 IV frames keep 0.14 to 0.32 of
+    /// that row's light a third covered with RAW 8 and 0.01 to 0.06 with RAW 9 (measured 2026-12-21,
+    /// docs/decoder.md section 8). The row or column beside it goes there instead: the size stays the one
+    /// the frame view's box and a refined decode are made to, and every other pixel Core Image's, to the
+    /// last bit's rounding.
+    ///
+    /// Moved by a whole pixel, not clamped: Core Image drops a clamp that `cut`'s own follows, and carries
+    /// one under RAW 9's resampling (macOS 27.2.1).
+    static func repeatingWholeEdges(of image: CIImage, native: CGSize, scale: Float) -> CIImage {
+        let extent = image.extent.integral
+        guard scale < 1, hasPixels(extent) else { return image }
+        func isPartCovered(_ side: CGFloat, of native: CGFloat) -> Bool {
+            // The tolerance is `InHouseDecoder.scaledSize`'s: a side the scale makes exact at Float precision is whole.
+            side > 1 && side - 1 == (native * CGFloat(scale) + 1e-3).rounded(.down)
+        }
+        var whole = image
+        if isPartCovered(extent.height, of: native.height) {
+            whole = whole.transformed(by: CGAffineTransform(translationX: 0, y: 1))
+                .cropped(to: CGRect(x: extent.minX, y: extent.maxY - 1, width: extent.width, height: 1)).composited(over: whole)
+        }
+        if isPartCovered(extent.width, of: native.width) {
+            whole = whole.transformed(by: CGAffineTransform(translationX: 1, y: 0))
+                .cropped(to: CGRect(x: extent.maxX - 1, y: extent.minY, width: 1, height: extent.height)).composited(over: whole)
+        }
+        return whole
     }
 
     /// Core Image cannot place a scaled decode between its own rows: a translation after it
