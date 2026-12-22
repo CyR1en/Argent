@@ -340,7 +340,7 @@ FORBIDDEN_KEYS = {"gps", "exif", "iptc", "xmp", "path", "folder", "source_path",
                   "capture_date", "camera_serial", "lens_serial", "camera_name", "lens_name", "recipe"}
 ABSOLUTE_PATH = re.compile(r"""file://|(?<![\w./:-])/+[^\s/'"\\]""", re.IGNORECASE)
 COLON_PATH = re.compile(r"""(?<=:)/[^\s/'"\\]""")
-SCHEMA_REFERENCE = re.compile(r"#/(?:properties|\$defs)/\w+")
+SCHEMA_REFERENCE = re.compile(r"#/(?:properties|\$defs)(?:/\w+)+")
 HTTP_URL = re.compile(r"""(?<![\w+.-])https?://[^\s<>'"\\]+""", re.IGNORECASE)
 
 

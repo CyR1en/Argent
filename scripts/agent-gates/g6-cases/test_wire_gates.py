@@ -158,6 +158,17 @@ class WireGateTests(unittest.TestCase):
         self.assertEqual(commands[1][:-1], ["codesign", "-dv", "--verbose=4"])
         self.assertEqual(commands[2][:-1], ["codesign", "-d", "--entitlements", "-", "--xml"])
 
+    def test_a_schema_reference_is_not_taken_for_a_path(self):
+        scan = gate["scan_result"]
+        for reference in ("#/properties/reference", "#/$defs/point",
+                          "#/properties/geometry/properties/quad/anyOf/0/properties/top_left"):
+            scan({"$ref": reference}, [])
+            with self.subTest(reference=reference), self.assertRaises(gate["GateFailure"]):
+                scan({"name": f" {reference[1:]}"}, [])
+        for path in ("/Users/someone/roll", "#/Users/someone/roll", "#/properties/a.b/../roll", "file:///roll"):
+            with self.subTest(path=path), self.assertRaises(gate["GateFailure"]):
+                scan({"$ref": path}, [])
+
     def test_refuses_human_readable_entitlements_with_clear_error(self):
         status, _, error, _, requests, _ = self.run_signed_gate(entitlement_output="human")
         self.assertEqual(status, 1)
