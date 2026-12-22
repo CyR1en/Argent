@@ -43,6 +43,48 @@ struct AgentRollViewTests {
         #expect(stale.code == .rollChanged && stale.pictures.isEmpty)
     }
 
+    @Test func aFilterDrawsOnlyItsFramesAndAnEmptySheetHasNoPicture() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let model = fixture.model, frames = fixture.frames
+        for index in [1, 4, 6] { model.setFlag(true, for: frames[index]) }
+        model.flagFilter = .unflagged
+        let selected = model.selectedFrame
+        func drawn(_ result: AgentToolResult) throws -> [UUID] {
+            try photoMap(result, key: "tiles").map { try AgentFrameReference(#require($0["reference"])).frameID }
+        }
+        func ids(_ places: [Int]) throws -> [UUID] { try places.map { try fixture.reference(frames[$0]).frameID } }
+
+        let first = try await fixture.run("view_roll", ["only": .string("flagged"), "page_size": .integer(2)])
+        #expect(try drawn(first) == ids([1, 4]))
+        let cursor = try #require(first.fields["next_cursor"])
+        model.setFlag(false, for: frames[1])
+        model.setFlag(true, for: [frames[2], frames[5]])
+        let rest = try await fixture.run("view_roll", ["only": .string("flagged"), "cursor": cursor])
+        #expect(try drawn(rest) == ids([5, 6]) && rest.fields["next_cursor"] == .null)
+        let shown = try await fixture.run("view_roll", ["only": .string("shown")])
+        #expect(try drawn(shown) == model.shownFrames.map { try fixture.reference($0).frameID })
+        #expect(model.flagFilter == .unflagged && model.selectedFrame == selected)
+
+        fixture.release = nil
+        let empty = try await fixture.run("view_roll", ["only": .string("edited")]) { _, _ in
+            Issue.record("An empty sheet asked for a picture")
+            throw AgentCode.internalError
+        }
+        #expect(empty.code == nil && empty.pictures.isEmpty)
+        #expect(empty.fields == ["tiles": .array([]), "pixel_size": .null, "next_cursor": .null, "pending": .integer(0)])
+        let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "view_roll" })
+        #expect(MCPValidation.validatesToolOutput(empty.fields, against: descriptor.outputSchema.json(at: .two)))
+        let release = try #require(fixture.release)
+        #expect(release() == nil)
+        fixture.previews = false
+        #expect(release() == .previewsNotAllowed)
+        #expect(try await fixture.run("view_roll", ["only": .string("edited")]).code == .previewsNotAllowed)
+
+        let unknown = try await fixture.run("view_roll", ["only": .string("all")])
+        #expect(unknown.code == .invalidArguments && unknown.fields["field"] == .string("arguments.only"))
+    }
+
     @Test func aFullPageOfFortyEightTilesUsesOnePictureAndLeavesOneFrame() async throws {
         let fixture = try await Fixture(count: 49)
         defer { fixture.remove() }

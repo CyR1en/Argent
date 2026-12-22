@@ -30,11 +30,15 @@ enum AgentRollView {
             } else {
                 start = 0
             }
-            let end = start + min(size, roll.frames.count - start)
-            let tiles = roll.frames[start..<end].map { Target(frame: $0, look: .contact, title: "") }
-            guard !tiles.isEmpty else { throw AgentCode.notReady }
-            let next = end < roll.frames.count ? AgentRollCursor.value(opening: context.openingID, start: end) : .null
-            return try await reply(tiles, kind: .sheet, fields: ["next_cursor": next], context: context,
+            let only = try AgentFilteredFrames.filter(call.arguments["only"])
+            let page = AgentFilteredFrames(only, in: context.model).page(from: start, limit: size, opening: context.openingID)
+            let tiles = page.places.map { Target(frame: roll.frames[$0], look: .contact, title: "") }
+            guard !tiles.isEmpty else {
+                guard only != nil else { throw AgentCode.notReady }
+                context.setReplyRelease { releaseError(context, sources: []) }
+                return AgentToolResult(fields: ["tiles": .array([]), "pixel_size": .null, "next_cursor": page.next, "pending": .integer(0)])
+            }
+            return try await reply(tiles, kind: .sheet, fields: ["next_cursor": page.next], context: context,
                                    limits: limits, cache: cache, render: render)
         }
     }
