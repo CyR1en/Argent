@@ -42,10 +42,15 @@ public struct ToolSchema: Sendable {
     /// This schema, shown in tools/list as an object the description explains. For a shape the list spells out elsewhere, so that
     /// repeating it does not use up the list's budget. A call is still checked against the whole of it.
     public func listed(as description: String? = nil) -> Self {
-        var copy = self
         var keywords: AgentObject = ["type": .string("object")]
         keywords["description"] = description.map(AgentValue.string)
-        copy.listing = [ToolSchema(keywords)]
+        return listed(as: ToolSchema(keywords))
+    }
+
+    /// This schema, shown in tools/list as `short`.
+    public func listed(as short: ToolSchema) -> Self {
+        var copy = self
+        copy.listing = [short]
         return copy
     }
 

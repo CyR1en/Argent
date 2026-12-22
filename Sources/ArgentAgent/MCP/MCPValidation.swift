@@ -27,7 +27,8 @@ package struct MCPValidation {
     private enum Failure: Error { case limit, schema }
 
     private let root: AgentObject
-    private var remaining = 8_192
+    /// The longest call the catalogue allows, 36 of adjust_frames' edits with four full curves each, takes about 38,000.
+    private var remaining = 65_536
     private let maximumDepth: Int
 
     static func validate(_ value: AgentValue, against schema: AgentObject, root: AgentObject? = nil,
