@@ -16,19 +16,19 @@ enum AgentGeometryCodec {
         let crop = geometry.crop, orientation = geometry.orientation, perspective = geometry.perspective
         var fields: AgentObject = [
             "crop": .object([
-                "x": .number(Double(crop.x)), "y": .number(Double(crop.y)),
-                "width": .number(Double(crop.width)), "height": .number(Double(crop.height)),
+                "x": AgentResultBuilder.decimal(crop.x), "y": AgentResultBuilder.decimal(crop.y),
+                "width": AgentResultBuilder.decimal(crop.width), "height": AgentResultBuilder.decimal(crop.height),
             ]),
             "aspect_lock": .string(formatAspectLock(geometry.aspectLock)),
             "quarter_turns": .integer(Int64(orientation.quarterTurns)),
             "flip_horizontal": .bool(orientation.flipHorizontal),
             "flip_vertical": .bool(orientation.flipVertical),
-            "straighten": .number(Double(geometry.straighten)),
+            "straighten": AgentResultBuilder.decimal(geometry.straighten),
             "constrain_to_image": .bool(geometry.constrainToImage),
             "perspective": .object([
-                "vertical": .number(Double(perspective.vertical)), "horizontal": .number(Double(perspective.horizontal)),
-                "aspect": .number(Double(perspective.aspect)), "scale": .number(Double(perspective.scale)),
-                "offset_x": .number(Double(perspective.offsetX)), "offset_y": .number(Double(perspective.offsetY)),
+                "vertical": AgentResultBuilder.decimal(perspective.vertical), "horizontal": AgentResultBuilder.decimal(perspective.horizontal),
+                "aspect": AgentResultBuilder.decimal(perspective.aspect), "scale": AgentResultBuilder.decimal(perspective.scale),
+                "offset_x": AgentResultBuilder.decimal(perspective.offsetX), "offset_y": AgentResultBuilder.decimal(perspective.offsetY),
             ]),
             "guided_lines": .null,
             "quad": .null,
@@ -83,7 +83,7 @@ enum AgentGeometryCodec {
     }
 
     private static func encodePoint(_ point: MaskPoint) -> AgentValue {
-        .object(["x": .number(Double(point.x)), "y": .number(Double(point.y))])
+        .object(["x": AgentResultBuilder.decimal(point.x), "y": AgentResultBuilder.decimal(point.y)])
     }
 }
 

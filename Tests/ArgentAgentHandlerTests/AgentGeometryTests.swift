@@ -114,8 +114,8 @@ struct AgentGeometryTests {
         let rect = geometry.crop
         #expect(fields["straighten"] == .number(12))
         #expect(fields["constrain_to_image"] == .bool(constrain))
-        #expect(fields["crop"] == crop(x: Double(rect.x), y: Double(rect.y),
-                                      width: Double(rect.width), height: Double(rect.height)))
+        #expect(fields["crop"] == .object(["x": AgentResultBuilder.decimal(rect.x), "y": AgentResultBuilder.decimal(rect.y),
+                                           "width": AgentResultBuilder.decimal(rect.width), "height": AgentResultBuilder.decimal(rect.height)]))
         if constrain {
             #expect(rect.width < 1 || rect.height < 1)
             #expect(rect.x > 0 && rect.y > 0 && rect.x + rect.width < 1 && rect.y + rect.height < 1)
@@ -665,7 +665,7 @@ struct AgentGeometryTests {
     }
 
     private func point(_ x: Float, _ y: Float) -> AgentValue {
-        .object(["x": .number(Double(x)), "y": .number(Double(y))])
+        .object(["x": AgentResultBuilder.decimal(x), "y": AgentResultBuilder.decimal(y)])
     }
 
     private func quad(topLeft: AgentValue, topRight: AgentValue, bottomRight: AgentValue, bottomLeft: AgentValue) -> AgentValue {

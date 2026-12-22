@@ -329,6 +329,40 @@ struct AgentBatchTests {
         #expect(fixture.model.manualAdjustments(for: second).presence.clarity == 20)
     }
 
+    @Test func numbersComeBackAsTheyWereSet() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        let set: AgentObject = [
+            "light": .object(["exposure": .number(0.1), "contrast": .number(-7.3)]),
+            "presence": .object(["texture": .number(33.3)]),
+            "curves": .object(["tone": .object(["regions": .object(["lights": .number(4.1)])])]),
+            "lens": .object(["vignetting": .object(["amount": .number(-12.6)])]),
+            "geometry": .object(["straighten": .number(0.7),
+                                 "crop": .object(["x": .number(0.1), "y": .number(0.15), "width": .number(0.6), "height": .number(0.55)])]),
+        ]
+        _ = try await fixture.adjust([fixture.reference(frame)], set)
+        let read = try await fixture.read(frame)
+        func value(_ path: String...) throws -> AgentValue? {
+            try path.dropLast().reduce(read) { try agentTestObject($0[$1]) }[path.last!]
+        }
+        #expect(try value("light", "exposure") == .number(0.1))
+        #expect(try value("light", "contrast") == .number(-7.3))
+        #expect(try value("presence", "texture") == .number(33.3))
+        #expect(try value("curves", "tone", "regions", "lights") == .number(4.1))
+        #expect(try value("lens", "vignette") == .number(-12.6))
+        #expect(try value("geometry", "straighten") == .number(0.7))
+        #expect(try value("geometry", "crop", "x") == .number(0.1) && value("geometry", "crop", "height") == .number(0.55))
+        #expect(String(decoding: try JSONEncoder().encode(read), as: UTF8.self).contains(/\d\.\d{12}/) == false)
+
+        _ = try await fixture.adjust([fixture.reference(frame)], ["light": .object(["exposure": .number(4.9)])])
+        let far = try fixture.outcomes(await fixture.adjust([fixture.reference(frame)], ["light_offset": .object(["exposure": .integer(1)])]))[0]
+        #expect(far["minimum"] == .number(-9.9) && far["maximum"] == .number(0.1))
+        let edge = try await fixture.adjust([fixture.reference(frame)], ["light_offset": .object(["exposure": .number(0.1)])])
+        #expect(try fixture.outcomes(edge)[0]["outcome"] == .string("applied"))
+        #expect(fixture.model.manualAdjustments(for: frame).exposureEV == 5)
+    }
+
     @Test func curvesAndHuePairsReplaceWholeAndLookFollowsTheRollAgain() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
@@ -1231,6 +1265,17 @@ final class BatchEditFixture {
         var arguments = patch
         arguments["references"] = .array(references.map(\.value))
         return try await AgentToolHandler.adjustFrames.run(AgentCall(tool: "adjust_frames", arguments: arguments), context)
+    }
+
+    func read(_ frame: Frame) async throws -> AgentObject {
+        let context = try AgentToolContext(model: model, state: state, connectionID: connection,
+            openingID: #require(state.references.synchronize(with: model)), stage: .two, deadline: .now + .seconds(4),
+            checkAccess: { _ in }, reportProgress: { _, _ in })
+        let result = try await AgentToolHandler.getFrame.run(AgentCall(tool: "get_frame", arguments: ["frame": reference(frame).value]), context)
+        let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "get_frame" })
+        let projected = AgentResultBuilder.build(result, for: descriptor, stage: .two)
+        try #require(projected.code == nil)
+        return projected.fields
     }
 
     func outcomes(_ result: AgentToolResult) throws -> [AgentObject] {
