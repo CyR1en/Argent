@@ -146,7 +146,7 @@ struct OffWindowPreviewsTests {
             let settings = DevelopSettings(manual: try ManualRenderSettings(adjustments: .identity.settingGeometry(geometry), referenceStops: 0))
             let small = try await fixture.films.offWindowPreview(fixture.request(pixels: 240, settings: settings)).image
             let large = try await fixture.films.offWindowPreview(fixture.request(pixels: 960, settings: settings)).image
-            #expect(max(small.width, small.height) == 240)
+            try #require(max(small.width, small.height) == 240 && max(large.width, large.height) == 960)
             let kept = try Self.detail(small) / Self.detail(large, reducedBy: 4)
             #expect(kept > 0.85, "a \(side) crop at \(turn)° keeps \(kept) of its detail")
         }
@@ -177,6 +177,10 @@ struct OffWindowPreviewsTests {
 
         let turned = try Self.cropped(0.8, straighten: -1.31), resampled = try await fixture.windowFilm(pixels: 240, settings: turned)
         #expect(try await films.offWindowPreview(fixture.request(pixels: 240, settings: turned)).image !== resampled)
+
+        let sheet = try #require(await films.film(fixture.frame, stock: 0, settings: turned, space: .displayP3, maxPixelSize: 600))
+        try #require(max(sheet.width, sheet.height) == 600)
+        #expect(try await films.offWindowPreview(fixture.request(pixels: 600, settings: turned)).image !== sheet)
 
         let tight = try Self.cropped(0.3)
         let cell = try #require(await films.film(fixture.frame, stock: 0, settings: tight, space: .displayP3, maxPixelSize: 440))

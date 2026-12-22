@@ -1,8 +1,8 @@
-import ArgentCore
 import CoreGraphics
 import Foundation
 import ImageIO
 import Testing
+@testable import ArgentCore
 @testable import ArgentRoll
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
@@ -308,8 +308,9 @@ struct GeometryDevelopTests {
                                                     orientation: .init(quarterTurns: turns))
                 let missed = (200...1536).filter { pixels in
                     let side = FilmPreviews.frameDecodeSide(forPixels: pixels, geometry: geometry)
-                    let short = Int((Double(side) / 1.5).rounded())
-                    let crop = geometry.crop.pixelSize(canvasWidth: turns == 0 ? side : short, canvasHeight: turns == 0 ? short : side)
+                    let decode = InHouseDecoder.scaledSize(width: 7008, height: 4672, scale: Float(side) / 7008)
+                    let (long, short) = (decode.width, decode.height)
+                    let crop = geometry.crop.pixelSize(canvasWidth: turns == 0 ? long : short, canvasHeight: turns == 0 ? short : long)
                     return max(crop.width, crop.height) != pixels
                 }
                 #expect(missed.isEmpty, "\(width) by \(height), \(turns) turns: \(missed.prefix(5))")

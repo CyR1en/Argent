@@ -349,7 +349,8 @@ public final class FilmPreviews: @unchecked Sendable {
         guard let scaled = Int(exactly: (Double(requested) / fraction).rounded()), scaled < cap else { return cap }
         // The side whose crop has the pixels asked for: a crop a pixel over is reduced to them, and a reduction that small blurs.
         let side = [scaled, scaled + 1, scaled - 1].first { side in
-            let short = Int((Double(side) * min(aspect, 1 / aspect)).rounded())
+            // A decode's short side is rounded up (`InHouseDecoder.scaledSize`, and Core Image's own).
+            let short = Int((Double(side) * min(aspect, 1 / aspect) - 1e-3).rounded(.up))
             let canvas = canvasAspect >= 1 ? (side, short) : (short, side)
             let crop = geometry.crop.pixelSize(canvasWidth: canvas.0, canvasHeight: canvas.1)
             return max(crop.width, crop.height) == requested
@@ -1953,13 +1954,16 @@ extension FilmPreviews {
             }
             let decodeSide = Self.frameDecodeSide(forPixels: request.pixels, frame: frame, geometry: settings.geometry)
             // The window's own picture of the frame serves unless its geometry resampled it at that size (`OffWindowPreviews.decodeSide`),
-            // and the sheet's unless a crop left it short of the pixels asked for.
+            // and the sheet's unless a crop left it short of the pixels asked for, or a straighten resampled its smaller decode.
             let geometry = settings.geometry
+            let sheetServes = geometry.isExactPixelMap
+                || OffWindowPreviews.decodeSide(forPixels: request.pixels, frame: frame, geometry: geometry) <= Self.previewLongSide
             let picture = decode.flatMap { decode in
                 let frameSized = [true, false].map { refined in
                     filmKey(decode, index, stock, settings, request.space, request.pixels, frameSized: true, refined: refined, decodeSide: decodeSide)
                 }
-                let keys = (geometry.isExactPixelMap ? frameSized : []) + [filmKey(decode, index, stock, settings, request.space, request.pixels)]
+                let keys = (geometry.isExactPixelMap ? frameSized : [])
+                    + (sheetServes ? [filmKey(decode, index, stock, settings, request.space, request.pixels)] : [])
                 return keys.lazy.compactMap(renderedImages.peekPicture).first { picture in
                     geometry.isIdentity || max(picture.image.width, picture.image.height) >= request.pixels
                 }
