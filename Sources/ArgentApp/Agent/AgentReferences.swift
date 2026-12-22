@@ -130,6 +130,8 @@ final class AgentReferences {
         return AgentFrameReference(openingID: openingID, frameID: id, revision: revision(of: frame, in: model))
     }
 
+    func frameID(of frame: Frame) -> UUID? { opening?.ids[frame.url] }
+
     func resolve(_ reference: AgentFrameReference, in model: RollModel, forWrite: Bool = false) throws(AgentCode) -> Frame {
         guard synchronize(with: model) == reference.openingID else { throw .rollChanged }
         guard let roll = model.roll, let slot = opening?.slots[reference.frameID], let frame = roll.frames[safe: slot],

@@ -242,19 +242,30 @@ extension EditOrderReplayTests {
 }
 
 extension EditOrderReplayTests {
-    @Test @MainActor func batchOffsetsRemainStaleAfterUndo() async throws {
+    enum BatchForm: CaseIterable {
+        case references, edits
+
+        @MainActor func adjust(_ references: [AgentFrameReference], _ patch: AgentObject, in fixture: BatchEditFixture) async throws -> AgentToolResult {
+            switch self {
+            case .references: try await fixture.adjust(references, patch)
+            case .edits: try await fixture.adjust(references.map { ($0, patch) })
+            }
+        }
+    }
+
+    @Test(arguments: BatchForm.allCases) @MainActor func batchOffsetsRemainStaleAfterUndo(_ form: BatchForm) async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
         let frames = Array(fixture.frames.prefix(2))
         let references = try frames.map(fixture.reference)
         let patch: AgentObject = ["light_offset": .object(["exposure": .number(0.5)])]
-        let applied = try await fixture.adjust(references, patch)
+        let applied = try await form.adjust(references, patch, in: fixture)
         #expect(try fixture.outcomes(applied).allSatisfy { $0["outcome"] == .string("applied") })
-        let repeated = try await fixture.adjust(references, patch)
+        let repeated = try await form.adjust(references, patch, in: fixture)
         #expect(try fixture.outcomes(repeated).allSatisfy { $0["code"] == .string("edit_changed") })
         #expect(frames.allSatisfy { fixture.model.manualAdjustments(for: $0).exposureEV == 0.5 })
         fixture.manager.undo()
-        let stale = try await fixture.adjust(references, patch)
+        let stale = try await form.adjust(references, patch, in: fixture)
         #expect(try fixture.outcomes(stale).allSatisfy { $0["code"] == .string("edit_changed") })
         #expect(frames.allSatisfy { fixture.model.manualEdits[$0.url] == nil })
         #expect(stale.fields["step_id"] == nil)
@@ -262,7 +273,7 @@ extension EditOrderReplayTests {
         try await fixture.model.flushManualSaves()
     }
 
-    @Test @MainActor func batchRechecksForAGestureBeforeWriting() async throws {
+    @Test(arguments: BatchForm.allCases) @MainActor func batchRechecksForAGestureBeforeWriting(_ form: BatchForm) async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
         let held = fixture.frames[0], waiting = fixture.frames[1]
@@ -273,7 +284,7 @@ extension EditOrderReplayTests {
         defer { pressure.release() }
         let references = try [held, waiting].map(fixture.reference)
         let call = Task {
-            try await fixture.adjust(references, ["light_offset": .object(["exposure": .number(0.5)])])
+            try await form.adjust(references, ["light_offset": .object(["exposure": .number(0.5)])], in: fixture)
         }
         let deadline = ContinuousClock.now + .seconds(2)
         while !pressure.entered && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
