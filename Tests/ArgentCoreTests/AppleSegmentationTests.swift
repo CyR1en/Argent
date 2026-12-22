@@ -73,6 +73,8 @@ private enum Make {
         #expect(Make.rgb(picture.image) == Make.rgb(rgbx))
         #expect(picture.bytes.enumerated().allSatisfy { $0.offset % 4 != 3 || $0.element == 255 })
         #expect(picture.image.bitsPerComponent == 8 && picture.image.colorSpace?.name == CGColorSpace.sRGB)
+        let again = try AppleSegmentation.Picture(picture.image)
+        #expect(again.image === picture.image && again.sha256 == picture.sha256, "a picture already on the path is not drawn again")
         let rgb = Make.rgb(rgbx)
         var bgra = [UInt8](repeating: 255, count: 61 * 37 * 4)
         for i in 0..<(61 * 37) { bgra[i * 4] = rgb[i * 3 + 2]; bgra[i * 4 + 1] = rgb[i * 3 + 1]; bgra[i * 4 + 2] = rgb[i * 3] }

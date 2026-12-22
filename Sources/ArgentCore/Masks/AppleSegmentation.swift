@@ -27,6 +27,38 @@ public enum AppleSegmentation {
             guard width > 0, height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB) else {
                 throw MaskError.invalid("a picture has a size")
             }
+            let made: CGImage, bytes: CFData
+            if let kept = Self.fixedPath(image) {
+                (made, bytes) = (image, kept)
+            } else {
+                (made, bytes) = try Self.drawn(image, width: width, height: height, space: space)
+            }
+            var hash = SHA256()
+            hash.update(data: Data("ARGENT-PICTURE-1\n".utf8))
+            for side in [UInt32(width), UInt32(height)] { withUnsafeBytes(of: side.littleEndian) { hash.update(bufferPointer: $0) } }
+            hash.update(bufferPointer: UnsafeRawBufferPointer(start: CFDataGetBytePtr(bytes), count: CFDataGetLength(bytes)))
+            withExtendedLifetime(bytes) {}
+            self.image = made
+            self.width = width
+            self.height = height
+            self.sha256 = MaskSet.hex(hash.finalize())
+        }
+
+        /// The bytes of an image already on the fixed path, which drawing would only copy: 8-bit sRGB rows end to end, every fourth
+        /// byte opaque. `MaskInputPicture` makes these.
+        private static func fixedPath(_ image: CGImage) -> CFData? {
+            guard image.bitsPerComponent == 8, image.bitsPerPixel == 32, image.bytesPerRow == image.width * 4, image.decode == nil,
+                  image.bitmapInfo.rawValue == CGImageAlphaInfo.noneSkipLast.rawValue, image.colorSpace?.name == CGColorSpace.sRGB,
+                  let data = image.dataProvider?.data, CFDataGetLength(data) == image.height * image.bytesPerRow else { return nil }
+            let opaque = UnsafeRawBufferPointer(start: CFDataGetBytePtr(data), count: CFDataGetLength(data)).withMemoryRebound(to: UInt8.self) { bytes in
+                var all: UInt8 = 255
+                for i in 0..<(bytes.count / 4) { all &= bytes[i * 4 + 3] }
+                return all == 255
+            }
+            return opaque ? data : nil
+        }
+
+        private static func drawn(_ image: CGImage, width: Int, height: Int, space: CGColorSpace) throws -> (CGImage, CFData) {
             var bytes = [UInt8](repeating: 0, count: width * height * 4)
             let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
                 guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
@@ -38,20 +70,14 @@ public enum AppleSegmentation {
             }
             guard drawn else { throw MaskError.invalid("a picture can be drawn in 8-bit sRGB") }
             for i in stride(from: 3, to: bytes.count, by: 4) { bytes[i] = 255 }
-            var hash = SHA256()
-            hash.update(data: Data("ARGENT-PICTURE-1\n".utf8))
-            for side in [UInt32(width), UInt32(height)] { withUnsafeBytes(of: side.littleEndian) { hash.update(bufferPointer: $0) } }
-            bytes.withUnsafeBytes { hash.update(bufferPointer: $0) }
-            guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+            let data = Data(bytes) as CFData
+            guard let provider = CGDataProvider(data: data),
                   let made = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
                                      space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                                      provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
                 throw MaskError.invalid("a picture can be drawn in 8-bit sRGB")
             }
-            self.image = made
-            self.width = width
-            self.height = height
-            self.sha256 = MaskSet.hex(hash.finalize())
+            return (made, data)
         }
 
         public var bytes: [UInt8] {
