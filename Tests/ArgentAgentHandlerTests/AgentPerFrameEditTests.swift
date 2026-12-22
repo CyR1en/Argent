@@ -362,7 +362,7 @@ struct AgentPerFrameEditTests {
 
 extension BatchEditFixture {
     func refusal(_ result: AgentToolResult) throws -> AgentToolResult {
-        try #require(result.code != nil)
+        #expect(result.code != nil)
         let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" })
         return AgentResultBuilder.build(result, for: descriptor, stage: .two)
     }
