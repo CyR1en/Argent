@@ -609,6 +609,11 @@ enum Automation {
                 Task { reply("develop-measure", await developMeasure(model, roll: roll, into: folder, options: options)) }
             }
             if options.contains("boosted") { measure() } else { outsideDelivery(measure) }
+        case "ready-measure":
+            guard argument.isEmpty || argument == "use", let frame = model.shownFrame else {
+                reply("error", "open a frame, then ready-measure [use]"); return
+            }
+            Task { reply("ready-measure", await EditReadiness.measured(model, frame: frame, uses: argument == "use")) }
         case "nap-probe":
             let values = argument.split(separator: " ").map(String.init)
             let what = values.first ?? "", number = values.dropFirst().first.flatMap(Double.init)

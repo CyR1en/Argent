@@ -497,4 +497,69 @@ enum ReadyProbe {
 
     static func unwatch() { state.withLock { $0.watching = UUID(); $0.times[.engine] = nil; $0.times[.size] = nil } }
 }
+
+extension EditReadiness {
+    /// Waits until everything the plan holds is ready, then says when each part was, against when the panel was shown.
+    static func measured(_ model: RollModel, frame: Frame, uses: Bool) async -> String {
+        let asked = CACurrentMediaTime()
+        func wanted() -> [ReadyProbe.Part] {
+            let held = model.readiness.held
+            var parts: [ReadyProbe.Part] = held.readiesFrame ? [.picture] : []
+            if held.masks { parts += [.masks, .kernels] }
+            if held.remove > .off { parts += held.readiesFrame ? [.engine, .crop] : [.engine] }
+            if held.remove == .compiled { parts.append(.size) }
+            return parts
+        }
+        while CACurrentMediaTime() - asked < 60, model.shownFrame?.url == frame.url {
+            let times = ReadyProbe.marks.times, parts = wanted()
+            if !parts.isEmpty, model.readiness.held.readiesFrame, parts.allSatisfy({ times[$0] != nil }) { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard model.shownFrame?.url == frame.url else { return "another frame was opened" }
+        let marks = ReadyProbe.marks, held = model.readiness.held
+        let panel = marks.times[.panel].flatMap { $0.frame == frame.url ? $0.time : nil }
+        guard let zero = panel ?? marks.times[.frame]?.time else { return "nothing noted: is the Mac under 16 GB?" }
+        func ms(_ time: CFTimeInterval?) -> String { time.map { String(format: "%+.0f", ($0 - zero) * 1000) } ?? "not ready" }
+        func at(_ part: ReadyProbe.Part) -> CFTimeInterval? {
+            marks.times[part].flatMap { $0.frame == nil || $0.frame == frame.url ? $0.time : nil }
+        }
+        let film = at(.frame).flatMap { opened in FrameShowProbe.shown.first { $0.frame == frame.url && $0.time >= opened - 1 }?.time }
+        let parts = ReadyProbe.Part.allCases.filter { $0 != .panel && $0 != .frame }.map { "\($0.rawValue) \(ms(at($0)))" }
+        let last = wanted().compactMap(at).max()
+        var line = "\(frame.name): ms from \(panel == nil ? "the frame's opening, the panel is not shown" : "the panel's showing"): "
+            + "frame \(ms(at(.frame))), film \(ms(film)), " + parts.joined(separator: ", ") + " | all ready \(ms(last))"
+            + " | holding masks \(held.masks), remove \(held.remove), frame \(held.readiesFrame)"
+            + String(format: " | main actor: %d looks, longest %.3f ms, all %.3f ms", marks.looks, marks.longest.milliseconds, marks.spent.milliseconds)
+            + " | footprint \(DevelopBudget.footprint() >> 20) MB"
+        if uses { line += " | " + (await used(model, frame: frame)) }
+        return line
+    }
+
+    /// What the first use of each part costs now. Reads only: no mask and no removal is made.
+    private static func used(_ model: RollModel, frame: Frame) async -> String {
+        guard let films = model.films, let steps = model.removalRuns.work else { return "no stock" }
+        let lens = model.lensSettings(for: frame)
+        func time(_ name: String, _ body: () async throws -> Bool) async -> String {
+            let start = CACurrentMediaTime()
+            let done = (try? await body()) ?? false
+            return done ? String(format: "%@ %.0f", name, (CACurrentMediaTime() - start) * 1000) : "\(name) failed"
+        }
+        var parts = [await time("picture") { await films.maskInputPicture(frame, lens: lens) != nil }]
+        if let picture = await films.maskInputPicture(frame, lens: lens), let stamp = model.sourceStamp(for: frame) {
+            let width = picture.source.pictureWidth, height = picture.source.pictureHeight, side = min(512, width, height)
+            parts.append(await time("crop") {
+                let box = try RemovalPatch.Box(x: (width - side) / 2, y: (height - side) / 2, width: side, height: side)
+                _ = try await steps.crop(frame, matching: stamp, lens: lens, box: box)
+                return true
+            })
+        }
+        if model.remove.selection.snap == .ready {
+            parts.append(await time("snap") {
+                _ = try await steps.snap(.point(x: 0.5, y: 0.5), excluded: [], on: frame, lens: lens)
+                return true
+            })
+        }
+        return "first use ms: " + parts.joined(separator: ", ")
+    }
+}
 #endif
