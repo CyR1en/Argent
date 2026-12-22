@@ -208,7 +208,8 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
         #expect(portrait.isInstagramPreset)
 
         #expect(!OutputSettings().isInstagramPreset)
-        #expect(OutputSettings.Size.pickerOptions == [.full, .instagramFeed, .instagramPortrait])
+        #expect(!OutputSettings(format: .jpeg, size: .instagramThreeFour, space: .sRGB).isInstagramPreset, "The size alone isn't the preset")
+        #expect(OutputSettings.Size.pickerOptions == [.full, .instagramFeed, .instagramPortrait, .instagramThreeFour])
 
         let encoded = try JSONEncoder().encode(feed)
         let decoded = try JSONDecoder().decode(OutputSettings.self, from: encoded)
@@ -222,5 +223,31 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
         #expect(OutputSettings.Size.full.fileSuffix == "")
         #expect(OutputSettings.Size.instagramFeed.fileSuffix == "-1080px")
         #expect(OutputSettings.Size.instagramPortrait.fileSuffix == "-1350px")
+        #expect(OutputSettings.Size.instagramThreeFour.fileSuffix == "-1440px")
+    }
+
+    @Test func theThreeFourPresetIsTheCustomSizeOlderVersionsRead() throws {
+        typealias Size = OutputSettings.Size
+        let typed = Size.custom(try #require(Size.LongEdge(1440)))
+        #expect(Size.instagramThreeFour == typed && typed.isCustom && typed.title == "Instagram 3:4 (1440 px)")
+        let start = OutputSettings(format: .heic, size: .full, space: .displayP3, grain: .off, quality: 100)
+        let preset = start.applyingInstagramPreset(.instagramThreeFour)
+        #expect(preset == OutputSettings(format: .jpeg, size: typed, space: .sRGB, grain: .off, quality: 90) && preset.isInstagramPreset)
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let stored = #"{"format":"jpeg","grain":"off","quality":90,"size":{"longEdge":1440},"space":"sRGB"}"#
+        #expect(String(decoding: try encoder.encode(preset), as: UTF8.self) == stored)
+        #expect(try JSONDecoder().decode(OutputSettings.self, from: Data(stored.utf8)) == preset)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(Size.self, from: Data("1440".utf8)) }
+    }
+
+    @Test func theSizeMenuListsACustomSizeOnceAndThePresetsOnlyOnce() throws {
+        typealias Size = OutputSettings.Size
+        for size in Size.pickerOptions { #expect(Size.pickerOptions(showing: size) == Size.pickerOptions) }
+        let other = Size.custom(try #require(Size.LongEdge(1920)))
+        #expect(Size.pickerOptions(showing: other) == Size.pickerOptions + [other])
+        #expect(Size.pickerOptions(showing: .longEdge2048) == Size.pickerOptions)
+        #expect(Set(Size.pickerOptions.map(\.title)).count == Size.pickerOptions.count)
     }
 }

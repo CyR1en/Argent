@@ -48,7 +48,14 @@ public struct OutputSettings: Sendable, Equatable, Hashable, Codable {
             }
         }
 
-        public static let pickerOptions: [Size] = [.full, .instagramFeed, .instagramPortrait]
+        /// A custom size, not a stored one of its own: an older Argent refuses a stored size it does not know.
+        public static let instagramThreeFour = Size.custom(LongEdge(1440)!)
+        public static let instagramPresets: [Size] = [.instagramFeed, .instagramPortrait, .instagramThreeFour]
+        public static let pickerOptions: [Size] = [.full] + instagramPresets
+
+        public static func pickerOptions(showing size: Size) -> [Size] {
+            size.isCustom && !pickerOptions.contains(size) ? pickerOptions + [size] : pickerOptions
+        }
 
         public var longEdge: Int? {
             switch self {
@@ -78,8 +85,9 @@ public struct OutputSettings: Sendable, Equatable, Hashable, Codable {
         public var title: String {
             switch self {
             case .full: "Full size"
-            case .instagramFeed: "Instagram (1080 px)"
-            case .instagramPortrait: "Instagram Vertical (1350 px)"
+            case .instagramFeed: "Instagram 1:1 (1080 px)"
+            case .instagramPortrait: "Instagram 4:5 (1350 px)"
+            case .instagramThreeFour: "Instagram 3:4 (1440 px)"
             case .longEdge4096: "4096 px long edge"
             case .longEdge2048: "2048 px long edge"
             case .custom(let edge): "\(edge.pixels) px long edge"
@@ -135,12 +143,14 @@ public struct OutputSettings: Sendable, Equatable, Hashable, Codable {
         copy.format = .jpeg
         copy.size = size
         copy.space = .sRGB
-        copy.quality = 90
+        copy.quality = Self.instagramQuality
         return copy
     }
 
+    private static let instagramQuality = 90
+
     public var isInstagramPreset: Bool {
-        format == .jpeg && space == .sRGB && (size == .instagramFeed || size == .instagramPortrait)
+        format == .jpeg && space == .sRGB && quality == Self.instagramQuality && Size.instagramPresets.contains(size)
     }
 
     public static let defaultQuality = 92
