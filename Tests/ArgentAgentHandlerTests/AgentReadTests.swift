@@ -82,6 +82,68 @@ struct AgentReadTests {
         }
     }
 
+    @Test func aFilterListsTheSameRowsAndItsCursorStaysAPlaceInTheRoll() async throws {
+        try await withSession { fixture, model, service in
+            model.measureFrame = { _ in .stopped }
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            let frames = try #require(model.roll?.frames)
+            try #require(frames.count >= 7)
+            for index in [1, 3, 5] { model.setFlag(true, for: frames[index]) }
+            let edit = try agentTestEdit(SourceDigests.read(frames[2].url).sha256, exposure: 1)
+            model.setRestoredFrameControls(FrameControls(ratedAt: .oneStopUnder), url: frames[0].url)
+            model.manualEdits[frames[2].url] = edit
+            model.beginManualGesture(for: frames[4])
+            model.manualEdits[frames[4].url] = edit
+            defer {
+                model.manualGestures[frames[4].url] = nil
+                for index in [2, 4] { model.manualEdits[frames[index].url] = nil }
+            }
+            let connection = try await allow(service)
+            @MainActor func list(_ arguments: AgentObject = [:]) async throws -> (rows: [AgentObject], next: AgentValue?) {
+                let fields = try await read("list_frames", arguments, service: service, connection: connection)
+                return (try objects(fields["frames"]), fields["next_cursor"])
+            }
+
+            let whole = try await list().rows
+            #expect(whole.map { $0["edited"] } == frames.indices.map { .bool([0, 2].contains($0)) })
+            for (only, key, value) in [("flagged", "flagged", true), ("unflagged", "flagged", false),
+                                       ("edited", "edited", true), ("unedited", "edited", false)] {
+                let kept = try await list(["only": .string(only)])
+                #expect(kept.rows == whole.filter { $0[key] == .bool(value) } && kept.next == .null, "\(only)")
+            }
+
+            for filter in FlagFilter.allCases {
+                model.flagFilter = filter
+                let selection = model.selected, page = model.workspacePage
+                let shown = try await list(["only": .string("shown")]).rows
+                #expect(shown.map { $0["name"] } == model.shownFrames.map { .string($0.name) }, "\(filter)")
+                #expect(try await list().rows.count == frames.count)
+                #expect(model.flagFilter == filter && model.selected == selection && model.workspacePage == page)
+            }
+            model.flagFilter = .all
+
+            let first = try await list(["only": .string("flagged"), "page_size": .integer(2)])
+            #expect(first.rows == [whole[1], whole[3]])
+            let cursor = try #require(first.next)
+            model.setFlag(false, for: frames[1])
+            model.setFlag(true, for: frames[2])
+            model.setFlag(true, for: frames[4])
+            let rest = try await list(["only": .string("flagged"), "page_size": .integer(2), "cursor": cursor])
+            #expect(rest.rows.map { $0["name"] } == [whole[4]["name"], whole[5]["name"]] && rest.next == .null)
+            #expect(rest.rows.map { $0["gap_seconds"] } == [whole[4]["gap_seconds"], whole[5]["gap_seconds"]])
+
+            model.setFlag(false, for: frames)
+            let none = try await list(["only": .string("flagged")])
+            #expect(none.rows.isEmpty && none.next == .null)
+            for unknown in [AgentValue.string("all"), .bool(true), .null] {
+                let refused = await service.dispatch(AgentCall(tool: "list_frames", arguments: ["only": unknown]),
+                                                     from: connection, stage: .two)
+                #expect(refused?.code == .invalidArguments && refused?.fields["field"] == .string("only"))
+            }
+        }
+    }
+
     @Test func getFrameNamesTheFramesAMergedFrameWasMadeFrom() async throws {
         try await withSession { fixture, model, service in
             let raws = ["DSC00003.ARW", "DSC00002.ARW", "DSC00001.ARW"].map(fixture.roll.appendingPathComponent)

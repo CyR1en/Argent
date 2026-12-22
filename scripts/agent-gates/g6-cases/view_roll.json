@@ -24,6 +24,35 @@
       "arguments": {"cursor": "00000000-0000-4000-8000-000000000001:1"},
       "pictures": 0,
       "error": "roll_changed"
+    },
+    {"name": "unflagged", "arguments": {"only": "unflagged"}, "pictures": 1, "structured_content": false},
+    {
+      "name": "none_flagged",
+      "arguments": {"only": "flagged"},
+      "pictures": 0,
+      "schema": {
+        "type": "object",
+        "properties": {
+          "tiles": {"type": "array", "maxItems": 0},
+          "pixel_size": {"type": "null"},
+          "next_cursor": {"type": "null"},
+          "pending": {"enum": [0]}
+        }
+      }
+    },
+    {
+      "name": "unknown_filter",
+      "arguments": {"only": "all"},
+      "pictures": 0,
+      "error": "invalid_arguments",
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {"enum": ["invalid_arguments"]},
+          "field": {"enum": ["arguments.only"]},
+          "next": {"type": "string", "minLength": 1}
+        }
+      }
     }
   ],
   "schema": {

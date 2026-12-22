@@ -63,6 +63,25 @@ struct CatalogueOrderTests {
         }
     }
 
+    @Test func bothRollReadsTakeOneOptionalFrameFilter() throws {
+        let filters = ["flagged", "unflagged", "shown", "edited", "unedited"]
+        #expect(AgentFrameFilter.allCases.map(\.rawValue) == filters)
+        let taking = AgentCatalogue.tools(at: .three).filter { $0.inputSchema.properties?["only"] != nil }
+        #expect(taking.map(\.name).filter(["list_frames", "view_roll"].contains) == ["list_frames", "view_roll"])
+        for name in ["list_frames", "view_roll"] {
+            let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == name })
+            #expect(tool.description.contains("unless only is shown") && tool.description.contains("with the same only"))
+            let schema = tool.inputSchema.listedJSON(at: .two)
+            #expect(schema["properties"]?.object?["only"] == .object(["enum": .array(filters.map(AgentValue.string))]))
+            #expect(MCPValidation.validate(.object([:]), against: schema) == nil)
+            for filter in filters { #expect(MCPValidation.validate(.object(["only": .string(filter)]), against: schema) == nil) }
+            for other in [AgentValue.string("all"), .string("Flagged"), .null, .array([.string("flagged")])] {
+                let issue = MCPValidation.validate(.object(["only": other]), against: schema)
+                #expect(issue?.code == .invalidArguments && issue?.field == "arguments.only")
+            }
+        }
+    }
+
     @Test func stageOneListKeepsItsOriginalWireBytes() throws {
         func entry(_ tool: ToolDescriptor) -> AgentObject {
             ["name": .string(tool.name), "description": .string(tool.description),
