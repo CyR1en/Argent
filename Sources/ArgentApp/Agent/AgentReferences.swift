@@ -211,6 +211,11 @@ final class AgentReferences {
         return model.manualEdits[frame.url]
     }
 
+    /// What list_frames gives as `edited`: a committed edit, or a look of the frame's own.
+    static func isEdited(_ frame: Frame, in model: RollModel) -> Bool {
+        !model.frameControls(frame).isEmpty || committedEdit(for: frame, in: model) != nil
+    }
+
     private static func isInsideRoll(_ frame: Frame, roll: Roll) -> Bool {
         let folder = roll.folder.canonicalPath
         let path = frame.url.canonicalPath
