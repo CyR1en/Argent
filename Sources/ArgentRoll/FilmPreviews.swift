@@ -1952,12 +1952,17 @@ extension FilmPreviews {
                 }
             }
             let decodeSide = Self.frameDecodeSide(forPixels: request.pixels, frame: frame, geometry: settings.geometry)
+            // The window's own picture of the frame serves unless its geometry resampled it at that size (`OffWindowPreviews.decodeSide`),
+            // and the sheet's unless a crop left it short of the pixels asked for.
+            let geometry = settings.geometry
             let picture = decode.flatMap { decode in
-                renderedImages.peekPicture(filmKey(decode, index, stock, settings, request.space, request.pixels,
-                                                   frameSized: true, refined: true, decodeSide: decodeSide))
-                    ?? renderedImages.peekPicture(filmKey(decode, index, stock, settings, request.space, request.pixels,
-                                                          frameSized: true, decodeSide: decodeSide))
-                    ?? renderedImages.peekPicture(filmKey(decode, index, stock, settings, request.space, request.pixels))
+                let frameSized = [true, false].map { refined in
+                    filmKey(decode, index, stock, settings, request.space, request.pixels, frameSized: true, refined: refined, decodeSide: decodeSide)
+                }
+                let keys = (geometry.isExactPixelMap ? frameSized : []) + [filmKey(decode, index, stock, settings, request.space, request.pixels)]
+                return keys.lazy.compactMap(renderedImages.peekPicture).first { picture in
+                    geometry.isIdentity || max(picture.image.width, picture.image.height) >= request.pixels
+                }
             }
             let coverage: RegionCoverage?
             if let scene = picture?.scene, let mask, let cover = request.cover {

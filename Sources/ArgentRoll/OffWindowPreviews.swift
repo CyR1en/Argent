@@ -210,8 +210,8 @@ extension OffWindowPreviews {
     /// A straightened or warped picture is resampled, which costs detail one pixel wide. It is made at twice its size, or at the raw's
     /// own when that is smaller, and reduced, so the loss falls on detail the picture does not hold.
     static func decodeSide(forPixels pixels: Int, frame: Frame, geometry: GeometrySettings) -> Int {
-        guard !geometry.isExactPixelMap else { return FilmPreviews.frameDecodeSide(forPixels: pixels, frame: frame, geometry: geometry) }
-        return FilmPreviews.frameDecodeSide(forPixels: 2 * pixels, frame: frame, geometry: geometry, maximumSide: 2 * maximumLongSide)
+        FilmPreviews.frameDecodeSide(forPixels: geometry.isExactPixelMap ? pixels : 2 * pixels, frame: frame, geometry: geometry,
+                                     maximumSide: 2 * maximumLongSide)
     }
 
     static func make(_ request: Request, plan: Plan, lease: Lane.Lease,

@@ -152,6 +152,39 @@ struct OffWindowPreviewsTests {
         }
     }
 
+    private static func cropped(_ side: Float, straighten: Float = 0) throws -> DevelopSettings {
+        let geometry = try GeometrySettings(crop: .init(x: (1 - side) / 2, y: (1 - side) / 2, width: side, height: side), straighten: straighten)
+        return DevelopSettings(manual: try ManualRenderSettings(adjustments: .identity.settingGeometry(geometry), referenceStops: 0))
+    }
+
+    @Test func aCloserLookAtACropDecodesThePixelsTheRawHas() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        func side(_ settings: DevelopSettings) -> Int {
+            OffWindowPreviews.decodeSide(forPixels: 4096, frame: fixture.frame, geometry: settings.geometry)
+        }
+        #expect(side(DevelopSettings()) == 4096)
+        #expect(try abs(side(Self.cropped(0.6)) - 6827) <= 1)
+        #expect(try side(Self.cropped(0.6, straighten: 1)) == 8192)
+    }
+
+    @Test func theAppsOwnPicturesServeOnlyWhereTheyHoldTheDetail() async throws {
+        let fixture = try Fixture(raw: Fixture.raw(width: 1536, height: 1024))
+        defer { fixture.remove() }
+        let films = fixture.films
+        let plain = try Self.cropped(0.8), window = try await fixture.windowFilm(pixels: 240, settings: plain)
+        #expect(try await films.offWindowPreview(fixture.request(pixels: 240, settings: plain)).image === window)
+
+        let turned = try Self.cropped(0.8, straighten: -1.31), resampled = try await fixture.windowFilm(pixels: 240, settings: turned)
+        #expect(try await films.offWindowPreview(fixture.request(pixels: 240, settings: turned)).image !== resampled)
+
+        let tight = try Self.cropped(0.3)
+        let cell = try #require(await films.film(fixture.frame, stock: 0, settings: tight, space: .displayP3, maxPixelSize: 440))
+        try #require(max(cell.width, cell.height) < 300)
+        let picture = try await films.offWindowPreview(fixture.request(pixels: 440, settings: tight)).image
+        #expect(max(picture.width, picture.height) == 440)
+    }
+
     @Test func archivedFilmUsesTheWindowsPinnedStockAndCacheKey() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
