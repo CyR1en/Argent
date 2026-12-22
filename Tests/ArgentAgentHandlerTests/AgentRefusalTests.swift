@@ -29,7 +29,6 @@ struct AgentRefusalTests {
             #expect(try next(tool, .one).hasPrefix("Ask the person to open the frame"))
         }
         for stage in [AgentStage.two, .three] {
-            #expect(try next("adjust_frames", stage).hasPrefix("Send the frame in references."))
             #expect(try next("view_frame", stage) == "Pass a reference from list_frames.")
         }
     }

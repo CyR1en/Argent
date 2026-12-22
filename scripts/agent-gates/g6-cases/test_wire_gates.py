@@ -408,6 +408,18 @@ class WireGateTests(unittest.TestCase):
             with self.subTest(fields=malformed), self.assertRaises(gate["GateFailure"]):
                 gate["check_case_success"](malformed, suite, case)
 
+    def test_adjust_frames_closed_case_names_a_frame_that_is_not_open(self):
+        folder = Path(__file__).parent
+        suite = json.loads((folder / "adjust_frames.json").read_text())
+        case = next(item for item in suite["cases"] if item["name"] == "set_contrast_on_a_frame_that_is_not_open")
+        references = [{"opening_id": str(UUID(int=1)), "frame_id": str(UUID(int=index)), "revision": "a" * 64} for index in (2, 3)]
+        for opened, expected in [(references[0], references[1]), (references[1], references[0]), (None, references[0])]:
+            replies = {"view_roll": {}, "status": {"open_frame": opened and {"reference": opened}},
+                       "list_frames": {"frames": [{"reference": reference} for reference in references]}}
+            with self.subTest(opened=opened):
+                arguments = gate["prepare_case"](None, folder, "adjust_frames", case, lambda name, _=None: (replies[name], None))
+                self.assertEqual(arguments["reference"], expected)
+
     def test_adjust_frames_edits_cases_name_the_entry_refused(self):
         suite = json.loads(Path(__file__).with_name("adjust_frames.json").read_text())
         cases = {item["name"]: item for item in suite["cases"]}

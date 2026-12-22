@@ -587,10 +587,10 @@ final class OpenFrameEditFixture {
         try #require(state.references.reference(for: frame, in: model))
     }
 
-    func context(deadline: Duration = .seconds(3),
+    func context(stage: AgentStage = .one, deadline: Duration = .seconds(3),
                  checkAccess: @escaping (AgentAccess) throws(AgentCode) -> Void = { _ in }) throws -> AgentToolContext {
         AgentToolContext(model: model, state: state, connectionID: connection, openingID: try reference().openingID,
-                         stage: .one, deadline: ContinuousClock.now + deadline, checkAccess: checkAccess,
+                         stage: stage, deadline: ContinuousClock.now + deadline, checkAccess: checkAccess,
                          reportProgress: { _, _ in })
     }
 

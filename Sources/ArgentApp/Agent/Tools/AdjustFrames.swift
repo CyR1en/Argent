@@ -6,7 +6,7 @@ import Foundation
 extension AgentToolHandler {
     static let adjustFrames = AgentToolHandler("adjust_frames") { call, context in
         guard context.stage >= .two, call.arguments["references"] != nil || call.arguments["edits"] != nil else {
-            return try await adjustOpenFrame(call, context)
+            return try await adjustOneFrame(call, context)
         }
         if let issue = AgentCatalogue.batchAdjustmentInputError(call.arguments, stage: context.stage) { return issue }
         do {
@@ -55,12 +55,12 @@ extension AgentToolHandler {
         }
     }
 
-    private static func adjustOpenFrame(_ call: AgentCall, _ context: AgentToolContext) async throws -> AgentToolResult {
+    private static func adjustOneFrame(_ call: AgentCall, _ context: AgentToolContext) async throws -> AgentToolResult {
         if context.stage >= .two, call.arguments["geometry"] != nil,
            let issue = AgentCatalogue.batchAdjustmentInputError(call.arguments, stage: context.stage) { return issue }
-        let request: OpenFrameAdjustment
+        let request: SingleFrameAdjustment
         do {
-            request = try OpenFrameAdjustment(call.arguments, stage: context.stage)
+            request = try SingleFrameAdjustment(call.arguments, stage: context.stage)
         } catch let refusal as AgentFrameEditRefusal {
             return refusal.result
         } catch let violation as AgentFrameValues.RangeViolation {
@@ -70,7 +70,12 @@ extension AgentToolHandler {
         }
 
         do {
-            return try await applyOpenFrameAdjustment(request, context: context)
+            do {
+                return try await applyToOpenFrame(request, context: context)
+            } catch let code as AgentCode where context.stage >= .two && (code == .noFrameOpen || code == .frameNotOpen) {
+                // Nothing is written before that refusal, even when the person leaves the frame while it prepares.
+                return try await applyToClosedFrame(request, context: context)
+            }
         } catch let refusal as AgentFrameEditRefusal {
             var fields = refusal.result.fields
             fields["reference"] = request.reference.value
@@ -88,8 +93,8 @@ extension AgentToolHandler {
         }
     }
 
-    private static func applyOpenFrameAdjustment(_ request: OpenFrameAdjustment,
-                                                 context: AgentToolContext) async throws -> AgentToolResult {
+    private static func applyToOpenFrame(_ request: SingleFrameAdjustment,
+                                         context: AgentToolContext) async throws -> AgentToolResult {
         let model = context.model
         let transaction = AgentEditTransaction(context: context)
         var admitted = false
@@ -163,9 +168,32 @@ extension AgentToolHandler {
         }
         return AgentToolResult(fields: fields)
     }
+
+    /// Writes the edit as a batch of one, and answers as for the open frame.
+    private static func applyToClosedFrame(_ request: SingleFrameAdjustment,
+                                           context: AgentToolContext) async throws -> AgentToolResult {
+        let model = context.model
+        var values = ManualAdjustments.identity
+        let reply = try await AgentEditTransaction(context: context).runBatch(
+            [request.reference], actionName: { _ in request.actionName },
+            needsSettledAuto: { model.manualEdits[$0.url] == nil },
+            plan: { frame in
+                values = try request.applying(to: model.manualAdjustments(for: frame), for: frame, stock: model.stock(for: frame))
+                return try model.agentFrameEdit(for: frame, values: values, own: model.frameControls(frame))
+            })
+        guard case .array(let outcomes)? = reply.fields["outcomes"], case .object(var outcome)? = outcomes.first,
+              let reference = outcome["reference"] else { throw AgentCode.internalError }
+        if case .string(let raw)? = outcome.removeValue(forKey: "code") {
+            outcome["outcome"] = nil
+            return AgentToolResult(fields: outcome, code: AgentCode(rawValue: raw) ?? .internalError)
+        }
+        outcome["step_id"] = reply.fields["step_id"]
+        let result = request.result(values: values, reference: try AgentFrameReference(reference), step: nil)
+        return AgentToolResult(fields: result.fields.merging(outcome) { _, new in new })
+    }
 }
 
-private struct OpenFrameAdjustment {
+private struct SingleFrameAdjustment {
     let reference: AgentFrameReference
     private let values: AgentFrameValues
 
