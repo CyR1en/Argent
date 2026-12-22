@@ -58,6 +58,21 @@ struct AgentMaskTests {
         #expect(reopened.masks(for: frame) == [a])
     }
 
+    /// A mask keeps its Amount as a fraction, and dividing by 100 costs a Float its last digit.
+    @Test func aMasksAmountComesBackAsItWasSet() async throws {
+        let fixture = try await MaskFixture.open()
+        defer { fixture.remove() }
+        let made = try await fixture.call(.addMask, fixture.linear.merging(["amount": .number(8.9)]) { $1 })
+        #expect(try fixture.record(from: made)["amount"] == .number(8.9))
+        var mask = try #require(fixture.model.masks(for: fixture.frame).first)
+        for tenths in 0...2000 {
+            let set = Double(tenths) / 10
+            mask.amount = Float(set) / 100
+            let record = try agentTestObject(fixture.model.agentMaskRecord(mask, name: "Fixture", for: fixture.frame))
+            #expect(record["amount"] == .number(set))
+        }
+    }
+
     @Test func maskWritesNameAnOutdatedBaseline() async throws {
         let fixture = try await MaskFixture.open()
         defer { fixture.remove() }
