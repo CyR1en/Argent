@@ -269,11 +269,8 @@ struct DevelopFolderField: View {
                 .toggleStyle(.checkbox)
                 .font(Graphite.Typeface.label)
             if choice.usesSubfolder {
-                TextField("Subfolder name", text: $choice.subfolderName)
-                    .textFieldStyle(.roundedBorder)
-                    .focusEffectDisabled()
+                EntryField("Subfolder name", text: $choice.subfolderName, isBordered: true)
                     .font(Graphite.Typeface.body)
-                    .accessibilityLabel("Subfolder name")
                 if choice.destination == nil {
                     Text("Enter a single folder name.")
                         .font(Graphite.Typeface.small)

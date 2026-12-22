@@ -80,15 +80,11 @@ private struct OutputSizeControl: View {
                     HStack {
                         Text("Long edge").font(Graphite.Typeface.label)
                         Spacer()
-                        TextField("Long edge in pixels", text: $draft)
+                        EntryField("Long edge in pixels", text: $draft, isBordered: true, onSubmit: apply)
                             .focused($focused)
-                            .focusEffectDisabled()
-                            .textFieldStyle(.roundedBorder)
                             .multilineTextAlignment(.trailing)
-                            .monospacedDigit()
+                            .font(Graphite.Typeface.number)
                             .frame(width: 82)
-                            .onSubmit(apply)
-                            .accessibilityLabel("Long edge in pixels")
                         Text("px").foregroundStyle(Graphite.secondaryText)
                     }
                     Group {
@@ -202,9 +198,10 @@ struct QualityControl: View {
         })
     }
 
-    private var typed: Binding<Int> {
+    private var typed: Binding<String> {
         let range = OutputSettings.qualityRange
-        return Binding(get: { output.quality }, set: { value in
+        return Binding(get: { String(output.quality) }, set: { text in
+            guard let value = Int(text.trimmingCharacters(in: .whitespaces)) else { return }
             let clamped = min(max(value, range.lowerBound), range.upperBound)
             if clamped != output.quality { output.quality = clamped }
         })
@@ -226,17 +223,14 @@ struct QualityControl: View {
     @ViewBuilder private var number: some View {
         Group {
             if output.format.hasQuality {
-                TextField("Quality", value: typed, format: IntegerFormatStyle<Int>().grouping(.never))
-                    .textFieldStyle(.plain)
+                EntryField("Quality number", text: typed, color: Graphite.text)
                     .multilineTextAlignment(.center)
                     .focused($isTyping)
-                    .focusEffectDisabled()
                     .task {
                         // After the window has made the field its first responder.
                         await Task.yield()
                         isTyping = false
                     }
-                    .accessibilityLabel("Quality number")
             } else {
                 Text(verbatim: "–").accessibilityHidden(true)
             }
