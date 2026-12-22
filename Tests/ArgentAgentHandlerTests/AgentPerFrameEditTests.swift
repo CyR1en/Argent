@@ -283,7 +283,8 @@ struct AgentPerFrameEditTests {
         #expect(agent.manager.undoActionName == "Agent: Adjustments on 4 Frames")
 
         for (frame, stock) in [(0, stocks[0]), (1, stocks[1]), (3, stocks[0])] {
-            hand.model.setStock(try #require(hand.model.installedStocks.firstIndex { $0.id == stock.id }), for: hand.frames[frame])
+            let index: Int = try #require(hand.model.installedStocks.firstIndex { $0.id == stock.id })
+            hand.model.setStock(index, for: hand.frames[frame])
         }
         let settled = try #require(await hand.model.settledDecision())
         for index in 1...3 {
