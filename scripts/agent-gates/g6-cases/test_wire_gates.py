@@ -9,6 +9,7 @@ from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from uuid import UUID
 
 
 gate = runpy.run_path(Path(__file__).with_name("wire-gates.py"))
@@ -364,6 +365,45 @@ class WireGateTests(unittest.TestCase):
             result = gate["prepare_case"](None, cases, "throwaway", case, call_tool)
             self.assertEqual(requests, [("status", None), ("get_frame", {"reference": reference})])
             self.assertEqual(result, {"reference": reference, "mask_id": "seeded-mask"})
+
+    def test_adjust_frames_edits_case_sends_a_crop_for_each_live_frame(self):
+        folder = Path(__file__).parent
+        suite = json.loads((folder / "adjust_frames.json").read_text())
+        case = next(item for item in suite["cases"] if item["name"] == "crop_each_frame")
+        references = [{"opening_id": str(UUID(int=1)), "frame_id": str(UUID(int=index)), "revision": "a" * 64} for index in (2, 3)]
+
+        def call_tool(name, arguments=None):
+            self.assertEqual((name, arguments), ("list_frames", {"page_size": 2}))
+            return {"frames": [{"reference": reference} for reference in references]}, None
+
+        arguments = gate["prepare_case"](None, folder, "adjust_frames", case, call_tool)
+        self.assertEqual([edit["reference"] for edit in arguments["edits"]], references)
+        self.assertEqual(len({json.dumps(edit["geometry"]) for edit in arguments["edits"]}), 2)
+        with self.assertRaisesRegex(gate["GateFailure"], "missing preparation script"):
+            gate["prepare_case"](None, folder, "adjust_frames", dict(case, prepare="absent.py"), call_tool)
+
+        fields = {"step_id": str(UUID(int=4)), "outcomes": [
+            {"reference": reference, "outcome": "applied", "save": "saved", "published": True} for reference in references]}
+        gate["check_case_success"](fields, suite, case)
+        skipped = {"reference": references[0], "outcome": "skipped", "code": "edit_changed", "next": "Read the frame again."}
+        for malformed in [dict(fields, outcomes=fields["outcomes"][:1]), dict(fields, outcomes=[skipped, fields["outcomes"][1]])]:
+            with self.subTest(fields=malformed), self.assertRaises(gate["GateFailure"]):
+                gate["check_case_success"](malformed, suite, case)
+
+    def test_adjust_frames_edits_cases_name_the_entry_refused(self):
+        suite = json.loads(Path(__file__).with_name("adjust_frames.json").read_text())
+        cases = {item["name"]: item for item in suite["cases"]}
+        refused = {
+            "edit_value_out_of_range": {"code": "out_of_range", "field": "arguments.edits[1].geometry.crop_to.center.x",
+                                        "minimum": 0, "maximum": 1, "next": "Use a value within the range in the tool's input schema."},
+            "edit_group_given_twice": {"code": "invalid_arguments", "field": "arguments.edits[1].light",
+                                       "next": "Give this group beside edits for every frame, or in each entry that needs it."},
+        }
+        for name, fields in refused.items():
+            with self.subTest(case=name):
+                gate["check_case_error"](fields, suite, cases[name])
+                with self.assertRaises(gate["GateFailure"]):
+                    gate["check_case_error"](dict(fields, field=fields["field"].replace("edits[1].", "")), suite, cases[name])
 
     def test_progress_requires_a_token_and_finite_numbers(self):
         def receive_progress(params):

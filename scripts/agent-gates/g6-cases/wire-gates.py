@@ -385,7 +385,8 @@ def fixture_driver(args, action, *values):
 
 
 def prepare_case(args, case_directory, tool, case, call_tool):
-    script = case_directory / f"{tool}.py"
+    script = case_directory / case.get("prepare", f"{tool}.py")
+    require("prepare" not in case or script.is_file(), f"{tool}/{case['name']} names a missing preparation script")
     if not script.is_file():
         prepared = fixture_driver(args, "g6-case", tool, case["name"])
         return prepared.get("arguments", case.get("arguments", {}))
