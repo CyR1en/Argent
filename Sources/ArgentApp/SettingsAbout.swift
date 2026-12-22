@@ -25,7 +25,7 @@ enum About {
         """
 
     static let modelsNote = """
-        Built with DINOv3. Subject, Background and Sky use models made by others, under their own licences; Argent shows the mask models' licences before they download.
+        Built with DINOv3. Subject, Background, Sky and Remove use models made by others, under their own licences; Argent shows those licences before they download.
         """
 
     static let supportNote = "Argent is free and open source. If it has earned a place in your work, a donation helps keep it developed."
