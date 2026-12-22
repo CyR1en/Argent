@@ -2,22 +2,38 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import zlib
 
 enum Pictures {
+    /// An 8-bit PNG with its pixels stored, not deflated: the app reads the file once and deletes it, and ImageIO takes a hundred
+    /// times as long over one a third smaller.
     static func png(_ bytes: [UInt8], width: Int, height: Int, channels: Int) throws -> Data {
-        let space = channels == 1 ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB()
-        let out = NSMutableData()
-        guard bytes.count == width * height * channels, let provider = CGDataProvider(data: Data(bytes) as CFData),
-              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8 * channels,
-                                  bytesPerRow: width * channels, space: space,
-                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider,
-                                  decode: nil, shouldInterpolate: false, intent: .defaultIntent),
-              let destination = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else {
+        let row = width * channels
+        guard width > 0, height > 0, channels == 1 || channels == 3, bytes.count == row * height else {
             throw ObjectClearError.failed("a picture could not be made")
         }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { throw ObjectClearError.failed("a picture could not be written") }
-        return out as Data
+        // Each row after a byte that names its filter: 0, none.
+        var rows = [UInt8](repeating: 0, count: (row + 1) * height)
+        rows.withUnsafeMutableBufferPointer { rows in
+            bytes.withUnsafeBufferPointer { bytes in
+                for y in 0..<height { memcpy(rows.baseAddress! + y * (row + 1) + 1, bytes.baseAddress! + y * row, row) }
+            }
+        }
+        var size = compressBound(uLong(rows.count)), result = Z_OK
+        let stored = [UInt8](unsafeUninitializedCapacity: Int(size)) { out, count in
+            result = compress2(out.baseAddress!, &size, rows, uLong(rows.count), Z_NO_COMPRESSION)
+            count = result == Z_OK ? Int(size) : 0
+        }
+        guard result == Z_OK else { throw ObjectClearError.failed("a picture could not be written") }
+        func big(_ value: Int) -> [UInt8] { withUnsafeBytes(of: UInt32(value).bigEndian) { Array($0) } }
+        var png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        for (name, body) in [("IHDR", big(width) + big(height) + [8, channels == 1 ? 0 : 2, 0, 0, 0]), ("IDAT", stored), ("IEND", [])] {
+            let name = Array(name.utf8)
+            png += big(body.count) + name
+            png += body
+            png += big(Int(crc32(crc32(0, name, uInt(name.count)), body, uInt(body.count))))
+        }
+        return png
     }
 
     static func pixels(of url: URL, width: Int, height: Int, channels: Int) -> [UInt8]? {
