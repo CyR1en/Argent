@@ -1,6 +1,10 @@
 import json
 
 
+# A frame has no revision until Argent has read its file, which looking at it does.
+_, error = call_tool("view_roll", {"page_size": 2})
+if error:
+    raise RuntimeError("adjust_frames needs the fixture's contact sheet")
 page, error = call_tool("list_frames", {"page_size": 2})
 if error or len(page["frames"]) != 2:
     raise RuntimeError("adjust_frames needs two frames in the granted fixture")
