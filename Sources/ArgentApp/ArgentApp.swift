@@ -242,6 +242,7 @@ struct ArgentCommands: Commands {
                 model.showWorkspacePage(.settings)
             }
             .keyboardShortcut(",")
+            .disabled(state.isFilePanelKey)
         }
         CommandGroup(replacing: .help) {
             Button("Welcome to Argent…") {
@@ -380,7 +381,7 @@ struct ArgentCommands: Commands {
                           || state.isInterrupted || !state.isDeveloping && !model.isDevelopEntryAvailable())
             Button("Stop Developing") { model.stopDevelop() }
                 .keyboardShortcut(".")
-                .disabled(!state.isDeveloping)
+                .disabled(!state.isDeveloping || state.isFilePanelKey)
             Button("Reveal Developed Files in Finder") { model.revealDeveloped() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(!state.canReveal || state.isInterrupted)
@@ -512,25 +513,25 @@ struct ArgentCommands: Commands {
                 if model.isFrameOpen || buildsStock { model.zoomFrame(.zoomIn) } else { model.changeSize(by: 1) }
             }
             .keyboardShortcut("+")
-            .disabled(!buildsStock && (state.openFrame == nil && !state.canGrow || !state.showsFrames || state.isShowingMaskModels || state.isInterrupted))
+            .disabled(state.isFilePanelKey || !buildsStock && (state.openFrame == nil && !state.canGrow || !state.showsFrames || state.isShowingMaskModels || state.isInterrupted))
             Button(state.openFrame == nil && !buildsStock ? "Smaller Thumbnails" : "Zoom Out") {
                 if model.isFrameOpen || buildsStock { model.zoomFrame(.zoomOut) } else { model.changeSize(by: -1) }
             }
             .keyboardShortcut("-")
-            .disabled(!buildsStock && (state.openFrame == nil && !state.canShrink || !state.showsFrames || state.isShowingMaskModels || state.isInterrupted))
+            .disabled(state.isFilePanelKey || !buildsStock && (state.openFrame == nil && !state.canShrink || !state.showsFrames || state.isShowingMaskModels || state.isInterrupted))
             Button("Actual Size") { model.zoomFrame(.actualSize) }
                 .keyboardShortcut("0")
-                .disabled(!buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isInterrupted))
+                .disabled(state.isFilePanelKey || !buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isInterrupted))
             Button("Zoom to Fit") { model.zoomFrame(.fit) }
                 .keyboardShortcut("9")
-                .disabled(!buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isInterrupted))
+                .disabled(state.isFilePanelKey || !buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isInterrupted))
             Divider()
             Toggle("Split Compare", isOn: Binding(get: { model.stockBuilderSession?.isSplit ?? model.isSplitComparing },
                                                   set: { on in
                 if let builder = model.stockBuilderSession { builder.isSplit = on } else { model.isSplitComparing = on }
             }))
                 .keyboardShortcut("c", modifiers: [.command, .shift])
-                .disabled(!buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isInterrupted))
+                .disabled(state.isFilePanelKey || !buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isInterrupted))
             Toggle("Adjustments", isOn: Binding(get: { model.isAdjustmentsShown }, set: { model.isAdjustmentsShown = $0 }))
                 .keyboardShortcut("a", modifiers: [.command, .shift])
                 .disabled(state.openFrame == nil || !state.actsOnRoll)

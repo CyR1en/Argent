@@ -1680,8 +1680,10 @@ final class RollModel {
     private(set) var isFilePanelKey = false
 
     func followKeyWindow(_ window: NSWindow?) {
-        let isPanel = window is NSSavePanel
-        if isPanel != isFilePanelKey { isFilePanelKey = isPanel }
+        // A panel's own sheet, such as New Folder, is still the panel's.
+        var panel = window
+        while let current = panel, !(current is NSSavePanel) { panel = current.sheetParent }
+        if (panel != nil) != isFilePanelKey { isFilePanelKey = panel != nil }
     }
 
     /// Keeps `menus` equal to `menuState`: read once with observation, and again a turn after anything
