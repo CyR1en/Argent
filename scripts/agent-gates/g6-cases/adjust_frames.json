@@ -96,6 +96,7 @@
         }
       }
     },
+    {"name": "set_contrast_on_a_frame_that_is_not_open", "stage": 2, "prepare": "adjust_frames_closed.py", "pictures": 0},
     {
       "name": "crop_each_frame",
       "stage": 2,

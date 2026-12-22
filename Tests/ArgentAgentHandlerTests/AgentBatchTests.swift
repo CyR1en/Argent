@@ -236,25 +236,6 @@ struct AgentBatchTests {
         try await fixture.model.flushManualSaves()
     }
 
-    @Test func aClosedFrameSentAsTheOpenOneIsPointedToReferences() async throws {
-        let fixture = try await BatchEditFixture.open()
-        defer { fixture.remove() }
-        let reference = try fixture.reference(fixture.frames[0])
-        let geometry: AgentObject = ["geometry": .object(["crop_to": .object(["aspect": .string("3:4"), "center": .object(["x": .number(0.4), "y": .number(0.5)])])])]
-        let context = try AgentToolContext(model: fixture.model, state: fixture.state, connectionID: fixture.connection,
-            openingID: #require(fixture.state.references.synchronize(with: fixture.model)), stage: .two, deadline: .now + .seconds(4),
-            checkAccess: { _ in }, reportProgress: { _, _ in })
-        let refused = try await AgentToolHandler.adjustFrames.run(
-            AgentCall(tool: "adjust_frames", arguments: geometry.merging(["reference": reference.value]) { _, new in new }), context)
-        #expect(refused.code == .noFrameOpen)
-        let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" })
-        let advice = AgentResultBuilder.build(refused, for: tool, stage: .two).fields["next"]
-        #expect(advice == .string("Send the frame in references. reference edits only the open frame."))
-        let applied = try fixture.outcomes(await fixture.adjust([reference], geometry))
-        #expect(applied.map { $0["outcome"] } == [.string("applied")])
-        try await fixture.model.flushManualSaves()
-    }
-
     @Test func heldFrameIsLeftOutAndItsSliderStaysHeld() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }

@@ -225,11 +225,11 @@ struct WaitingOpenFrameEdit {
 }
 
 @MainActor
-func waitingCall(_ fixture: OpenFrameEditFixture) async throws -> WaitingOpenFrameEdit {
+func waitingCall(_ fixture: OpenFrameEditFixture, stage: AgentStage = .one) async throws -> WaitingOpenFrameEdit {
     let arrival = AsyncStream<Void>.makeStream()
     let accessGate = OpenFrameEditAccess()
     var accessChecks = 0
-    let context = try fixture.context { access throws(AgentCode) in
+    let context = try fixture.context(stage: stage) { access throws(AgentCode) in
         if let refusal = accessGate.refusal { throw refusal }
         if case .edits = access {
             accessChecks += 1
