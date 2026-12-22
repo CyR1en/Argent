@@ -36,12 +36,17 @@ protocol RemovalSteps: Sendable {
     func prepareSize(width: Int, height: Int)
     func developWillStart() async
     func developDidEnd()
+    /// Everything a removal on this frame waits for, made ready before it is asked for.
+    func warm(for frame: Frame, lens: LensSettings) async
+    func cool()
 }
 
 extension RemovalSteps {
     var needsModel: Bool { false }
     func forgetEngine() async {}
     func prepareSize(width: Int, height: Int) {}
+    func warm(for frame: Frame, lens: LensSettings) async {}
+    func cool() {}
     func heal(_ prepared: RemovalPipeline.Prepared, faces: [FaceMeasure]) throws -> RemovalPatch? { nil }
 }
 

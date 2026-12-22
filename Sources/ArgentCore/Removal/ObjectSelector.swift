@@ -154,6 +154,9 @@ public struct ObjectSelector: Sendable {
         "Snap to Object needs a model macOS could not download. \(error.localizedDescription)"
     }
 
+    /// Pays the segmenter's first call on a picture, so the first click answers as later ones do.
+    public func warm(in picture: CGImage) async {}
+
     public func select(_ prompt: Prompt, excluded: [(x: Float, y: Float)] = [], in picture: CGImage) async throws -> RemovalPipeline.Selection {
         let asked = try Self.asked(prompt, excluded: excluded, reading: strokes)
         let availability = await availability()

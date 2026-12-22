@@ -1980,6 +1980,11 @@ extension FilmPreviews {
 }
 
 extension FilmPreviews {
+    /// Has what `removalInput` reads of a frame at hand, so a removal's crop does not wait for a full-size decode.
+    public func warmRemovalInput(_ frame: Frame, lens: LensSettings) async {}
+
+    public func coolRemovalInput() {}
+
     public func removalInput(_ frame: Frame, lens: LensSettings, box: RemovalPatch.Box,
                              matching stamp: SourceStamp? = nil) async throws -> RemovalPipeline.Crop {
         try await withFullDecode(frame, for: .removal, matching: stamp) { [self] decoded, _ in

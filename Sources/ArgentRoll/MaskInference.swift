@@ -326,6 +326,13 @@ public final class MaskInference: @unchecked Sendable {
 
     public func forget(_ frame: URL) { lock.withLock { kept.removeAll { $0.key.request.frame == frame } } }
 
+    /// Has the smart masks' models loaded and their first call paid, so a click only infers. Returns when they are, or at once
+    /// where there is nothing to do. Safe to call again.
+    public func warm() async {}
+
+    /// Lets go what `warm` holds and nothing else needs.
+    public func cool() {}
+
     public func tabOpened() { lock.withLock { openTabs += 1 } }
 
     public func tabShows(_ frame: Frame, lens: LensSettings) {

@@ -85,6 +85,11 @@ public final class RemovalQueue: @unchecked Sendable {
         engine.prepare(width: width, height: height)
     }
 
+    /// Has the engine loaded and compiled for a size, and keeps it so until `cool`. A size of nil only loads it.
+    public func warm(size: (width: Int, height: Int)?) {}
+
+    public func cool() {}
+
     public func run(_ job: RemovalJob, progress: @escaping @Sendable (Progress) -> Void) async throws -> RemovalOutput {
         let entry = Entry(job: job, progress: progress)
         return try await withTaskCancellationHandler {
