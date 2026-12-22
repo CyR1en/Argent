@@ -22,20 +22,34 @@ extension AgentCatalogue {
         func requires(_ field: String) -> ToolSchema {
             ToolSchema(["required": .array([.string(field)])])
         }
-        let single = ToolSchema(requires("reference").keywords, subschemas: [
-            "not": ToolSchema(alternatives: ["anyOf": (["references"] + batchFields.keys.sorted()).map(requires)]),
-        ])
-        let batch = ToolSchema(requires("references").keywords, subschemas: ["not": requires("reference")])
+        func target(_ field: String, minimum: Int64? = nil, without others: [String]) -> ToolSchema {
+            var keywords = requires(field).keywords
+            keywords["minProperties"] = minimum.map(AgentValue.integer)
+            let excluded = others.count == 1 ? requires(others[0]) : ToolSchema(alternatives: ["anyOf": others.map(requires)])
+            return ToolSchema(keywords, subschemas: ["not": excluded])
+        }
+        let targets = [
+            target("reference", minimum: 2, without: ["references", "edits"] + batchFields.keys.sorted()),
+            target("references", minimum: 2, without: ["reference"]),
+            target("edits", without: ["reference"]),
+        ]
         var fields = singleAdjustmentFields.merging(batchFields) { _, new in new }
-        fields["reference"] = adjustmentField(adjustmentReference, required: false)
-        fields["references"] = batchField(adjustmentReferences)
         fields["balance"] = batchField(balanceInputSchema)
         fields["geometry"] = batchField(geometryInputSchema)
+        let entry = ToolSchema.object(fields)
+        fields["reference"] = adjustmentField(adjustmentReference, required: false)
+        fields["references"] = batchField(adjustmentReferences)
+        fields["edits"] = batchField(ToolSchema([
+            "type": .string("array"), "minItems": .integer(1), "maxItems": .integer(Int64(adjustmentBatchLimit)),
+        ], subschemas: ["items": entry.listed(as: ToolSchema([
+            "type": .string("object"), "description": .string("Takes this tool's edit groups."),
+        ], properties: ["reference": adjustmentField(adjustmentReference.listed(like: "#/properties/reference"))]))]))
         return ToolDescriptor(
             "adjust_frames", stage: .two,
-            description: "Set Light, Presence, Balance, Curve, Lens, Geometry, or frame look on up to \(adjustmentBatchLimit) frames in one Undo step. Send references with revisions from list_frames or get_frame, or reference for the open frame alone. Offsets add to each frame's own values. Exposure is in EV.",
+            description: "Set Light, Presence, Balance, Curve, Lens, Geometry, or frame look on up to \(adjustmentBatchLimit) frames in one Undo step. Send references with revisions from list_frames or get_frame, edits when frames need different values, such as a crop each, or reference for the open frame alone. Groups beside edits apply to every entry. Offsets add to each frame's own values. Exposure is in EV.",
             readOnly: false,
-            inputSchema: ToolSchema(adjustmentInputKeywords, properties: fields, alternatives: ["oneOf": [single, batch]]),
+            inputSchema: ToolSchema(["type": .string("object"), "additionalProperties": .bool(false)], properties: fields,
+                                    alternatives: ["oneOf": targets]),
             outputSchema: ToolSchema(alternatives: ["oneOf": [adjustmentResult(applied: false), adjustmentResult(applied: true), batchAdjustmentResult]]),
             example: batchAdjustmentExample
         )

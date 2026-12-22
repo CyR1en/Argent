@@ -125,19 +125,89 @@ struct CatalogueOrderTests {
         let light: AgentValue = .object(["exposure": .integer(1)])
         let presence: AgentValue = .object(["clarity": .integer(5)])
         let references: AgentValue = .array([reference])
+        let edits: AgentValue = .array([.object(["reference": reference, "light": light])])
         for invalid in [
             ["light": light, "presence": presence],
             ["reference": reference, "references": references, "light": light],
             ["reference": reference, "light_offset": light],
+            ["reference": reference], ["references": references],
+            ["edits": edits, "references": references], ["edits": edits, "reference": reference],
+            ["edits": edits, "references": references, "reference": reference], ["edits": edits, "references": references, "light": light],
         ] {
-            #expect(MCPValidation.validate(.object(invalid), against: schema)?.code == .invalidArguments)
+            #expect(MCPValidation.validate(.object(invalid), against: schema)?.field == "arguments", "\(invalid.keys.sorted())")
         }
+        #expect(MCPValidation.validate(.object(["edits": edits]), against: schema) == nil)
+        #expect(MCPValidation.validate(.object(["edits": .array([.object(["reference": reference])]), "light_offset": light]), against: schema) == nil)
+        let stageOne = try #require(AgentCatalogue.tools(at: .one).first { $0.name == "adjust_frames" }).inputSchema.json(at: .one)
+        #expect(MCPValidation.validate(.object(["edits": edits]), against: stageOne) != nil)
         #expect(MCPValidation.validate(.object(["reference": reference, "light": light]), against: schema) == nil)
         #expect(MCPValidation.validate(.object(["references": references, "light_offset": light]), against: schema) == nil)
         let later = try #require(AgentCatalogue.tools(at: .three).first { $0.name == "adjust_frames" })
         #expect(later.inputSchema.json(at: .three) == schema)
         let example = try MCPValidation.fixtureExample(for: tool, at: .two)
         #expect(example.arguments["references"] != nil && example.result["outcomes"] != nil)
+    }
+
+    @Test func anEntryOfEditsIsListedShortAndCheckedWhole() throws {
+        let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" })
+        let schema = tool.inputSchema.json(at: .two), listed = tool.inputSchema.listedJSON(at: .two)
+        #expect(listed["properties"]?.object?["edits"] == (try JSONDecoder().decode(AgentValue.self, from: Data("""
+        {"type":"array","minItems":1,"maxItems":36,"items":{"type":"object","description":"Takes this tool's edit groups.",
+         "required":["reference"],"properties":{"reference":{"$ref":"#/properties/reference"}}}}
+        """.utf8))))
+        let whole = try #require(schema["properties"]?.object)
+        let entry = try #require(whole["edits"]?.object?["items"]?.object)
+        var groups = whole
+        for target in ["references", "edits"] { groups[target] = nil }
+        #expect(entry["properties"] == .object(groups) && entry["required"] == .array([.string("reference")]))
+        #expect(entry["additionalProperties"] == .bool(false))
+
+        let reference = try #require(tool.example?.arguments["references"]?.array?.first)
+        func field(_ second: AgentObject) -> String? {
+            let entries = [["reference": reference], second.merging(["reference": reference]) { given, _ in given }].map(AgentValue.object)
+            return MCPValidation.validate(.object(["edits": .array(entries), "light": .object(["exposure": .integer(1)])]), against: schema)?.field
+        }
+        let centre: AgentValue = .object(["x": .number(0.5), "y": .number(0.5)])
+        #expect(field([:]) == nil)
+        #expect(field(["geometry": .object(["crop_to": .object(["aspect": .string("wide"), "center": centre])])])
+            == "arguments.edits[1].geometry.crop_to.aspect")
+        #expect(field(["light": .object(["warmth": .integer(1)])]) == "arguments.edits[1].light.warmth")
+        #expect(field(["flagged": .bool(true)]) == "arguments.edits[1].flagged")
+        #expect(field(["reference": .null]) == "arguments.edits[1].reference")
+    }
+
+    @Test func theLimitOfFramesCanEachTakeTheLongestEdit() throws {
+        let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" })
+        let reference = try #require(tool.example?.arguments["references"]?.array?.first)
+        func every(_ limits: [String: Int64]) -> AgentValue { .object(limits.mapValues { _ in .number(1.5) }) }
+        let points = (0..<32).map { AgentValue.object(["input": .integer($0 * 8), "output": .integer($0 * 8)]) }
+        let curve: AgentValue = .object(["points": .array(points),
+                                         "regions": .object(["shadows": .integer(1), "darks": .integer(1), "lights": .integer(1), "highlights": .integer(1)])])
+        let hue: AgentValue = .object(["low": .integer(20), "high": .integer(60)])
+        let line: AgentValue = .object(["axis": .string("vertical"), "start": .object(["x": .number(0.1), "y": .number(0.1)]),
+                                        "end": .object(["x": .number(0.1), "y": .number(0.9)])])
+        let entry: AgentValue = .object([
+            "reference": reference, "light": every(AgentCatalogue.lightLimits), "presence": every(AgentCatalogue.presenceLimits),
+            "balance": every(AgentCatalogue.balanceLimits),
+            "curves": .object(["tone": curve, "red": curve, "green": curve, "blue": curve]),
+            "lens": .object(["distortion": .object(["on": .bool(true), "amount": .integer(90)]),
+                             "defringe": .object(["purple_amount": .integer(3), "purple_hue": hue, "green_amount": .integer(3), "green_hue": hue]),
+                             "vignetting": .object(["amount": .integer(4), "midpoint": .integer(50)])]),
+            "geometry": .object([
+                "crop_to": .object(["aspect": .string("3:4"), "center": .object(["x": .number(0.5), "y": .number(0.5)])]),
+                "quarter_turns": .integer(1), "flip_horizontal": .bool(true), "flip_vertical": .bool(true), "straighten": .number(1.5),
+                "constrain_to_image": .bool(true), "guided_lines": .array([line, line, line, line]),
+                "perspective": .object(["vertical": .integer(1), "horizontal": .integer(1), "aspect": .integer(1), "scale": .integer(100),
+                                        "offset_x": .integer(1), "offset_y": .integer(1)]),
+            ]),
+            "look": .object(["stock": .object(["id": .string("toy"), "revision": .string(String(repeating: "a", count: 64))]),
+                             "rated_at": .integer(1), "lab_balance": .string("auto"), "grain": .string("off"), "halation": .integer(100),
+                             "monochrome_filter": .string("red"), "paper_grade": .integer(2)]),
+        ])
+        let limit = AgentCatalogue.adjustmentBatchLimit, schema = tool.inputSchema.json(at: .two)
+        #expect(MCPValidation.validate(.object(["edits": .array(Array(repeating: entry, count: limit))]), against: schema) == nil)
+        let over = MCPValidation.validate(.object(["edits": .array(Array(repeating: entry, count: limit + 1))]), against: schema)
+        #expect(over?.code == .tooLarge && over?.field == "arguments.edits" && over?.limit == .integer(Int64(limit)))
     }
 
     @Test func labBalanceSchemasDistinguishRollAndFrameModes() throws {
