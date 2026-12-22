@@ -381,6 +381,43 @@ struct AgentViewFrameTests {
         #expect(top.channelMeans.red > bottom.channelMeans.red + 50)
     }
 
+    @Test(arguments: [nil, CGRect(x: 0.25, y: 0, width: 0.5, height: 1)] as [CGRect?])
+    func theMaskLiesOnTheSamePartOfACroppedPicture(closer: CGRect?) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let mask = Mask(components: [MaskComponent(shape: .linear(.init(full: .init(x: 0, y: 0), zero: .init(x: 1, y: 1))))])
+        let stock = try #require(fixture.model.stock(for: fixture.frame))
+        let baseline = AutomaticBaseline.original(sourceSHA256: "fixture", stockID: stock.id, stockDigest: stock.digest,
+                                                  controls: fixture.model.controls(for: fixture.frame),
+                                                  baseRender: Recipe.Render(settings: DevelopSettings(), grain: .off))
+        // The picture is the frame's right half, and the mask covers all but the frame's last quarter: the picture's left half.
+        let adjustments = ManualAdjustments.identity.settingMasks(try MaskSet(masks: [mask]))
+            .settingGeometry(try GeometrySettings(crop: .init(x: 0.5, y: 0, width: 0.5, height: 1), aspectLock: .free))
+        fixture.model.manualEdits[fixture.frame.url] = ManualEdit(adjustments: adjustments, baseline: baseline)
+        let reference = try #require(fixture.state.references.reference(for: fixture.frame, in: fixture.model))
+        var arguments: AgentObject = ["reference": reference.value, "long_side_px": .integer(256),
+                                      "overlay_mask_id": .string(mask.id.uuidString)]
+        arguments["crop"] = closer.map(AgentFrameLook.rectangle)
+        let result = try await fixture.run(arguments, stage: .three) { _, request in
+            let picture = try fixture.render(request)
+            let asked = try #require(request.cover?.fractions), width = 400
+            let row = (0..<width).map { column -> UInt8 in
+                asked.minX + (Double(column) + 0.5) / Double(width) * asked.width < 0.75 ? 255 : 0
+            }
+            return .init(image: picture.image, source: picture.source, limits: picture.limits,
+                         cover: RegionCoverage(values: row + row, width: width, height: 2, fractions: asked))
+        }
+        try #require(result.code == nil)
+        let jpeg = try #require(result.pictures.first)
+        let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        func red(_ x: Double) throws -> Double {
+            try #require(FrameMeasurements.measure(image, region: CGRect(x: x, y: 0.25, width: 0.08, height: 0.5))).channelMeans.red
+        }
+        #expect(try red(0.40) > red(0.52) + 50)
+        #expect(try abs(red(0.05) - red(0.40)) < 5 && abs(red(0.52) - red(0.9)) < 5)
+    }
+
     @Test func reportsAnEditMadeDuringTheRenderAndKeepsTheOriginalReference() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
