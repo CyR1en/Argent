@@ -27,6 +27,38 @@ public enum AppleSegmentation {
             guard width > 0, height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB) else {
                 throw MaskError.invalid("a picture has a size")
             }
+            let made: CGImage, bytes: CFData
+            if let kept = Self.fixedPath(image) {
+                (made, bytes) = (image, kept)
+            } else {
+                (made, bytes) = try Self.drawn(image, width: width, height: height, space: space)
+            }
+            var hash = SHA256()
+            hash.update(data: Data("ARGENT-PICTURE-1\n".utf8))
+            for side in [UInt32(width), UInt32(height)] { withUnsafeBytes(of: side.littleEndian) { hash.update(bufferPointer: $0) } }
+            hash.update(bufferPointer: UnsafeRawBufferPointer(start: CFDataGetBytePtr(bytes), count: CFDataGetLength(bytes)))
+            withExtendedLifetime(bytes) {}
+            self.image = made
+            self.width = width
+            self.height = height
+            self.sha256 = MaskSet.hex(hash.finalize())
+        }
+
+        /// The bytes of an image already on the fixed path, which drawing would only copy: 8-bit sRGB rows end to end, every fourth
+        /// byte opaque. `MaskInputPicture` makes these.
+        private static func fixedPath(_ image: CGImage) -> CFData? {
+            guard image.bitsPerComponent == 8, image.bitsPerPixel == 32, image.bytesPerRow == image.width * 4, image.decode == nil,
+                  image.bitmapInfo.rawValue == CGImageAlphaInfo.noneSkipLast.rawValue, image.colorSpace?.name == CGColorSpace.sRGB,
+                  let data = image.dataProvider?.data, CFDataGetLength(data) == image.height * image.bytesPerRow else { return nil }
+            let opaque = UnsafeRawBufferPointer(start: CFDataGetBytePtr(data), count: CFDataGetLength(data)).withMemoryRebound(to: UInt8.self) { bytes in
+                var all: UInt8 = 255
+                for i in 0..<(bytes.count / 4) { all &= bytes[i * 4 + 3] }
+                return all == 255
+            }
+            return opaque ? data : nil
+        }
+
+        private static func drawn(_ image: CGImage, width: Int, height: Int, space: CGColorSpace) throws -> (CGImage, CFData) {
             var bytes = [UInt8](repeating: 0, count: width * height * 4)
             let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
                 guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
@@ -38,20 +70,14 @@ public enum AppleSegmentation {
             }
             guard drawn else { throw MaskError.invalid("a picture can be drawn in 8-bit sRGB") }
             for i in stride(from: 3, to: bytes.count, by: 4) { bytes[i] = 255 }
-            var hash = SHA256()
-            hash.update(data: Data("ARGENT-PICTURE-1\n".utf8))
-            for side in [UInt32(width), UInt32(height)] { withUnsafeBytes(of: side.littleEndian) { hash.update(bufferPointer: $0) } }
-            bytes.withUnsafeBytes { hash.update(bufferPointer: $0) }
-            guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+            let data = Data(bytes) as CFData
+            guard let provider = CGDataProvider(data: data),
                   let made = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
                                      space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                                      provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
                 throw MaskError.invalid("a picture can be drawn in 8-bit sRGB")
             }
-            self.image = made
-            self.width = width
-            self.height = height
-            self.sha256 = MaskSet.hex(hash.finalize())
+            return (made, data)
         }
 
         public var bytes: [UInt8] {
@@ -68,8 +94,7 @@ public enum AppleSegmentation {
     /// (S3: refines as well as Apple's scaled mask at a tenth to a fortieth of its bytes). The map spans the whole picture
     /// whatever its aspect. `.nothingFound` when Vision finds no instance, as on about 30 % of landscapes (R2: 21 of 70 frames).
     public static func subject(_ picture: Picture, source: SeedSource) throws -> SmartResult {
-        let request = VNGenerateForegroundInstanceMaskRequest()
-        request.revision = VNGenerateForegroundInstanceMaskRequestRevision1
+        let request = subjectRequest()
         try picture.handler().perform([request])
         var parameters = ["request.revision": String(subjectRevision)]
         guard let observation = request.results?.first, !observation.allInstances.isEmpty else {
@@ -104,10 +129,7 @@ public enum AppleSegmentation {
     /// so `.nothingFound` when no pixel reaches the selected level, 0.5, with the matte's largest value in its provenance.
     /// Vision also calls some things people that are not (R2: dogs, a flower, a faucet); the Subtract brush repairs those.
     public static func person(_ picture: Picture, source: SeedSource) throws -> SmartResult {
-        let request = VNGeneratePersonSegmentationRequest()
-        request.revision = VNGeneratePersonSegmentationRequestRevision1
-        request.qualityLevel = .accurate
-        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        let request = personRequest()
         try picture.handler().perform([request])
         guard let observation = request.results?.first else {
             throw MaskError.invalid("Vision's person segmentation returned no matte")
@@ -127,8 +149,7 @@ public enum AppleSegmentation {
     }
 
     public static func waterScore(_ picture: Picture) throws -> WaterScore {
-        let request = VNClassifyImageRequest()
-        request.revision = VNClassifyImageRequestRevision2
+        let request = waterRequest()
         try picture.handler().perform([request])
         let wanted = Set(WaterGate.identifiers)
         var labels: [String: Float] = [:]
@@ -136,6 +157,40 @@ public enum AppleSegmentation {
             labels[observation.identifier] = max(labels[observation.identifier] ?? 0, observation.confidence)
         }
         return WaterScore(labels: labels)
+    }
+
+    /// Pays what each request costs a process once, whatever it is shown: about 80 ms for Person, 60 for Subject and 10 for the
+    /// water gate, so a click after this only infers. A blank picture is enough, and what is found in it is dropped.
+    public static func warm() {
+        let side = 64
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let provider = CGDataProvider(data: Data(repeating: 255, count: side * side * 4) as CFData),
+              let image = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4, space: space,
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider,
+                                  decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let picture = try? Picture(image) else { return }
+        let requests: [VNRequest] = [subjectRequest(), waterRequest(), personRequest()]
+        for request in requests { try? picture.handler().perform([request]) }
+    }
+
+    private static func subjectRequest() -> VNGenerateForegroundInstanceMaskRequest {
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        request.revision = VNGenerateForegroundInstanceMaskRequestRevision1
+        return request
+    }
+
+    private static func personRequest() -> VNGeneratePersonSegmentationRequest {
+        let request = VNGeneratePersonSegmentationRequest()
+        request.revision = VNGeneratePersonSegmentationRequestRevision1
+        request.qualityLevel = .accurate
+        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        return request
+    }
+
+    private static func waterRequest() -> VNClassifyImageRequest {
+        let request = VNClassifyImageRequest()
+        request.revision = VNClassifyImageRequestRevision2
+        return request
     }
 
     static func plane(of buffer: CVPixelBuffer) throws -> (width: Int, height: Int, plane: [UInt8]) {
