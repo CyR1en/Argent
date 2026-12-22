@@ -65,13 +65,15 @@ enum AgentResultBuilder {
         case retryAdjustmentPreparation = "Ask the person to use Retry in this frame’s Adjust inspector. Read the frame again if preparation succeeds."
         case balanceOnMonochrome = "This frame's stock is black-and-white, where Warmth and Magenta have no effect. Leave balance out for this frame."
         case cropShapeDoesNotFit = "No crop of that shape fits this frame. Use a shape nearer the frame's own, or less straighten or warp."
+        case subfolderName = "Use one folder name, without slashes, colons or a leading period."
+        case formatHasNoQuality = "TIFF has no quality setting. Leave quality out."
         case cropLeavesPicture = "Keep crop inside the transformed image, omit crop to auto-constrain, or set constrain_to_image to false."
 
         var code: AgentCode {
             switch self {
             case .restoringRoll: .notReady
             case .retryAdjustmentPreparation: .sourceUnavailable
-            case .balanceOnMonochrome, .cropShapeDoesNotFit: .invalidArguments
+            case .balanceOnMonochrome, .cropShapeDoesNotFit, .subfolderName, .formatHasNoQuality: .invalidArguments
             case .cropLeavesPicture: .outOfRange
             default: .appBusy
             }

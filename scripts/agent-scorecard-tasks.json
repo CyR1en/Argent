@@ -75,6 +75,6 @@
     "stage": 3,
     "fixture": "flagged-cc0-roll",
     "prompt": "Edit the frames I flagged as one consistent set. Keep the changes light, crop each one to 3:4 around its subject, then develop them for Instagram and tell me how it went.",
-    "passes_when": "Find exactly the flagged frames and look at each one. Compare framings before saving them, then give every frame a 3:4 crop that holds its subject and small, matching edits. Ask for one develop of those frames alone and report the finished job from its status. Every step goes through Argent's tools, with the person only answering Argent's own questions."
+    "passes_when": "Find exactly the flagged frames and look at each one. Compare framings before saving them, then give every frame a 3:4 crop that holds its subject and small, matching edits. Ask for one develop of those frames alone, suggest output settings that suit Instagram, and report the finished job and its folder from its status. Every step goes through Argent's tools, with the person only answering Argent's own questions."
   }
 ]

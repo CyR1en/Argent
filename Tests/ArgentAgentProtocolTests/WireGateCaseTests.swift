@@ -21,13 +21,17 @@ struct WireGateCaseTests {
             let allowed = Self.fields(schema, definitions: suite["definitions"]?.object ?? [:])
             let returned = Self.fields(AgentCatalogue.tools(at: stage).first { $0.name == name }?.outputSchema.json(at: stage) ?? [:],
                                        requiredOnly: !Self.reads.contains(name))
-            #expect(returned.subtracting(allowed).sorted() == [], "\(url.lastPathComponent)")
+            #expect(returned.subtracting(allowed).subtracting(Self.unsent[name] ?? []).sorted() == [], "\(url.lastPathComponent)")
             checked.insert(tool.name)
         }
         #expect(checked.isSuperset(of: Self.reads), "\(checked.sorted())")
     }
 
-    private static let reads: Set<String> = ["status", "list_frames", "get_frame", "view_frame", "list_stocks", "list_presets"]
+    private static let reads: Set<String> = ["status", "list_frames", "get_frame", "view_frame", "list_stocks", "list_presets",
+                                             "develop_status"]
+
+    /// What a shared schema allows and the tool leaves out.
+    private static let unsent: [String: Set<String>] = ["develop_status": ["outcomes[].reference.revision"]]
 
     private static func stage(_ value: AgentValue?) -> Int? {
         if case .integer(let stage)? = value { Int(stage) } else { nil }

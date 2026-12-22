@@ -90,6 +90,8 @@ final class AgentDevelopQuestion {
     let snapshot: AgentDevelopSnapshot
     let requester: String
     let isResume: Bool
+    /// What the agent suggested, for the person to compare with what the question now holds.
+    let suggestion: String?
     private weak var model: RollModel?
     private weak var state: AgentState?
     private let expiresAt: ContinuousClock.Instant
@@ -108,7 +110,8 @@ final class AgentDevelopQuestion {
     var title: String { isResume ? "Resume develop" : "\(requester) asks to develop" }
 
     init(jobID: UUID, model: RollModel, state: AgentState, snapshot: AgentDevelopSnapshot,
-         requester: String, expiresAt: ContinuousClock.Instant = .now.advanced(by: .seconds(60)),
+         requester: String, proposal: AgentDevelopProposal? = nil,
+         expiresAt: ContinuousClock.Instant = .now.advanced(by: .seconds(60)),
          checkAccess: @escaping @MainActor () throws(AgentCode) -> Void, resuming: QuickDevelop? = nil) {
         let name = requester.split(whereSeparator: { $0.isNewline || $0.isWhitespace }).joined(separator: " ")
         id = jobID
@@ -117,10 +120,12 @@ final class AgentDevelopQuestion {
         self.snapshot = snapshot
         self.requester = name.isEmpty ? "Unnamed host" : String(name.prefix(80))
         isResume = resuming != nil
+        suggestion = proposal?.summary
         self.expiresAt = expiresAt
         self.checkAccess = checkAccess
-        draft = QuickDevelop(frames: snapshot.frames.map(\.url), output: resuming?.output ?? model.output,
-                             folder: resuming?.folder ?? model.developFolder)
+        let own = QuickDevelop(frames: snapshot.frames.map(\.url), output: resuming?.output ?? model.output,
+                               folder: resuming?.folder ?? model.developFolder)
+        draft = proposal?.applied(to: own) ?? own
     }
 
     func enqueue() {
@@ -201,6 +206,7 @@ final class AgentDevelopQuestion {
         guard !changed else { return }
         let resume = AgentDevelopResume(opening: model.manualGeneration, state: state, draft: draft,
                                         replacementVersions: existing)
+        state.jobs[id]?.destination = destination
         close(.preparing)
         model.startDevelop(ApprovedAgentDevelop(question: self, resume: resume))
     }

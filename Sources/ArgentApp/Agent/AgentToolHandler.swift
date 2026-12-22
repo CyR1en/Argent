@@ -38,6 +38,8 @@ struct AgentDevelopJob: Identifiable {
     var phase: Phase = .asked
     var completed = 0
     var outcomes: [Outcome] = []
+    /// Where the person had the files go, once they approved.
+    var destination: URL?
 }
 
 struct AgentChange: Identifiable {

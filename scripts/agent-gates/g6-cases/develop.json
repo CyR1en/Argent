@@ -2,7 +2,8 @@
   "tool": "develop",
   "cases": [
     {"name": "unknown_named_frame", "stage": 3, "error": "unknown_reference", "pictures": 0},
-    {"name": "asked_shown", "stage": 3, "arguments": {"target": {"scope": "shown"}}, "pictures": 0},
+    {"name": "asked_shown", "stage": 3, "arguments": {"target": {"scope": "shown"},
+      "output": {"format": "jpeg", "long_edge_px": 1440, "subfolder": "Instagram"}}, "pictures": 0},
     {"name": "asked_before_failure", "stage": 3, "arguments": {"target": {"scope": "shown"}}, "pictures": 0}
   ],
   "schema": {
