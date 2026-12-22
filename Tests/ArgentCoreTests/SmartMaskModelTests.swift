@@ -217,9 +217,12 @@ enum SmartMaskFixtures {
         for strides in [[15, 5, 1], [32, 8, 1], [30, 10, 2], [100, 5, 1]] {
             var array = NDArray(shape: [2, 3, 5], scalarType: .float16, strides: strides)
             array.mutableView(as: Float16.self).withUnsafeMutablePointer { pointer, _, _ in
-                for z in 0..<2 { for y in 0..<3 { for x in 0..<5 { pointer[z * strides[0] + y * strides[1] + x * strides[2]] = Float16(z * 100 + y * 10 + x) } } }
+                for z in 0..<2 { for y in 0..<3 { for x in 0..<5 { let at: Int = z * strides[0] + y * strides[1] + x * strides[2]; pointer[at] = Float16(z * 100 + y * 10 + x) } } }
             }
-            let expected = (0..<30).map { Float($0 / 15 * 100 + $0 / 5 % 3 * 10 + $0 % 5) }
+            let expected = (0..<30).map { (i: Int) -> Float in
+                let z = i / 15, y = i / 5 % 3, x = i % 5
+                return Float(z * 100 + y * 10 + x)
+            }
             #expect(try MaskModelError.flatten(array) == expected, "strides \(strides)")
         }
     }
