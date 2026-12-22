@@ -143,12 +143,14 @@ public struct OutputSettings: Sendable, Equatable, Hashable, Codable {
         copy.format = .jpeg
         copy.size = size
         copy.space = .sRGB
-        copy.quality = 90
+        copy.quality = Self.instagramQuality
         return copy
     }
 
+    private static let instagramQuality = 90
+
     public var isInstagramPreset: Bool {
-        format == .jpeg && space == .sRGB && Size.instagramPresets.contains(size)
+        format == .jpeg && space == .sRGB && quality == Self.instagramQuality && Size.instagramPresets.contains(size)
     }
 
     public static let defaultQuality = 92

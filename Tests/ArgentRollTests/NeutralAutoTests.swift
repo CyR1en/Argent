@@ -208,6 +208,7 @@ private func makeStock(id: String, displayName: String = "Test") -> Stock {
         #expect(portrait.isInstagramPreset)
 
         #expect(!OutputSettings().isInstagramPreset)
+        #expect(!OutputSettings(format: .jpeg, size: .instagramThreeFour, space: .sRGB).isInstagramPreset, "The size alone isn't the preset")
         #expect(OutputSettings.Size.pickerOptions == [.full, .instagramFeed, .instagramPortrait, .instagramThreeFour])
 
         let encoded = try JSONEncoder().encode(feed)
