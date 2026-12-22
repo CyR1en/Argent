@@ -239,6 +239,23 @@ struct GeometryDevelopTests {
         #expect(await developer.develop([job], to: destination, output: all) == [.alreadyDeveloped(full)])
     }
 
+    @Test func theThreeFourPresetFindsAFileDevelopedAtATypedLongEdge() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let developer = try fixture.developer()
+        let job = try await fixture.job(geometry: try GeometrySettings(crop: halfCrop(), orientation: .init(quarterTurns: 1)))
+        let destination = fixture.directory.appendingPathComponent("export")
+        let typed = OutputSettings(size: .custom(try #require(.init(1440))), grain: .off, quality: 90)
+        let file = try writtenFile(await developer.develop([job], to: destination, output: typed))
+        #expect(file.deletingPathExtension().lastPathComponent.hasSuffix("-1440px"))
+        let source = try #require(CGImageSourceCreateWithURL(file as CFURL, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.width == 112 && image.height == 160)
+
+        let preset = OutputSettings(format: .heic, space: .displayP3, grain: .off).applyingInstagramPreset(.instagramThreeFour)
+        #expect(await developer.develop([job], to: destination, output: preset) == [.alreadyDeveloped(file)])
+    }
+
     @Test func customSizePreservesPresetBytesAndValidatesTheLongEdge() throws {
         typealias Size = OutputSettings.Size
         for (size, raw) in [(Size.full, 0), (.instagramFeed, 1080), (.instagramPortrait, 1350),

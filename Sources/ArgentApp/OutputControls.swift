@@ -68,8 +68,7 @@ private struct OutputSizeControl: View {
     }
 
     var body: some View {
-        let sizes = Size.pickerOptions + (size.isCustom ? [size] : [])
-        OutputMenu(title: "Size", selection: choice, options: sizes.map(Optional.some) + [nil],
+        OutputMenu(title: "Size", selection: choice, options: Size.pickerOptions(showing: size).map(Optional.some) + [nil],
                    name: { $0?.title ?? "Custom…" },
                    help: "Limit the long edge after cropping. Smaller photos keep their native size.",
                    dividerBefore: .some(nil))
