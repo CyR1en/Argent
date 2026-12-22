@@ -48,8 +48,7 @@ extension RemovalPipeline {
                                        frameWidth: plan.frameWidth, frameHeight: plan.frameHeight,
                                        face: redrawnFace(faces, changed: hole, object: job.mask, width: width, height: height, plan: plan),
                                        made: made, growth: maskGrowth)
-        let limit = Float(Float16.greatestFiniteMagnitude)
-        return try RemovalPatch(box: plan.box, width: width, height: height, rgb: fill.map { Float16(min(max($0, -limit), limit)) },
+        return try RemovalPatch(box: plan.box, width: width, height: height, rgb: halves(fill),
                                 objectAlpha: objectAlpha, effectsAlpha: effectsAlpha, notes: notes)
     }
 
@@ -65,34 +64,42 @@ extension RemovalPipeline {
         }
         guard ringCount >= max(2000, holeCount / 4) else { return nil }
 
-        var t = [Double](repeating: 1, count: 6)
-        func terms(_ p: Int) {
+        @Sendable func terms(_ p: Int) -> SIMD8<Double> {
             let x = (Double(p % w) + 0.5) / Double(w) - 0.5, y = (Double(p / w) + 0.5) / Double(h) - 0.5
-            t[1] = x; t[2] = y; t[3] = x * x; t[4] = x * y; t[5] = y * y
+            return SIMD8(1, x, y, x * x, x * y, y * y, 0, 0)
         }
-        var matrix = [[Double]](repeating: [Double](repeating: 0, count: 6), count: 6)
-        var sides = [[Double]](repeating: [Double](repeating: 0, count: 6), count: 3)
-        for p in 0..<count where ring[p] != 0 {
-            terms(p)
-            for i in 0..<6 {
-                for j in i..<6 { matrix[i][j] += t[i] * t[j] }
-                for k in 0..<3 { sides[k][i] += t[i] * Double(original[p * 3 + k]) }
-            }
+        // Whole rows of the products at once; the sums are of the same pixels in the same order.
+        var products = [SIMD8<Double>](repeating: .zero, count: 6), answers = [SIMD8<Double>](repeating: .zero, count: 3)
+        original.withUnsafeBufferPointer { original in
+            products.withUnsafeMutableBufferPointer { products in answers.withUnsafeMutableBufferPointer { answers in
+                for p in 0..<count where ring[p] != 0 {
+                    let t = terms(p)
+                    for i in 0..<6 { products[i] += t[i] * t }
+                    for k in 0..<3 { answers[k] += t * Double(original[p * 3 + k]) }
+                }
+            } }
         }
+        var matrix = products.map { row in (0..<6).map { row[$0] } }
         for i in 0..<6 { for j in 0..<i { matrix[i][j] = matrix[j][i] } }
-        guard let fits = solved(matrix, sides) else { return nil }
-        var trend = [Float](repeating: 0, count: count * 3)
+        guard let fits = solved(matrix, answers.map { side in (0..<6).map { side[$0] } }) else { return nil }
+        let fit = (0..<6).map { SIMD4<Double>(fits[0][$0], fits[1][$0], fits[2][$0], 0) }
+        let trend: [Float] = made(count * 3) { trend in
+            nonisolated(unsafe) let trend = trend
+            inBands(count, each: 6) { for p in $0 {
+                let t = terms(p)
+                var value = SIMD4<Double>.zero
+                for i in 0..<6 { value += fit[i] * t[i] }
+                for k in 0..<3 { trend[p * 3 + k] = Float(value[k]) }
+            } }
+        }
         var level = [Float](repeating: 0, count: count), ringLevel = 0.0
         var ringLow = [Float](repeating: .infinity, count: 3), ringHigh = [Float](repeating: -.infinity, count: 3)
         var holeLow = ringLow, holeHigh = ringHigh
-        for p in 0..<count {
-            terms(p)
+        for p in 0..<count where ring[p] != 0 || hole[p] != 0 {
             var sum: Float = 0
             for k in 0..<3 {
-                var value = 0.0
-                for i in 0..<6 { value += fits[k][i] * t[i] }
-                let fitted = Float(value)
-                trend[p * 3 + k] = fitted; sum += fitted
+                let fitted = trend[p * 3 + k]
+                sum += fitted
                 if ring[p] != 0 {
                     ringLow[k] = min(ringLow[k], fitted); ringHigh[k] = max(ringHigh[k], fitted)
                 } else if hole[p] != 0 {

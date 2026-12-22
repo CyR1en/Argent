@@ -632,4 +632,76 @@ import Testing
             try stage.removalInput(try stage.correct(input, with: .identity), removals: [], box: boxes[2])
         }
     }
+
+    /// A box of the decode in a texture of its own, as RAW 9 decodes one.
+    private func alone(_ frame: LinearFrame, _ box: RemovalPatch.Box, _ gpu: GPU, scale: Float = 1, lensCorrection: Bool = false) throws -> DecodedBox {
+        let texture = try gpu.makeTexture(width: box.width, height: box.height)
+        var rows = [UInt64](repeating: 0, count: box.width * box.height)
+        rows.withUnsafeMutableBytes {
+            frame.texture.getBytes($0.baseAddress!, bytesPerRow: box.width * 8,
+                                   from: MTLRegionMake2D(box.x, frame.height - box.y - box.height, box.width, box.height), mipmapLevel: 0)
+            texture.replace(region: MTLRegionMake2D(0, 0, box.width, box.height), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: box.width * 8)
+        }
+        let pins = DecodePins(version: DecodePins.currentVersion, decoderVersion: "9", baselineExposure: 0, shadowBias: 0, sharpness: 0, boost: 0,
+                              boostShadow: 0, gamutMapping: false, highlightRecovery: true, extendedDynamicRange: 1,
+                              neutralChromaticity: AppleRawDecoder.daylightNeutral, moireReduction: nil, contrast: 0, detail: nil,
+                              anchorDecodedMidTone: ExposureAnchor.decodedMidTone, anchorVersion: AppleRawDecoder.anchorVersion,
+                              exposureGainStops: 0, luminanceNoiseReduction: 0, colorNoiseReduction: nil, lensCorrection: lensCorrection,
+                              scale: scale, draftMode: false)
+        return DecodedBox(texture: texture, box: box, frameWidth: frame.width, frameHeight: frame.height, pins: pins)
+    }
+
+    @Test func aBoxDecodedAloneTakesTheRemovalsAsItsPlaceInTheFrameDoes() throws {
+        let gpu = try GPU(), input = try decode(gpu)
+        // Nearer the top than the bottom and the left than the right, so that a row or a column counted from the other side shows.
+        let box = try RemovalPatch.Box(x: 70, y: 30, width: 120, height: 90)
+        let places = [
+            "inside": try patch(x: 95, y: 50, boxWidth: 60, boxHeight: 45, seed: 11),
+            "past the left": try patch(x: 40, y: 45, boxWidth: 70, boxHeight: 50, seed: 12),
+            "past the right": try patch(x: 150, y: 45, boxWidth: 90, boxHeight: 50, seed: 13),
+            "past the top": try patch(x: 90, y: 5, boxWidth: 64, boxHeight: 60, seed: 14),
+            "past the bottom": try patch(x: 90, y: 90, boxWidth: 64, boxHeight: 77, seed: 15),
+            "round it": try patch(x: 20, y: 0, boxWidth: 230, boxHeight: 180, seed: 16),
+            "at its edge": try patch(x: 190, y: 40, boxWidth: 50, boxHeight: 40, seed: 17),
+            "a pixel over its edge": try patch(x: 189, y: 40, boxWidth: 50, boxHeight: 40, seed: 18),
+            "outside": try patch(x: 220, y: 140, boxWidth: 60, boxHeight: 50, seed: 19),
+        ]
+        let source = FixedPatchSource(Array(places.values)), stage = try LensStage(gpu: gpu, patches: source)
+        let decoded = try alone(input, box, gpu), bare = try stage.removalInput(input, removals: [], box: box)
+        #expect(try stage.removalInput(decoded, removals: []) == bare)
+        func same(_ removals: [Removal], _ what: String) throws -> [Float16] {
+            let cut = try stage.removalInput(input, removals: removals, box: box)
+            #expect(try stage.removalInput(decoded, removals: removals) == cut, "\(what)")
+            return cut
+        }
+        for (name, made) in places {
+            var crops: [[Float16]] = []
+            for effects in [true, false] { crops.append(try same([Removal(patch: made.ref, includesEffects: effects)], "\(name), effects \(effects)")) }
+            // A patch fades to nothing at its own edge, so one that is a pixel over the box's may show or not.
+            if ["at its edge", "outside"].contains(name) { #expect(crops == [bare, bare], "\(name)") }
+            else if name != "a pixel over its edge" { #expect(crops[0] != bare && crops[0] != crops[1], "\(name)") }
+        }
+        let over = [try #require(places["inside"]), try #require(places["round it"])]
+        for effects in [true, false] {
+            let pair = [Removal(patch: over[0].ref), Removal(patch: over[1].ref, includesEffects: effects)]
+            let forward = try same(pair, "two that overlap"), back = try same(pair.reversed(), "two that overlap, the other first")
+            #expect(forward != back)
+        }
+        _ = try same(places.keys.sorted().compactMap { places[$0].map { Removal(patch: $0.ref) } }, "all of them")
+        #expect(try stage.removalInput(decoded, removals: []) == bare, "the box is left as it was")
+
+        for corner in [try RemovalPatch.Box(x: 0, y: 0, width: 80, height: 61), try RemovalPatch.Box(x: 220, y: 139, width: 80, height: 61),
+                       try RemovalPatch.Box(x: 0, y: 0, width: 300, height: 200)] {
+            let removals = places.values.map { Removal(patch: $0.ref) }
+            #expect(try stage.removalInput(try alone(input, corner, gpu), removals: removals)
+                    == (try stage.removalInput(input, removals: removals, box: corner)), "\(corner)")
+        }
+        #expect(throws: LensCorrectionError.decoderCorrected) { try stage.removalInput(try alone(input, box, gpu, lensCorrection: true), removals: []) }
+        #expect(throws: RemovalError.invalid("a removal's input is cut from the full-size decode")) {
+            try stage.removalInput(try alone(input, box, gpu, scale: 0.5), removals: [])
+        }
+        let short = DecodedBox(texture: decoded.texture, box: try RemovalPatch.Box(x: 70, y: 30, width: 120, height: 91), frameWidth: 300,
+                               frameHeight: 200, pins: decoded.pins)
+        #expect(throws: RemovalError.invalid("a removal's input lies inside the frame")) { try stage.removalInput(short, removals: []) }
+    }
 }
