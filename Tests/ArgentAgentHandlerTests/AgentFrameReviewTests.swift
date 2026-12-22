@@ -40,6 +40,43 @@ struct AgentFrameReviewTests {
         #expect(Set(reads).count == 12 && reads.count == 12)
     }
 
+    @Test func aMissedFocusAtAPagesEndIsNotCutOffFromItsGroup() async throws {
+        let fixture = try await Fixture(prints: [0, 0, 9, 9, 0, 5])
+        defer { fixture.remove() }
+        fixture.blurs = [0.5, 0.5, 8, nil, 0.5, 0.5]
+        let page = try await fixture.review(["page_size": .integer(2)])
+        #expect(page.frames.map { $0["group"] } == Array(repeating: .string("g1"), count: 5))
+        let rest = try await fixture.review(["page_size": .integer(2), "cursor": page.cursor])
+        #expect(rest.frames.map { $0["name"] } == [.string(Fixture.name(5))] && rest.cursor == .null)
+    }
+
+    @Test func aMergedFrameIsJudgedByItsBase() async throws {
+        let files = try AgentFixtureRoll.make()
+        defer { try? files.remove() }
+        let raws = ["DSC00003.ARW", "DSC00002.ARW", "DSC00001.ARW"].map(files.roll.appendingPathComponent)
+        let members = try raws.enumerated().map { index, raw in
+            MergeDocument.Member(fileName: raw.lastPathComponent, byteCount: Int64(RecipeStore.byteCount(of: raw)),
+                                 captureDate: try ARWFrameInfo.read(from: raw).captureDate, sha256: try SourceDigests.read(raw).sha256,
+                                 exposureStops: Double(index - 1), isIncluded: true)
+        }
+        try MergeDocument(law: 1, registration: 1, base: 1, members: members).write(to: MergeDocument.url(firstMember: raws[0]))
+        let model = agentFixtureModel(files), state = AgentState()
+        await model.open(files.roll)
+        await model.manualRestoreTask?.value
+        let context = AgentToolContext(model: model, state: state, connectionID: UUID(),
+                                       openingID: try #require(state.references.synchronize(with: model)), stage: .two,
+                                       deadline: ContinuousClock.now.advanced(by: .seconds(20)), checkAccess: { _ throws(AgentCode) in },
+                                       reportProgress: { _, _ in })
+        let readings = Review.Readings()
+        let page = try await Review.handler(readings: readings) { _, _ in .init(raw: .init(width: 6_000, height: 4_000)) }
+            .run(AgentCall(tool: "review_frames", arguments: [:]), context)
+        let merged = try agentTestObject(page.fields["frames"]?.array?.last)
+        #expect(merged["name"] == .string("DSC00003-merged") && merged["issue"] == .string("preview_unavailable"))
+        #expect(merged["bracket"] == .bool(false))
+        let base = try #require(model.roll?.frames.last?.baseURL), source = try #require(SourceStamp.of(base))
+        #expect(base.lastPathComponent == "DSC00002.ARW" && readings[.init(raw: base, source: source)] != nil)
+    }
+
     @Test func aRunLongerThanAPageSaysThatItGoesOn() async throws {
         let fixture = try await Fixture(prints: Array(repeating: 0, count: 50))
         defer { fixture.remove() }
@@ -146,6 +183,106 @@ struct AgentFrameReviewTests {
         let half = try #require(Review.Reading.Focus(map, picture: .init(width: 3_000, height: 2_000), raw: raw)?.sharpest())
         #expect(half.blur == 2)
         #expect(Review.Reading.Focus(map, picture: .init(width: 1_616, height: 1_080), raw: raw) == nil)
+    }
+
+    private nonisolated static let samples = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("samples")
+    private nonisolated static let sample = samples.appendingPathComponent("ILCE-7M4_DSC06676_FullFrame-LossLess-Compressed-Small.ARW")
+
+    /// However the frame is turned and cropped, view_frame shows the same thing at the region: what it shows there in the plain frame.
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: sample.path), "Stage the verified CC0 samples"))
+    func viewFrameShowsTheSharpestPartAtTheRegion() async throws {
+        let files = try AgentFixtureRoll.make()
+        defer { try? files.remove() }
+        let folder = files.root.appendingPathComponent("CC0")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let raw = try Data(contentsOf: Self.sample)
+        try raw.write(to: folder.appendingPathComponent("A.ARW"))
+        try Self.turned(raw, to: .right).write(to: folder.appendingPathComponent("B.ARW"))
+        try await Task.sleep(for: .milliseconds(2_100))
+        let model = agentFixtureModel(files), state = AgentState(), readings = Review.Readings()
+        model.measureFrame = { _ in .stopped }
+        await model.open(folder)
+        await model.manualRestoreTask?.value
+        let frames = try #require(model.roll?.frames)
+        let opening = try #require(state.references.synchronize(with: model))
+        for frame in frames {
+            let analysis = ExposureAnalysis(meanStops: 0.2, validWeight: 1)
+            model.record(FrameMeasurement(analysis: analysis, source: try SourceDigests.read(frame.url).source), for: frame)
+        }
+
+        func call(_ handler: AgentToolHandler, _ tool: String, _ arguments: AgentObject = [:]) async throws -> AgentToolResult {
+            let context = AgentToolContext(model: model, state: state, connectionID: UUID(), openingID: opening, stage: .two,
+                                           deadline: ContinuousClock.now.advanced(by: .seconds(20)), checkAccess: { _ throws(AgentCode) in },
+                                           reportProgress: { _, _ in })
+            let result = try await handler.run(AgentCall(tool: tool, arguments: arguments), context)
+            try #require(result.code == nil, "\(result.fields)")
+            return result
+        }
+        func shown(_ slot: Int, _ geometry: GeometrySettings = .identity) async throws -> (blur: Double, picture: CGImage) {
+            let baseline = AutomaticBaseline(sourceSHA256: try SourceDigests.read(frames[slot].url).sha256, stockID: "toy",
+                                             stockDigest: try #require(model.stockDigests.first), controls: RollControls(), aim: PrintAim(),
+                                             analysisVersion: "test", baseRender: Recipe.Render(settings: DevelopSettings(), grain: .off))
+            model.manualEdits[frames[slot].url] = ManualEdit(adjustments: ManualAdjustments.identity.settingGeometry(geometry), baseline: baseline)
+            let page = try await call(Review.handler(readings: readings), "review_frames")
+            let reviewed = try #require(page.fields["frames"]?.array)
+            let frame = try agentTestObject(reviewed[slot]), focus = try agentTestObject(frame["focus"])
+            let closer: AgentObject = ["reference": try #require(frame["reference"]), "crop": try #require(focus["region"])]
+            let jpeg = try #require(try await call(AgentFrameView.handler(), "view_frame", closer).pictures.first)
+            let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+            return (try Fixture.number(focus["blur_pixels"]), try #require(CGImageSourceCreateImageAtIndex(source, 0, nil)))
+        }
+
+        let plain = try await shown(0)
+        #expect(plain.blur < 0.6)
+        let straightened = try GeometrySettings(orientation: .init(quarterTurns: 0)).straightened(to: 2, sourceWidth: 3_504, sourceHeight: 2_336)
+        let cases: [(Int, GeometrySettings, CGImagePropertyOrientation)] = [
+            (0, try .init(orientation: .init(quarterTurns: 1)), .right), (0, try .init(orientation: .init(flipHorizontal: true)), .upMirrored),
+            (0, try .init(crop: .init(x: 0.3, y: 0, width: 0.5, height: 0.6)), .up), (0, straightened, .up),
+            (1, .identity, .right), (1, try .init(orientation: .init(quarterTurns: 1)), .down),
+        ]
+        for (slot, geometry, turn) in cases {
+            let (blur, picture) = try await shown(slot, geometry)
+            #expect(blur == plain.blur, "\(geometry)")
+            let expected = EmbeddedJPEG.oriented(plain.picture, turn)
+            #expect(Self.likeness(picture, expected) > 0.8, "\(Self.likeness(picture, expected)) for \(geometry)")
+            // The measure of likeness tells another way up apart.
+            #expect(Self.likeness(picture, EmbeddedJPEG.oriented(expected, .down)) < 0.5, "\(geometry)")
+        }
+    }
+
+    /// The raw with the orientation changed in each of its directories, as a camera held the other way writes it.
+    private static func turned(_ raw: Data, to orientation: CGImagePropertyOrientation) throws -> Data {
+        func short(_ offset: Int) -> Int { Int(raw[offset]) | Int(raw[offset + 1]) << 8 }
+        func long(_ offset: Int) -> Int { short(offset) | short(offset + 2) << 16 }
+        var turned = raw, directory = long(4), changed = 0
+        while directory > 0 {
+            let entries = (0..<short(directory)).map { directory + 2 + 12 * $0 }
+            for entry in entries where short(entry) == 0x0112 {
+                turned[entry + 8] = UInt8(orientation.rawValue)
+                changed += 1
+            }
+            directory = long(directory + 2 + 12 * entries.count)
+        }
+        try #require(changed > 0)
+        return turned
+    }
+
+    /// How alike two pictures are at 48 pixels a side, from -1 to 1.
+    private static func likeness(_ a: CGImage, _ b: CGImage) -> Double {
+        func values(_ image: CGImage) -> [Double] {
+            let side = 48
+            var bytes = [UInt8](repeating: 0, count: side * side)
+            let canvas = CGContext(data: &bytes, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+            canvas.interpolationQuality = .high
+            canvas.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            let mean = Double(bytes.reduce(0) { $0 + Int($1) }) / Double(bytes.count)
+            return bytes.map { Double($0) - mean }
+        }
+        let x = values(a), y = values(b)
+        func sum(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).reduce(0) { $0 + $1.0 * $1.1 } }
+        return sum(x, y) / (sum(x, x) * sum(y, y)).squareRoot()
     }
 
     @Test func aSlowPageComesInPartsAndNoRawIsReadTwice() async throws {

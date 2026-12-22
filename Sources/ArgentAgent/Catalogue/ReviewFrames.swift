@@ -4,10 +4,13 @@ extension AgentCatalogue {
 
     static let reviewFrames = ToolDescriptor(
         "review_frames", stage: .two,
-        description: "Measure the open roll's focus and group near-duplicates, in capture order. blur_pixels is the edge blur in raw pixels at region, the sharpest part shown: 0.5 is pin-sharp, 2 looks soft. Check with view_frame's crop that region is on the subject. Null focus means too little detail. A group's sharpest is null if too close to call or a bracket. Pages end between groups, by default within \(reviewFramesDefaultPageSize) frames. If pending is positive, repeat the call.",
+        description: "Group the roll's near-duplicates and measure focus. blur_pixels is the edge blur in raw pixels at region, the sharpest part shown: 0.5 is pin-sharp, 2 soft. Check with view_frame's crop that region is the subject. Null means too little detail or, for sharpest, too close to call. If pending is positive, repeat the call.",
         readOnly: true,
         inputSchema: .object([
-            "page_size": ToolField(readInteger(1, Int64(reviewFramesMaximumPageSize)), stage: .two),
+            "page_size": ToolField(ToolSchema([
+                "type": .string("integer"), "minimum": .integer(1),
+                "maximum": .integer(Int64(reviewFramesMaximumPageSize)), "default": .integer(Int64(reviewFramesDefaultPageSize)),
+            ]), stage: .two),
             "cursor": ToolField(readCursor, stage: .two),
         ]),
         outputSchema: .object([

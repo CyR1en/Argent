@@ -111,7 +111,7 @@ import Testing
         let file = Self.samples.appendingPathComponent("ILCE-7M4_DSC066\(name).ARW")
         let info = try ARWFrameInfo.read(from: file)
         let range = try #require(info.fullSizePreview)
-        let image = try EmbeddedJPEG.image(at: range, in: file, maxPixelSize: .max, orientation: .up)
+        let image = try EmbeddedJPEG.undecodedImage(at: range, in: file)
         let found = try #require(FocusMeasure.map(image)?.sharpest())
         #expect(abs(found.blur - blur) < 0.05, "\(found.blur)")
     }

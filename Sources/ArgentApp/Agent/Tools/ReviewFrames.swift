@@ -224,7 +224,7 @@ extension AgentFrameReview {
             }
         }
 
-        /// Two at once at a low priority: the person's own work comes first.
+        /// At a priority under the person's own work.
         static let read: Read = { frame, stop in
             try await withCheckedThrowingContinuation { reply in
                 DispatchQueue.global(qos: .utility).async {
@@ -252,8 +252,7 @@ extension AgentFrameReview {
             }
             try stop.check()
             guard let largest = info.fullSizePreview,
-                  let image = try? EmbeddedJPEG.image(at: largest, in: url, maxPixelSize: .max, orientation: .up) else { return }
-            try stop.check()
+                  let image = try? EmbeddedJPEG.undecodedImage(at: largest, in: url) else { return }
             let picture = ARWLayout.Size(width: image.width, height: image.height)
             focus = FocusMeasure.map(image).flatMap { Focus($0, picture: picture, raw: raw) }
         }
@@ -334,6 +333,7 @@ extension AgentFrameReview {
         private var running: [Key: Stop] = [:]
         private var calls: [UUID: AsyncStream<Ended>.Continuation] = [:]
 
+        /// Two lanes leave most of the Mac to the person and take half a gigabyte of memory.
         init(lanes: Int = 2, capacity: Int = 1_024) {
             self.lanes = lanes
             self.capacity = capacity

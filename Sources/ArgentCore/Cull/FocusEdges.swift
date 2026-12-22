@@ -58,7 +58,7 @@ extension FocusMeasure {
             else { return nil }
             var filled = true
             bytes = [UInt8](unsafeUninitializedCapacity: width * height) { out, count in
-                // In strips, so that a full-size picture is not held twice in colour.
+                // In strips, so that a full-size picture is never held in colour.
                 for top in stride(from: 0, to: height, by: 512) where filled {
                     let strip = CGRect(x: 0, y: top, width: width, height: min(512, height - top))
                     guard let part = image.cropping(to: strip), var pixels = try? vImage_Buffer(cgImage: part, format: format)
