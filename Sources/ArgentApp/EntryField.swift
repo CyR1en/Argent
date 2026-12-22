@@ -108,7 +108,10 @@ final class EntryTextField: NSTextField {
     private final class Cell: NSTextFieldCell {
         override func setAccessibilityValue(_ value: Any?) {
             super.setAccessibilityValue(value)
-            (controlView as? EntryTextField)?.onAccessibilityValue?()
+            guard let field = controlView as? EntryTextField else { return }
+            // AppKit can leave the text being edited as it was.
+            if let text = value as? String, field.stringValue != text { field.stringValue = text }
+            field.onAccessibilityValue?()
         }
     }
 }
