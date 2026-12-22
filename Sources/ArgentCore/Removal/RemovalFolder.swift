@@ -122,9 +122,10 @@ public final class RemovalBell: @unchecked Sendable {
         begin(source)
     }
 
-    /// A process that has already gone rings at once.
+    /// A process that has already gone rings at once. An exit is heard a moment before the system tells it to who asks, so it
+    /// is rung once more.
     public func watch(exitOf process: pid_t) {
-        begin(DispatchSource.makeProcessSource(identifier: process, eventMask: .exit, queue: queue))
+        begin(DispatchSource.makeProcessSource(identifier: process, eventMask: .exit, queue: queue), again: .milliseconds(10))
     }
 
     public func ring(every seconds: TimeInterval) {
@@ -133,13 +134,18 @@ public final class RemovalBell: @unchecked Sendable {
         begin(timer)
     }
 
-    private func begin(_ source: any DispatchSourceProtocol) {
+    private func begin(_ source: any DispatchSourceProtocol, again: DispatchTimeInterval? = nil) {
         source.setEventHandler { [weak self] in
-            self?.heard?()
-            self?.ring()
+            self?.hear()
+            if let again { self?.queue.asyncAfter(deadline: .now() + again) { [weak self] in self?.hear() } }
         }
         lock.withLock { sources.append(source) }
         source.activate()
+    }
+
+    private func hear() {
+        heard?()
+        ring()
     }
 
     public func ring() {

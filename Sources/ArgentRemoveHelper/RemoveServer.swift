@@ -130,6 +130,11 @@ final class RemoveServer: @unchecked Sendable {
     private func prepareAhead() async -> Bool {
         let file = options.root.appendingPathComponent(RemovalFolder.prepareFile)
         guard let identity = FileIdentity(file), identity != prepared else { return false }
+        // A job says its size a moment before it comes, and one that compiles for itself is done sooner than one that waits
+        // for a compile ahead.
+        try? await Task.sleep(for: .milliseconds(50))
+        arrivals()
+        guard lock.withLock({ queue.isEmpty }) else { return true }
         prepared = identity
         guard let data = try? Data(contentsOf: file), let size = try? JSONDecoder().decode(RemovalFolder.Prepare.self, from: data),
               Self.isWorkingSize(size.width, size.height) else { return false }
