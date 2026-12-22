@@ -5,7 +5,8 @@
     {"stage": 1, "name": "starting_point", "arguments": {"picture": "starting_point"}, "pictures": 1, "structured_content": false},
     {"stage": 1, "name": "neutral", "arguments": {"picture": "neutral", "long_side_px": 1536}, "pictures": 1, "structured_content": false},
     {"stage": 1, "name": "measurements_only", "arguments": {"measurements_only": true, "channel_percentiles": true}, "pictures": 0, "structured_content": true},
-    {"stage": 1, "name": "out_of_range", "arguments": {"long_side_px": 1537}, "pictures": 0, "structured_content": true, "error": "out_of_range"}
+    {"stage": 1, "name": "out_of_range", "arguments": {"long_side_px": 1537}, "pictures": 0, "structured_content": true, "error": "out_of_range"},
+    {"stage": 2, "name": "try_a_crop", "arguments": {"long_side_px": 600, "try_settings": {"balance": {"warmth": 6}, "geometry": {"crop_to": {"aspect": "3:4", "center": {"x": 0.4, "y": 0.5}}}}}, "pictures": 1, "structured_content": false}
   ],
   "schema": {
     "type": "object",
@@ -55,10 +56,13 @@
           "grain_on": {"type": "boolean"}
         }
       },
+      "geometry": {"$ref": "geometry"},
       "overlay_mask_id": {"type": "string", "format": "uuid"}
     }
   },
   "definitions": {
+    "geometry_point": {"type": "object", "properties": {"x": {"type": "number", "minimum": -16, "maximum": 16}, "y": {"type": "number", "minimum": -16, "maximum": 16}}},
+    "geometry": {"type": "object", "properties": {"crop": {"type": "object", "properties": {"x": {"type": "number", "minimum": 0, "maximum": 1}, "y": {"type": "number", "minimum": 0, "maximum": 1}, "width": {"type": "number", "minimum": 0, "maximum": 1}, "height": {"type": "number", "minimum": 0, "maximum": 1}}}, "aspect_lock": {"type": "string", "maxLength": 24}, "quarter_turns": {"type": "integer", "minimum": 0, "maximum": 3}, "flip_horizontal": {"type": "boolean"}, "flip_vertical": {"type": "boolean"}, "straighten": {"type": "number", "minimum": -45, "maximum": 45}, "constrain_to_image": {"type": "boolean"}, "perspective": {"type": "object", "properties": {"vertical": {"type": "number", "minimum": -100, "maximum": 100}, "horizontal": {"type": "number", "minimum": -100, "maximum": 100}, "aspect": {"type": "number", "minimum": -100, "maximum": 100}, "scale": {"type": "number", "minimum": 50, "maximum": 200}, "offset_x": {"type": "number", "minimum": -100, "maximum": 100}, "offset_y": {"type": "number", "minimum": -100, "maximum": 100}}}, "warp_mode": {"enum": ["sliders", "guided", "quad"]}, "guided_lines": {"anyOf": [{"type": "array", "minItems": 2, "maxItems": 4, "items": {"type": "object", "properties": {"axis": {"enum": ["vertical", "horizontal"]}, "start": {"$ref": "geometry_point"}, "end": {"$ref": "geometry_point"}}}}, {"type": "null"}]}, "quad": {"anyOf": [{"type": "object", "properties": {"top_left": {"$ref": "geometry_point"}, "top_right": {"$ref": "geometry_point"}, "bottom_right": {"$ref": "geometry_point"}, "bottom_left": {"$ref": "geometry_point"}}}, {"type": "null"}]}}},
     "pixel_size": {
       "type": "object",
       "properties": {"width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}
