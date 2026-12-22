@@ -157,6 +157,9 @@ public final class LinearDiskCache: @unchecked Sendable {
         var hash = SHA256()
         let context = "\(version)|\(sha256)|\(DecodePins.currentVersion)|\(decoderVersion)|\(longSide)|"
             + osVersion + (lensCorrection ? "" : "|decoder-lens-off")
+            // RAW 8 decodes the a7 IV's lossless M and S, whose entries before 2026-12-22 have the noise stage's
+            // ceiling in them (`NoiseCeilingRepair`). The key is made before the raw's mode is known.
+            + (decoderVersion == AppleRawDecoder.pinnedDecoderVersion ? "|noise-ceiling-1" : "")
             + (mergeLaw.map { "|merge-law-\($0)" } ?? "")
         let hashed = context.utf8.withContiguousStorageIfAvailable { bytes -> Bool in
             hash.update(bufferPointer: UnsafeRawBufferPointer(bytes))

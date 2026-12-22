@@ -591,7 +591,7 @@ public struct Recipe: Sendable, Equatable, Codable {
         let legacyNoLensVersion = stock.map { RenderGraph.version(for: render.settings, stock: $0, dyes: dyes) }
             ?? RenderGraph.version(for: render.settings) + dyes.versionSuffix
         return last.file.canonicalPath == file.canonicalPath && last.output.makesTheSameFile(as: output) && last.render == render
-            && last.stockDigest == self.stock.digest && last.decode?.version == DecodePins.currentVersion
+            && last.stockDigest == self.stock.digest && last.decode?.isCurrent == true
             && (last.decode?.decoderVersion == decoderVersion || last.fallbackFrom == decoderVersion)
             && (last.renderVersion == expectedVersion
                 || (!RenderGraph.namesLens(last.renderVersion)
