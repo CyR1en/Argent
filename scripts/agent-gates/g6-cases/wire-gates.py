@@ -340,13 +340,16 @@ FORBIDDEN_KEYS = {"gps", "exif", "iptc", "xmp", "path", "folder", "source_path",
                   "capture_date", "camera_serial", "lens_serial", "camera_name", "lens_name", "recipe"}
 ABSOLUTE_PATH = re.compile(r"""file://|(?<![\w./:-])/+[^\s/'"\\]""", re.IGNORECASE)
 COLON_PATH = re.compile(r"""(?<=:)/[^\s/'"\\]""")
+SCHEMA_REFERENCE = re.compile(r"#/(?:properties|\$defs)/\w+")
 HTTP_URL = re.compile(r"""(?<![\w+.-])https?://[^\s<>'"\\]+""", re.IGNORECASE)
 
 
 def scan_result(value, forbidden):
     if isinstance(value, dict):
         require(not (set(value) & FORBIDDEN_KEYS), "private field in reply")
-        for item in value.values():
+        for key, item in value.items():
+            if key == "$ref" and isinstance(item, str) and SCHEMA_REFERENCE.fullmatch(item):
+                continue
             scan_result(item, forbidden)
     elif isinstance(value, list):
         for item in value:

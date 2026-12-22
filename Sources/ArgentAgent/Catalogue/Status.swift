@@ -10,6 +10,20 @@ public enum AgentBusyReason: String, CaseIterable, Sendable {
     case quitting
 }
 
+/// The parts of a frame's edit, named without their values.
+public enum AgentEditedPart: String, CaseIterable, Sendable {
+    case startingPoint = "starting_point"
+    case light
+    case presence
+    case balance
+    case curves
+    case lens
+    case geometry
+    case removals
+    case masks
+    case look
+}
+
 public enum AgentLabBalance: String, CaseIterable, Sendable {
     case auto
     case neutral
@@ -36,6 +50,9 @@ extension AgentCatalogue {
         "frame_id": required(identifier),
         "revision": ToolField(revision, stage: .one),
     ])
+
+    static let editedPartsSchema = ToolSchema(["type": .string("array"), "maxItems": .integer(Int64(AgentEditedPart.allCases.count))],
+                                              subschemas: ["items": choice(AgentEditedPart.allCases.map(\.rawValue))])
 
     private static let identifier = ToolSchema(["type": .string("string"), "format": .string("uuid")])
     private static let revision = ToolSchema(["type": .string("string"), "pattern": .string("^[0-9a-f]{64}$")])
@@ -93,6 +110,7 @@ extension AgentCatalogue {
                     "texture": .integer(0), "clarity": .integer(0), "dehaze": .integer(0),
                     "vibrance": .integer(0), "saturation": .integer(0),
                 ]),
+                "edited_parts": .array([.string("light"), .string("geometry")]),
                 "can_adjust": .bool(true),
             ]),
             "selection": .object(["count": .integer(1), "lead": frame]),
@@ -130,6 +148,7 @@ extension AgentCatalogue {
                 "name": required(resultLabelSchema),
                 "light": required(controls(["exposure", "contrast", "highlights", "shadows", "whites", "blacks"])),
                 "presence": required(controls(["texture", "clarity", "dehaze", "vibrance", "saturation"])),
+                "edited_parts": required(editedPartsSchema),
                 "can_adjust": required(bool),
             ]))),
             "selection": required(.object([

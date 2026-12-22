@@ -384,7 +384,7 @@ enum AgentRollView {
             } else if let choice = stock {
                 do {
                     let look = try AgentFrameLook.film(for: frame, stock: choice.index, startingPoint: starting != nil,
-                                                       exposure: exposure, usePinnedStock: usePinnedStock, in: model)
+                                                       trial: exposure.map(AgentFrameValues.init(exposure:)), usePinnedStock: usePinnedStock, in: model)
                     if case .film(_, _, let pin?) = look {
                         guard let resolved = StockChoice(index: choice.index, stock: pin.stock, renderDigest: pin.digest)
                         else { throw AgentCode.stockMissing }

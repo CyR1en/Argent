@@ -14,6 +14,7 @@ extension AgentCatalogue {
         let batchFields = [
             "light_offset": batchField(adjustmentControls(lightLimits, required: false, offset: true)),
             "presence_offset": batchField(adjustmentControls(presenceLimits, required: false, offset: true)),
+            "balance_offset": batchField(adjustmentControls(balanceLimits, required: false, offset: true)),
             "curves": batchField(adjustmentCurves),
             "lens": batchField(adjustmentLens),
             "look": batchField(adjustmentLook),
@@ -28,10 +29,11 @@ extension AgentCatalogue {
         var fields = singleAdjustmentFields.merging(batchFields) { _, new in new }
         fields["reference"] = adjustmentField(adjustmentReference, required: false)
         fields["references"] = batchField(adjustmentReferences)
+        fields["balance"] = batchField(balanceInputSchema)
         fields["geometry"] = batchField(geometryInputSchema)
         return ToolDescriptor(
             "adjust_frames", stage: .two,
-            description: "Set Light, Presence, Curve, Lens, Geometry, or frame look on up to \(adjustmentBatchLimit) frames in one Undo step. Take references with revisions from list_frames or get_frame. Use offsets only for Light and Presence. Exposure is in EV.",
+            description: "Set Light, Presence, Balance, Curve, Lens, Geometry, or frame look on up to \(adjustmentBatchLimit) frames in one Undo step. Send references with revisions from list_frames or get_frame, or reference for the open frame alone. Offsets add to each frame's own values. Exposure is in EV.",
             readOnly: false,
             inputSchema: ToolSchema(adjustmentInputKeywords, properties: fields, alternatives: ["oneOf": [single, batch]]),
             outputSchema: ToolSchema(alternatives: ["oneOf": [adjustmentResult(applied: false), adjustmentResult(applied: true), batchAdjustmentResult]]),
@@ -55,6 +57,7 @@ extension AgentCatalogue {
             "reference": adjustmentField(adjustmentReference),
             "light": adjustmentField(adjustmentControls(lightLimits, required: true)),
             "presence": adjustmentField(adjustmentControls(presenceLimits, required: true)),
+            "balance": ToolField(adjustmentControls(balanceLimits, required: true), stage: .two, required: false),
             "geometry": ToolField(geometryOutputSchema, stage: .two, required: false),
         ]
         if applied {
@@ -117,7 +120,16 @@ extension AgentCatalogue {
         "texture": 100, "clarity": 100, "dehaze": 100, "vibrance": 100, "saturation": 100,
     ]
 
-    private static func adjustmentControls(_ limits: [String: Int64], required: Bool, offset: Bool = false) -> ToolSchema {
+    package static let balanceLimits: [String: Int64] = ["warmth": 100, "magenta": 100]
+
+    static let balanceInputSchema: ToolSchema = {
+        let controls = adjustmentControls(balanceLimits, required: false)
+        return ToolSchema(controls.keywords.merging([
+            "description": .string("The print's color, on color stocks. Positive warmth is warmer, negative is cooler. Positive magenta is more magenta, negative is greener."),
+        ]) { _, new in new }, properties: controls.properties)
+    }()
+
+    static func adjustmentControls(_ limits: [String: Int64], required: Bool, offset: Bool = false) -> ToolSchema {
         ToolSchema(
             ["type": .string("object"), "additionalProperties": .bool(false), "minProperties": .integer(1)],
             properties: limits.mapValues { limit in
@@ -132,7 +144,7 @@ extension AgentCatalogue {
 
     private static let adjustmentReferences = ToolSchema([
         "type": .string("array"), "minItems": .integer(1), "maxItems": .integer(Int64(adjustmentBatchLimit)),
-        "description": .string("Use up to \(adjustmentBatchLimit) distinct frames from this roll in place of reference. One edit applies to all. Only Light and Presence take offsets, read from each frame at the write."),
+        "description": .string("Use up to \(adjustmentBatchLimit) distinct frames from this roll in place of reference. One edit applies to all. Offsets are read from each frame at the write."),
     ], subschemas: ["items": adjustmentReference])
 
     private static let adjustmentCurves: ToolSchema = {
@@ -143,7 +155,8 @@ extension AgentCatalogue {
         let regions = adjustmentPatch(Dictionary(uniqueKeysWithValues: ["shadows", "darks", "lights", "highlights"]
             .map { ($0, adjustmentNumber(-100, 100)) }))
         let channel = adjustmentPatch(["points": points, "regions": regions])
-        return adjustmentPatch(["tone": channel, "red": channel, "green": channel, "blue": channel])
+        let color = channel.listed(as: "As tone.")
+        return adjustmentPatch(["tone": channel, "red": color, "green": color, "blue": color])
     }()
 
     private static let adjustmentLens: ToolSchema = {
@@ -172,6 +185,17 @@ extension AgentCatalogue {
         "width": ToolField(ToolSchema(["type": .string("number"), "minimum": .number(0.05), "maximum": .integer(1)]),
                            stage: .two, required: true),
         "height": ToolField(ToolSchema(["type": .string("number"), "minimum": .number(0.05), "maximum": .integer(1)]),
+                            stage: .two, required: true),
+    ])
+
+    static let geometryCropToSchema: ToolSchema = ToolSchema([
+        "type": .string("object"), "additionalProperties": .bool(false),
+        "description": .string("The largest crop of this shape that fits, as near center as it can be. center is in fractions of the whole straightened frame from the upper left, as crop is. Sets aspect_lock."),
+    ], properties: [
+        "aspect": ToolField(ToolSchema([
+            "type": .string("string"), "pattern": .string("^(original|[1-9][0-9]*:[1-9][0-9]*)$"), "maxLength": .integer(24),
+        ]), stage: .two, required: true),
+        "center": ToolField(.object(["x", "y"].reduce(into: [:]) { $0[$1] = ToolField(adjustmentNumber(0, 1), stage: .two, required: true) }),
                             stage: .two, required: true),
     ])
 
@@ -218,6 +242,7 @@ extension AgentCatalogue {
         ["type": .string("object"), "additionalProperties": .bool(false), "minProperties": .integer(1)],
         properties: [
             "crop": batchField(geometryCropSchema),
+            "crop_to": batchField(geometryCropToSchema),
             "aspect_lock": batchField(geometryAspectLockSchema),
             "quarter_turns": batchField(adjustmentNumber(0, 3, integer: true)),
             "flip_horizontal": batchField(ToolSchema(["type": .string("boolean")])),
@@ -228,7 +253,8 @@ extension AgentCatalogue {
             "guided_lines": batchField(geometryNullable(geometryGuidedLinesArraySchema)),
             "quad": batchField(geometryNullable(geometryQuadSchema)),
         ],
-        subschemas: ["not": ToolSchema(["required": .array([.string("guided_lines"), .string("quad")])])]
+        subschemas: ["not": ToolSchema(alternatives: ["anyOf": [["guided_lines", "quad"], ["crop", "crop_to"], ["aspect_lock", "crop_to"]]
+            .map { ToolSchema(["required": .array($0.map(AgentValue.string))]) }])]
     )
 
     static let geometryOutputSchema: ToolSchema = .object([
@@ -331,7 +357,7 @@ extension AgentCatalogue {
                    properties: fields.mapValues { adjustmentField($0, required: false) })
     }
 
-    private static func adjustmentNumber(_ minimum: Int64, _ maximum: Int64, integer: Bool = false) -> ToolSchema {
+    static func adjustmentNumber(_ minimum: Int64, _ maximum: Int64, integer: Bool = false) -> ToolSchema {
         ToolSchema(["type": .string(integer ? "integer" : "number"), "minimum": .integer(minimum), "maximum": .integer(maximum)])
     }
 

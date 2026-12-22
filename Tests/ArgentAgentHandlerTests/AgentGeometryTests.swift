@@ -171,6 +171,44 @@ struct AgentGeometryTests {
         #expect(!geometry.constrainToImage)
     }
 
+    @Test func cropToGivesEachFrameTheLargestCropOfTheShapeNearThePoint() async throws {
+        let fixture = try await openRollWithRawLayout()
+        defer { fixture.remove() }
+        let frame = try #require(fixture.frames.first { $0.name == "DSC00008" })
+        func send(_ patch: AgentObject) async throws -> AgentObject {
+            try fixture.outcomes(await fixture.adjust([fixture.reference(frame)], ["geometry": .object(patch)]))[0]
+        }
+        func cropTo(_ aspect: String, _ x: Double, _ y: Double = 0.5) -> AgentValue {
+            .object(["aspect": .string(aspect), "center": .object(["x": .number(x), "y": .number(y)])])
+        }
+        #expect(try await send(["crop_to": cropTo("3:4", 0.3)])["outcome"] == .string("applied"))
+        var geometry = fixture.model.manualAdjustments(for: frame).geometry
+        #expect(geometry.aspectLock == .threeByFour)
+        #expect(abs(geometry.crop.x - 0.05) < 1e-6 && geometry.crop.width == 0.5 && geometry.crop.height == 1)
+        let size = try agentTestObject(await readFrame(frame, in: fixture)["output_dimensions"])
+        #expect(size == ["width": .integer(3000), "height": .integer(4000)])
+        #expect(try await send(["crop_to": cropTo("3:4", 0.3)])["outcome"] == .string("unchanged"))
+
+        #expect(try await send(["straighten": .number(-1.31), "crop_to": cropTo("3:4", 0.95)])["outcome"] == .string("applied"))
+        geometry = fixture.model.manualAdjustments(for: frame).geometry
+        let resolved = try ResolvedGeometry(geometry, sourceWidth: 6000, sourceHeight: 4000)
+        #expect(resolved.containsCrop(geometry.crop) && geometry.crop.x + geometry.crop.width > 0.97)
+        #expect(abs(Double(resolved.outputWidth) / Double(resolved.outputHeight) - 0.75) < 1e-3)
+
+        let held = geometry
+        let thin = try await send(["crop_to": cropTo("90:1", 0.5)])
+        #expect(thin["code"] == .string("invalid_arguments") && thin["field"] == .string("arguments.geometry.crop_to"))
+        #expect(thin["next"] == .string(AgentResultBuilder.RefusalAdvice.cropShapeDoesNotFit.rawValue))
+        for other in ["crop": crop(x: 0, y: 0, width: 1, height: 1), "aspect_lock": .string("3:4")] {
+            let both = try await fixture.adjust([fixture.reference(frame)],
+                                                ["geometry": .object(["crop_to": cropTo("3:4", 0.5), other.key: other.value])])
+            #expect(both.code == .invalidArguments && both.fields["field"] == .string("arguments.geometry"))
+        }
+        let free = try await fixture.adjust([fixture.reference(frame)], ["geometry": .object(["crop_to": cropTo("free", 0.5)])])
+        #expect(free.fields["field"] == .string("arguments.geometry.crop_to.aspect"))
+        #expect(fixture.model.manualAdjustments(for: frame).geometry == held)
+    }
+
     @Test func cropOnlyEditCannotExtendPastCommittedStraighten() async throws {
         let fixture = try await openRollWithRawLayout()
         defer { fixture.remove() }

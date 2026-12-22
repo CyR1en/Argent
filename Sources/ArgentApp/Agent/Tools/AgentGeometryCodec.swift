@@ -87,8 +87,9 @@ enum AgentGeometryCodec {
     }
 }
 
-struct AgentGeometryPatch {
+struct AgentGeometryPatch: Sendable {
     private let crop: GeometrySettings.CropRect?
+    private let cropTo: (aspect: GeometrySettings.AspectRatio, centre: MaskPoint)?
     private let aspectLock: GeometrySettings.AspectRatio?
     private let quarterTurns: Int?
     private let flipHorizontal: Bool?
@@ -99,7 +100,7 @@ struct AgentGeometryPatch {
     private let warp: (mode: GeometrySettings.WarpMode, field: String)?
 
     init(_ fields: AgentObject) throws {
-        let allowed = ["crop", "aspect_lock", "quarter_turns", "flip_horizontal", "flip_vertical", "straighten",
+        let allowed = ["crop", "crop_to", "aspect_lock", "quarter_turns", "flip_horizontal", "flip_vertical", "straighten",
                        "constrain_to_image", "perspective", "guided_lines", "quad"]
         guard !fields.isEmpty else { throw Self.refusal(.invalidArguments) }
         if let key = fields.keys.sorted().first(where: { !allowed.contains($0) }) {
@@ -109,7 +110,12 @@ struct AgentGeometryPatch {
             throw Self.refusal(.invalidArguments, next: "Send either guided_lines or quad, not both.")
         }
 
+        if fields["crop_to"] != nil, fields["crop"] != nil || fields["aspect_lock"] != nil {
+            throw Self.refusal(.invalidArguments, next: "Send crop_to on its own, without crop or aspect_lock.")
+        }
+
         crop = try fields["crop"].map(Self.parseCrop)
+        cropTo = try fields["crop_to"].map(Self.parseCropTo)
         aspectLock = try fields["aspect_lock"].map { value in
             guard case .string(let raw) = value, let lock = AgentGeometryCodec.parseAspectLock(raw) else {
                 throw Self.refusal(.invalidArguments, field: "aspect_lock")
@@ -160,7 +166,7 @@ struct AgentGeometryPatch {
         }
         if let constrainToImage { next = next.settingConstrainToImage(constrainToImage) }
         if let aspectLock { next = try next.settingAspectLock(aspectLock) }
-        let turnsOnly = crop == nil && aspectLock == nil && perspective.isEmpty && warp == nil && straighten != nil
+        let turnsOnly = crop == nil && cropTo == nil && aspectLock == nil && perspective.isEmpty && warp == nil && straighten != nil
         if let straighten {
             if turnsOnly {
                 do {
@@ -181,7 +187,15 @@ struct AgentGeometryPatch {
         }
         if let warp { next = try next.settingWarpMode(warp.mode) }
         let transformChanged = straighten != nil || !perspective.isEmpty || warp != nil || constrainToImage == true
-        if let crop {
+        if let cropTo {
+            next = try next.settingAspectLock(cropTo.aspect)
+            try validate(next, applyCrop: false)
+            do {
+                next = try next.settingLargestCrop(around: cropTo.centre, sourceWidth: width, sourceHeight: height)
+            } catch {
+                throw AgentFrameEditRefusal(.cropShapeDoesNotFit, field: "arguments.geometry.crop_to")
+            }
+        } else if let crop {
             next = next.settingCrop(crop)
             if next.constrainToImage {
                 let resolved: ResolvedGeometry
@@ -191,8 +205,7 @@ struct AgentGeometryPatch {
                     throw invalidGeometryRefusal()
                 }
                 guard resolved.containsCrop(crop) else {
-                    throw Self.refusal(.outOfRange, field: "crop",
-                        next: "Keep crop inside the transformed image, omit crop to auto-constrain, or set constrain_to_image to false.")
+                    throw AgentFrameEditRefusal(.cropLeavesPicture, field: "arguments.geometry.crop")
                 }
             }
         } else if !turnsOnly && next.constrainToImage && (transformChanged || orientationChanged) {
@@ -231,6 +244,17 @@ struct AgentGeometryPatch {
             throw refusal(.outOfRange, field: key,
                 next: "Keep crop within 0 to 1 with width and height at least 0.05 and x + width <= 1, y + height <= 1.")
         }
+    }
+
+    private static func parseCropTo(_ value: AgentValue) throws -> (aspect: GeometrySettings.AspectRatio, centre: MaskPoint) {
+        guard case .object(let fields) = value, fields.count == 2, case .string(let raw)? = fields["aspect"],
+              let aspect = AgentGeometryCodec.parseAspectLock(raw), aspect != .free
+        else { throw refusal(.invalidArguments, field: "crop_to.aspect") }
+        guard case .object(let point) = fields["center"], point.count == 2 else {
+            throw refusal(.invalidArguments, field: "crop_to.center")
+        }
+        return (aspect, try MaskPoint(x: rangedNumber(point["x"], in: 0...1, field: "crop_to.center.x"),
+                                      y: rangedNumber(point["y"], in: 0...1, field: "crop_to.center.y")))
     }
 
     private static func parsePerspective(_ value: AgentValue) throws -> [String: Float] {

@@ -19,6 +19,21 @@ struct AgentRefusalTests {
         #expect(result.fields["next"] == .string(next))
     }
 
+    @Test(arguments: [AgentCode.noFrameOpen, .frameNotOpen])
+    func aFrameThatIsNotOpenNeedsThePersonOnlyAtStageOne(_ code: AgentCode) throws {
+        func next(_ name: String, _ stage: AgentStage) throws -> String {
+            let tool = try #require(AgentCatalogue.tools(at: stage).first { $0.name == name })
+            return try agentTestString(AgentResultBuilder.build(AgentToolResult(code: code), for: tool, stage: stage).fields["next"])
+        }
+        for tool in ["adjust_frames", "view_frame"] {
+            #expect(try next(tool, .one).hasPrefix("Ask the person to open the frame"))
+        }
+        for stage in [AgentStage.two, .three] {
+            #expect(try next("adjust_frames", stage).hasPrefix("Send the frame in references."))
+            #expect(try next("view_frame", stage) == "Pass a reference from list_frames.")
+        }
+    }
+
     @Test(arguments: [false, true])
     func writeRefusalNamesTheNativeEditOrLateRestore(restoring: Bool) async throws {
         let fixture = try await OpenFrameEditFixture.open()

@@ -137,11 +137,10 @@ private extension MCPServer {
         init(server: MCPServer, outputFD: Int32) {
             self.server = server
             self.outputFD = outputFD
-            let entries = server.tools.map { ($0, $0.inputSchema.json(at: server.stage)) }
-            self.schemas = Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $1) })
-            self.catalogue = .array(entries.map { tool, schema in
+            self.schemas = Dictionary(uniqueKeysWithValues: server.tools.map { ($0.name, $0.inputSchema.json(at: server.stage)) })
+            self.catalogue = .array(server.tools.map { tool in
                 .object(["name": .string(tool.name), "description": .string(tool.description),
-                         "inputSchema": .object(schema), "annotations": .object(tool.annotations)])
+                         "inputSchema": .object(tool.inputSchema.listedJSON(at: server.stage)), "annotations": .object(tool.annotations)])
             })
             self.encoder = JSONEncoder()
             self.encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

@@ -344,7 +344,7 @@ extension RollModel {
             "light": .object(AgentObject(uniqueKeysWithValues: ManualAdjustments.Control.allCases.map {
                 ($0.rawValue, AgentResultBuilder.decimal(mask.adjustments.value(for: $0)))
             })),
-            "balance": .object(["warmth": AgentResultBuilder.decimal(mask.balance.warmth), "magenta": AgentResultBuilder.decimal(mask.balance.magenta)]),
+            "balance": AgentResultBuilder.balance(PrintBalance(warmth: mask.balance.warmth, magenta: mask.balance.magenta)),
             "components": .array(components),
         ]) { _, detail in detail })
     }

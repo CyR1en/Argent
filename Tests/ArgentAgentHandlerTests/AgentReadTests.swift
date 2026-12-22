@@ -45,7 +45,7 @@ struct AgentReadTests {
             let item = try #require(rows.first)
             #expect(Set(item.keys) == [
                 "reference", "name", "gap_seconds", "iso", "shutter_seconds", "aperture", "focal_length_mm",
-                "pixel_size", "flagged", "edited", "has_own_stock", "has_develop_receipt", "has_issue",
+                "pixel_size", "flagged", "edited", "edited_parts", "has_own_stock", "has_develop_receipt", "has_issue",
             ])
             #expect(item["iso"] == .integer(400))
             #expect(item["shutter_seconds"] == .number(1.0 / 250))
@@ -177,7 +177,7 @@ struct AgentReadTests {
         try await withSession { fixture, model, service in
             model.measureFrame = { _ in .stopped }
             let monochrome = MonochromeFilm.stocks
-            installMonochrome(monochrome, in: model)
+            installAgentTestStocks(monochrome, in: model)
             try await Task.sleep(for: .milliseconds(2_100))
             await model.open(fixture.roll)
             await model.manualRestoreTask?.value
@@ -230,7 +230,7 @@ struct AgentReadTests {
             let fields = try await read("get_frame", ["frame": reference.value], service: service, connection: connection)
             print("get_frame edited monochrome", try wireJSON(fields))
             #expect(Set(fields.keys) == [
-                "reference", "name", "look", "auto", "starting_point", "light", "presence", "curves", "lens", "geometry",
+                "reference", "name", "look", "auto", "starting_point", "light", "presence", "balance", "curves", "lens", "geometry",
                 "output_dimensions", "masks", "can_adjust", "merged_from",
             ])
             #expect(fields["merged_from"] == .array([]))
@@ -273,7 +273,7 @@ struct AgentReadTests {
             try store.install(stock(id, midGray: 0.18))
             _ = model.reloadUserStocks()
             let monochrome = MonochromeFilm.stocks
-            installMonochrome(monochrome, in: model)
+            installAgentTestStocks(monochrome, in: model)
             await model.open(fixture.roll)
             let rollConnection = try await allow(service)
             let before = try await read("list_stocks", service: service, connection: rollConnection)
@@ -544,15 +544,6 @@ struct AgentReadTests {
               origin: .userImported)
     }
 
-    private func installMonochrome(_ monochrome: [Stock], in model: RollModel) {
-        let stocks = model.installedStocks + monochrome
-        model.films?.reloadStocks(stocks)
-        model.stockDigests = stocks.map(\.digest)
-        model.stockNames = stocks.map(\.displayName)
-        model.stockAfterLines = stocks.map(\.afterLine)
-        model.stockVersion += 1
-    }
-
     private func addRawLayout(to url: URL) throws {
         func u16(_ value: UInt16) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
         func u32(_ value: UInt32) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
@@ -573,4 +564,14 @@ struct AgentReadTests {
         raw.replaceSubrange(4..<8, with: u32(mainIFD))
         try raw.write(to: url)
     }
+}
+
+@MainActor
+func installAgentTestStocks(_ added: [Stock], in model: RollModel) {
+    let stocks = model.installedStocks + added
+    model.films?.reloadStocks(stocks)
+    model.stockDigests = stocks.map(\.digest)
+    model.stockNames = stocks.map(\.displayName)
+    model.stockAfterLines = stocks.map(\.afterLine)
+    model.stockVersion += 1
 }

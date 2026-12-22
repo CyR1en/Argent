@@ -37,6 +37,13 @@ required = {
     "cancellingBatchLeavesThePersonsQueuedPaste",
     "batchOffsetsRemainStaleAfterUndo",
     "batchRechecksForAGestureBeforeWriting",
+    "balanceMatchesTheInspectorsSlidersAndOffsetsAddToEachFrame",
+    "balanceIsRefusedOnABlackAndWhiteStockTheFrameHasOrIsGiven",
+    "cropToGivesEachFrameTheLargestCropOfTheShapeNearThePoint",
+    "aFrameNamesTheEditedPartsAStageOneReaderCannotSee",
+    "aClosedFrameSentAsTheOpenOneIsPointedToReferences",
+    "numbersComeBackAsTheyWereSet",
+    "aTriedEditIsThePictureTheSameEditGives",
 }
 if missing := required - passed:
     raise SystemExit(f"Missing passing batch edit cases: {', '.join(sorted(missing))}")

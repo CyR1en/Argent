@@ -283,6 +283,15 @@ struct AgentFrameEditRefusal: Error {
     let code: AgentCode
     var fields: AgentObject = [:]
 
+    init(code: AgentCode, fields: AgentObject = [:]) {
+        self.code = code
+        self.fields = fields
+    }
+
+    init(_ advice: AgentResultBuilder.RefusalAdvice, field: String) {
+        self.init(code: advice.code, fields: advice.fields.merging(["field": .string(field)]) { _, new in new })
+    }
+
     var result: AgentToolResult {
         AgentToolResult(fields: AgentResultBuilder.error(code).fields.merging(fields) { _, new in new }, code: code)
     }

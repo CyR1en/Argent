@@ -26,7 +26,7 @@
               "grain": {"enum": ["off", "natural"]},
               "halation": {"type": "integer", "minimum": 0, "maximum": 200},
               "monochrome_filter": {"enum": [null, "none", "yellow", "orange", "red"]},
-              "paper_grade": {"type": ["integer", "null"], "minimum": 0, "maximum": 5}
+              "paper_grade": {"type": ["integer", "null"], "minimum": -1, "maximum": 5}
             }
           }
         }
@@ -57,6 +57,7 @@
               "saturation": {"$ref": "slider"}
             }
           },
+          "edited_parts": {"type": "array", "maxItems": 10, "items": {"enum": ["starting_point", "light", "presence", "balance", "curves", "lens", "geometry", "removals", "masks", "look"]}},
           "can_adjust": {"type": "boolean"}
         }
       },

@@ -47,7 +47,7 @@ struct AgentStatusTests {
         service.state.jobs[unrelated.id] = unrelated
         service.state.jobs[first.id]?.completed = 1
 
-        let result = try #require(await service.dispatch(call, from: connection))
+        let result = try #require(await service.dispatch(call, from: connection, stage: .one))
         #expect(result.code == nil)
         #expect(result.pictures.isEmpty)
         #expect(Set(result.fields.keys) == [
@@ -69,6 +69,7 @@ struct AgentStatusTests {
         #expect(open["can_adjust"] == .bool(false))
         #expect(try agentTestObject(open["light"])["exposure"] == .number(1.25))
         #expect(try agentTestObject(open["presence"])["texture"] == .number(-3))
+        #expect(open["edited_parts"] == .array([.string("light"), .string("presence")]))
         #expect(result.fields["permissions"] == .object(["change_edits": .bool(true), "see_previews": .bool(false)]))
         #expect(result.fields["newest_step"] == .string(mine.id.uuidString))
         #expect(try agentTestObject(result.fields["newest_job"])["id"] == .string(last.id.uuidString))

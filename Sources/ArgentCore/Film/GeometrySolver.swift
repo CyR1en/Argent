@@ -621,13 +621,17 @@ enum GeometrySolver {
         func slack(_ c: SIMD2<Double>, _ t: Double) -> Double { d - dot(n, c) - k * t }
     }
 
-    static func constrainedCrop(_ settings: GeometrySettings, sourceWidth: Int, sourceHeight: Int) throws -> GeometrySettings.CropRect {
+    /// The crop of the settings' shape inside the picture: within the settings' own crop, or, given a `centre` on the canvas, the
+    /// largest there is, as near it as it fits.
+    static func constrainedCrop(_ settings: GeometrySettings, sourceWidth: Int, sourceHeight: Int,
+                                around centre: MaskPoint? = nil) throws -> GeometrySettings.CropRect {
         let resolved = try ResolvedGeometry(settings, sourceWidth: sourceWidth, sourceHeight: sourceHeight, applyCrop: false)
         let W = Double(sourceWidth), H = Double(sourceHeight), L = max(W, H)
         let Wo = Double(resolved.canvasWidth), Ho = Double(resolved.canvasHeight)
         let sourceInset = settings.isExactPixelMap ? 0 : min(sourceConstraintInset, W / 4, H / 4)
-        let canvasInset: Double = settings.isExactPixelMap ? 0 : canvasConstraintInset
-        let corners = [SIMD2(sourceInset, sourceInset), SIMD2(W - sourceInset, sourceInset),
+        let mayLeavePicture = centre != nil && !settings.constrainToImage
+        let canvasInset: Double = settings.isExactPixelMap || mayLeavePicture ? 0 : canvasConstraintInset
+        let corners = mayLeavePicture ? [SIMD2(0, 0), SIMD2(Wo, 0), SIMD2(Wo, Ho), SIMD2(0, Ho)] : [SIMD2(sourceInset, sourceInset), SIMD2(W - sourceInset, sourceInset),
                        SIMD2(W - sourceInset, H - sourceInset), SIMD2(sourceInset, H - sourceInset)].map { p in
             let q = resolved.transform * SIMD3((p.x - W / 2) / L, (p.y - H / 2) / L, 1)
             return SIMD2(q.x / q.z * L + Wo / 2, q.y / q.z * L + Ho / 2)
@@ -636,9 +640,13 @@ enum GeometrySolver {
         let ratio = settings.aspectLock.ratio(canvasWidth: resolved.canvasWidth, canvasHeight: resolved.canvasHeight)
             ?? (Double(crop.width) * Wo) / (Double(crop.height) * Ho)
         let rect = try largestRectangle(inside: corners, canvas: SIMD2(Wo, Ho), ratio: ratio,
-                                        centre: SIMD2(Double(crop.midX) * Wo, Double(crop.midY) * Ho),
-                                        largestHalfHeight: min(Double(crop.width) * Wo / 2 / ratio, Double(crop.height) * Ho / 2),
+                                        centre: SIMD2(Double(centre?.x ?? crop.midX) * Wo, Double(centre?.y ?? crop.midY) * Ho),
+                                        largestHalfHeight: centre == nil
+                                            ? min(Double(crop.width) * Wo / 2 / ratio, Double(crop.height) * Ho / 2) : .infinity,
                                         polygonInset: canvasInset)
+        if centre != nil, min(rect.halfSize.x / Wo, rect.halfSize.y / Ho) * 2 < Double(GeometrySettings.CropRect.minimumExtent) {
+            throw ManualDevelopmentError.invalidGeometry("A crop of this shape is too thin.")
+        }
         var width = max(rect.halfSize.x * 2 / Wo, Double(GeometrySettings.CropRect.minimumExtent))
         var height = max(rect.halfSize.y * 2 / Ho, Double(GeometrySettings.CropRect.minimumExtent))
         width = min(width, 1); height = min(height, 1)
