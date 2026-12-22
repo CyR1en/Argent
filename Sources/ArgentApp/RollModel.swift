@@ -1676,6 +1676,14 @@ final class RollModel {
     /// sized the whole window again: most of the main thread during a handle drag (measured, T9).
     private(set) var menus = MenuState()
 
+    /// A file panel has the keyboard (`MenuState.isFilePanelKey`).
+    private(set) var isFilePanelKey = false
+
+    func followKeyWindow(_ window: NSWindow?) {
+        let isPanel = window is NSSavePanel
+        if isPanel != isFilePanelKey { isFilePanelKey = isPanel }
+    }
+
     /// Keeps `menus` equal to `menuState`: read once with observation, and again a turn after anything
     /// it read changes, since observation tells of a change before it is made.
     func followMenuState() {
@@ -1728,6 +1736,7 @@ final class RollModel {
                          moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop || isAgentQuestionShown || merging.session != nil,
                          isShowingMaskModels: isShowingModelPack,
                          isShowingOnboarding: onboarding.isPresented,
+                         isFilePanelKey: isFilePanelKey,
                          isShowingStockImport: stockImportSource != nil,
                          isShowingStockBuilder: activeStockBuilder != nil,
                          isShowingPresetSheet: presetPresentation != nil,
