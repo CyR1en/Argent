@@ -92,11 +92,14 @@ import Testing
         canvas.fill(CGRect(x: 0, y: 0, width: 300, height: 1_100))
         canvas.setFillColor(CGColor(colorSpace: canvas.colorSpace!, components: [0, 1, 0, 1])!)
         canvas.fill(CGRect(x: 0, y: 1_000, width: 300, height: 100))
+        canvas.setFillColor(CGColor(colorSpace: canvas.colorSpace!, components: [0, 0, 1, 1])!)
+        canvas.fill(CGRect(x: 0, y: 0, width: 300, height: 10))
         let image = try #require(canvas.makeImage())
         let luma = try #require(FocusMeasure.Luma(image))
         #expect(luma.width == 300 && luma.height == 1_100)
-        let green = Set(luma.bytes.prefix(300 * 100)), red = Set(luma.bytes.dropFirst(300 * 100))
-        #expect(green.isSubset(of: [149, 150]) && red.isSubset(of: [76, 77]))
+        func shades(_ rows: Range<Int>) -> Set<UInt8> { Set(luma.bytes[(300 * rows.lowerBound)..<(300 * rows.upperBound)]) }
+        #expect(shades(0..<100).isSubset(of: [149, 150]) && shades(100..<1_090).isSubset(of: [76, 77]))
+        #expect(shades(1_090..<1_100).isSubset(of: [28, 29]))
         #expect(FocusMeasure.map(FocusMeasure.Luma(width: 100, height: 100, bytes: [UInt8](repeating: 0, count: 10_000))) == nil)
     }
 

@@ -290,8 +290,7 @@ extension AgentFrameReview {
         private static func span(_ values: [CGFloat]) -> (start: CGFloat, length: CGFloat) {
             let steps: CGFloat = 10_000
             let low = max(0, (values.min()! * steps).rounded()), high = min(steps, (values.max()! * steps).rounded())
-            let isWithin = low / steps + (high - low) / steps <= 1
-            return (low / steps, (high - low - (isWithin ? 0 : 1)) / steps)
+            return (low / steps, (high - low) / steps)
         }
 
         private func upright(_ point: CGPoint) -> CGPoint {

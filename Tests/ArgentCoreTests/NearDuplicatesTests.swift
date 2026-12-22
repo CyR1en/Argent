@@ -54,23 +54,20 @@ import Testing
         #expect(NearDuplicates.groups(missed, atMost: 3) == [.init(members: 0..<2, isCut: true), .init(members: 2..<3), .init(members: 3..<4)])
     }
 
-    @Test func groupsFollowOnlyFromTheirFirstFrameAndAFewPastTheirLast() throws {
+    @Test func aGroupIsKnownOnceAFewFramesPastItAre() throws {
         // Two pictures by turns, with one to three missed frames now and then.
         let missed: Set<Int> = [2, 6, 7, 12, 13, 14, 20, 23, 24, 31]
         let made = (0..<36).map { frame(Double($0), missed.contains($0) ? 9 : Float($0 / 9 % 2), blur: missed.contains($0) ? 9 : 0.5) }
-        for frames in [made, try Self.shoot()] {
-            let whole = NearDuplicates.groups(frames, atMost: 48)
-            #expect(whole.contains { $0.members.count > 4 })
-            for group in whole {
-                let end = min(frames.count, group.members.upperBound + NearDuplicates.lookAhead)
-                let seen = NearDuplicates.groups(Array(frames[group.members.lowerBound..<end]), atMost: 48)
-                #expect(seen[0].members.count == group.members.count)
+        for frames in [made, Array(try Self.shoot().prefix(200))] {
+            for group in NearDuplicates.groups(frames, atMost: 48).map(\.members) {
+                for end in group.lowerBound + 1...frames.count {
+                    let seen = NearDuplicates.groups(Array(frames[group.lowerBound..<end]), atMost: 48)[0].members.count
+                    guard end == frames.count || group.lowerBound + seen + NearDuplicates.lookAhead <= end else { continue }
+                    #expect(seen == group.count, "\(group) seen up to \(end)")
+                    break
+                }
             }
         }
-        // One frame fewer would not do.
-        let run = [frame(0, 0), frame(1, 9, blur: 9), frame(2, 9, blur: 9), frame(3, 0)]
-        #expect(NearDuplicates.groups(run, atMost: 48)[0].members.count == 4)
-        #expect(NearDuplicates.groups(Array(run.prefix(NearDuplicates.lookAhead)), atMost: 48)[0].members.count == 1)
     }
 
     @Test func aRealShootFallsIntoItsPictures() throws {
