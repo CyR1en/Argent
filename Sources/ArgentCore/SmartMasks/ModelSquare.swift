@@ -18,6 +18,10 @@ public struct ModelSquareLayout: Sendable, Equatable, Codable {
         let h = max(1, min(side, Int((Double(height) * scale).rounded())))
         self.init(side: side, contentWidth: w, contentHeight: h, originX: (side - w) / 2, originY: (side - h) / 2)
     }
+
+    var isInside: Bool {
+        contentWidth > 0 && contentHeight > 0 && originX >= 0 && originY >= 0 && originX + contentWidth <= side && originY + contentHeight <= side
+    }
 }
 
 public struct ModelSquare: Sendable {
@@ -80,68 +84,81 @@ public struct ModelSquare: Sendable {
     }
 
     public init(contentRGB8 content: [UInt8], layout: ModelSquareLayout, padding: Padding = .edge) {
-        precondition(content.count == layout.contentWidth * layout.contentHeight * 3, "content is contentWidth × contentHeight RGB")
-        let n = layout.side, plane = n * n
-        var input = [Float16](repeating: 0, count: 3 * plane)
-        let (r, g, b) = (Self.normalised[0], Self.normalised[1], Self.normalised[2])
-        if padding.isBlack {
-            for c in 0..<3 { for i in 0..<plane { input[c * plane + i] = Self.normalised[c][0] } }
-            for y in 0..<layout.contentHeight {
-                let s = y * layout.contentWidth * 3, d = (y + layout.originY) * n + layout.originX
-                for x in 0..<layout.contentWidth {
-                    input[d + x] = r[Int(content[s + x * 3])]
-                    input[plane + d + x] = g[Int(content[s + x * 3 + 1])]
-                    input[2 * plane + d + x] = b[Int(content[s + x * 3 + 2])]
-                }
-            }
-            self.init(layout: layout, padding: padding, input: input)
-            return
-        }
-        r.withUnsafeBufferPointer { r in g.withUnsafeBufferPointer { g in b.withUnsafeBufferPointer { b in
-            content.withUnsafeBufferPointer { src in
-                input.withUnsafeMutableBufferPointer { dst in
-                    for y in 0..<n {
-                        let row = Self.source(y - layout.originY, count: layout.contentHeight, padding: padding) * layout.contentWidth
-                        for x in 0..<n {
-                            let s = (row + Self.source(x - layout.originX, count: layout.contentWidth, padding: padding)) * 3, d = y * n + x
-                            dst[d] = r[Int(src[s])]
-                            dst[plane + d] = g[Int(src[s + 1])]
-                            dst[2 * plane + d] = b[Int(src[s + 2])]
+        let n = layout.side, plane = n * n, w = layout.contentWidth, h = layout.contentHeight, left = layout.originX, top = layout.originY
+        precondition(content.count == w * h * 3, "content is contentWidth × contentHeight RGB")
+        precondition(layout.isInside, "content lies inside its square")
+        let columns = (0..<n).map { Self.source($0 - left, count: w, padding: padding) }
+        let input = MaskPlanes.made(3 * plane) { (input: UnsafeMutablePointer<Float16>) in
+            content.withUnsafeBufferPointer { content in
+                for c in 0..<3 {
+                    let out = input + c * plane
+                    Self.normalised[c].withUnsafeBufferPointer { codes in
+                        if padding.isBlack { out.update(repeating: codes[0], count: plane) }
+                        for y in 0..<h {
+                            let from = content.baseAddress! + y * w * 3 + c, row = out + (top + y) * n
+                            for x in 0..<w { row[left + x] = codes[Int(from[x * 3])] }
+                            if padding.isBlack { continue }
+                            for x in 0..<left { row[x] = row[left + columns[x]] }
+                            for x in (left + w)..<n { row[x] = row[left + columns[x]] }
                         }
+                    }
+                    if padding.isBlack { continue }
+                    for y in 0..<n where y < top || y >= top + h {
+                        (out + y * n).update(from: out + (top + Self.source(y - top, count: h, padding: padding)) * n, count: n)
                     }
                 }
             }
-        } } }
+        }
         self.init(layout: layout, padding: padding, input: input)
     }
 
-    public static func crop(_ plane: [Float], planeSide: Int, layout: ModelSquareLayout) -> [Float] {
-        precondition(planeSide == layout.side && plane.count == planeSide * planeSide, "crop takes a plane at the square's own size")
-        var out = [Float](repeating: 0, count: layout.contentWidth * layout.contentHeight)
-        for y in 0..<layout.contentHeight {
-            let src = (y + layout.originY) * planeSide + layout.originX
-            for x in 0..<layout.contentWidth { out[y * layout.contentWidth + x] = plane[src + x] }
+    /// The picture's part of plane `index` of planes laid one after another.
+    public static func crop(_ planes: [Float], plane index: Int = 0, planeSide: Int, layout: ModelSquareLayout) -> [Float] {
+        let plane = planeSide * planeSide, w = layout.contentWidth
+        precondition(planeSide == layout.side && index >= 0 && planes.count >= (index + 1) * plane && planes.count % plane == 0,
+                     "crop takes planes at the square's own size")
+        precondition(layout.isInside, "content lies inside its square")
+        return planes.withUnsafeBufferPointer { planes in
+            let from = planes.baseAddress! + index * plane + layout.originY * planeSide + layout.originX
+            return MaskPlanes.made(w * layout.contentHeight) { out in
+                for y in 0..<layout.contentHeight { (out + y * w).update(from: from + y * planeSide, count: w) }
+            }
         }
-        return out
     }
 
     public static func resample(_ plane: [Float], planeSide: Int, layout: ModelSquareLayout, toWidth width: Int, height: Int) -> [Float] {
         precondition(plane.count == planeSide * planeSide, "a plane is planeSide × planeSide")
-        var out = [Float](repeating: 0, count: width * height)
-        let k = Double(layout.side) / Double(planeSide)
-        let last = Double(planeSide - 1)
-        for y in 0..<height {
-            let fy = min(max((Double(layout.originY) + (Double(y) + 0.5) * Double(layout.contentHeight) / Double(height)) / k - 0.5, 0), last)
-            let y0 = Int(fy.rounded(.down)), y1 = min(y0 + 1, planeSide - 1), wy = Float(fy - Double(y0))
-            for x in 0..<width {
-                let fx = min(max((Double(layout.originX) + (Double(x) + 0.5) * Double(layout.contentWidth) / Double(width)) / k - 0.5, 0), last)
-                let x0 = Int(fx.rounded(.down)), x1 = min(x0 + 1, planeSide - 1), wx = Float(fx - Double(x0))
-                let a = plane[y0 * planeSide + x0], b = plane[y0 * planeSide + x1]
-                let c = plane[y1 * planeSide + x0], d = plane[y1 * planeSide + x1]
-                out[y * width + x] = (a * (1 - wx) + b * wx) * (1 - wy) + (c * (1 - wx) + d * wx) * wy
+        let k = Double(layout.side) / Double(planeSide), last = Double(planeSide - 1)
+        func reach(_ i: Int, origin: Int, content: Int, count: Int) -> (low: Int, high: Int, weight: Float) {
+            let f = min(max((Double(origin) + (Double(i) + 0.5) * Double(content) / Double(count)) / k - 0.5, 0), last)
+            let low = Int(f.rounded(.down))
+            return (low, min(low + 1, planeSide - 1), Float(f - Double(low)))
+        }
+        let columns = (0..<width).map { reach($0, origin: layout.originX, content: layout.contentWidth, count: width) }
+        // The plane's rows already stretched to `width`, the even one and the odd one of the two a row lies between.
+        var stretched = [Float](repeating: 0, count: 2 * width), held = [-1, -1]
+        return plane.withUnsafeBufferPointer { plane in
+            stretched.withUnsafeMutableBufferPointer { stretched in
+                func stretch(_ row: Int) -> UnsafeMutablePointer<Float> {
+                    let out = stretched.baseAddress! + (row & 1) * width
+                    guard held[row & 1] != row else { return out }
+                    held[row & 1] = row
+                    let from = plane.baseAddress! + row * planeSide
+                    for x in 0..<width {
+                        let (low, high, weight) = columns[x]
+                        out[x] = from[low] * (1 - weight) + from[high] * weight
+                    }
+                    return out
+                }
+                return MaskPlanes.made(width * height) { out in
+                    for y in 0..<height {
+                        let (low, high, weight) = reach(y, origin: layout.originY, content: layout.contentHeight, count: height)
+                        let upper = stretch(low), lower = stretch(high), row = out + y * width
+                        for x in 0..<width { row[x] = upper[x] * (1 - weight) + lower[x] * weight }
+                    }
+                }
             }
         }
-        return out
     }
 
     struct Tap { var dst: Int; var src: Int; var alpha: Float }
@@ -164,29 +181,53 @@ public struct ModelSquare: Sendable {
         return table
     }
 
+    /// Each source row is shrunk to `dstW` as the row it goes into needs it, so nothing the height of the source is held. The order of the
+    /// additions is OpenCV's, across a row and then down it: another order rounds otherwise.
     public static func areaResize(_ src: UnsafeRawBufferPointer, width srcW: Int, height srcH: Int, bytesPerPixel: Int, bytesPerRow: Int,
                                   toWidth dstW: Int, height dstH: Int) -> [UInt8] {
-        let xt = areaTable(srcSize: srcW, dstSize: dstW), yt = areaTable(srcSize: srcH, dstSize: dstH)
-        var tmp = [Float](repeating: 0, count: srcH * dstW * 3)
-        tmp.withUnsafeMutableBufferPointer { tp in
-            for y in 0..<srcH {
-                let row = y * bytesPerRow, trow = y * dstW * 3
-                for t in xt {
-                    let a = t.alpha, si = row + t.src * bytesPerPixel, di = trow + t.dst * 3
-                    tp[di] += a * Float(src[si]); tp[di + 1] += a * Float(src[si + 1]); tp[di + 2] += a * Float(src[si + 2])
+        precondition(bytesPerPixel >= 3 && src.count >= (srcH - 1) * bytesPerRow + srcW * bytesPerPixel, "a picture is height rows of bytesPerRow")
+        let across = areaTable(srcSize: srcW, dstSize: dstW), down = areaTable(srcSize: srcH, dstSize: dstH)
+        return MaskPlanes.made(dstH * dstW * 3) { (out: UnsafeMutablePointer<UInt8>) in
+            withUnsafeTemporaryAllocation(of: SIMD4<Float>.self, capacity: 2 * dstW) { scratch in
+                let shrunk = scratch.baseAddress!, sum = shrunk + dstW
+                var held = -1, tap = 0
+                for y in 0..<dstH {
+                    sum.update(repeating: .zero, count: dstW)
+                    while tap < down.count, down[tap].dst == y {
+                        let (row, weight) = (down[tap].src, down[tap].alpha)
+                        if row != held {
+                            shrink(src.baseAddress! + row * bytesPerRow, bytesPerPixel: bytesPerPixel, taps: across, to: shrunk, count: dstW)
+                            held = row
+                        }
+                        for x in 0..<dstW { sum[x] += weight * shrunk[x] }
+                        tap += 1
+                    }
+                    let to = out + y * dstW * 3
+                    for x in 0..<dstW {
+                        let v = sum[x]
+                        for c in 0..<3 { to[x * 3 + c] = MaskPlanes.byte(min(max(v[c].rounded(.toNearestOrEven), 0), 255)) }
+                    }
                 }
             }
         }
-        var acc = [Float](repeating: 0, count: dstH * dstW * 3)
-        tmp.withUnsafeBufferPointer { tp in
-            acc.withUnsafeMutableBufferPointer { ap in
-                for t in yt {
-                    let a = t.alpha, trow = t.src * dstW * 3, arow = t.dst * dstW * 3
-                    for i in 0..<(dstW * 3) { ap[arow + i] += a * tp[trow + i] }
-                }
+    }
+
+    private static func shrink(_ row: UnsafeRawPointer, bytesPerPixel: Int, taps: [Tap], to out: UnsafeMutablePointer<SIMD4<Float>>, count: Int) {
+        let row = row.assumingMemoryBound(to: UInt8.self)
+        out.update(repeating: .zero, count: count)
+        taps.withUnsafeBufferPointer { taps in
+            var i = 0
+            while i < taps.count {
+                let dst = taps[i].dst
+                var sum = SIMD4<Float>.zero
+                repeat {
+                    let p = row + taps[i].src * bytesPerPixel
+                    sum += taps[i].alpha * SIMD4(Float(p[0]), Float(p[1]), Float(p[2]), 0)
+                    i += 1
+                } while i < taps.count && taps[i].dst == dst
+                out[dst] = sum
             }
         }
-        return acc.map { UInt8(min(max($0.rounded(.toNearestOrEven), 0), 255)) }
     }
 
     public static func areaResize(_ rgb8: [UInt8], width: Int, height: Int, toWidth dstW: Int, height dstH: Int) -> [UInt8] {

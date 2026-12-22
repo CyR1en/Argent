@@ -26,7 +26,7 @@ public actor MatteRunner {
         guard let output = outputs.remove("alpha")?.ndArray else { throw MaskModelError.missingOutput("alpha") }
         let alpha = try MaskModelError.flatten(output)
         guard alpha.count == Self.side * Self.side else { throw MaskModelError.missingOutput("alpha of \(Self.side) × \(Self.side)") }
-        guard alpha.allSatisfy(\.isFinite) else { throw MaskModelError.nonFinite("the matting model's alpha") }
+        guard MaskPlanes.areFinite(alpha) else { throw MaskModelError.nonFinite("the matting model's alpha") }
         return alpha
     }
 

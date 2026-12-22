@@ -1,5 +1,4 @@
 import CoreAI
-import CryptoKit
 import Darwin
 import Foundation
 
@@ -118,66 +117,6 @@ public enum MaskModelError: Error, CustomStringConvertible, Equatable {
         guard found == shape else { throw badInput("the model takes \(found), not \(shape)") }
         guard let function = try model.loadFunction(named: "main") else { throw noFunction("main could not be loaded") }
         return (function, image)
-    }
-
-    static func array(_ values: [Float16], descriptor: NDArrayDescriptor) throws -> NDArray {
-        var array = NDArray(descriptor: descriptor)
-        guard array.scalarType == .float16 else { throw badInput("the model wants \(array.scalarType), not half floats") }
-        var view = array.mutableView(as: Float16.self)
-        view.copyElements(fromContentsOf: values)
-        return array
-    }
-
-    /// An output array as floats, row-major; honours strides, because Core AI may pad rows.
-    static func flatten(_ array: NDArray) throws -> [Float] {
-        switch array.scalarType {
-        case .float16: return flat(array, as: Float16.self)
-        case .float32: return flat(array, as: Float.self)
-        default: throw unsupportedScalarType("\(array.scalarType)")
-        }
-    }
-
-    private static func flat<T: BinaryFloatingPoint & BitwiseCopyable>(_ array: NDArray, as type: T.Type) -> [Float] {
-        let total = array.shape.reduce(1, *)
-        var result = [Float](repeating: 0, count: total)
-        array.view(as: type).withUnsafePointer { pointer, shape, strides in
-            var contiguous = true, expected = 1
-            for d in (0..<shape.count).reversed() {
-                if strides[d] != expected { contiguous = false }
-                expected *= shape[d]
-            }
-            if contiguous {
-                for i in 0..<total { result[i] = Float(pointer[i]) }
-                return
-            }
-            var index = [Int](repeating: 0, count: shape.count)
-            for i in 0..<total {
-                var offset = 0
-                for d in 0..<shape.count { offset += index[d] * strides[d] }
-                result[i] = Float(pointer[offset])
-                var d = shape.count - 1
-                while d >= 0 {
-                    index[d] += 1
-                    if index[d] < shape[d] { break }
-                    index[d] = 0
-                    d -= 1
-                }
-            }
-        }
-        return result
-    }
-
-    static func digest(of planes: [[Float]]) -> String {
-        var hash = SHA256()
-        for plane in planes { plane.map { Float16($0) }.withUnsafeBytes { hash.update(bufferPointer: $0) } }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
-    }
-
-    static func digest(ofHalves halves: [[Float]], thenFloats floats: [[Float]]) -> String {
-        var hash = SHA256()
-        for plane in halves { plane.map { Float16($0) }.withUnsafeBytes { hash.update(bufferPointer: $0) } }
-        for plane in floats { plane.withUnsafeBytes { hash.update(bufferPointer: $0) } }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }
 

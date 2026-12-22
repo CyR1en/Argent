@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 public enum SubjectMatte {
     public static let outBand = 16, inBand = 16
@@ -15,16 +16,19 @@ public enum SubjectMatte {
     struct Trimap {
         let values: [UInt8]
         let inside: [Bool]
-        let distancesIn: [Int32]
-        let distancesOut: [Int32]
+        /// Squared, to the nearest pixel on the contour's other side: exact in the band, and past it only larger than the band's.
+        let distances: [UInt16]
     }
 
     public static func alpha(seed: MaskRaster, picturePixels bytes: UnsafeRawBufferPointer, width: Int, height: Int, rowBytes: Int, bytesPerPixel: Int,
                              run: ([Float16]) async throws -> [Float]) async throws -> Result {
         let inside = bilinearThreshold(seed, toWidth: width, height: height)
         let trimap = makeTrimap(inside: inside, width: width, height: height)
-        var unknown = 0
-        for v in trimap.values where v == 128 { unknown += 1 }
+        let unknown = trimap.values.withUnsafeBufferPointer { values in
+            var unknown: UInt32 = 0
+            for i in 0..<values.count { unknown &+= values[i] == 128 ? 1 : 0 }
+            return Int(unknown)
+        }
         let (accumulated, tiles) = try await tileLoop(trimap: trimap.values, picturePixels: bytes, width: width, height: height, rowBytes: rowBytes, bytesPerPixel: bytesPerPixel, run: run)
         let plane = composite(alpha: accumulated, trimap: trimap, width: width, height: height)
         return Result(alpha: try MaskRaster(width: width, height: height, plane: plane), tiles: tiles, unknownShare: Double(unknown) / Double(width * height))
@@ -33,50 +37,55 @@ public enum SubjectMatte {
     /// `Image.resize((toW, toH), Image.BILINEAR) >= 128`: Pillow's fixed-point resampling, which the frozen script's trimap reads.
     static func bilinearThreshold(_ seed: MaskRaster, toWidth: Int, height toHeight: Int) -> [Bool] {
         let resized = pilBilinear(seed.plane, width: seed.width, height: seed.height, toWidth: toWidth, toHeight: toHeight)
-        return resized.map { $0 >= SmartSeed.selectedLevel }
+        return resized.withUnsafeBufferPointer { resized in
+            MaskPlanes.made(resized.count) { inside in for i in 0..<resized.count { inside[i] = resized[i] >= SmartSeed.selectedLevel } }
+        }
     }
 
     /// Pillow's `ImagingResample` for an 8-bit single-channel image with a bilinear filter: the horizontal pass to 8 bits, then the vertical pass.
     static func pilBilinear(_ plane: [UInt8], width w: Int, height h: Int, toWidth W: Int, toHeight H: Int) -> [UInt8] {
         if w == W && h == H { return plane }
-        var temp = [UInt8](repeating: 0, count: W * h)
-        let horizontal = coefficients(inSize: w, outSize: W)
-        temp.withUnsafeMutableBufferPointer { out in
-            plane.withUnsafeBufferPointer { input in
-                for y in 0..<h {
-                    let row = y * w
-                    for x in 0..<W {
-                        let (xmin, count, offset) = horizontal.span(x)
-                        var ss = Int64(1) << (preciseBits - 1)
-                        for k in 0..<count { ss += Int64(input[row + xmin + k]) * Int64(horizontal.weights[offset + k]) }
-                        out[y * W + x] = clip8(ss)
+        precondition(plane.count == w * h, "a plane is width times height")
+        let across = coefficients(inSize: w, outSize: W), down = coefficients(inSize: h, outSize: H)
+        let half = Int32(1) << (preciseBits - 1)
+        // The weights of a sample add to 2²², give or take their rounding, so a sum of bytes times them stays within 32 bits.
+        let narrowed: [UInt8] = plane.withUnsafeBufferPointer { plane in
+            across.weights.withUnsafeBufferPointer { weights in
+                MaskPlanes.made(W * h) { out in
+                    for y in 0..<h {
+                        let row = plane.baseAddress! + y * w, to = out + y * W
+                        for x in 0..<W {
+                            let (first, count, offset) = across.bounds[x]
+                            var sum = half
+                            for k in 0..<count { sum &+= Int32(row[first + k]) &* weights[offset + k] }
+                            to[x] = clip8(sum)
+                        }
                     }
                 }
             }
         }
-        var output = [UInt8](repeating: 0, count: W * H)
-        let vertical = coefficients(inSize: h, outSize: H)
-        output.withUnsafeMutableBufferPointer { out in
-            temp.withUnsafeBufferPointer { input in
-                for y in 0..<H {
-                    let (ymin, count, offset) = vertical.span(y)
-                    for x in 0..<W {
-                        var ss = Int64(1) << (preciseBits - 1)
-                        for k in 0..<count { ss += Int64(input[(ymin + k) * W + x]) * Int64(vertical.weights[offset + k]) }
-                        out[y * W + x] = clip8(ss)
+        return narrowed.withUnsafeBufferPointer { narrowed in
+            withUnsafeTemporaryAllocation(of: Int32.self, capacity: W) { sums in
+                let sums = sums.baseAddress!
+                return MaskPlanes.made(W * H) { out in
+                    for y in 0..<H {
+                        let (first, count, offset) = down.bounds[y]
+                        sums.update(repeating: half, count: W)
+                        for k in 0..<count {
+                            let row = narrowed.baseAddress! + (first + k) * W, weight = down.weights[offset + k]
+                            for x in 0..<W { sums[x] &+= Int32(row[x]) &* weight }
+                        }
+                        let to = out + y * W
+                        for x in 0..<W { to[x] = clip8(sums[x]) }
                     }
                 }
             }
         }
-        return output
     }
 
     private static let preciseBits = 22
 
-    private static func clip8(_ value: Int64) -> UInt8 {
-        let shifted = value >> Int64(preciseBits)
-        return shifted < 0 ? 0 : (shifted > 255 ? 255 : UInt8(shifted))
-    }
+    @inline(__always) private static func clip8(_ value: Int32) -> UInt8 { UInt8(truncatingIfNeeded: min(max(value >> Int32(preciseBits), 0), 255)) }
 
     /// `precompute_coeffs` and `normalize_coeffs_8bpc` for a bilinear filter, support 1.
     private static func coefficients(inSize: Int, outSize: Int) -> SpanTable {
@@ -117,84 +126,97 @@ public enum SubjectMatte {
     private struct SpanTable {
         let bounds: [(Int, Int, Int)]
         let weights: [Int32]
-        func span(_ index: Int) -> (Int, Int, Int) { bounds[index] }
     }
 
     static func makeTrimap(inside: [Bool], width w: Int, height h: Int) -> Trimap {
-        let squaredOut = squaredDistances(mask: inside, target: true, width: w, height: h)
-        let squaredIn = squaredDistances(mask: inside, target: false, width: w, height: h)
-        let limit = Int32(outBand * outBand), limitIn = Int32(inBand * inBand)
-        var values = [UInt8](repeating: 0, count: w * h)
-        for i in 0..<(w * h) {
-            if inside[i] {
-                values[i] = squaredIn[i] <= limitIn ? 128 : 255
-            } else {
-                values[i] = squaredOut[i] <= limit ? 128 : 0
-            }
-        }
-        return Trimap(values: values, inside: inside, distancesIn: squaredIn, distancesOut: squaredOut)
-    }
-
-    static func squaredDistances(mask: [Bool], target: Bool, width m: Int, height n: Int) -> [Int32] {
-        let infinity = Int64(m + n)
-        var g = [Int64](repeating: 0, count: m * n)
-        for x in 0..<m {
-            g[x] = mask[x] == target ? 0 : infinity
-            var y = 1
-            while y < n {
-                let i = y * m + x
-                g[i] = mask[i] == target ? 0 : min(g[i - m] + 1, infinity)
-                y += 1
-            }
-            y = n - 2
-            while y >= 0 {
-                let i = y * m + x
-                if g[i + m] < g[i] { g[i] = g[i + m] + 1 }
-                y -= 1
-            }
-        }
-        var out = [Int32](repeating: 0, count: m * n)
-        var s = [Int](repeating: 0, count: m), t = [Int](repeating: 0, count: m)
-        g.withUnsafeBufferPointer { g in
-            out.withUnsafeMutableBufferPointer { out in
-                for y in 0..<n {
-                    let row = y * m
-                    func f(_ x: Int, _ i: Int) -> Int64 {
-                        let dx = Int64(x - i), gi = g[row + i]
-                        return dx * dx + gi * gi
-                    }
-                    func sep(_ i: Int, _ u: Int) -> Int {
-                        let gu = g[row + u], gi = g[row + i], numerator = Int64(u * u - i * i) + gu * gu - gi * gi, denominator = Int64(2 * (u - i))
-                        var q = numerator / denominator
-                        if numerator % denominator != 0 && (numerator < 0) != (denominator < 0) { q -= 1 }
-                        return Int(q)
-                    }
-                    var q = 0
-                    s[0] = 0; t[0] = 0
-                    for u in 1..<m {
-                        while q >= 0 && f(t[q], s[q]) > f(t[q], u) { q -= 1 }
-                        if q < 0 {
-                            q = 0
-                            s[0] = u
-                        } else {
-                            let w = 1 + sep(s[q], u)
-                            if w < m {
-                                q += 1
-                                s[q] = u
-                                t[q] = w
-                            }
-                        }
-                    }
-                    var u = m - 1
-                    while u >= 0 {
-                        out[row + u] = Int32(min(f(u, s[q]), Int64(Int32.max)))
-                        if u == t[q] { q -= 1 }
-                        u -= 1
+        let distances = squaredDistances(across: inside, width: w, height: h, reach: max(outBand, inBand))
+        let limitOut = UInt16(outBand * outBand), limitIn = UInt16(inBand * inBand)
+        let values: [UInt8] = inside.withUnsafeBufferPointer { inside in
+            distances.withUnsafeBufferPointer { distances in
+                MaskPlanes.made(w * h) { values in
+                    for i in 0..<(w * h) {
+                        let known: UInt8 = inside[i] ? 255 : 0, limit = inside[i] ? limitIn : limitOut
+                        values[i] = distances[i] <= limit ? 128 : known
                     }
                 }
             }
         }
-        return out
+        return Trimap(values: values, inside: inside, distances: distances)
+    }
+
+    /// The squared distance from each pixel to the nearest that is on the other side of the contour, exact to `reach` pixels; further off
+    /// it is only more than `reach` squared. First the steps up or down a column, then the least of those over `reach` columns each side.
+    static func squaredDistances(across inside: [Bool], width w: Int, height h: Int, reach r: Int) -> [UInt16] {
+        precondition(inside.count == w * h && w > 0 && h > 0 && (1...100).contains(r), "a mask is width times height, and the reach fits its sums")
+        let far = UInt8(r + 1), block = 64, lanes = 8
+        precondition(block >= r && block % lanes == 0)
+        let steps: [UInt8] = inside.withUnsafeBytes { inside in
+            let inside = inside.bindMemory(to: UInt8.self).baseAddress!
+            return MaskPlanes.made(w * h) { steps in
+                steps.update(repeating: far, count: w)
+                for y in 1..<max(h, 1) {
+                    let here = inside + y * w, to = steps + y * w
+                    for x in 0..<w { to[x] = here[x] == here[x - w] ? min(to[x - w] &+ 1, far) : 1 }
+                }
+                for y in Swift.stride(from: h - 2, through: 0, by: -1) {
+                    let here = inside + y * w, to = steps + y * w
+                    for x in 0..<w { to[x] = min(to[x], here[x] == here[x + w] ? to[x + w] &+ 1 : 1) }
+                }
+            }
+        }
+        let beyond = UInt16(far) * UInt16(far), blocks = (w + block - 1) / block, width = blocks * block
+        // One row's squared steps to a pixel outside and to one inside, in margins no distance is found in.
+        let margin = r + lanes
+        return inside.withUnsafeBytes { inside in
+            let inside = inside.bindMemory(to: UInt8.self)
+            return steps.withUnsafeBufferPointer { steps in
+                withUnsafeTemporaryAllocation(of: UInt16.self, capacity: 2 * width + 4 * margin) { scratch in
+                    withUnsafeTemporaryAllocation(of: Bool.self, capacity: blocks + 2) { active in
+                        scratch.update(repeating: beyond)
+                        let toOutside = scratch.baseAddress! + margin, toInside = toOutside + width + 2 * margin
+                        return MaskPlanes.made(w * h) { out in
+                            for y in 0..<h {
+                                let side = inside.baseAddress! + y * w, step = steps.baseAddress! + y * w, to = out + y * w
+                                active.update(repeating: false)
+                                for b in 0..<blocks {
+                                    let start = b * block, end = min(start + block, w), before = side[max(start - 1, 0)]
+                                    var nearest = far, crossed: UInt8 = 0
+                                    for x in start..<end { nearest = min(nearest, step[x]); crossed |= side[x] ^ before }
+                                    active[b + 1] = nearest < far || crossed != 0
+                                }
+                                guard active.contains(true) else { to.update(repeating: beyond, count: w); continue }
+                                for x in 0..<w {
+                                    let squared = UInt16(step[x]) &* UInt16(step[x])
+                                    toOutside[x] = side[x] != 0 ? squared : 0
+                                    toInside[x] = side[x] != 0 ? 0 : squared
+                                }
+                                for b in 0..<blocks {
+                                    let start = b * block, end = min(start + block, w)
+                                    guard active[b] || active[b + 1] || active[b + 2] else {
+                                        (to + start).update(repeating: beyond, count: end - start)
+                                        continue
+                                    }
+                                    for x in Swift.stride(from: start, to: end, by: lanes) {
+                                        let a = least(toOutside + x, reach: r), z = least(toInside + x, reach: r)
+                                        for i in 0..<min(lanes, end - x) { to[x + i] = side[x + i] != 0 ? a[i] : z[i] }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @inline(__always) private static func least(_ row: UnsafePointer<UInt16>, reach r: Int) -> SIMD8<UInt16> {
+        let row = UnsafeRawPointer(row)
+        var best = row.loadUnaligned(as: SIMD8<UInt16>.self)
+        for d in 1...r {
+            let left = row.loadUnaligned(fromByteOffset: -2 * d, as: SIMD8<UInt16>.self), right = row.loadUnaligned(fromByteOffset: 2 * d, as: SIMD8<UInt16>.self)
+            best = simd_min(best, simd_min(left, right) &+ UInt16(d * d))
+        }
+        return best
     }
 
     static func axis(_ n: Int) -> [Int] {
@@ -226,40 +248,41 @@ public enum SubjectMatte {
         for y0 in axis(h) {
             for x0 in axis(w) {
                 let ph = min(tile, h - y0), pw = min(tile, w - x0)
-                var any = false
-                search: for y in 0..<ph {
-                    for x in 0..<pw where trimap[(y0 + y) * w + x0 + x] == 128 { any = true; break search }
-                }
+                let any = trimap.withUnsafeBytes { trimap in (0..<ph).contains { memchr(trimap.baseAddress! + (y0 + $0) * w + x0, 128, pw) != nil } }
                 if !any { continue }
-                var input = [Float16](repeating: 0, count: 4 * plane)
-                input.withUnsafeMutableBufferPointer { dst in
-                    trimap.withUnsafeBufferPointer { tri in
-                        for y in 0..<tile {
-                            let sy = reflect(y, count: ph)
-                            let srow = (y0 + sy) * rowBytes
-                            let trow = (y0 + sy) * w
-                            for x in 0..<tile {
-                                let sx = reflect(x, count: pw)
-                                let s = srow + (x0 + sx) * bytesPerPixel
-                                let d = y * tile + x
-                                dst[d] = codes[Int(bytes[s])]
-                                dst[plane + d] = codes[Int(bytes[s + 1])]
-                                dst[2 * plane + d] = codes[Int(bytes[s + 2])]
-                                dst[3 * plane + d] = triCodes[Int(tri[trow + x0 + sx])]
+                let input = MaskPlanes.made(4 * plane) { (dst: UnsafeMutablePointer<Float16>) in
+                    trimap.withUnsafeBufferPointer { trimap in
+                        for c in 0..<4 {
+                            let out = dst + c * plane
+                            for y in 0..<ph {
+                                let row = out + y * tile
+                                if c < 3 {
+                                    let from = bytes.baseAddress!.assumingMemoryBound(to: UInt8.self) + (y0 + y) * rowBytes + x0 * bytesPerPixel + c
+                                    codes.withUnsafeBufferPointer { codes in for x in 0..<pw { row[x] = codes[Int(from[x * bytesPerPixel])] } }
+                                } else {
+                                    let from = trimap.baseAddress! + (y0 + y) * w + x0
+                                    triCodes.withUnsafeBufferPointer { codes in for x in 0..<pw { row[x] = codes[Int(from[x])] } }
+                                }
+                                for x in pw..<tile { row[x] = row[reflect(x, count: pw)] }
                             }
+                            for y in ph..<tile { (out + y * tile).update(from: out + reflect(y, count: ph) * tile, count: tile) }
                         }
                     }
                 }
                 let alpha = try await run(input)
+                precondition(alpha.count == plane, "a tile's alpha is a tile")
                 acc.withUnsafeMutableBufferPointer { acc in
                     weight.withUnsafeMutableBufferPointer { weight in
                         alpha.withUnsafeBufferPointer { alpha in
-                            for y in 0..<ph {
-                                let row = (y0 + y) * w + x0
-                                for x in 0..<pw {
-                                    let g = window1[y] * window1[x]
-                                    acc[row + x] += alpha[y * tile + x] * g
-                                    weight[row + x] += g
+                            window1.withUnsafeBufferPointer { window in
+                                for y in 0..<ph {
+                                    let sum = acc.baseAddress! + (y0 + y) * w + x0, total = weight.baseAddress! + (y0 + y) * w + x0
+                                    let from = alpha.baseAddress! + y * tile, down = window[y]
+                                    for x in 0..<pw {
+                                        let g = down * window[x]
+                                        sum[x] += from[x] * g
+                                        total[x] += g
+                                    }
                                 }
                             }
                         }
@@ -269,7 +292,11 @@ public enum SubjectMatte {
             }
         }
         let epsilon = Float(1e-6)
-        for i in 0..<(w * h) { acc[i] = weight[i] > 0 ? acc[i] / max(weight[i], epsilon) : 0 }
+        acc.withUnsafeMutableBufferPointer { acc in
+            weight.withUnsafeBufferPointer { weight in
+                for i in 0..<(w * h) { acc[i] = weight[i] > 0 ? acc[i] / max(weight[i], epsilon) : 0 }
+            }
+        }
         return (acc, tiles)
     }
 
@@ -283,19 +310,24 @@ public enum SubjectMatte {
     }
 
     static func composite(alpha: [Float], trimap t: Trimap, width w: Int, height h: Int) -> [UInt8] {
-        var out = [UInt8](repeating: 0, count: w * h)
-        for i in 0..<(w * h) {
-            let known: Double = t.inside[i] ? 1 : 0
-            var value = known
-            if t.values[i] == 128 {
-                let d = t.inside[i] ? Double(t.distancesIn[i]).squareRoot() : Double(t.distancesOut[i]).squareRoot()
-                let band = Double(t.inside[i] ? inBand : outBand)
-                let ws = min(max((band - d) / blend + 1e-6, 0), 1)
-                let a = Double(min(max(alpha[i], 0), 1))
-                value = ws * a + (1 - ws) * known
+        func fade(_ band: Int) -> [Double] { (0...(band * band)).map { min(max((Double(band) - Double($0).squareRoot()) / blend + 1e-6, 0), 1) } }
+        let fadeIn = fade(inBand), fadeOut = fade(outBand)
+        // A known pixel is 0 or 255 in the trimap and in the result alike, the contrast being more than 1.
+        var out = t.values
+        out.withUnsafeMutableBufferPointer { out in
+            var i = 0
+            while i < out.count, let next = memchr(out.baseAddress! + i, 128, out.count - i) {
+                i = out.baseAddress!.distance(to: next.assumingMemoryBound(to: UInt8.self))
+                while i < out.count, t.values[i] == 128 {
+                    let inside = t.inside[i], known: Double = inside ? 1 : 0
+                    let ws = (inside ? fadeIn : fadeOut)[Int(t.distances[i])]
+                    let a = Double(min(max(alpha[i], 0), 1))
+                    let value = ws * a + (1 - ws) * known
+                    let result = min(max(gain * (value - 0.5) + 0.5, 0), 1)
+                    out[i] = UInt8((result * 255 + 0.5).rounded(.towardZero))
+                    i += 1
+                }
             }
-            let result = min(max(gain * (value - 0.5) + 0.5, 0), 1)
-            out[i] = UInt8((result * 255 + 0.5).rounded(.towardZero))
         }
         return out
     }

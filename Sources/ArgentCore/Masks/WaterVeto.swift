@@ -60,13 +60,22 @@ public struct SkySeed: Sendable, Equatable {
         guard RasterRef.sideRange.contains(width), RasterRef.sideRange.contains(height), values.count == width * height else {
             throw MaskError.invalid("a sky seed is width times height values")
         }
-        guard values.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }) else { throw MaskError.invalid("a sky seed's values are 0 to 1") }
+        let outside = values.withUnsafeBufferPointer { values in
+            var outside: UInt32 = 0
+            for i in 0..<values.count { outside |= (values[i] >= 0 ? 0 : 1) | (values[i] <= 1 ? 0 : 1) }
+            return outside != 0
+        }
+        guard !outside else { throw MaskError.invalid("a sky seed's values are 0 to 1") }
         self.width = width; self.height = height; self.values = values; self.model = model; self.square = square
     }
 
     public init(skyHead: [Float], width: Int, height: Int, model: ModelProvenance, square: String? = nil) throws {
-        try self.init(width: width, height: height,
-                      values: skyHead.map { $0.isNaN ? 0 : min(max($0, 0), Self.clip) / Self.clip }, model: model, square: square)
+        let values = skyHead.withUnsafeBufferPointer { head in
+            MaskPlanes.made(head.count) { out in
+                for i in 0..<head.count { out[i] = head[i].isNaN ? 0 : min(max(head[i], 0), Self.clip) / Self.clip }
+            }
+        }
+        try self.init(width: width, height: height, values: values, model: model, square: square)
     }
 
     func with(values: [Float]) -> SkySeed { SkySeed(width: width, height: height, checked: values, model: model, square: square) }
@@ -143,12 +152,14 @@ public enum WaterVeto {
         let map = try await water()
         let onSeed = resample(map, toWidth: seed.width, height: seed.height)
         let (veto, share) = candidates(seed: seed.values, water: onSeed, width: seed.width, height: seed.height)
-        let fired = veto.contains(true)
+        let fired = share >= minimumShare
         let out = fired ? clear(seed: seed.values, veto: veto, water: onSeed, width: seed.width, height: seed.height) : seed.values
         var removedSelected = 0, removedMass = 0.0
-        for i in seed.values.indices {
-            if seed.values[i] >= selected && out[i] < selected { removedSelected += 1 }
-            removedMass += Double(seed.values[i] - out[i])
+        if fired {
+            for i in seed.values.indices {
+                if seed.values[i] >= selected && out[i] < selected { removedSelected += 1 }
+                removedMass += Double(seed.values[i] - out[i])
+            }
         }
         let n = Double(seed.values.count)
         let decision = Decision(gate: score, ran: true, fired: fired, candidateShare: share,
@@ -159,45 +170,57 @@ public enum WaterVeto {
     }
 
     public static func resample(_ map: WaterMap, toWidth sw: Int, height sh: Int) -> [Float] {
-        var out = [Float](repeating: 0, count: sw * sh)
-        let side = map.side, k = Double(map.square) / Double(side)
-        map.values.withUnsafeBufferPointer { m in
-            for y in 0..<sh {
-                var fy = (Double(map.originY) + (Double(y) + 0.5) * Double(map.contentHeight) / Double(sh)) / k - 0.5
-                fy = min(max(fy, 0), Double(side - 1))
-                let y0 = Int(fy.rounded(.down)), y1 = min(y0 + 1, side - 1), wy = Float(fy - Double(y0))
-                for x in 0..<sw {
-                    var fx = (Double(map.originX) + (Double(x) + 0.5) * Double(map.contentWidth) / Double(sw)) / k - 0.5
-                    fx = min(max(fx, 0), Double(side - 1))
-                    let x0 = Int(fx.rounded(.down)), x1 = min(x0 + 1, side - 1), wx = Float(fx - Double(x0))
-                    let a = m[y0 * side + x0], b = m[y0 * side + x1], c = m[y1 * side + x0], d = m[y1 * side + x1]
-                    out[y * sw + x] = (a * (1 - wx) + b * wx) * (1 - wy) + (c * (1 - wx) + d * wx) * wy
-                }
-            }
-        }
-        return out
+        ModelSquare.resample(map.values, planeSide: map.side,
+                             layout: ModelSquareLayout(side: map.square, contentWidth: map.contentWidth, contentHeight: map.contentHeight,
+                                                       originX: map.originX, originY: map.originY), toWidth: sw, height: sh)
     }
 
     public static func candidates(seed: [Float], water: [Float], width w: Int, height h: Int) -> (mask: [Bool], share: Double) {
-        var v = [Bool](repeating: false, count: w * h)
-        for i in 0..<(w * h) { v[i] = seed[i] >= selected && water[i] >= waterThreshold }
-        let opened = dilate3x3(erode3x3(v, width: w, height: h), width: w, height: h)
-        let count = opened.reduce(0) { $0 + ($1 ? 1 : 0) }
+        precondition(seed.count == w * h && water.count == w * h, "a seed and its water are width times height values")
+        let on = seed.withUnsafeBufferPointer { seed in
+            water.withUnsafeBufferPointer { water in
+                MaskPlanes.made(w * h) { (out: UnsafeMutablePointer<Bool>) in
+                    for i in 0..<(w * h) { out[i] = (seed[i] >= selected) & (water[i] >= waterThreshold) }
+                }
+            }
+        }
+        let opened = dilate3x3(erode3x3(on, width: w, height: h), width: w, height: h)
+        let count = opened.withUnsafeBytes { bytes in
+            var count: UInt32 = 0
+            for i in 0..<bytes.count { count &+= UInt32(bytes[i]) }
+            return Int(count)
+        }
         let share = Double(count) / Double(w * h)
         return share >= minimumShare ? (opened, share) : ([Bool](repeating: false, count: w * h), share)
     }
 
     public static func clear(seed: [Float], veto: [Bool], water: [Float], width w: Int, height h: Int) -> [Float] {
+        precondition(seed.count == w * h && veto.count == w * h && water.count == w * h, "a seed, its veto and its water are width times height values")
         guard veto.contains(true) else { return seed }
         let grow = dilateEllipse(veto, width: w, height: h, radius: fringeRadius)
-        var out = seed
-        for i in 0..<(w * h) where (grow[i] && seed[i] < selected) || veto[i] || water[i] >= waterThreshold { out[i] = 0 }
-        return out
+        return seed.withUnsafeBufferPointer { seed in
+            veto.withUnsafeBufferPointer { veto in
+                grow.withUnsafeBufferPointer { grow in
+                    water.withUnsafeBufferPointer { water in
+                        MaskPlanes.made(w * h) { out in
+                            for i in 0..<(w * h) {
+                                let goes = (grow[i] & (seed[i] < selected)) | veto[i] | (water[i] >= waterThreshold)
+                                out[i] = goes ? 0 : seed[i]
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     public static func quantize(_ values: [Float], width: Int, height: Int) -> MaskRaster {
-        try! MaskRaster(width: width, height: height,
-                        plane: values.map { UInt8(min(max(($0 * 255).rounded(.toNearestOrEven), 0), 255)) })
+        let plane = values.withUnsafeBufferPointer { values in
+            MaskPlanes.made(values.count) { out in
+                for i in 0..<values.count { out[i] = MaskPlanes.byte(min(max((values[i] * 255).rounded(.toNearestOrEven), 0), 255)) }
+            }
+        }
+        return try! MaskRaster(width: width, height: height, plane: plane)
     }
 
     /// Half-widths of OpenCV's elliptical structuring element of diameter 2r + 1 (`getStructuringElement(MORPH_ELLIPSE)`), one a
@@ -211,52 +234,66 @@ public enum WaterVeto {
     }
 
     /// 3 × 3 erosion, the outside counting as set (OpenCV's default border for erosion).
-    static func erode3x3(_ m: [Bool], width w: Int, height h: Int) -> [Bool] {
-        var tmp = [Bool](repeating: true, count: w * h), out = [Bool](repeating: true, count: w * h)
-        for y in 0..<h { for x in 0..<w {
-            var v = true
-            for dx in -1...1 { let xx = x + dx; if xx >= 0 && xx < w && !m[y * w + xx] { v = false; break } }
-            tmp[y * w + x] = v
-        } }
-        for y in 0..<h { for x in 0..<w {
-            var v = true
-            for dy in -1...1 { let yy = y + dy; if yy >= 0 && yy < h && !tmp[yy * w + x] { v = false; break } }
-            out[y * w + x] = v
-        } }
-        return out
-    }
+    static func erode3x3(_ m: [Bool], width w: Int, height h: Int) -> [Bool] { box3x3(m, width: w, height: h) { $0 & $1 } }
 
-    static func dilate3x3(_ m: [Bool], width w: Int, height h: Int) -> [Bool] {
-        var tmp = [Bool](repeating: false, count: w * h), out = [Bool](repeating: false, count: w * h)
-        for y in 0..<h { for x in 0..<w {
-            var v = false
-            for dx in -1...1 { let xx = x + dx; if xx >= 0 && xx < w && m[y * w + xx] { v = true; break } }
-            tmp[y * w + x] = v
-        } }
-        for y in 0..<h { for x in 0..<w {
-            var v = false
-            for dy in -1...1 { let yy = y + dy; if yy >= 0 && yy < h && tmp[yy * w + x] { v = true; break } }
-            out[y * w + x] = v
-        } }
-        return out
+    static func dilate3x3(_ m: [Bool], width w: Int, height h: Int) -> [Bool] { box3x3(m, width: w, height: h) { $0 | $1 } }
+
+    /// Joins each pixel with its eight neighbours; one past the edge says nothing.
+    @inline(__always) private static func box3x3(_ m: [Bool], width w: Int, height h: Int, _ join: (Bool, Bool) -> Bool) -> [Bool] {
+        precondition(m.count == w * h, "a mask is width times height")
+        return m.withUnsafeBufferPointer { m in
+            withUnsafeTemporaryAllocation(of: Bool.self, capacity: w) { column in
+                MaskPlanes.made(w * h) { (out: UnsafeMutablePointer<Bool>) in
+                    let column = column.baseAddress!
+                    for y in 0..<h {
+                        let row = m.baseAddress! + y * w, above = y > 0 ? row - w : row, below = y < h - 1 ? row + w : row, to = out + y * w
+                        for x in 0..<w { column[x] = join(join(above[x], row[x]), below[x]) }
+                        if w == 1 { to[0] = column[0]; continue }
+                        to[0] = join(column[0], column[1])
+                        for x in 1..<(w - 1) { to[x] = join(join(column[x - 1], column[x]), column[x + 1]) }
+                        to[w - 1] = join(column[w - 2], column[w - 1])
+                    }
+                }
+            }
+        }
     }
 
     static func dilateEllipse(_ m: [Bool], width w: Int, height h: Int, radius r: Int) -> [Bool] {
-        let half = ellipseHalfWidths(radius: r)
+        precondition(m.count == w * h && r >= 0 && r < 255, "a mask is width times height, and the ellipse smaller than a byte counts")
+        let half = ellipseHalfWidths(radius: r).map(UInt8.init)
         var out = [Bool](repeating: false, count: w * h)
-        for y in 0..<h {
-            for x in 0..<w where m[y * w + x] {
-                for i in 0...(2 * r) {
-                    let yy = y + i - r
-                    if yy < 0 || yy >= h { continue }
-                    let x0 = max(x - half[i], 0), x1 = min(x + half[i], w - 1)
-                    if x0 <= x1 { for xx in x0...x1 { out[yy * w + xx] = true } }
+        // How far along its row each pixel is from one that is set, or 255 past the ellipse's reach; the row stands in a margin of `r`.
+        var on = [UInt8](repeating: 255, count: w + 2 * r), away = [UInt8](repeating: 255, count: w)
+        m.withUnsafeBufferPointer { m in
+            out.withUnsafeMutableBufferPointer { out in
+                on.withUnsafeMutableBufferPointer { on in
+                    away.withUnsafeMutableBufferPointer { away in
+                        for y in 0..<h {
+                            let row = UnsafeBufferPointer(rebasing: m[(y * w)..<((y + 1) * w)])
+                            guard row.contains(true) else { continue }
+                            for x in 0..<w { on[r + x] = row[x] ? 0 : 255; away[x] = on[r + x] }
+                            if r > 0 {
+                                for k in 1...r {
+                                    let left = on.baseAddress! + r - k, right = on.baseAddress! + r + k, step = UInt8(k)
+                                    for x in 0..<w { away[x] = min(away[x], max(min(left[x], right[x]), step)) }
+                                }
+                            }
+                            for i in 0...(2 * r) where y + i - r >= 0 && y + i - r < h {
+                                let to = out.baseAddress! + (y + i - r) * w, reach = half[i]
+                                for x in 0..<w { to[x] = to[x] | (away[x] <= reach) }
+                            }
+                        }
+                    }
                 }
             }
         }
         return out
     }
 }
+
+/// `&&` and `||` branch, which keeps a loop scalar.
+@inline(__always) private func & (a: Bool, b: Bool) -> Bool { unsafeBitCast(unsafeBitCast(a, to: UInt8.self) & unsafeBitCast(b, to: UInt8.self), to: Bool.self) }
+@inline(__always) private func | (a: Bool, b: Bool) -> Bool { unsafeBitCast(unsafeBitCast(a, to: UInt8.self) | unsafeBitCast(b, to: UInt8.self), to: Bool.self) }
 
 extension WaterScore {
     public var parameters: [String: String] {
