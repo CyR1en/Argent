@@ -5,8 +5,10 @@ cd ${0:A:h:h:h:h}
 main=${$(git rev-parse --path-format=absolute --git-common-dir):h}
 [[ $main == $PWD ]] && exit 0
 mkdir -p build
-for item in samples docs .venv; do [[ -e $item || ! -e $main/$item ]] || ln -s $main/$item $item; done
-# A clone and not a link: Foundation lists no folder through a link, so the stock tests would find no stocks.
-[[ -L build/stocks ]] && rm build/stocks
-[[ -e build/stocks || ! -e $main/build/stocks ]] || cp -cR $main/build/stocks build/stocks
+for item in docs .venv; do [[ -e $item || ! -e $main/$item ]] || ln -s $main/$item $item; done
+# Clones and not links: Foundation lists no folder through a link, so tests would find no samples and no stocks.
+for item in samples build/stocks; do
+  [[ -L $item ]] && rm $item
+  [[ -e $item || ! -e $main/$item ]] || cp -cR $main/$item $item
+done
 print "set up from $main"
