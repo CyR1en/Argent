@@ -395,6 +395,14 @@ class WireGateTests(unittest.TestCase):
             with self.subTest(label=label), self.assertRaises(gate["GateFailure"]):
                 gate["scan_result"]({"stock_name": label}, [])
 
+    def test_a_schema_reference_is_not_a_path(self):
+        gate["scan_result"]({"inputSchema": {"properties": {"amount": {"$ref": "#/properties/amount"}}}}, [])
+        for value in ("/Users/fixture/roll", "#/Users/fixture/roll", "#/properties/amount /Users/fixture"):
+            with self.subTest(value=value), self.assertRaises(gate["GateFailure"]):
+                gate["scan_result"]({"$ref": value}, [])
+        with self.assertRaises(gate["GateFailure"]):
+            gate["scan_result"]({"name": "#/properties/amount"}, [])
+
     def test_image_base64_is_checked_separately_from_text_paths(self):
         message = reply({"stock_name": "Before/after"})
         content = message["result"]["content"]

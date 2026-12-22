@@ -94,7 +94,12 @@
           "rated_at_stops": {"enum": [-1]},
           "lab_balance": {"enum": ["warm"]},
           "monochrome_filter": {"enum": [null, "none", "yellow", "orange", "red"]},
-          "paper_grade": {"type": ["integer", "null"], "minimum": 0, "maximum": 5}
+          "paper_grade": {"type": ["integer", "null"], "minimum": -1, "maximum": 5},
+          "process_id": {"$ref": "stock_id"},
+          "print_medium_id": {"$ref": "stock_id"},
+          "film_format": {"enum": ["35mm", "120"]},
+          "capture_illuminant_id": {"$ref": "stock_id"},
+          "spatial_optics": {"type": "boolean"}
         }
       },
       "step_id": {"type": "string", "format": "uuid"},
