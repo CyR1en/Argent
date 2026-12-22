@@ -38,7 +38,7 @@ struct CatalogueOrderTests {
     @Test func stageOneListKeepsItsOriginalWireBytes() throws {
         func entry(_ tool: ToolDescriptor) -> AgentObject {
             ["name": .string(tool.name), "description": .string(tool.description),
-             "inputSchema": .object(tool.inputSchema.json(at: .one)), "annotations": .object(tool.annotations)]
+             "inputSchema": .object(tool.inputSchema.listedJSON(at: .one)), "annotations": .object(tool.annotations)]
         }
         let shipped = AgentCatalogue.tools(at: .one).map(entry)
         var baseline = AgentCatalogue.all.filter { $0.stage == .one }.map(entry)
