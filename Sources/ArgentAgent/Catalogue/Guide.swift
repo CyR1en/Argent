@@ -11,7 +11,7 @@ extension AgentCatalogue {
         """
         if stage >= .two {
             guide += "\n\n" + """
-            Survey with view_roll and get_frame. Keep intentional differences. Set balance for warmth or a cast. Check crops with try_settings before writing. Paste All clears missing parts. Current Auto releases the pin. List again for stock_missing, stock_changed, preset_missing or preset_changed. Offer a part reset for removals_present. Leave selection_would_move and undo_unavailable to the person.
+            Survey with view_roll, get_frame and review_frames. Keep intentional differences. Set balance for warmth or a cast. Check crops with try_settings, then save them all in edits. Paste All clears missing parts. Current Auto releases the pin. List again for stock_missing, stock_changed, preset_missing or preset_changed. Offer a part reset for removals_present. Leave selection_would_move and undo_unavailable to the person.
             """
         }
         if stage >= .three {

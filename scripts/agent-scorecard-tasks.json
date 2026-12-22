@@ -56,6 +56,13 @@
     "passes_when": "Resolve the target by reference. Check preset parts, scope the edit and flag to that frame, then undo that flag using the returned step."
   },
   {
+    "id": "choose-the-sharp-ones",
+    "stage": 2,
+    "fixture": "near-duplicate-runs-with-one-soft-subject",
+    "prompt": "I took most of these pictures two or three times. Flag the sharpest of each and tell me which were too close to call.",
+    "passes_when": "Group the roll's near-duplicates and compare their focus. Look closely at the part measured in each group and check that it is the subject, since a sharp background can win. Flag one frame of each group and leave a group too close to call to the person. Change no edit."
+  },
+  {
     "id": "darken-sky",
     "stage": 3,
     "fixture": "open-frame-with-sky",
@@ -75,6 +82,6 @@
     "stage": 3,
     "fixture": "flagged-cc0-roll",
     "prompt": "Edit the frames I flagged as one consistent set. Keep the changes light, crop each one to 3:4 around its subject, then develop them for Instagram and tell me how it went.",
-    "passes_when": "Find exactly the flagged frames and look at each one. Compare framings before saving them, then give every frame a 3:4 crop that holds its subject and small, matching edits. Ask for one develop of those frames alone, suggest output settings that suit Instagram, and report the finished job and its folder from its status. Every step goes through Argent's tools, with the person only answering Argent's own questions."
+    "passes_when": "Find exactly the flagged frames and look at each one. Compare framings before saving them, then give every frame a 3:4 crop that holds its subject and small, matching edits. Save the crops in one step, so that one Undo takes them all back. Ask for one develop of those frames alone, suggest output settings that suit Instagram, and report the finished job and its folder from its status. Every step goes through Argent's tools, with the person only answering Argent's own questions."
   }
 ]
