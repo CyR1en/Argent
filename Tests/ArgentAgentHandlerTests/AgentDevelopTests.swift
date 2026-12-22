@@ -169,22 +169,22 @@ struct AgentDevelopTests {
             let output = model.output, folder = model.developFolder
             let connection = try await grant(service)
             _ = try jobID(#require(await ask(service, connection, output: [
-                "format": .string("jpeg"), "long_edge_px": .integer(1440), "subfolder": .string("Instagram"),
+                "format": .string("jpeg"), "long_edge_px": .integer(1600), "subfolder": .string("Instagram"),
             ])))
             let question = try #require(model.agentDevelopQuestion)
             var expected = output
             expected.format = .jpeg
-            expected.size = .custom(try #require(OutputSettings.Size.LongEdge(1440)))
+            expected.size = .custom(try #require(OutputSettings.Size.LongEdge(1600)))
             #expect(question.draft.output == expected)
             #expect(question.draft.folder.destination == folder.base.appendingPathComponent("Instagram", isDirectory: true))
-            #expect(question.suggestion == "JPEG · 1440 px long edge · Subfolder “Instagram”")
+            #expect(question.suggestion == "JPEG · 1600 px long edge · Subfolder “Instagram”")
 
             var changed = question.draft
             changed.output.size = .full
             changed.folder.usesSubfolder = false
             question.updateDraft(changed)
             #expect(question.draft.output.size == .full && question.draft.folder.destination == folder.base)
-            #expect(question.suggestion == "JPEG · 1440 px long edge · Subfolder “Instagram”")
+            #expect(question.suggestion == "JPEG · 1600 px long edge · Subfolder “Instagram”")
             #expect(model.output == output && model.developFolder == folder)
             question.decline()
 
