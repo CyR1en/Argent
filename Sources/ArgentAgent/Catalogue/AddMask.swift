@@ -13,8 +13,8 @@ extension AgentCatalogue {
     )
 
     private static let maskAddInput: ToolSchema = {
-        let linear = ["full": maskPoint, "zero": maskPoint]
-        let radial = ["center": maskPoint, "semi_axis_a": maskAxis, "semi_axis_b": maskAxis]
+        let linear = ["full": maskPoint, "zero": maskPoint.listed(like: "#/properties/full")]
+        let radial = ["center": maskPoint.listed(like: "#/properties/full"), "semi_axis_a": maskAxis, "semi_axis_b": maskAxis.listed(like: "#/properties/semi_axis_a")]
         let radialOptions = ["angle_degrees": maskAngle, "feather": maskNumber(0, 100)]
         let smartKinds = ["sky", "subject", "person", "background"]
         var fields = maskPatchFields

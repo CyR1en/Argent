@@ -49,6 +49,13 @@ public struct ToolSchema: Sendable {
         return copy
     }
 
+    /// This schema, shown in tools/list as a pointer to where the tool's input spells out the same shape.
+    public func listed(like pointer: String) -> Self {
+        var copy = self
+        copy.listing = [ToolSchema(["$ref": .string(pointer)])]
+        return copy
+    }
+
     public func json(at stage: AgentStage) -> AgentObject { json(at: stage, listed: false) }
 
     /// The schema as tools/list shows it.
