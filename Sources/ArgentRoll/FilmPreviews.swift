@@ -346,8 +346,15 @@ public final class FilmPreviews: @unchecked Sendable {
         let ho = canvasAspect >= 1 ? 1 / canvasAspect : 1
         let fraction = max(Double(geometry.crop.width) * wo, Double(geometry.crop.height) * ho)
         guard fraction > 0, fraction < 1 else { return requested }
-        let scaled = Int(exactly: ceil(Double(requested) / fraction)) ?? cap
-        return max(requested, min(scaled, cap))
+        guard let scaled = Int(exactly: (Double(requested) / fraction).rounded()), scaled < cap else { return cap }
+        // The side whose crop has the pixels asked for: a crop a pixel over is reduced to them, and a reduction that small blurs.
+        let side = [scaled, scaled + 1, scaled - 1].first { side in
+            let short = Int((Double(side) * min(aspect, 1 / aspect)).rounded())
+            let canvas = canvasAspect >= 1 ? (side, short) : (short, side)
+            let crop = geometry.crop.pixelSize(canvasWidth: canvas.0, canvasHeight: canvas.1)
+            return max(crop.width, crop.height) == requested
+        }
+        return max(requested, side ?? scaled)
     }
 
     public static func sourceAspect(for frame: Frame) -> Double {

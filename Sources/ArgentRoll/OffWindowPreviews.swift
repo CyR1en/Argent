@@ -207,6 +207,13 @@ extension OffWindowPreviews {
                                   fractions: CGRect(x: placed.left, y: placed.top, width: placed.width, height: placed.height))
     }
 
+    /// A straightened or warped picture is resampled, which costs detail one pixel wide. It is made at twice its size, or at the raw's
+    /// own when that is smaller, and reduced, so the loss falls on detail the picture does not hold.
+    static func decodeSide(forPixels pixels: Int, frame: Frame, geometry: GeometrySettings) -> Int {
+        guard !geometry.isExactPixelMap else { return FilmPreviews.frameDecodeSide(forPixels: pixels, frame: frame, geometry: geometry) }
+        return FilmPreviews.frameDecodeSide(forPixels: 2 * pixels, frame: frame, geometry: geometry, maximumSide: 2 * maximumLongSide)
+    }
+
     static func make(_ request: Request, plan: Plan, lease: Lane.Lease,
                      patches: (any RemovalPatchSource)?, seeds: (any MaskSeedProvider)?,
                      check: () throws -> Void) throws -> Preview {
@@ -225,7 +232,7 @@ extension OffWindowPreviews {
             let decodeSide: Int
             switch request.picture {
             case .film(_, let settings, _):
-                decodeSide = FilmPreviews.frameDecodeSide(forPixels: request.pixels, frame: plan.snapshot.frame, geometry: settings.geometry)
+                decodeSide = Self.decodeSide(forPixels: request.pixels, frame: plan.snapshot.frame, geometry: settings.geometry)
             case .neutral:
                 decodeSide = request.pixels
             }

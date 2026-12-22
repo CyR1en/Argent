@@ -13,11 +13,11 @@ struct OffWindowPreviewsTests {
         let films: FilmPreviews
         let frame: Frame
 
-        init(renderedBudget: Int = RenderedImageCache.maximumBytes) throws {
+        init(renderedBudget: Int = RenderedImageCache.maximumBytes, raw data: Data = Self.raw()) throws {
             directory = try temporaryFolder()
             let raw = directory.appendingPathComponent("Fixture.dng")
             do {
-                try Self.raw().write(to: raw)
+                try data.write(to: raw)
                 frame = try Frame(id: 0, url: raw, info: ARWFrameInfo.read(from: raw))
                 try writeToyStock(id: "toy", in: directory)
                 films = try FilmPreviews(stocks: StockLibrary.load(from: directory).stocks,
@@ -48,7 +48,7 @@ struct OffWindowPreviewsTests {
             try #require(await films.frameFilm(frame, stock: 0, settings: settings, space: .displayP3, pixels: pixels))
         }
 
-        private static func raw() -> Data {
+        static func raw(width: UInt32 = 320, height: UInt32 = 224, _ value: (UInt32) -> UInt32 = { 700 + $0 % 1200 }) -> Data {
             func short(_ values: UInt16...) -> Data { words(values) }
             func long(_ values: UInt32...) -> Data { words(values) }
             func words<T: FixedWidthInteger>(_ values: [T]) -> Data {
@@ -56,7 +56,7 @@ struct OffWindowPreviewsTests {
                     withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) }
                 }
             }
-            let width: UInt32 = 320, height: UInt32 = 224, count = width * height
+            let count = width * height
             let tags: [(UInt16, UInt16, UInt32, Data)] = [
                 (254, 4, 1, long(0)), (256, 4, 1, long(width)), (257, 4, 1, long(height)),
                 (258, 3, 1, short(16)), (259, 3, 1, short(1)), (262, 3, 1, short(32803)),
@@ -85,7 +85,7 @@ struct OffWindowPreviewsTests {
                     data += value + Data(count: 4 - value.count)
                 }
             }
-            return data + long(0) + extra + words((0..<count).map { UInt16(700 + $0 % 1200) })
+            return data + long(0) + extra + words((0..<count).map { UInt16(value($0)) })
         }
     }
 
@@ -109,6 +109,47 @@ struct OffWindowPreviewsTests {
         #expect(try await fixture.windowFilm() === shown)
         #expect(films.frameDecode(of: fixture.frame, lens: .default, pixels: 144)?.image === kept.image)
         #expect(films.decodeCount == before.0 && films.renderTimes(since: 0).count == before.1 && films.renderedCacheBytes == before.2)
+    }
+
+    /// How much a picture's pixels differ from their neighbours, which a picture loses as it softens.
+    private static func detail(_ image: CGImage, reducedBy k: Int = 1) throws -> Double {
+        let wide = image.width
+        var bytes = [UInt8](repeating: 0, count: wide * image.height)
+        let context = try #require(CGContext(data: &bytes, width: wide, height: image.height, bitsPerComponent: 8, bytesPerRow: wide,
+                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: wide, height: image.height))
+        let w = wide / k, h = image.height / k
+        let pixels = (0..<w * h).map { i in
+            var sum = 0
+            for y in 0..<k { for x in 0..<k { sum += Int(bytes[(i / w * k + y) * wide + i % w * k + x]) } }
+            return Double(sum) / Double(k * k)
+        }
+        var sum = 0.0
+        for y in 4..<h - 4 {
+            for x in 4..<w - 4 {
+                let i = y * w + x, edge = 4 * pixels[i] - pixels[i - 1] - pixels[i + 1] - pixels[i - w] - pixels[i + w]
+                sum += edge * edge
+            }
+        }
+        return (sum / Double((w - 8) * (h - 8))).squareRoot()
+    }
+
+    @Test func croppedAndStraightenedPicturesKeepTheirDetail() async throws {
+        let raw = Fixture.raw(width: 1536, height: 1024) { index in
+            let quad = (index / 1536 / 2) &* 768 &+ index % 1536 / 2
+            return 700 + (quad &* 2_654_435_761) >> 21
+        }
+        let fixture = try Fixture(raw: raw)
+        defer { fixture.remove() }
+        for (side, turn) in [(1, 0), (0.98, 0), (0.8, 0), (0.98, -0.77), (0.8, -1.31)] as [(Float, Float)] {
+            let geometry = try GeometrySettings(crop: .init(x: (1 - side) / 2, y: (1 - side) / 2, width: side, height: side), straighten: turn)
+            let settings = DevelopSettings(manual: try ManualRenderSettings(adjustments: .identity.settingGeometry(geometry), referenceStops: 0))
+            let small = try await fixture.films.offWindowPreview(fixture.request(pixels: 240, settings: settings)).image
+            let large = try await fixture.films.offWindowPreview(fixture.request(pixels: 960, settings: settings)).image
+            #expect(max(small.width, small.height) == 240)
+            let kept = try Self.detail(small) / Self.detail(large, reducedBy: 4)
+            #expect(kept > 0.85, "a \(side) crop at \(turn)° keeps \(kept) of its detail")
+        }
     }
 
     @Test func archivedFilmUsesTheWindowsPinnedStockAndCacheKey() async throws {
