@@ -123,7 +123,8 @@ public final class AppleRawDecoder: RawDecoder {
         let pins = prepared.pins
         // Core Image's own noise reduction of a scaled decode depends on the tile: up to 1 value in 40 of the samples'
         // moved (measured 2026-12-22). At full size it does not, and there the textures are worth cutting.
-        let side = pins.scale < 1 ? max(Int(rect.width), Int(rect.height)) : NoiseCeilingRepair.longestTile
+        let largest = pins.tileSize ?? Int(max(prepared.extent.width, prepared.extent.height))
+        let side = pins.scale < 1 ? largest : min(largest, NoiseCeilingRepair.longestTile)
         let edge = CGFloat(NoiseCeilingRepair.Radii(scale: pins.scale).near)
         let repair = try NoiseCeilingRepair(gpu: gpu)
         // As large for a frame's last tile as for its first, so that the pool keeps one set for them all.
@@ -131,10 +132,13 @@ public final class AppleRawDecoder: RawDecoder {
                                                          height: Int(min(CGFloat(side) + 2 * edge, prepared.extent.height)), pool: gpu.texturePool)
         for tile in Self.tiles(of: rect, side: side) {
             let seen = tile.insetBy(dx: -edge, dy: -edge).intersection(prepared.extent)
-            // Both started before either is waited for: Core Image decompresses the raw once for the two.
-            let tasks = [try start(prepared.image, seen, to: workspace.reduced.texture, at: .zero),
-                         try start(plain, seen, to: workspace.plain.texture, at: .zero)]
-            for task in tasks { _ = try task.waitUntilCompleted() }
+            // Both started before either is waited for: Core Image decompresses the raw once for the two. If one fails the other
+            // still ends before its texture goes back to the pool.
+            let tasks = [(prepared.image, workspace.reduced), (plain, workspace.plain)].map { image, output in
+                Result { try start(image, seen, to: output.texture, at: .zero) }
+            }
+            let ended = tasks.map { task in Result { _ = try task.get().waitUntilCompleted() } }
+            for result in ended { try result.get() }
             try repair.apply(workspace, seen: (Int(seen.width), Int(seen.height)),
                              origin: (Int(tile.minX - seen.minX), Int(tile.minY - seen.minY)), size: (Int(tile.width), Int(tile.height)),
                              scale: pins.scale, gain: exp2(pins.exposureGainStops + pins.modeExposureStops), to: output,

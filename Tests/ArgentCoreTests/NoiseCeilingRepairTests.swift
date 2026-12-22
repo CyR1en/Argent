@@ -191,6 +191,8 @@ struct NoiseCeilingSampleTests {
             let edge = 8
             // Core Image's rows run up from the bottom, and the trim is off the picture's bottom and right.
             let rowsOff = frame.height < plain.height ? pins.trimRows : 0
+            try #require(plain.width == apple.width && plain.height == apple.height && frame.width <= plain.width
+                && frame.height + rowsOff == plain.height && ours.count == frame.width * frame.height * 4)
             for y in edge..<(frame.height - edge) {
                 for x in edge..<(frame.width - edge) {
                     let clean = level(plain.halves, plain.width, x, y + rowsOff)
@@ -222,6 +224,7 @@ struct NoiseCeilingSampleTests {
         options.tileSize = 1024
         let tiled = try decoder.decode(Self.small, options: options)
         let (a, b) = (NoiseCeilingRepairTests.halves(whole.texture), NoiseCeilingRepairTests.halves(tiled.texture))
+        try #require(a.count == b.count)
         #expect(zip(a, b).allSatisfy { abs($0 - $1) <= 0.002 * max(1, abs($0)) })
 
         options.tileSize = nil
