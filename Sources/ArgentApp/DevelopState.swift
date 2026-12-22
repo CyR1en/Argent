@@ -1,4 +1,3 @@
-import AppKit
 import ArgentCore
 import ArgentRoll
 import Foundation
@@ -248,8 +247,6 @@ extension RollModel {
 
     func performDevelopPrimary() {
         guard canPerformDevelopPrimary else { return }
-        // A number typed out of range settles on the one the develop uses.
-        if let window = NSApp?.keyWindow, window.firstResponder is NSText { window.makeFirstResponder(nil) }
         switch developPrimary {
         case .develop, .developAgain:
             isIssueDetailsShown = false

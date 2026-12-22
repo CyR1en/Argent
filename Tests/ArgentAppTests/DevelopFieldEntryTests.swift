@@ -7,6 +7,7 @@ import Testing
 
 @MainActor @Observable private final class Draft {
     var output = OutputSettings(format: .jpeg, quality: 80)
+    var isDeveloping = false
     var folder = DevelopFolder(base: URL(fileURLWithPath: "/tmp/develop-fields", isDirectory: true), usesSubfolder: true, rollName: "2026-12-01")
 }
 
@@ -18,6 +19,7 @@ private struct Fields: View {
             DevelopFolderField(choice: $draft.folder) { _ in }
             QualityControl(output: $draft.output)
         }
+        .disabled(draft.isDeveloping)
         .frame(width: 320)
     }
 }
@@ -97,6 +99,23 @@ struct DevelopFieldEntryTests {
             #expect(draft.output.quality == 100)
             window.makeFirstResponder(nil)
             #expect(quality.stringValue == "100")
+        }
+    }
+
+    @Test(arguments: [("150", 100), ("", 80)])
+    func aFieldLeftInTheMiddleOfAnEntryShowsWhatTheDevelopUses(typed: String, used: Int) async throws {
+        try await withFields { draft, window, _, quality in
+            window.makeFirstResponder(quality)
+            let editor = try #require(quality.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(typed, replacementRange: NSRange(location: NSNotFound, length: 0))
+            #expect(quality.stringValue == typed)
+            for developing in [true, false] {
+                draft.isDeveloping = developing
+                try await settle(window)
+                #expect(quality.stringValue == String(used) && draft.output.quality == used)
+                #expect(quality.currentEditor() == nil)
+            }
         }
     }
 

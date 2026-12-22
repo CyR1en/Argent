@@ -578,6 +578,15 @@ import Testing
             await reopen()
             #expect(model.developDestination?.canonicalPath == destination.canonicalPath)
             #expect(model.developFolder.trashedName == nil)
+
+            // A folder moved out before its parent went to the Trash is still the roll's.
+            let rescued = base.deletingLastPathComponent().appendingPathComponent("Kept/2026-12-01", isDirectory: true)
+            try FileManager.default.createDirectory(at: rescued.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: destination, to: rescued)
+            try FileManager.default.moveItem(at: base, to: trash.appendingPathComponent(base.lastPathComponent, isDirectory: true))
+            await reopen()
+            #expect(model.developDestination?.canonicalPath == rescued.canonicalPath)
+            #expect(model.developFolder.trashedName == nil)
         }
     }
 }

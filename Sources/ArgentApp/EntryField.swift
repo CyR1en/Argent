@@ -49,6 +49,11 @@ struct EntryField: NSViewRepresentable {
             coordinator.known = text
             if field.stringValue != text { field.stringValue = text }
         }
+        if field.isEnabled, !environment.isEnabled {
+            // A develop turns its settings off, however it was started. A number typed out of range settles on the one it uses.
+            field.abortEditing()
+            coordinator.finish(field)
+        }
         field.isEnabled = environment.isEnabled
         field.textColor = NSColor(color)
         field.alignment = switch environment.multilineTextAlignment {

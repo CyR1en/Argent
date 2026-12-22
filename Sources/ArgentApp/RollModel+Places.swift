@@ -146,8 +146,8 @@ extension RollModel {
         let nested = bookmarks.usedSubfolder(folder, forRoll: roll.folder) ?? (recordedParent.standardizedFileURL == Self.argentDeveloped)
         let parent = nested ? bookmarks.destination(atPath: recordedParent.path) ?? recordedParent : nil
         let resolved = bookmarks.destination(atPath: folder.path, in: parent)
-        // A bookmark follows its folder into the Trash, where macOS lets the app write.
-        if [resolved ?? folder, parent].contains(where: { $0?.isInTrash == true }) {
+        // A bookmark follows its folder into the Trash, where macOS lets the app write. A folder found elsewhere has left its parent.
+        if resolved?.isInTrash ?? (folder.isInTrash || parent?.isInTrash == true) {
             releaseDestination()
             trashedDevelopFolder = folder.lastPathComponent
             return nil
