@@ -94,8 +94,7 @@ public enum AppleSegmentation {
     /// (S3: refines as well as Apple's scaled mask at a tenth to a fortieth of its bytes). The map spans the whole picture
     /// whatever its aspect. `.nothingFound` when Vision finds no instance, as on about 30 % of landscapes (R2: 21 of 70 frames).
     public static func subject(_ picture: Picture, source: SeedSource) throws -> SmartResult {
-        let request = VNGenerateForegroundInstanceMaskRequest()
-        request.revision = VNGenerateForegroundInstanceMaskRequestRevision1
+        let request = subjectRequest()
         try picture.handler().perform([request])
         var parameters = ["request.revision": String(subjectRevision)]
         guard let observation = request.results?.first, !observation.allInstances.isEmpty else {
@@ -130,10 +129,7 @@ public enum AppleSegmentation {
     /// so `.nothingFound` when no pixel reaches the selected level, 0.5, with the matte's largest value in its provenance.
     /// Vision also calls some things people that are not (R2: dogs, a flower, a faucet); the Subtract brush repairs those.
     public static func person(_ picture: Picture, source: SeedSource) throws -> SmartResult {
-        let request = VNGeneratePersonSegmentationRequest()
-        request.revision = VNGeneratePersonSegmentationRequestRevision1
-        request.qualityLevel = .accurate
-        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        let request = personRequest()
         try picture.handler().perform([request])
         guard let observation = request.results?.first else {
             throw MaskError.invalid("Vision's person segmentation returned no matte")
@@ -153,8 +149,7 @@ public enum AppleSegmentation {
     }
 
     public static func waterScore(_ picture: Picture) throws -> WaterScore {
-        let request = VNClassifyImageRequest()
-        request.revision = VNClassifyImageRequestRevision2
+        let request = waterRequest()
         try picture.handler().perform([request])
         let wanted = Set(WaterGate.identifiers)
         var labels: [String: Float] = [:]
@@ -162,6 +157,40 @@ public enum AppleSegmentation {
             labels[observation.identifier] = max(labels[observation.identifier] ?? 0, observation.confidence)
         }
         return WaterScore(labels: labels)
+    }
+
+    /// Pays what each request costs a process once, whatever it is shown: about 80 ms for Person, 60 for Subject and 10 for the
+    /// water gate, so a click after this only infers. A blank picture is enough, and what is found in it is dropped.
+    public static func warm() {
+        let side = 64
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let provider = CGDataProvider(data: Data(repeating: 255, count: side * side * 4) as CFData),
+              let image = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4, space: space,
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider,
+                                  decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let picture = try? Picture(image) else { return }
+        let requests: [VNRequest] = [subjectRequest(), waterRequest(), personRequest()]
+        for request in requests { try? picture.handler().perform([request]) }
+    }
+
+    private static func subjectRequest() -> VNGenerateForegroundInstanceMaskRequest {
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        request.revision = VNGenerateForegroundInstanceMaskRequestRevision1
+        return request
+    }
+
+    private static func personRequest() -> VNGeneratePersonSegmentationRequest {
+        let request = VNGeneratePersonSegmentationRequest()
+        request.revision = VNGeneratePersonSegmentationRequestRevision1
+        request.qualityLevel = .accurate
+        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        return request
+    }
+
+    private static func waterRequest() -> VNClassifyImageRequest {
+        let request = VNClassifyImageRequest()
+        request.revision = VNClassifyImageRequestRevision2
+        return request
     }
 
     static func plane(of buffer: CVPixelBuffer) throws -> (width: Int, height: Int, plane: [UInt8]) {

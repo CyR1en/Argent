@@ -91,6 +91,17 @@ private enum Make {
         #expect(picture.sha256.count == 64 && RasterID(hex: picture.sha256) != nil)
     }
 
+    @Test func warmingChangesNothingThatIsFound() throws {
+        let picture = try Make.picture()
+        let subject = try AppleSegmentation.subject(picture, source: Make.source), person = try AppleSegmentation.person(picture, source: Make.source)
+        let water = try AppleSegmentation.waterScore(picture)
+        AppleSegmentation.warm()
+        let subjectAgain = try AppleSegmentation.subject(picture, source: Make.source), personAgain = try AppleSegmentation.person(picture, source: Make.source)
+        #expect(subjectAgain.seed?.raster == subject.seed?.raster && subjectAgain.provenance == subject.provenance)
+        #expect(personAgain.seed?.raster == person.seed?.raster && personAgain.provenance == person.provenance)
+        #expect(try AppleSegmentation.waterScore(picture) == water)
+    }
+
     @Test func anEmptyResultIsAResult() throws {
         let picture = try Make.picture()
         let decision = WaterVeto.Decision(gate: WaterScore(labels: [:]), ran: false, fired: false, candidateShare: 0, removedPixels: 0,
