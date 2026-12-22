@@ -47,7 +47,7 @@ struct AgentStatusTests {
         service.state.jobs[unrelated.id] = unrelated
         service.state.jobs[first.id]?.completed = 1
 
-        let result = try #require(await service.dispatch(call, from: connection))
+        let result = try #require(await service.dispatch(call, from: connection, stage: .one))
         #expect(result.code == nil)
         #expect(result.pictures.isEmpty)
         #expect(Set(result.fields.keys) == [

@@ -16,7 +16,7 @@ passed = {
 required = {
     "cancellingPasteDuringPreparationLeavesTheTargetUntouched",
     "currentAutoDiscardsTheUnrenderablePinThatOtherBatchEditsRefuse",
-    "pasteOnlyAllSevenPartsKeepsTheMatchingPin",
+    "pasteOnlyAllEightPartsKeepsTheMatchingPin",
     "pasteOnlyRefusesToReturnAPinToItsUpdatedStock",
     "presetPasteRefusesToReturnAPinToItsUpdatedStock",
     "pasteAllRepinsToTheUpdatedStock",
