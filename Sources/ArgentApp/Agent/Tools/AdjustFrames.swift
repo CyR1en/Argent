@@ -5,32 +5,32 @@ import Foundation
 
 extension AgentToolHandler {
     static let adjustFrames = AgentToolHandler("adjust_frames") { call, context in
-        guard context.stage >= .two, call.arguments["references"] != nil else {
+        guard context.stage >= .two, call.arguments["references"] != nil || call.arguments["edits"] != nil else {
             return try await adjustOpenFrame(call, context)
         }
         if let issue = AgentCatalogue.batchAdjustmentInputError(call.arguments, stage: context.stage) { return issue }
         do {
-            let request = try BatchFrameAdjustment(call.arguments)
-            let model = context.model
+            let batch = try FrameAdjustments(call.arguments)
+            let model = context.model, references = context.state.references
             var aims: [URL: PrintAim]?
-            return try await AgentEditTransaction(context: context).runBatch(request.references, actionName: request.actionName,
-                needsAutoDescriptors: request.editsAdjustments && request.changesAutomaticControls,
-                needsSettledAuto: { request.editsAdjustments && model.manualEdits[$0.url] == nil },
-                validate: { try request.checkStock(in: model) },
+            return try await AgentEditTransaction(context: context).runBatch(batch.references, actionName: batch.actionName,
+                needsAutoDescriptors: batch.pinsUnderNewControls,
+                needsSettledAuto: { model.manualEdits[$0.url] == nil && batch.editsAdjustments(of: references.frameID(of: $0)) },
+                validate: { try batch.checkStocks(in: model) },
                 plan: { frame in
-                    if aims == nil, request.editsAdjustments, request.changesAutomaticControls {
+                    guard let id = references.frameID(of: frame) else { throw AgentCode.rollChanged }
+                    if aims == nil, batch.pinsUnderNewControls {
                         var proposedControls: [URL: FrameControls] = [:]
                         var pinningTargets: Set<URL> = []
-                        for reference in request.references {
-                            guard let target = try? context.state.references.resolve(reference, in: model, forWrite: true),
+                        for reference in batch.references {
+                            guard let target = try? references.resolve(reference, in: model, forWrite: true),
                                   !model.agentFrameHasGesture(target),
                                   model.manualLoaded.contains(target.url),
                                   model.heldManualEdits[target.url] == nil,
                                   model.adjustmentIssue(for: target) == nil,
                                   model.analysis(for: target) != nil,
                                   model.manualReadySources[target.url]?.source == SourceStamp.of(target.url),
-                                  let targetValues = try? request.applying(to: model.manualAdjustments(for: target), for: target),
-                                  let targetOwn = try? request.look(for: target, in: model)
+                                  let (targetValues, targetOwn) = try? batch.edited(target, id: reference.frameID, in: model)
                             else { continue }
                             let proposedEdit: ManualEdit? = if var existing = model.manualEdits[target.url] {
                                 { existing.adjustments = targetValues; return existing.isEmpty ? nil : existing }()
@@ -47,8 +47,7 @@ extension AgentToolHandler {
                             ? [:]
                             : model.autoAims(applying: proposedControls, pinning: pinningTargets)
                     }
-                    let values = try request.applying(to: model.manualAdjustments(for: frame), for: frame)
-                    let own = try request.look(for: frame, in: model)
+                    let (values, own) = try batch.edited(frame, id: id, in: model)
                     return try model.agentFrameEdit(for: frame, values: values, own: own, autoAim: aims?[frame.url])
                 })
         } catch let refusal as AgentFrameEditRefusal {
@@ -218,8 +217,113 @@ private struct OpenFrameAdjustment {
     }
 }
 
-private struct BatchFrameAdjustment {
+/// A call on several frames, as one edit for each. `references` gives every frame the edit beside it. An entry of `edits`
+/// adds groups of its own to that.
+private struct FrameAdjustments {
+    private struct Edit {
+        let adjustment: FrameAdjustment
+        let place: Place
+    }
+
+    private struct Place {
+        var entry = "arguments"
+        var groups: Set<String> = []
+
+        /// Names a refused field where the call gave it: in the frame's entry, or beside `edits`.
+        func naming<Output>(_ body: () throws -> Output) throws -> Output {
+            do {
+                return try body()
+            } catch var refusal as AgentFrameEditRefusal {
+                guard case .string(let field)? = refusal.fields["field"] else { throw refusal }
+                let names = field.split(separator: ".").dropFirst()
+                if let group = names.first, groups.contains(String(group)) {
+                    refusal.fields["field"] = .string(([entry] + names.map(String.init)).joined(separator: "."))
+                }
+                throw refusal
+            }
+        }
+    }
+
     let references: [AgentFrameReference]
+    private let edits: [Edit]
+    private let positions: [UUID: Int]
+
+    init(_ arguments: AgentObject) throws {
+        var shared = arguments
+        shared["references"] = nil
+        shared["edits"] = nil
+        if case .array(let targets)? = arguments["references"] {
+            references = try targets.map { try AgentFrameReference($0) }
+            edits = [Edit(adjustment: try Self.adjustment([:], beside: shared), place: Place())]
+            positions = Dictionary(references.map { ($0.frameID, 0) }, uniquingKeysWith: { first, _ in first })
+            return
+        }
+        guard case .array(let entries)? = arguments["edits"] else { throw AgentCode.invalidArguments }
+        var references: [AgentFrameReference] = [], edits: [Edit] = [], positions: [UUID: Int] = [:]
+        for (index, entry) in entries.enumerated() {
+            guard var own = entry.editObject, let target = own.removeValue(forKey: "reference") else { throw AgentCode.invalidArguments }
+            let reference = try AgentFrameReference(target)
+            let place = Place(entry: "arguments.edits[\(index)]", groups: Set(own.keys))
+            guard positions.updateValue(index, forKey: reference.frameID) == nil else {
+                throw AgentFrameEditRefusal(.frameGivenTwice, field: "\(place.entry).reference")
+            }
+            guard !own.isEmpty || !shared.isEmpty else { throw AgentFrameEditRefusal(.entryWithoutEdit, field: place.entry) }
+            edits.append(Edit(adjustment: try place.naming { try Self.adjustment(own, beside: shared) }, place: place))
+            references.append(reference)
+        }
+        self.references = references
+        self.edits = edits
+        self.positions = positions
+    }
+
+    private static func adjustment(_ own: AgentObject, beside shared: AgentObject) throws -> FrameAdjustment {
+        if let group = own.keys.sorted().first(where: { shared[$0] != nil }) {
+            throw AgentFrameEditRefusal(.groupGivenTwice, field: "arguments.\(group)")
+        }
+        let groups = shared.merging(own) { _, own in own }
+        for group in ["light", "presence", "balance"] {
+            let offset = "\(group)_offset"
+            guard let values = groups[group]?.editObject, let offsets = groups[offset]?.editObject,
+                  let control = values.keys.sorted().first(where: { offsets[$0] != nil }) else { continue }
+            let given = own[offset] == nil && own[group] != nil ? group : offset
+            throw AgentFrameEditRefusal(.valueAndOffset, field: "arguments.\(given).\(control)")
+        }
+        return try FrameAdjustment(groups)
+    }
+
+    /// Whether a frame can take a first Automatic pin while a frame's film controls change, here or on another frame.
+    var pinsUnderNewControls: Bool {
+        edits.contains { $0.adjustment.editsAdjustments } && edits.contains { $0.adjustment.changesAutomaticControls }
+    }
+
+    func editsAdjustments(of frame: UUID?) -> Bool {
+        edit(of: frame)?.adjustment.editsAdjustments ?? false
+    }
+
+    func actionName(_ count: Int) -> String {
+        FrameAdjustment.actionName(edits.map(\.adjustment), count)
+    }
+
+    @MainActor
+    func checkStocks(in model: RollModel) throws {
+        for edit in edits { try edit.place.naming { try edit.adjustment.checkStock(in: model) } }
+    }
+
+    @MainActor
+    func edited(_ frame: Frame, id: UUID, in model: RollModel) throws -> (values: ManualAdjustments, own: FrameControls) {
+        guard let edit = edit(of: id) else { throw AgentCode.internalError }
+        return try edit.place.naming {
+            (try edit.adjustment.applying(to: model.manualAdjustments(for: frame), for: frame),
+             try edit.adjustment.look(for: frame, in: model))
+        }
+    }
+
+    private func edit(of frame: UUID?) -> Edit? {
+        frame.flatMap { positions[$0] }.map { edits[$0] }
+    }
+}
+
+private struct FrameAdjustment {
     private let light: AgentObject
     private let presence: AgentObject
     private let lightOffset: AgentObject
@@ -232,10 +336,6 @@ private struct BatchFrameAdjustment {
     private let own: AgentObject
 
     init(_ arguments: AgentObject) throws {
-        guard arguments["reference"] == nil, case .array(let targets) = arguments["references"] else {
-            throw AgentCode.invalidArguments
-        }
-        references = try targets.map { try AgentFrameReference($0) }
         light = arguments["light"]?.editObject ?? [:]
         presence = arguments["presence"]?.editObject ?? [:]
         lightOffset = arguments["light_offset"]?.editObject ?? [:]
@@ -250,10 +350,6 @@ private struct BatchFrameAdjustment {
         lens = try LensPatch(arguments["lens"]?.editObject ?? [:])
         geometry = try (arguments["geometry"]?.editObject).map(AgentGeometryPatch.init)
         own = arguments["look"]?.editObject ?? [:]
-        guard Set(light.keys).isDisjoint(with: lightOffset.keys), Set(presence.keys).isDisjoint(with: presenceOffset.keys),
-              Set(balance.keys).isDisjoint(with: balanceOffset.keys) else {
-            throw AgentCode.invalidArguments
-        }
     }
 
     var editsAdjustments: Bool {
@@ -266,9 +362,10 @@ private struct BatchFrameAdjustment {
             || own["monochrome_filter"] != nil || own["paper_grade"] != nil
     }
 
-    func actionName(_ count: Int) -> String {
-        let lightKeys = Set(light.keys).union(lightOffset.keys)
-        let presenceKeys = Set(presence.keys).union(presenceOffset.keys)
+    static func actionName(_ edits: [Self], _ count: Int) -> String {
+        let lightKeys = Set(edits.flatMap { [$0.light, $0.lightOffset] }.flatMap(\.keys))
+        let presenceKeys = Set(edits.flatMap { [$0.presence, $0.presenceOffset] }.flatMap(\.keys))
+        let balanceKeys = Set(edits.flatMap { [$0.balance, $0.balanceOffset] }.flatMap(\.keys))
         var groups: [String] = []
         if !lightKeys.isEmpty {
             let single = ManualAdjustments.Control.allCases.first { lightKeys.contains($0.rawValue) }
@@ -278,12 +375,11 @@ private struct BatchFrameAdjustment {
             let single = Presence.Control.allCases.first { presenceKeys.contains($0.rawValue) }
             groups.append(presenceKeys.count == 1 ? single?.title ?? "Presence" : "Presence")
         }
-        let balanceKeys = Set(balance.keys).union(balanceOffset.keys)
         if !balanceKeys.isEmpty { groups.append(AgentFrameValues.balanceTitle(balanceKeys)) }
-        if !curves.isEmpty { groups.append("Curve") }
-        if !lens.isEmpty { groups.append("Lens") }
-        if geometry != nil { groups.append("Geometry") }
-        if !own.isEmpty { groups.append("Look") }
+        if edits.contains(where: { !$0.curves.isEmpty }) { groups.append("Curve") }
+        if edits.contains(where: { !$0.lens.isEmpty }) { groups.append("Lens") }
+        if edits.contains(where: { $0.geometry != nil }) { groups.append("Geometry") }
+        if edits.contains(where: { !$0.own.isEmpty }) { groups.append("Look") }
         let label = groups.count == 1 ? groups[0] : "Adjustments"
         return "Agent: \(label) on \(count) \(count == 1 ? "Frame" : "Frames")"
     }
@@ -371,9 +467,10 @@ private struct BatchFrameAdjustment {
         if !balance.isEmpty || !balanceOffset.isEmpty {
             try AgentFrameValues.checkBalance(on: model.installedStocks[safe: have], field: balance.isEmpty ? "balance_offset" : "balance")
         }
-        if (result.monochromeFilter != nil && own["monochrome_filter"] != nil)
-            || (result.paperGrade != nil && own["paper_grade"] != nil) {
-            guard model.installedStocks[safe: have]?.monochrome != nil else { throw AgentCode.invalidArguments }
+        let grayOnly = result.monochromeFilter != nil && own["monochrome_filter"] != nil ? "monochrome_filter"
+            : result.paperGrade != nil && own["paper_grade"] != nil ? "paper_grade" : nil
+        if let grayOnly, model.installedStocks[safe: have]?.monochrome == nil {
+            throw AgentFrameEditRefusal(code: .invalidArguments, fields: ["field": .string("arguments.look.\(grayOnly)")])
         }
         return result
     }

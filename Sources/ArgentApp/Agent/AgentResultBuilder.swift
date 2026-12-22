@@ -65,6 +65,10 @@ enum AgentResultBuilder {
         case retryAdjustmentPreparation = "Ask the person to use Retry in this frame’s Adjust inspector. Read the frame again if preparation succeeds."
         case balanceOnMonochrome = "This frame's stock is black-and-white, where Warmth and Magenta have no effect. Leave balance out for this frame."
         case cropShapeDoesNotFit = "No crop of that shape fits this frame. Use a shape nearer the frame's own, or less straighten or warp."
+        case groupGivenTwice = "Give this group beside edits for every frame, or in each entry that needs it."
+        case valueAndOffset = "Send a value or an offset for this control, not both."
+        case entryWithoutEdit = "Give this entry an edit group, or send one beside edits for every frame."
+        case frameGivenTwice = "Give each frame one entry."
         case subfolderName = "Use one folder name, without slashes, colons or a leading period."
         case formatHasNoQuality = "TIFF has no quality setting. Leave quality out."
         case cropLeavesPicture = "Keep crop inside the transformed image, omit crop to auto-constrain, or set constrain_to_image to false."
@@ -73,7 +77,8 @@ enum AgentResultBuilder {
             switch self {
             case .restoringRoll: .notReady
             case .retryAdjustmentPreparation: .sourceUnavailable
-            case .balanceOnMonochrome, .cropShapeDoesNotFit, .subfolderName, .formatHasNoQuality: .invalidArguments
+            case .balanceOnMonochrome, .cropShapeDoesNotFit, .groupGivenTwice, .valueAndOffset, .entryWithoutEdit, .frameGivenTwice,
+                 .subfolderName, .formatHasNoQuality: .invalidArguments
             case .cropLeavesPicture: .outOfRange
             default: .appBusy
             }
@@ -205,8 +210,13 @@ enum AgentResultBuilder {
         if names.count > 1, names.first == "arguments" { names.removeFirst() }
         var schema = tool.inputSchema
         for name in names {
-            guard let field = schema.properties?[String(name)], field.stage <= stage else { return nil }
+            let parts = name.split(separator: "[", omittingEmptySubsequences: false)
+            guard let field = schema.properties?[String(parts[0])], field.stage <= stage else { return nil }
             schema = field.schema
+            for index in parts.dropFirst() {
+                guard index.last == "]", Int(index.dropLast()) != nil, let item = schema.subschemas["items"] else { return nil }
+                schema = item
+            }
         }
         return schema
     }
