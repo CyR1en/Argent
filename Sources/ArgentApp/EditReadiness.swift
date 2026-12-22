@@ -186,20 +186,25 @@ final class EditReadiness {
 
     /// Looks once with observation, and again a turn after anything it read changes, as `RollModel.followMenuState` does.
     private func follow() {
-        guard let model else { return }
-        #if DEBUG
-        let start = clock.now
-        defer { ReadyProbe.tookOnMain(clock.now - start) }
-        #endif
-        let seen = withObservationTracking { Seen(model) } onChange: { [weak self] in
-            Task { @MainActor [weak self] in self?.follow() }
+        look { model in
+            withObservationTracking { Seen(model) } onChange: { [weak self] in
+                Task { @MainActor [weak self] in self?.follow() }
+            }
         }
-        look(at: seen)
     }
 
-    func refresh() {
+    func refresh() { look { Seen($0) } }
+
+    private func look(_ see: (RollModel) -> Seen) {
         guard let model else { return }
-        look(at: Seen(model))
+        #if DEBUG
+        let start = clock.now, before = (target, wasPanelShown, held)
+        defer {
+            ReadyProbe.tookOnMain(clock.now - start, for: target != before.0 ? .frame : wasPanelShown != before.1 ? .panel
+                : held != before.2 ? .holding : .other)
+        }
+        #endif
+        look(at: see(model))
     }
 
     func pressureChanged(isHigh: Bool) {
@@ -440,11 +445,12 @@ enum ReadyProbe {
         case frame, panel, picture, masks, kernels, snap, crop, engine, size
     }
 
+    /// What a look on the main actor was for.
+    enum Look: String, CaseIterable, Sendable { case frame, panel, holding, other }
+
     struct Marks: Sendable {
         var times: [Part: (frame: URL?, time: CFTimeInterval)] = [:]
-        var looks = 0
-        var spent = Duration.zero
-        var longest = Duration.zero
+        var looks: [Look: (count: Int, longest: Duration)] = [:]
         var watching = UUID()
     }
 
@@ -461,15 +467,12 @@ enum ReadyProbe {
 
     static func drop(_ parts: [Part]) { state.withLock { for part in parts { $0.times[part] = nil } } }
 
-    static func tookOnMain(_ time: Duration) {
+    static func tookOnMain(_ time: Duration, for look: Look) {
         state.withLock {
-            $0.looks += 1
-            $0.spent += time
-            $0.longest = max($0.longest, time)
+            let had = $0.looks[look] ?? (0, .zero)
+            $0.looks[look] = (had.count + 1, max(had.longest, time))
         }
     }
-
-    static func resetMain() { state.withLock { $0.looks = 0; $0.spent = .zero; $0.longest = .zero } }
 
     /// The engine tells its state and not its size, so the size is ready from when the state last became ready to stay.
     static func watch(_ steps: any RemovalSteps, compiles: Bool) {
@@ -523,13 +526,15 @@ extension EditReadiness {
         func at(_ part: ReadyProbe.Part) -> CFTimeInterval? {
             marks.times[part].flatMap { $0.frame == nil || $0.frame == frame.url ? $0.time : nil }
         }
-        let film = at(.frame).flatMap { opened in FrameShowProbe.shown.first { $0.frame == frame.url && $0.time >= opened - 1 }?.time }
+        let films = at(.frame).map { opened in FrameShowProbe.shown.filter { $0.frame == frame.url && $0.time >= opened - 1 } } ?? []
         let parts = ReadyProbe.Part.allCases.filter { $0 != .panel && $0 != .frame }.map { "\($0.rawValue) \(ms(at($0)))" }
         let last = wanted().compactMap(at).max()
         var line = "\(frame.name): ms from \(panel == nil ? "the frame's opening, the panel is not shown" : "the panel's showing"): "
-            + "frame \(ms(at(.frame))), film \(ms(film)), " + parts.joined(separator: ", ") + " | all ready \(ms(last))"
+            + "frame \(ms(at(.frame))), film \(ms(films.first?.time)), refined \(ms(films.first { $0.refined }?.time)), " + parts.joined(separator: ", ") + " | all ready \(ms(last))"
             + " | holding masks \(held.masks), remove \(held.remove), frame \(held.readiesFrame)"
-            + String(format: " | main actor: %d looks, longest %.3f ms, all %.3f ms", marks.looks, marks.longest.milliseconds, marks.spent.milliseconds)
+            + " | main actor, longest look for " + ReadyProbe.Look.allCases.compactMap { look in
+                marks.looks[look].map { String(format: "%@ %.3f ms of %d", look.rawValue, $0.longest.milliseconds, $0.count) }
+            }.joined(separator: ", ")
             + " | footprint \(DevelopBudget.footprint() >> 20) MB"
         if uses { line += " | " + (await used(model, frame: frame)) }
         return line
