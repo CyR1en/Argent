@@ -87,6 +87,11 @@ struct QuickDevelopSheet: View {
                     Text(verbatim: agentFrameNames)
                         .foregroundStyle(Graphite.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let suggestion = question?.suggestion {
+                        Text(verbatim: "Suggested settings: \(suggestion)")
+                            .foregroundStyle(Graphite.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if replacementReview?.changed == true {
                         Text("The list of files to replace has changed. Review the destination and choose Develop again.")
                             .foregroundStyle(Graphite.text)

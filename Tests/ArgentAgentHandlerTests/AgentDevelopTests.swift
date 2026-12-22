@@ -163,6 +163,106 @@ struct AgentDevelopTests {
         }
     }
 
+    @Test func aSuggestedOutputFillsInTheQuestionAndLeavesThePersonsOwnSettings() async throws {
+        try await withRoll { _, model, service in
+            model.output = OutputSettings(format: .heic, size: .instagramFeed, space: .displayP3, grain: .off, quality: 71, halation: 40)
+            let output = model.output, folder = model.developFolder
+            let connection = try await grant(service)
+            _ = try jobID(#require(await ask(service, connection, output: [
+                "format": .string("jpeg"), "long_edge_px": .integer(1600), "subfolder": .string("Instagram"),
+            ])))
+            let question = try #require(model.agentDevelopQuestion)
+            var expected = output
+            expected.format = .jpeg
+            expected.size = .custom(try #require(OutputSettings.Size.LongEdge(1600)))
+            #expect(question.draft.output == expected)
+            #expect(question.draft.folder.destination == folder.base.appendingPathComponent("Instagram", isDirectory: true))
+            #expect(question.suggestion == "JPEG · 1600 px long edge · Subfolder “Instagram”")
+
+            var changed = question.draft
+            changed.output.size = .full
+            changed.folder.usesSubfolder = false
+            question.updateDraft(changed)
+            #expect(question.draft.output.size == .full && question.draft.folder.destination == folder.base)
+            #expect(question.suggestion == "JPEG · 1600 px long edge · Subfolder “Instagram”")
+            #expect(model.output == output && model.developFolder == folder)
+            question.decline()
+
+            _ = try jobID(#require(await ask(service, connection, output: [
+                "long_edge_px": .null, "quality": .integer(90), "color_space": .string("adobeRGB"),
+            ])))
+            let second = try #require(model.agentDevelopQuestion)
+            expected = output
+            expected.size = .full
+            expected.quality = 90
+            expected.space = .adobeRGB
+            #expect(second.draft.output == expected && second.draft.folder == folder)
+            second.decline()
+
+            _ = try jobID(#require(await ask(service, connection)))
+            #expect(model.agentDevelopQuestion?.suggestion == nil)
+            #expect(model.agentDevelopQuestion?.draft.output == output)
+        }
+    }
+
+    @Test func aSuggestedOutputIsRefusedByItsOwnField() async throws {
+        try await withRoll { _, model, service in
+            let connection = try await grant(service)
+            func refuse(_ output: AgentObject, _ code: AgentCode, _ field: String) async throws -> String {
+                let result = try #require(await ask(service, connection, output: output))
+                #expect(result.code == code, "\(output)")
+                #expect(result.fields["field"] == .string(field), "\(output)")
+                return try agentTestString(result.fields["next"])
+            }
+            let long = String(repeating: "n", count: AgentCatalogue.resultLabelMaximum + 1)
+            for name in ["", " ", ".", "..", ".hidden", "a/b", "../up", "a:b", "a\\b", " padded", "line\nbreak", "flip\u{202E}gpj", "nul\0", long] {
+                let next = try await refuse(["subfolder": .string(name)], .invalidArguments, "output.subfolder")
+                #expect(next.contains("one folder name"))
+            }
+            #expect(try await refuse(["format": .string("tiff16"), "quality": .integer(90)], .invalidArguments, "output.quality")
+                .contains("TIFF has no quality"))
+            _ = try await refuse(["format": .string("png")], .invalidArguments, "output.format")
+            _ = try await refuse(["color_space": .string("srgb")], .invalidArguments, "output.color_space")
+            _ = try await refuse(["quality": .integer(101)], .outOfRange, "output.quality")
+            _ = try await refuse(["quality": .number(90.5)], .invalidArguments, "output.quality")
+            _ = try await refuse(["long_edge_px": .integer(0)], .outOfRange, "output.long_edge_px")
+            _ = try await refuse(["long_edge_px": .integer(16_385)], .outOfRange, "output.long_edge_px")
+            #expect(await ask(service, connection, output: ["folder": .string("/tmp")])?.code == .invalidArguments)
+            let schema = try #require(AgentCatalogue.tools(at: .three).first { $0.name == "develop" }).inputSchema.json(at: .three)
+            let folder = MCPValidation.validate(.object(["target": .object(["scope": .string("shown")]),
+                                                         "output": .object(["folder": .string("/tmp")])]), against: schema)
+            #expect(folder?.field == "arguments.output.folder")
+            _ = try await refuse([:], .invalidArguments, "output")
+            #expect(model.agentDevelopQuestion == nil && service.state.jobs.isEmpty)
+        }
+    }
+
+    @Test func aDevelopNamesTheFolderThatHoldsItsFilesAndNeverItsPath() async throws {
+        try await withRoll { fixture, model, service in
+            let connection = try await grant(service)
+            let opening = try #require(service.state.openingID), frame = try #require(model.roll?.frames.first)
+            let parent = fixture.root.appendingPathComponent("Private Client", isDirectory: true)
+            let account = RollModel.userHome.lastPathComponent
+            @MainActor func folderName(_ destination: URL?, _ outcome: AgentDevelopJob.Outcome) async throws -> AgentValue? {
+                let id = UUID()
+                service.state.jobs[id] = AgentDevelopJob(id: id, connectionID: connection, openingID: opening, total: 1,
+                                                        phase: .done, completed: 1, outcomes: [outcome], destination: destination)
+                let result = try #require(await poll(id, service, connection))
+                let wire = String(decoding: try JSONEncoder().encode(result.fields), as: UTF8.self)
+                #expect(!wire.contains("Private Client") && !wire.contains(fixture.root.lastPathComponent))
+                #expect(!wire.contains(account))
+                return result.fields["folder_name"]
+            }
+            let written = AgentDevelopJob.Outcome(frame: frame.url, outcome: .developed(parent.appendingPathComponent("Instagram/A.jpg")))
+            #expect(try await folderName(parent.appendingPathComponent("Instagram", isDirectory: true), written) == .string("Instagram"))
+            #expect(try await folderName(parent.appendingPathComponent("Two\nlines"), written) == .string("Two lines"))
+            #expect(try await folderName(RollModel.userHome, written) == nil)
+            #expect(try await folderName(URL(fileURLWithPath: "/"), written) == nil)
+            #expect(try await folderName(nil, written) == nil)
+            #expect(try await folderName(parent.appendingPathComponent("Instagram"), .init(frame: frame.url, outcome: .stopped)) == nil)
+        }
+    }
+
     @Test func anUnansweredAskExpiresWhenTheSwitchOrOpeningChanges() async throws {
         try await withRoll { fixture, model, service in
             let connection = try await grant(service)
@@ -195,6 +295,7 @@ struct AgentDevelopTests {
             let review = try #require(question.replacementReview)
             question.approve(reviewing: review.files)
             #expect(service.state.jobs[id]?.phase == .preparing)
+            #expect(service.state.jobs[id]?.destination == question.draft.folder.destination)
             let task = try #require(model.developTask)
             service.disconnect(connection)
             #expect(model.developTask != nil && service.state.jobs[id]?.phase == .preparing)
@@ -346,11 +447,12 @@ struct AgentDevelopTests {
     }
 
     private func ask(_ service: AgentService, _ connection: UUID, scope: String = "shown",
-                     frames: [AgentValue]? = nil) async -> AgentToolResult? {
+                     frames: [AgentValue]? = nil, output: AgentObject? = nil) async -> AgentToolResult? {
         var target: AgentObject = ["scope": .string(scope)]
         target["frames"] = frames.map(AgentValue.array)
-        return await service.dispatch(AgentCall(tool: "develop", arguments: ["target": .object(target)]),
-                                      from: connection, stage: .three)
+        var arguments: AgentObject = ["target": .object(target)]
+        arguments["output"] = output.map(AgentValue.object)
+        return await service.dispatch(AgentCall(tool: "develop", arguments: arguments), from: connection, stage: .three)
     }
 
     private func poll(_ id: UUID, _ service: AgentService, _ connection: UUID) async -> AgentToolResult? {
