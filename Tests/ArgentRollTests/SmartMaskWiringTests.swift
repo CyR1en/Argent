@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import Synchronization
 import Testing
 @testable import ArgentCore
 @testable import ArgentRoll
@@ -133,6 +134,59 @@ import Testing
         let top = try wiringLightness(masked, 0..<0.1) - wiringLightness(plain, 0..<0.1)
         let bottom = try wiringLightness(masked, 0.85..<1) - wiringLightness(plain, 0.85..<1)
         #expect(top < -3 && abs(bottom) < 0.5, "top \(top), bottom \(bottom)")
+    }
+
+    private static func engine(models folder: URL?, in support: URL) throws -> (BundledSmartMasks, MaskInference) {
+        let films = try SubjectClickTests.film(in: support)
+        let engine = BundledSmartMasks(films: films, models: MaskModels(directory: folder, ledgerFile: support.appendingPathComponent("ledger.json")), app: "tests")
+        return (engine, MaskInference(engine: engine, turns: films.decodeTurns))
+    }
+
+    private static func loaded(_ models: MaskModels) async -> [BundledMaskModel] {
+        var loaded: [BundledMaskModel] = []
+        for model in BundledMaskModel.allCases { if await models.isLoaded(model) { loaded.append(model) } }
+        return loaded
+    }
+
+    @Test func warmingWithoutTheModelsLoadsNothingAndReturns() async throws {
+        let support = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let (engine, inference) = try Self.engine(models: nil, in: support)
+        await inference.warm()
+        #expect(await Self.loaded(engine.models).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: engine.models.ledgerFile.path))
+        inference.cool()
+        await inference.waitUntilIdle()
+        #expect(inference.statistics.unloads == 0)
+    }
+
+    @Test(.enabled(if: MaskCanary.enabled && FileManager.default.fileExists(atPath: MaskCanary.sample.path)))
+    func aWarmClickPreparesNothingAndFindsWhatAColdOneDoes() async throws {
+        let support = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let (engine, inference) = try Self.engine(models: MaskCanary.models, in: support)
+        let frame = try await SubjectClickTests.frame()
+        await inference.warm()
+        #expect(!engine.models.needsPreparation, "prepared as part of it")
+        #expect(await Self.loaded(engine.models) == MaskModels.keptModels)
+        func click(_ kind: SmartKind) async throws -> SmartSeed {
+            let preparing = Mutex(false)
+            let outcome = await inference.ask(kind, on: frame, sourceSHA256: String(repeating: "0", count: 64), lens: .default) { stage in
+                if case .preparing = stage { preparing.withLock { $0 = true } }
+            }.outcome.value
+            #expect(!preparing.withLock { $0 })
+            guard case .found(let seed, _) = outcome else { throw CocoaError(.featureUnsupported, userInfo: ["outcome": "\(outcome)"]) }
+            return seed
+        }
+        let warm = [try await click(.sky), try await click(.subject)]
+        #expect(await Self.loaded(engine.models) == MaskModels.keptModels, "a click takes back what it loaded itself, and only that")
+        inference.cool()
+        await inference.waitUntilIdle()
+        #expect(await Self.loaded(engine.models).isEmpty)
+        inference.forget(frame.url)
+        let cold = [try await click(.sky), try await click(.subject)]
+        #expect(warm.map(\.raster) == cold.map(\.raster) && warm.map(\.edge) == cold.map(\.edge))
+        #expect(await Self.loaded(engine.models).isEmpty)
     }
 }
 

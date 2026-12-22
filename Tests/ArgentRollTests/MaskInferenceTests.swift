@@ -19,6 +19,9 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
     var releasesModels = false
     private var held: [CheckedContinuation<Void, Never>] = []
     var stages: [SmartStage] = [.finding]
+    var warmSteps = 3, stepsTaken = 0, stepsRunning = 0
+    var holdsWarmSteps = false
+    private var heldSteps: [CheckedContinuation<Void, Never>] = []
 
     func availability(of kind: SmartKind) -> SmartAvailability { .available }
     var pins: SmartModelPins { SmartModelPins() }
@@ -62,6 +65,33 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
     func releasePictures() {}
 
     func takeReleasedModels() -> Bool { lock.withLock { releasesModels } }
+
+    func warm(stopped: @escaping @Sendable () -> Bool, giveWay: @escaping @Sendable () async -> Void) async {
+        for _ in 0..<lock.withLock({ skyLoaded ? 0 : warmSteps }) {
+            await giveWay()
+            guard !stopped() else { return }
+            lock.withLock {
+                stepsTaken += 1
+                stepsRunning += 1
+            }
+            if lock.withLock({ holdsWarmSteps }) { await withCheckedContinuation { continuation in lock.withLock { heldSteps.append(continuation) } } }
+            lock.withLock {
+                stepsRunning -= 1
+                skyLoaded = true
+            }
+        }
+    }
+
+    func releaseStep() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            defer { heldSteps = [] }
+            return heldSteps
+        }
+        for continuation in waiting { continuation.resume() }
+    }
+
+    var heldStepCount: Int { lock.withLock { heldSteps.count } }
+    var steps: (taken: Int, running: Int) { lock.withLock { (stepsTaken, stepsRunning) } }
 
     func release() {
         let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
@@ -358,6 +388,144 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
         queue.forget(frame.url)
         _ = await queue.ask(.subject, on: frame, sourceSHA256: "abc", lens: .default).outcome.value
         #expect(queue.statistics.unloads == 2)
+    }
+
+    private func until(_ condition: @Sendable () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        try #require(condition())
+    }
+
+    @Test func whatIsWarmStaysThroughTheTabAndGoesWhenItIsCooled() async throws {
+        let (frame, folder) = try frame()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let engine = FakeSmartEngine(), queue = MaskInference(engine: engine, turns: DecodeTurns())
+        await queue.warm()
+        #expect(engine.skyLoaded && engine.steps.taken == 3)
+        await queue.warm()
+        #expect(engine.steps.taken == 3)
+        _ = await queue.ask(.sky, on: frame, sourceSHA256: "abc", lens: .default).outcome.value
+        #expect(engine.skyLoaded, "a click with no tab open leaves a warm model where it is")
+        queue.tabOpened()
+        queue.tabClosed()
+        await queue.waitUntilIdle()
+        #expect(engine.skyLoaded && engine.unloads == 0)
+        queue.tabOpened()
+        queue.cool()
+        await queue.waitUntilIdle()
+        #expect(engine.skyLoaded, "the tab still needs it")
+        queue.tabClosed()
+        await queue.waitUntilIdle()
+        #expect(!engine.skyLoaded && engine.unloads == 1)
+        await queue.warm()
+        queue.cool()
+        queue.cool()
+        await queue.waitUntilIdle()
+        #expect(!engine.skyLoaded && engine.unloads == 2 && queue.statistics.unloads == 2)
+    }
+
+    @Test func callsToWarmShareOneRunAndOnlyTheLastToLeaveStopsIt() async throws {
+        let engine = FakeSmartEngine(), queue = MaskInference(engine: engine, turns: DecodeTurns())
+        engine.holdsWarmSteps = true
+        let first = Task { await queue.warm() }
+        try await until { engine.heldStepCount == 1 }
+        let second = Task { await queue.warm() }
+        try await until { queue.warmCalls == 2 }
+        first.cancel()
+        engine.lock.withLock { engine.holdsWarmSteps = false }
+        engine.releaseStep()
+        await first.value
+        await second.value
+        #expect(engine.steps.taken == 3 && engine.skyLoaded)
+        let late = Task { await queue.warm() }
+        late.cancel()
+        await late.value
+        await queue.waitUntilIdle()
+        #expect(engine.skyLoaded, "what was finished before is not the late call's to let go")
+
+        queue.cool()
+        await queue.waitUntilIdle()
+        engine.lock.withLock { engine.holdsWarmSteps = true }
+        let alone = Task { await queue.warm() }
+        try await until { engine.heldStepCount == 1 }
+        alone.cancel()
+        engine.releaseStep()
+        await alone.value
+        await queue.waitUntilIdle()
+        #expect(engine.steps.taken == 4 && !engine.skyLoaded, "stopped after the step in flight, and let go")
+    }
+
+    @Test func aClickOvertakesTheWarmingWhichWaitsForIt() async throws {
+        let (frame, folder) = try frame()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let engine = FakeSmartEngine(), queue = MaskInference(engine: engine, turns: DecodeTurns())
+        engine.holdsWarmSteps = true
+        let warming = Task { await queue.warm() }
+        try await until { engine.heldStepCount == 1 }
+        guard case .found = await queue.ask(.person, on: frame, sourceSHA256: "abc", lens: .default).outcome.value else { Issue.record("not found"); return }
+        #expect(engine.steps.taken == 1 && engine.steps.running == 1, "the click was answered with the first step still running")
+
+        engine.lock.withLock { (engine.holds, engine.holdsWarmSteps) = (true, false) }
+        let click = queue.ask(.sky, on: frame, sourceSHA256: "abc", lens: .default)
+        try await until { engine.heldCount == 1 }
+        engine.releaseStep()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(engine.steps.taken == 1 && engine.steps.running == 0, "no step begins beside a click")
+        engine.release()
+        _ = await click.outcome.value
+        await warming.value
+        #expect(engine.steps.taken == 3 && engine.skyLoaded)
+    }
+
+    @Test func aDevelopStopsTheWarmingAndGetsTheMemoryBack() async throws {
+        let engine = FakeSmartEngine(), turns = DecodeTurns(), queue = MaskInference(engine: engine, turns: turns)
+        engine.holdsWarmSteps = true
+        let warming = Task { await queue.warm() }
+        try await until { engine.heldStepCount == 1 }
+        #expect(turns.counts.previewsRunning == 1, "the develop's first frame waits for the step in flight")
+        turns.isDevelopRunning = true
+        queue.developWillStart()
+        engine.releaseStep()
+        await warming.value
+        await queue.waitUntilIdle()
+        #expect(engine.steps.taken == 1 && !engine.skyLoaded && engine.unloads == 1)
+        #expect(turns.counts.previewsRunning == 0)
+        await queue.warm()
+        #expect(engine.steps.taken == 1, "nothing is loaded while a develop runs")
+        turns.isDevelopRunning = false
+        engine.lock.withLock { engine.holdsWarmSteps = false }
+        await queue.warm()
+        #expect(engine.steps.taken == 4 && engine.skyLoaded)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aClickAsADevelopIsAskedForGetsTheWarmingsTurn() async throws {
+        let (frame, folder) = try frame()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let engine = FakeSmartEngine(), turns = DecodeTurns(), queue = MaskInference(engine: engine, turns: turns)
+        engine.holdsWarmSteps = true
+        let warming = Task { await queue.warm() }
+        try await until { engine.heldStepCount == 1 }
+        turns.isDevelopRunning = true
+        let stages = Stages()
+        let click = queue.ask(.sky, on: frame, sourceSHA256: "abc", lens: .default) { stages.add($0) }
+        try await until { stages.all.contains(.waitingForDevelop) }
+        engine.releaseStep()
+        guard case .found = await click.outcome.value else { Issue.record("not found"); return }
+        await warming.value
+        #expect(engine.steps.taken == 1 && !engine.skyLoaded)
+    }
+
+    @Test func workOnTheModelsFilesWaitsForTheWarmingToEnd() async throws {
+        let engine = FakeSmartEngine(), queue = MaskInference(engine: engine, turns: DecodeTurns())
+        engine.holdsWarmSteps = true
+        let warming = Task { await queue.warm() }
+        try await until { engine.heldStepCount == 1 }
+        async let placed = queue.serialized { engine.steps.running == 0 && !engine.lock.withLock { engine.skyLoaded } }
+        try await Task.sleep(for: .milliseconds(20))
+        engine.releaseStep()
+        #expect(try await placed, "no model is loaded or loading as its files are replaced")
+        await warming.value
+        #expect(engine.steps.taken == 1)
     }
 
     @Test func aSeedFromAnEarlierModelIsStaleAndNothingElseIs() {

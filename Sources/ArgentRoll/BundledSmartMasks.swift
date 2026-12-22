@@ -1,4 +1,5 @@
 import ArgentCore
+import CoreGraphics
 import Foundation
 import ImageIO
 import Vision
@@ -25,6 +26,7 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     private var pictures: [Picture] = []
     private let making = SharedWork<PictureKey, Picture>()
     private var releasedModels = false
+    private var visionIsWarm = false
 
     public init(films: FilmPreviews, models: MaskModels, app: String) {
         self.films = films
@@ -131,21 +133,44 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
 
     private func subject(_ picture: Picture, source: SeedSource, stage: @escaping @Sendable (SmartStage) -> Void) async throws -> SmartResult {
         if let missing = models.subjectMissing { throw missing }
-        let visionResult = try AppleSegmentation.subject(picture.vision, source: source)
-        if models.needsPreparation {
-            stage(.preparing(0))
-            try await models.prepare { progress in stage(.preparing(progress.fraction)) }
-            stage(.finding)
-        }
+        try await prepare(stage: stage)
         lock.withLock { releasedModels = true }
-        let rule = LowLightRule.decide(Self.metadata(of: picture.frame), medianLuminance: picture.input.medianLuminance)
         let models = models, input = picture.input
-        let steps = SmartSeed.SubjectModels(
-            region: ModelProvenance(try models.identity(of: .subject)), gate: ModelProvenance(try models.identity(of: .water)), matte: ModelProvenance(try models.identity(of: .matte)),
-            runRegion: { try await models.subject(for: input) },
-            runGate: { try await models.water(for: input) },
-            runMatte: { try await models.matte(seed: $0, on: input) })
-        return try await SmartSeed.subject(vision: visionResult, picture: picture.vision, source: source, rule: rule, models: steps)
+        // Vision looks at the picture while the region model does, and what comes after the region is loaded by the time it is found.
+        let region = Task { try await models.subject(for: input, keepLoaded: Self.keeps(.subject)) }
+        var early: [Task<Void, any Error>] = []
+        func finish() async {
+            region.cancel()
+            _ = await region.result
+            for load in early { _ = await load.result }
+            for model in [BundledMaskModel.water, .matte] where !Self.keeps(model) { await models.unload(model) }
+        }
+        do {
+            let visionResult = try AppleSegmentation.subject(picture.vision, source: source)
+            let rule = LowLightRule.decide(Self.metadata(of: picture.frame), medianLuminance: input.medianLuminance)
+            if visionResult.seed == nil { early.append(Task { try await models.load(.water) }) }
+            if rule.inRule { early.append(Task { try await models.load(.matte) }) }
+            let steps = SmartSeed.SubjectModels(
+                region: ModelProvenance(try models.identity(of: .subject)), gate: ModelProvenance(try models.identity(of: .water)), matte: ModelProvenance(try models.identity(of: .matte)),
+                runRegion: { try await region.value },
+                runGate: { try await models.water(for: input, keepLoaded: Self.keeps(.water)) },
+                runMatte: { try await models.matte(seed: $0, on: input, keepLoaded: Self.keeps(.matte)) })
+            let result = try await SmartSeed.subject(vision: visionResult, picture: picture.vision, source: source, rule: rule, models: steps)
+            await finish()
+            return result
+        } catch {
+            await finish()
+            throw error
+        }
+    }
+
+    private static func keeps(_ model: BundledMaskModel) -> Bool { MaskModels.keptModels.contains(model) }
+
+    private func prepare(stage: @escaping @Sendable (SmartStage) -> Void) async throws {
+        guard models.needsPreparation else { return }
+        stage(.preparing(0))
+        try await models.prepare { progress in stage(.preparing(progress.fraction)) }
+        stage(.finding)
     }
 
     static func metadata(of frame: Frame) -> LowLightRule.Metadata {
@@ -172,32 +197,88 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
 
     private func sky(_ picture: Picture, source: SeedSource, stage: @escaping @Sendable (SmartStage) -> Void) async throws -> SmartResult {
         if let missing = models.skyMissing { throw missing }
-        if models.needsPreparation {
-            stage(.preparing(0))
-            try await models.prepare { progress in stage(.preparing(progress.fraction)) }
-            stage(.finding)
-        }
-        let outputs = try await models.sky(for: picture.input)
-        let da3 = ModelProvenance(try models.identity(of: .sky))
-        let crop = ModelSquare.crop(outputs.sky, planeSide: SkyModelRunner.side, layout: outputs.layout)
-        let seed = try SkySeed(skyHead: crop, width: outputs.layout.contentWidth, height: outputs.layout.contentHeight, model: da3,
-                               square: outputs.squareRecipe)
-        let gate = try AppleSegmentation.waterScore(picture.vision)
+        try await prepare(stage: stage)
         let models = models
-        return try await SmartSeed.sky(seed, picture: picture.vision, source: source, gate: gate) {
-            stage(.checkingWater)
-            let maps = try await models.water(for: picture.input)
-            let eomt = ModelProvenance(try models.identity(of: .water))
-            return try WaterMap(side: EomtModelRunner.mapSide, values: maps.water, square: EomtModelRunner.side,
-                                contentWidth: maps.layout.contentWidth, contentHeight: maps.layout.contentHeight,
-                                originX: maps.layout.originX, originY: maps.layout.originY, model: eomt, mapsSHA256: maps.digest)
+        let gated = Task { () -> WaterScore in
+            let gate = try AppleSegmentation.waterScore(picture.vision)
+            if gate.passes { try? await models.load(.water) }
+            return gate
+        }
+        func finish() async {
+            gated.cancel()
+            _ = await gated.result
+            if !Self.keeps(.water) { await models.unload(.water) }
+        }
+        do {
+            let outputs = try await models.sky(for: picture.input)
+            let da3 = ModelProvenance(try models.identity(of: .sky))
+            let crop = ModelSquare.crop(outputs.sky, planeSide: SkyModelRunner.side, layout: outputs.layout)
+            let seed = try SkySeed(skyHead: crop, width: outputs.layout.contentWidth, height: outputs.layout.contentHeight, model: da3,
+                                   square: outputs.squareRecipe)
+            let gate = try await gated.value
+            let result = try await SmartSeed.sky(seed, picture: picture.vision, source: source, gate: gate) {
+                stage(.checkingWater)
+                let maps = try await models.water(for: picture.input, keepLoaded: Self.keeps(.water))
+                let eomt = ModelProvenance(try models.identity(of: .water))
+                return try WaterMap(side: EomtModelRunner.mapSide, values: maps.water, square: EomtModelRunner.side,
+                                    contentWidth: maps.layout.contentWidth, contentHeight: maps.layout.contentHeight,
+                                    originX: maps.layout.originX, originY: maps.layout.originY, model: eomt, mapsSHA256: maps.digest)
+            }
+            await finish()
+            return result
+        } catch {
+            await finish()
+            throw error
         }
     }
 
+    public func warm(stopped: @escaping @Sendable () -> Bool, giveWay: @escaping @Sendable () async -> Void) async {
+        let kept = MaskModels.keptModels.filter { (try? models.identity(of: $0)) != nil }
+        await giveWay()
+        guard !stopped() else { return }
+        if models.needsPreparation { _ = try? await models.prepare(stopped: stopped) }
+        for model in kept {
+            await giveWay()
+            guard !stopped() else { return }
+            try? await models.load(model)
+        }
+        await warmVision(stopped: stopped, giveWay: giveWay)
+    }
+
+    /// Vision loads a request's own model at the request's first call, whatever the picture.
+    private func warmVision(stopped: () -> Bool, giveWay: () async -> Void) async {
+        guard !lock.withLock({ visionIsWarm }), let blank = try? Self.blankPicture() else { return }
+        let source = SeedSource(sourceSHA256: "", app: app)
+        let calls: [() throws -> Void] = [
+            { _ = try AppleSegmentation.subject(blank, source: source) },
+            { _ = try AppleSegmentation.waterScore(blank) },
+            { _ = try AppleSegmentation.person(blank, source: source) },
+        ]
+        for call in calls {
+            await giveWay()
+            guard !stopped() else { return }
+            try? call()
+        }
+        lock.withLock { visionIsWarm = true }
+    }
+
+    private static func blankPicture() throws -> AppleSegmentation.Picture {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let image = CGContext(data: nil, width: 512, height: 341, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage() else {
+            throw MaskError.invalid("a blank picture can be made")
+        }
+        return try AppleSegmentation.Picture(image)
+    }
+
     public func unloadSky() async -> Bool {
-        let loaded = await models.skyRunner.isLoaded
-        if loaded { await models.unloadSky() }
-        return loaded
+        var unloaded = false
+        for model in BundledMaskModel.allCases {
+            guard await models.isLoaded(model) else { continue }
+            await models.unload(model)
+            unloaded = true
+        }
+        return unloaded
     }
 
     static func maskFrame(of frame: Frame, picture: MaskInputPicture) throws -> MaskFrame {
