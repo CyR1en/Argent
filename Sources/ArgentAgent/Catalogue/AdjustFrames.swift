@@ -43,7 +43,7 @@ extension AgentCatalogue {
             "type": .string("array"), "minItems": .integer(1), "maxItems": .integer(Int64(adjustmentBatchLimit)),
         ], subschemas: ["items": entry.listed(as: ToolSchema([
             "type": .string("object"), "description": .string("Takes this tool's edit groups."),
-        ], properties: ["reference": adjustmentField(ToolSchema(["$ref": .string("#/properties/reference")]))]))]))
+        ], properties: ["reference": adjustmentField(adjustmentReference.listed(like: "#/properties/reference"))]))]))
         return ToolDescriptor(
             "adjust_frames", stage: .two,
             description: "Set Light, Presence, Balance, Curve, Lens, Geometry, or frame look on up to \(adjustmentBatchLimit) frames in one Undo step. Send references with revisions from list_frames or get_frame, edits when frames need different values, such as a crop each, or reference for the open frame alone. Groups beside edits apply to every entry. Offsets add to each frame's own values. Exposure is in EV.",
