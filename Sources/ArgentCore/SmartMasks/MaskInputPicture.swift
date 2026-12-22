@@ -122,11 +122,66 @@ public enum MaskInputError: Error, CustomStringConvertible, Equatable {
 }
 
 public final class MaskInputPictureMaker {
+    /// Compiled without fast math and without contraction: a stored seed is known by the digest of these codes, and the low light
+    /// rule by the bits of this luminance, so the GPU owes the very float each operation gives a CPU.
+    private static let librarySource = """
+    #include <metal_stdlib>
+    using namespace metal;
+    #pragma METAL fp contract(off)
+
+    // A decode's rows run bottom up, a picture's top down. `channels` bytes a pixel: a fourth is the opaque one.
+    kernel void mask_input_codes(texture2d<half, access::read> source [[texture(0)]],
+                                 device uchar* out [[buffer(0)]],
+                                 constant uint& channels [[buffer(1)]],
+                                 uint2 gid [[thread_position_in_grid]]) {
+        uint w = source.get_width(), h = source.get_height();
+        float3 v = float3(source.read(uint2(gid.x, h - 1u - gid.y)).rgb) * 255.0f;
+        uchar3 code = uchar3(select(clamp(rint(v), 0.0f, 255.0f), float3(0.0f), isnan(v)));
+        device uchar* pixel = out + (gid.y * w + gid.x) * channels;
+        pixel[0] = code.r; pixel[1] = code.g; pixel[2] = code.b;
+        if (channels == 4u) { pixel[3] = 255; }
+    }
+
+    // LowLightRule.key of the luminance: floats in order as unsigned integers.
+    static inline uint luminance_key(float y) {
+        uint bits = as_type<uint>(y);
+        return (bits & 0x80000000u) != 0u ? ~bits : bits | 0x80000000u;
+    }
+
+    static inline float luminance(texture2d<half, access::read> scene, uint2 gid) {
+        float3 v = float3(scene.read(gid).rgb);
+        return 0.2627f * v.r + 0.6780f * v.g + 0.0593f * v.b;
+    }
+
+    // How many pixels have each upper half of the key, and after those how many are not numbers.
+    kernel void mask_input_luminance_coarse(texture2d<half, access::read> scene [[texture(0)]],
+                                            device atomic_uint* counts [[buffer(0)]],
+                                            uint2 gid [[thread_position_in_grid]]) {
+        float y = luminance(scene, gid);
+        atomic_fetch_add_explicit(&counts[isnan(y) ? 65536u : luminance_key(y) >> 16], 1u, memory_order_relaxed);
+    }
+
+    // The lower half of the key, for the pixels of the two upper halves the median falls in.
+    kernel void mask_input_luminance_fine(texture2d<half, access::read> scene [[texture(0)]],
+                                          device atomic_uint* counts [[buffer(0)]],
+                                          constant uint2& buckets [[buffer(1)]],
+                                          uint2 gid [[thread_position_in_grid]]) {
+        uint key = luminance_key(luminance(scene, gid));
+        if (key >> 16 == buckets.x) { atomic_fetch_add_explicit(&counts[key & 0xFFFFu], 1u, memory_order_relaxed); }
+        if (key >> 16 == buckets.y) { atomic_fetch_add_explicit(&counts[65536u + (key & 0xFFFFu)], 1u, memory_order_relaxed); }
+    }
+    """
+
+    private static let bins = 1 << 16
+
     private let gpu: GPU
     private let pass: LUTPass
     private let resize: AreaResize
     private let lut: LUT3D
     private let lutTexture: MTLTexture
+    private let codes: MTLComputePipelineState
+    private let coarse: MTLComputePipelineState
+    private let fine: MTLComputePipelineState
 
     public init(gpu: GPU) throws {
         self.gpu = gpu
@@ -134,6 +189,16 @@ public final class MaskInputPictureMaker {
         resize = try AreaResize(gpu: gpu)
         lut = LUT3D.neutralPrint()
         lutTexture = try lut.makeTexture(device: gpu.device)
+        let options = MTLCompileOptions()
+        options.mathMode = .safe
+        let library = try gpu.device.makeLibrary(source: Self.librarySource, options: options)
+        func pipeline(_ name: String) throws -> MTLComputePipelineState {
+            guard let function = library.makeFunction(name: name) else { throw GPUError.shaderFunctionMissing(name) }
+            return try gpu.device.makeComputePipelineState(function: function)
+        }
+        codes = try pipeline("mask_input_codes")
+        coarse = try pipeline("mask_input_luminance_coarse")
+        fine = try pipeline("mask_input_luminance_fine")
     }
 
     public func make(from frame: LinearFrame) throws -> MaskInputPicture {
@@ -146,93 +211,114 @@ public final class MaskInputPictureMaker {
         let small = (size.width, size.height) == (w, h) ? nil : try gpu.texturePool.acquire(width: size.width, height: size.height)
         let layouts = MaskInputPicture.modelSides.map { ModelSquareLayout(side: $0, width: size.width, height: size.height) }
         let contents = try layouts.map { try gpu.texturePool.acquire(width: $0.contentWidth, height: $0.contentHeight) }
-        guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
-        try pass.encode(input: frame.texture, output: printed.texture, lut: lutTexture, params: lut.params, into: commandBuffer)
-        if let small { try resize.encode(printed.texture, to: small.texture, into: commandBuffer) }
-        for content in contents { try resize.encode(printed.texture, to: content.texture, into: commandBuffer) }
-        commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-        if let error = commandBuffer.error { throw error }
-        let result = small?.texture ?? printed.texture
-        let pixels = Self.readBack(result)
-        var modelContents: [Int: [UInt8]] = [:]
-        for (layout, content) in zip(layouts, contents) {
-            let rgbx = Self.readBack(content.texture) as Data
-            modelContents[layout.side] = rgbx.withUnsafeBytes { bytes in
-                var rgb = [UInt8](repeating: 0, count: layout.contentWidth * layout.contentHeight * 3)
-                rgb.withUnsafeMutableBufferPointer { out in
-                    for i in 0..<(layout.contentWidth * layout.contentHeight) {
-                        out[i * 3] = bytes[i * 4]; out[i * 3 + 1] = bytes[i * 4 + 1]; out[i * 3 + 2] = bytes[i * 4 + 2]
-                    }
-                }
-                return rgb
-            }
+        let pixels = try buffer(size.width * size.height * MaskInputPicture.bytesPerPixel)
+        let contentCodes = try layouts.map { try buffer($0.contentWidth * $0.contentHeight * 3) }
+        let counts = try clearedCounts(Self.bins + 1)
+        try run { commandBuffer in
+            try pass.encode(input: frame.texture, output: printed.texture, lut: lutTexture, params: lut.params, into: commandBuffer)
+            if let small { try resize.encode(printed.texture, to: small.texture, into: commandBuffer) }
+            for content in contents { try resize.encode(printed.texture, to: content.texture, into: commandBuffer) }
+            try encodeCodes(of: small?.texture ?? printed.texture, channels: MaskInputPicture.bytesPerPixel, to: pixels, into: commandBuffer)
+            for (content, codes) in zip(contents, contentCodes) { try encodeCodes(of: content.texture, channels: 3, to: codes, into: commandBuffer) }
+            try encodeCoarse(of: frame.texture, to: counts, into: commandBuffer)
         }
         withExtendedLifetime((printed, small, contents)) {}
+        var modelContents: [Int: [UInt8]] = [:]
+        for (layout, codes) in zip(layouts, contentCodes) {
+            modelContents[layout.side] = [UInt8](UnsafeRawBufferPointer(start: codes.contents(), count: codes.length))
+        }
+        let median = try medianLuminance(of: frame.texture, coarse: counts)
         let source = MaskInputPicture.Source(decodeWidth: w, decodeHeight: h, decoderVersion: frame.decoderVersion,
                                              pinsVersion: frame.pins?.version, pinsDecoderVersion: frame.pins?.decoderVersion,
                                              decodeScale: frame.scale, pictureWidth: frame.picture?.width,
                                              pictureHeight: frame.picture?.height, lensCorrection: frame.pins?.lensCorrection ?? true, geometry: frame.lens?.geometry)
-        return try MaskInputPicture(pixels: pixels, width: size.width, height: size.height, source: source, modelContents: modelContents,
-                                    medianLuminance: Self.medianLuminance(of: frame.texture))
+        // The picture is the buffer the GPU wrote, kept as long as anything holds its data.
+        nonisolated(unsafe) let written = pixels
+        let data = Data(bytesNoCopy: pixels.contents(), count: pixels.length, deallocator: .custom { _, _ in _ = written })
+        return try MaskInputPicture(pixels: data as CFData, width: size.width, height: size.height, source: source, modelContents: modelContents,
+                                    medianLuminance: median)
     }
 
-    static func medianLuminance(of texture: MTLTexture) -> Float? {
-        let w = texture.width, h = texture.height
-        guard w > 0, h > 0 else { return nil }
-        let rows = max(1, min(h, medianStripTexels / w))
-        var half = [UInt16](repeating: 0, count: w * rows * 4)
-        var luma = [Float](repeating: 0, count: w * rows)
-        return LowLightRule.median { take in
-            var y = 0
-            while y < h {
-                let n = min(rows, h - y)
-                half.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow: w * 8, from: MTLRegionMake2D(0, y, w, n), mipmapLevel: 0) }
-                half.withUnsafeBufferPointer { src in
-                    luma.withUnsafeMutableBufferPointer { out in
-                        for i in 0..<(w * n) {
-                            let r = Float(Float16(bitPattern: src[i * 4])), g = Float(Float16(bitPattern: src[i * 4 + 1])), b = Float(Float16(bitPattern: src[i * 4 + 2]))
-                            out[i] = 0.2627 * r + 0.6780 * g + 0.0593 * b
-                        }
-                        take(UnsafeBufferPointer(rebasing: out[0..<(w * n)]))
-                    }
-                }
-                y += n
+    /// `LowLightRule.median` of the decode's luminance, by the same two counts, taken where the decode is.
+    func medianLuminance(of texture: MTLTexture) throws -> Float? {
+        let counts = try clearedCounts(Self.bins + 1)
+        try run { try encodeCoarse(of: texture, to: counts, into: $0) }
+        return try medianLuminance(of: texture, coarse: counts)
+    }
+
+    private func medianLuminance(of texture: MTLTexture, coarse counts: MTLBuffer) throws -> Float? {
+        let total = texture.width * texture.height
+        let upper = UnsafeBufferPointer(start: counts.contents().bindMemory(to: UInt32.self, capacity: Self.bins + 1), count: Self.bins + 1)
+        guard total > 0, upper[Self.bins] == 0 else { return nil }
+        let ranks = (low: total % 2 == 1 ? total / 2 : total / 2 - 1, high: total / 2)
+        let low = Self.place(ranks.low, in: upper), high = Self.place(ranks.high, in: upper)
+        let fineCounts = try clearedCounts(2 * Self.bins)
+        try run { commandBuffer in
+            var buckets = SIMD2(UInt32(low.index), UInt32(high.index))
+            try dispatch(fine, over: texture, into: commandBuffer) { encoder in
+                encoder.setBuffer(fineCounts, offset: 0, index: 0)
+                encoder.setBytes(&buckets, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 1)
             }
         }
+        let lower = UnsafeBufferPointer(start: fineCounts.contents().bindMemory(to: UInt32.self, capacity: 2 * Self.bins), count: 2 * Self.bins)
+        func value(_ bucket: Int, _ within: Int, _ half: Int) -> Float {
+            let place = Self.place(within, in: UnsafeBufferPointer(rebasing: lower[(half * Self.bins)..<((half + 1) * Self.bins)]))
+            return LowLightRule.value(UInt32(bucket) << 16 | UInt32(place.index))
+        }
+        let above = value(high.index, high.within, 1)
+        let median = total % 2 == 1 ? above : (value(low.index, low.within, 0) + above) / 2
+        withExtendedLifetime((counts, fineCounts)) {}
+        return median.isFinite ? median : nil
     }
 
-    static let medianStripTexels = 1 << 19
-
-    static func readBack(_ texture: MTLTexture) -> CFData {
-        let w = texture.width, h = texture.height
-        var half = [UInt16](repeating: 0, count: w * h * 4)
-        half.withUnsafeMutableBytes {
-            texture.getBytes($0.baseAddress!, bytesPerRow: w * 8, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+    private static func place(_ rank: Int, in counts: UnsafeBufferPointer<UInt32>) -> (index: Int, within: Int) {
+        var before = 0
+        for index in 0..<bins {
+            let count = Int(counts[index])
+            if rank < before + count { return (index, rank - before) }
+            before += count
         }
-        let n = w * h * MaskInputPicture.bytesPerPixel
-        let data = CFDataCreateMutable(nil, n)!
-        CFDataSetLength(data, n)
-        let out = CFDataGetMutableBytePtr(data)!
-        codes.withUnsafeBufferPointer { codes in
-            half.withUnsafeBufferPointer { src in
-                for y in 0..<h {
-                    let s = (h - 1 - y) * w * 4, d = y * w * MaskInputPicture.bytesPerPixel
-                    for x in 0..<w {
-                        let i = x * 4
-                        out[d + i] = codes[Int(src[s + i])]
-                        out[d + i + 1] = codes[Int(src[s + i + 1])]
-                        out[d + i + 2] = codes[Int(src[s + i + 2])]
-                        out[d + i + 3] = 255
-                    }
-                }
-            }
-        }
-        return data
+        preconditionFailure("a rank past the pixels counted")
     }
 
-    private static let codes: [UInt8] = (0...UInt16.max).map { bits in
-        let v = Float(Float16(bitPattern: bits)) * 255
-        return v.isNaN ? 0 : UInt8(min(max(v.rounded(.toNearestOrEven), 0), 255))
+    func encodeCodes(of texture: MTLTexture, channels: Int, to codes: MTLBuffer, into commandBuffer: MTLCommandBuffer) throws {
+        var channels = UInt32(channels)
+        try dispatch(self.codes, over: texture, into: commandBuffer) { encoder in
+            encoder.setBuffer(codes, offset: 0, index: 0)
+            encoder.setBytes(&channels, length: MemoryLayout<UInt32>.stride, index: 1)
+        }
+    }
+
+    private func encodeCoarse(of texture: MTLTexture, to counts: MTLBuffer, into commandBuffer: MTLCommandBuffer) throws {
+        try dispatch(coarse, over: texture, into: commandBuffer) { $0.setBuffer(counts, offset: 0, index: 0) }
+    }
+
+    private func dispatch(_ pipeline: MTLComputePipelineState, over texture: MTLTexture, into commandBuffer: MTLCommandBuffer,
+                          _ bind: (MTLComputeCommandEncoder) -> Void) throws {
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw GPUError.noEncoder }
+        encoder.setComputePipelineState(pipeline)
+        encoder.setTexture(texture, index: 0)
+        bind(encoder)
+        encoder.dispatchPixels(pipeline, width: texture.width, height: texture.height)
+        encoder.endEncoding()
+    }
+
+    func run(_ encode: (MTLCommandBuffer) throws -> Void) throws {
+        guard let commandBuffer = gpu.queue.makeCommandBuffer() else { throw GPUError.noCommandQueue }
+        try encode(commandBuffer)
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        if let error = commandBuffer.error { throw error }
+    }
+
+    private func clearedCounts(_ count: Int) throws -> MTLBuffer {
+        let counts = try buffer(count * MemoryLayout<UInt32>.stride)
+        memset(counts.contents(), 0, counts.length)
+        return counts
+    }
+
+    func buffer(_ length: Int) throws -> MTLBuffer {
+        guard let made = gpu.device.makeBuffer(length: length, options: .storageModeShared) else { throw GPUError.textureAllocation }
+        return made
     }
 }

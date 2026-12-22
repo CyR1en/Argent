@@ -239,6 +239,62 @@ enum SmartMaskFixtures {
         #expect(throws: MaskInputError.decodeTooSmall(longSide: 2190)) { try MaskInputPictureMaker(gpu: gpu).make(from: small) }
     }
 
+    /// Every half there is, against the rounding a CPU gives it: 255 times the value, half to even, held to a byte, and 0 for
+    /// what is not a number.
+    @Test(arguments: [3, 4])
+    func theGPUGivesEveryHalfTheCodeTheCPUDoes(channels: Int) throws {
+        let gpu = try GPU(maxIdlePoolBytes: 0), maker = try MaskInputPictureMaker(gpu: gpu)
+        let side = 256, texture = try gpu.makeTexture(width: side, height: side)
+        var halves = [UInt16](repeating: 0, count: side * side * 4)
+        for i in 0..<(side * side) {
+            halves[i * 4] = UInt16(i); halves[i * 4 + 1] = UInt16(65535 - i); halves[i * 4 + 2] = UInt16(i) ^ 0x8000
+        }
+        halves.withUnsafeBytes { texture.replace(region: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: side * 8) }
+        let codes = try maker.buffer(side * side * channels)
+        try maker.run { try maker.encodeCodes(of: texture, channels: channels, to: codes, into: $0) }
+        let made = [UInt8](UnsafeRawBufferPointer(start: codes.contents(), count: codes.length))
+        var expected = [UInt8](repeating: 255, count: made.count)
+        for y in 0..<side {
+            for x in 0..<side {
+                for c in 0..<3 {
+                    let v = Float(Float16(bitPattern: halves[((side - 1 - y) * side + x) * 4 + c])) * 255
+                    expected[(y * side + x) * channels + c] = v.isNaN ? 0 : UInt8(min(max(v.rounded(.toNearestOrEven), 0), 255))
+                }
+            }
+        }
+        #expect(made == expected)
+    }
+
+    @Test func theMedianLuminanceOfAnyHalvesIsTheCPUs() throws {
+        let gpu = try GPU(maxIdlePoolBytes: 0), maker = try MaskInputPictureMaker(gpu: gpu)
+        func median(_ pixels: [SIMD3<Float16>], width: Int) throws -> (gpu: Float?, cpu: Float?) {
+            let texture = try gpu.makeTexture(width: width, height: pixels.count / width)
+            var halves = [Float16](repeating: 1, count: pixels.count * 4)
+            for (i, pixel) in pixels.enumerated() { for c in 0..<3 { halves[i * 4 + c] = pixel[c] } }
+            halves.withUnsafeBytes {
+                texture.replace(region: MTLRegionMake2D(0, 0, width, pixels.count / width), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: width * 8)
+            }
+            var luma = pixels.map { 0.2627 * Float($0.x) + 0.6780 * Float($0.y) + 0.0593 * Float($0.z) }
+            return (try maker.medianLuminance(of: texture), luma.contains { $0.isNaN } ? nil : LowLightRule.median(&luma))
+        }
+        var state: UInt64 = 42
+        func bits() -> UInt16 {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return UInt16(truncatingIfNeeded: state >> 48)
+        }
+        func finite() -> Float16 { let v = Float16(bitPattern: bits()); return v.isFinite ? v : 0.18 }
+        for count in [101, 102, 64 * 1001, 64 * 1001 + 1001] {
+            let found = try median((0..<count).map { _ in SIMD3(finite(), finite(), finite()) }, width: count > 1001 ? 1001 : count)
+            #expect(found.gpu?.bitPattern == found.cpu?.bitPattern && found.gpu != nil, "\(count) pixels: \(found)")
+        }
+        let tiny = try median((0..<100).map { SIMD3(Float16(bitPattern: UInt16($0)), Float16(bitPattern: UInt16($0 / 2)), -Float16(bitPattern: UInt16($0))) }, width: 10)
+        #expect(tiny.gpu?.bitPattern == tiny.cpu?.bitPattern && tiny.gpu != nil, "the smallest halves: \(tiny)")
+        let flat = try median([SIMD3<Float16>](repeating: SIMD3(0.18, 0.18, 0.18), count: 90_000), width: 300)
+        #expect(flat.gpu?.bitPattern == flat.cpu?.bitPattern && flat.gpu != nil)
+        #expect(try median([SIMD3(1, 1, 1), SIMD3(1, .nan, 1), SIMD3(1, 1, 1)], width: 3).gpu == nil)
+        #expect(try median([SIMD3(.infinity, 1, 1), SIMD3(.infinity, 1, 1), SIMD3(1, 1, 1)], width: 3).gpu == nil)
+    }
+
     @Test(arguments: [(1500, 1101), (1501, 1101), (700, 300)])
     func theMedianLuminanceIsTheWholeDecodes(w: Int, h: Int) throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -258,8 +314,8 @@ enum SmartMaskFixtures {
             0.2627 * Float(halves[i * 4]) + 0.6780 * Float(halves[i * 4 + 1]) + 0.0593 * Float(halves[i * 4 + 2])
         }
         let whole = try #require(LowLightRule.median(&luma))
-        #expect(w * h > MaskInputPictureMaker.medianStripTexels || h < 400, "the larger ones span several strips")
-        #expect(MaskInputPictureMaker.medianLuminance(of: texture)?.bitPattern == whole.bitPattern)
+        let maker = try MaskInputPictureMaker(gpu: gpu)
+        #expect(try maker.medianLuminance(of: texture)?.bitPattern == whole.bitPattern)
         #expect(whole > 0.05 && whole < 0.6)
     }
 
