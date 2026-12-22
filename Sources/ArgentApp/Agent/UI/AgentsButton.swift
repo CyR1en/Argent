@@ -92,6 +92,7 @@ extension AgentConnection {
         case "view_frame", "get_frame": "Viewed a frame"
         case "view_roll", "list_frames": "Looked at the roll"
         case "compare_frames": "Compared frames"
+        case "review_frames": "Reviewed frames"
         case "adjust_frames": "Adjusted frames"
         case "set_roll_look": "Set the roll look"
         case "paste_adjustments": "Pasted adjustments"

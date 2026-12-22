@@ -199,6 +199,23 @@ public enum EmbeddedJPEG {
     /// size at or under half the stored one is cheap.
     public static func image(at range: ARWFrameInfo.ByteRange, in url: URL, maxPixelSize: Int,
                              orientation: CGImagePropertyOrientation) throws -> CGImage {
+        guard let image = CGImageSourceCreateThumbnailAtIndex(try source(at: range, in: url), 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceShouldCacheImmediately: true,
+        ] as CFDictionary) else { throw DecodeError.unreadable(url) }
+        return oriented(image, orientation)
+    }
+
+    /// The picture as stored, decoded only where it is drawn and each time anew. Drawn in strips, a full-size one takes a tenth of
+    /// the memory of `image`.
+    public static func undecodedImage(at range: ARWFrameInfo.ByteRange, in url: URL) throws -> CGImage {
+        guard let image = CGImageSourceCreateImageAtIndex(try source(at: range, in: url), 0, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { throw DecodeError.unreadable(url) }
+        return image
+    }
+
+    private static func source(at range: ARWFrameInfo.ByteRange, in url: URL) throws -> CGImageSource {
         guard range.offset >= 0, range.length > 0 else { throw DecodeError.unreadable(url) }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -207,14 +224,9 @@ public enum EmbeddedJPEG {
         guard offset <= fileSize, length <= fileSize - offset else { throw DecodeError.unreadable(url) }
         try handle.seek(toOffset: offset)
         guard let data = try handle.read(upToCount: range.length), data.count == range.length,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-                  kCGImageSourceShouldCacheImmediately: true,
-              ] as CFDictionary)
+              let source = CGImageSourceCreateWithData(data as CFData, nil)
         else { throw DecodeError.unreadable(url) }
-        return oriented(image, orientation)
+        return source
     }
 
     public static func oriented(_ image: CGImage, _ orientation: CGImagePropertyOrientation) -> CGImage {

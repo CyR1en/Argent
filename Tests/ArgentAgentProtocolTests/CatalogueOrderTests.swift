@@ -5,8 +5,8 @@ import Testing
 struct CatalogueOrderTests {
     @Test func namesAndStagesMatchThePlan() {
         let stageOne = ["status", "view_frame", "adjust_frames"]
-        let stageTwo = ["list_frames", "get_frame", "view_roll", "compare_frames", "list_stocks", "list_presets",
-                        "set_roll_look", "paste_adjustments", "reset_frames", "set_flags", "undo"]
+        let stageTwo = ["list_frames", "get_frame", "view_roll", "compare_frames", "review_frames", "list_stocks",
+                        "list_presets", "set_roll_look", "paste_adjustments", "reset_frames", "set_flags", "undo"]
         let stageThree = ["add_mask", "update_mask", "delete_mask", "develop", "develop_status"]
         #expect(AgentCatalogue.shippedStage == .one)
         #expect(AgentCatalogue.tools(at: .one).map(\.name) == stageOne)

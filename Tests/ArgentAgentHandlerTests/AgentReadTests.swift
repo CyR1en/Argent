@@ -547,7 +547,7 @@ struct AgentReadTests {
         }
     }
 
-    private let readToolNames: Set<String> = ["list_frames", "get_frame", "list_stocks", "list_presets"]
+    private let readToolNames: Set<String> = ["list_frames", "get_frame", "review_frames", "list_stocks", "list_presets"]
 
     private func withSession(_ body: (AgentFixtureRoll, RollModel, AgentService) async throws -> Void) async throws {
         let fixture = try AgentFixtureRoll.make()

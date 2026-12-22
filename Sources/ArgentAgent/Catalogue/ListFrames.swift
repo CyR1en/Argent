@@ -63,7 +63,7 @@ extension AgentCatalogue {
         ])
     )
 
-    private static let readCursor = ToolSchema([
+    static let readCursor = ToolSchema([
         "type": .string("string"),
         "pattern": .string("^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}:[1-9][0-9]{0,18}$"),
     ])
