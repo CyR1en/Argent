@@ -245,7 +245,7 @@ final class RollModel {
     @ObservationIgnored var manualSaveTasks: [URL: Task<Void, Never>] = [:]
     @ObservationIgnored let agentEdits = AgentEditState()
     @ObservationIgnored var manualRestoreTask: Task<Void, Never>?
-    @ObservationIgnored var manualGeneration = UUID()
+    var manualGeneration = UUID()
     @ObservationIgnored private(set) var frameArrivals = 0
     @ObservationIgnored var queuedLightSliderWrite: (frame: URL, generation: Int, write: () -> Void)?
     @ObservationIgnored var baselineReplacementTasks: [URL: Task<Void, Never>] = [:]

@@ -261,8 +261,7 @@ extension RollModel {
     func manualIssueRequiresReapply(for frame: Frame) -> Bool { heldManualEdits[frame.url] != nil }
 
     func recordVisibleAutomatic(for frame: Frame, stock: Int, aim: PrintAim, settings: DevelopSettings) {
-        if manualEdits[frame.url] != nil, manualReadySources[frame.url] == nil,
-           manualPreparationErrors[frame.url] == nil, shownFrame?.url == frame.url {
+        if manualReadySources[frame.url] == nil, manualPreparationErrors[frame.url] == nil, shownFrame?.url == frame.url {
             let generation = manualGeneration
             Task {
                 guard generation == manualGeneration, shownFrame?.url == frame.url,
@@ -272,17 +271,8 @@ extension RollModel {
         }
         guard manualEdits[frame.url] == nil, settings.manual.adjustments.isIdentity,
               let films, films.stocks.indices.contains(stock) else { return }
-        let firstPrint = visibleAutomatic[frame.url] == nil
         visibleAutomatic[frame.url] = VisibleAutomatic(aim: aim, settings: settings,
             stockID: films.stocks[stock].id, stockDigest: stockDigests[stock], controls: controls(for: frame))
-        if firstPrint, manualReadySources[frame.url] == nil, shownFrame?.url == frame.url {
-            let generation = manualGeneration
-            Task {
-                guard generation == manualGeneration, shownFrame?.url == frame.url,
-                      manualReadySources[frame.url] == nil else { return }
-                await prepareManualAdjustments(for: frame)
-            }
-        }
     }
 
     func prepareManualAdjustments(for frame: Frame) async {
