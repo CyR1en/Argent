@@ -424,8 +424,17 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
                     }
                 }
                 let expected = turned(words(reference.texture), width: reference.width, height: reference.height, orientation)
-                let differing = zip(words(frame.texture), expected).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) }
-                #expect(differing == 0, "\(orientation) at \(frame.width) by \(frame.height): \(differing) pixels differ")
+                // The noise ceiling's repair sums a window row by row, so a turned picture's sums round another way
+                // (at most 0.6 percent, on 3 of 9.6 million values, measured 2026-12-22).
+                let made = NoiseCeilingRepairTests.halves(frame.texture)
+                let asked = expected.withUnsafeBytes { Array($0.bindMemory(to: Float16.self)) }
+                var differing = 0, most: Float = 0
+                for (a, b) in zip(made, asked) where a != b {
+                    differing += 1
+                    most = max(most, abs(Float(a) - Float(b)) / max(0.02, abs(Float(b))))
+                }
+                #expect(most < 0.01 && differing < made.count / 200,
+                        "\(orientation) at \(frame.width) by \(frame.height): \(differing) values differ, by up to \(most)")
             }
         }
     }
@@ -433,7 +442,8 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
     /// Core Image rounds a scaled decode's sides up and blends what the picture leaves uncovered of the
     /// last row, the sensor's top, with black: at 2312 pixels the lossless L sample's keeps 0.23 of its
     /// light with RAW 8 and 0.04 with RAW 9 (measured 2026-12-21, macOS 27.2.1). The decoder repeats the
-    /// row beside it there and leaves every other pixel as Core Image made it, but for the last bit's rounding.
+    /// row beside it there and leaves every other pixel as Core Image made it, but for the last bit's rounding and what
+    /// `NoiseCeilingRepair` puts back on a lossless M or S.
     @Test(.enabled(if: RawModeSampleTests.hasSamples))
     func aScaledDecodesLastRowIsNotDark() throws {
         let gpu = try GPU()
@@ -490,6 +500,11 @@ private let fullFrameSmall: [(UInt16, TIFFValue)] = [
                     }
                     return most
                 }
+            }
+            if frame.pins?.repairsNoiseCeiling == true {
+                let ratio = brightness(frame.texture, row: last) / brightness(frame.texture, row: last - 1)
+                #expect(abs(ratio - 1) < 0.01, "\(name): the last row is \(ratio) of the one beside it")
+                continue
             }
             #expect(most <= 1, "\(name): a pixel below the last row is \(most) bits from Core Image's")
             let repeats = same(rows(last..<height, of: frame.texture), rows((last - 1)..<last, of: frame.texture))
