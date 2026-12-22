@@ -75,6 +75,10 @@ struct DevelopFieldEntryTests {
             #expect(draft.output.quality == 95)
             try type("70", in: quality, window)
             #expect(draft.output.quality == 70)
+            for (text, expected) in [("85abc", 70), ("1,000", 70), ("9 0", 70), ("60.5", 70), ("٦٠x", 70), ("٦٠", 60)] {
+                quality.cell?.setAccessibilityValue(text)
+                #expect(draft.output.quality == expected, "\(text)")
+            }
         }
     }
 

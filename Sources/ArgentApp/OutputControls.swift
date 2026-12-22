@@ -200,11 +200,11 @@ struct QualityControl: View {
     }
 
     private var typed: Binding<String> {
-        // `Int` alone reads only 0 to 9, not the digits other languages write.
+        // `Int` alone reads only 0 to 9, not the digits other languages write. The format reads those, but also the 1 of "1,000".
         let range = OutputSettings.qualityRange, digits = IntegerFormatStyle<Int>().grouping(.never).locale(locale)
         return Binding(get: { output.quality.formatted(digits) }, set: { text in
             let text = text.trimmingCharacters(in: .whitespaces)
-            guard let value = Int(text) ?? (try? digits.parseStrategy.parse(text)) else { return }
+            guard let value = Int(text) ?? (text.allSatisfy(\.isWholeNumber) ? try? digits.parseStrategy.parse(text) : nil) else { return }
             let clamped = min(max(value, range.lowerBound), range.upperBound)
             if clamped != output.quality { output.quality = clamped }
         })
