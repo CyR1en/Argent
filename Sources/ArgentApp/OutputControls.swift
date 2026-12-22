@@ -176,6 +176,7 @@ struct OutputMenu<Value: Hashable>: View {
 struct QualityControl: View {
     @Binding var output: OutputSettings
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.locale) private var locale
     /// The number being typed in. The page opens with nothing typed in: AppKit would give the
     /// field its first focus and select "92" in the system's highlight, the only colour on the
     /// page, where the keyboard belongs to the grid.
@@ -199,9 +200,11 @@ struct QualityControl: View {
     }
 
     private var typed: Binding<String> {
-        let range = OutputSettings.qualityRange
-        return Binding(get: { String(output.quality) }, set: { text in
-            guard let value = Int(text.trimmingCharacters(in: .whitespaces)) else { return }
+        // `Int` alone reads only 0 to 9, not the digits other languages write.
+        let range = OutputSettings.qualityRange, digits = IntegerFormatStyle<Int>().grouping(.never).locale(locale)
+        return Binding(get: { output.quality.formatted(digits) }, set: { text in
+            let text = text.trimmingCharacters(in: .whitespaces)
+            guard let value = Int(text) ?? (try? digits.parseStrategy.parse(text)) else { return }
             let clamped = min(max(value, range.lowerBound), range.upperBound)
             if clamped != output.quality { output.quality = clamped }
         })

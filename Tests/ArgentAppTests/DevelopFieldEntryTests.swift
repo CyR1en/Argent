@@ -31,12 +31,12 @@ struct DevelopFieldEntryTests {
         ((view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? []) + view.subviews.flatMap { fields(in: $0) }
     }
 
-    private func withFields(_ body: @MainActor (Draft, NSWindow, _ name: NSTextField, _ quality: NSTextField) async throws -> Void) async throws {
+    private func withFields(_ locale: String = "en_US", _ body: @MainActor (Draft, NSWindow, _ name: NSTextField, _ quality: NSTextField) async throws -> Void) async throws {
         let draft = Draft()
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 320), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        window.contentView = NSHostingView(rootView: Fields(draft: draft))
+        window.contentView = NSHostingView(rootView: Fields(draft: draft).environment(\.locale, Locale(identifier: locale)))
         window.makeKeyAndOrderFront(nil)
         try await settle(window)
         let fields = Self.fields(in: try #require(window.contentView))
@@ -65,6 +65,16 @@ struct DevelopFieldEntryTests {
             try await settle(window)
             #expect(name.stringValue == "Instagram 2026-12-01")
             #expect(quality.stringValue == "100")
+        }
+    }
+
+    @Test func qualityTakesTheDigitsOfItsLanguageAndPlainOnes() async throws {
+        try await withFields("ar_EG") { draft, window, _, quality in
+            #expect(quality.stringValue == "٨٠")
+            try type("٩٥", in: quality, window)
+            #expect(draft.output.quality == 95)
+            try type("70", in: quality, window)
+            #expect(draft.output.quality == 70)
         }
     }
 

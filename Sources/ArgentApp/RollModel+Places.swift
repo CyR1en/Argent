@@ -149,7 +149,7 @@ extension RollModel {
         // A bookmark follows its folder into the Trash, where macOS lets the app write. A folder found elsewhere has left its parent.
         if resolved?.isInTrash ?? (folder.isInTrash || parent?.isInTrash == true) {
             releaseDestination()
-            trashedDevelopFolder = folder.lastPathComponent
+            trashedDevelopFolder = (resolved ?? folder).lastPathComponent
             return nil
         }
         if var parent {

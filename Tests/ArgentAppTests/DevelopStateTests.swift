@@ -558,19 +558,21 @@ import Testing
                 .appendingPathComponent(trashed == .external ? ".Trashes/501" : ".Trash", isDirectory: true)
             try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
             let kept = trashed == .parent ? base : destination
-            let moved = trash.appendingPathComponent(kept.lastPathComponent, isDirectory: true)
+            // The Trash renames a folder when it already holds one of its name.
+            let name = trashed == .parent ? "2026-12-01" : "2026-12-01 10.32.11"
+            let moved = trash.appendingPathComponent(trashed == .parent ? base.lastPathComponent : name, isDirectory: true)
             try FileManager.default.moveItem(at: kept, to: moved)
             for _ in 0..<2 {
                 await reopen()
                 #expect(model.chosenDevelopFolder == nil)
                 #expect(model.developFolder.base == RollModel.argentDeveloped)
                 #expect(model.developFolder.usesSubfolder && model.developFolder.subfolderName == model.developRollName)
-                #expect(model.developFolder.trashedName == "2026-12-01")
+                #expect(model.developFolder.trashedName == name)
             }
 
             var chosen = model.developFolder
             chosen.usesSubfolder = false
-            #expect(chosen.trashedName == "2026-12-01")
+            #expect(chosen.trashedName == name)
             chosen.base = base
             #expect(chosen.trashedName == nil)
 
