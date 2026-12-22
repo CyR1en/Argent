@@ -241,8 +241,8 @@ private struct OpenFrameAdjustment {
     }
 
     func result(values: ManualAdjustments, reference: AgentFrameReference, step: UUID?) -> AgentToolResult {
-        let light = ManualAdjustments.Control.allCases.map { ($0.rawValue, AgentValue.number(Double(values.value(for: $0)))) }
-        let presence = Presence.Control.allCases.map { ($0.rawValue, AgentValue.number(Double(values.presence.value(for: $0)))) }
+        let light = ManualAdjustments.Control.allCases.map { ($0.rawValue, AgentResultBuilder.decimal(values.value(for: $0))) }
+        let presence = Presence.Control.allCases.map { ($0.rawValue, AgentResultBuilder.decimal(values.presence.value(for: $0))) }
         var fields: AgentObject = [
             "reference": reference.value,
             "outcome": .string(step == nil ? "unchanged" : "applied"),
@@ -403,10 +403,11 @@ private struct BatchFrameAdjustment {
                               range: ClosedRange<Float>, group: String) throws -> Float? {
         if let value = absolute[key]?.editNumber { return Float(value) }
         guard let delta = offset[key]?.editNumber else { return nil }
-        let value = Float(Double(current) + delta)
+        let now = AgentResultBuilder.double(current)
+        let value = Float(now + delta)
         guard range.contains(value) else {
-            let minimum = Double(range.lowerBound) - Double(current)
-            let maximum = Double(range.upperBound) - Double(current)
+            let minimum = ((Double(range.lowerBound) - now) * 1e6).rounded() / 1e6
+            let maximum = ((Double(range.upperBound) - now) * 1e6).rounded() / 1e6
             throw AgentFrameEditRefusal(code: .outOfRange, fields: [
                 "field": .string("arguments.\(group)_offset.\(key)"),
                 "minimum": .number(minimum), "maximum": .number(maximum),

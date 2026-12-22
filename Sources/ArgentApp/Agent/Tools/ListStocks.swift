@@ -23,7 +23,7 @@ extension AgentToolHandler {
                 "name": AgentResultBuilder.label(stock.displayName),
                 "origin": .string(origin),
                 "monochrome": .bool(stock.monochrome != nil),
-                "box_speed": .number(Double(stock.boxSpeed)),
+                "box_speed": AgentResultBuilder.decimal(stock.boxSpeed),
                 "has_halation": .bool(stock.halation != nil),
             ]
             fields.merge(filmLook(of: stock)) { $1 }

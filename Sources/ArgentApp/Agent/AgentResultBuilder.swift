@@ -24,6 +24,11 @@ enum AgentResultBuilder {
         return line
     }
 
+    /// A setting as the decimal it was set to: 0.1, where its Float widens to 0.10000000149011612.
+    static func decimal(_ value: Float) -> AgentValue { .number(double(value)) }
+
+    static func double(_ value: Float) -> Double { Double(value.description) ?? Double(value) }
+
     static func optionalLabel(_ value: String?) -> AgentValue { value.map { label($0) } ?? .null }
 
     enum RefusalAdvice: String {
