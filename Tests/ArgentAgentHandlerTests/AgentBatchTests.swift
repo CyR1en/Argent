@@ -1327,7 +1327,8 @@ final class BatchEditFixture {
         }
     }
 
-    static func open(count: Int = 8, beforeOpening: (AgentFixtureRoll) throws -> Void = { _ in }) async throws -> BatchEditFixture {
+    static func open(count: Int = 8, beforeOpening: (AgentFixtureRoll) throws -> Void = { _ in },
+                     measure: @escaping (Frame) async -> FilmPreviews.MeasurementOutcome = { BatchEditFixture.measure($0) }) async throws -> BatchEditFixture {
         let fixture = try AgentFixtureRoll.make()
         do {
             try beforeOpening(fixture)
@@ -1339,7 +1340,7 @@ final class BatchEditFixture {
                     try header.write(to: fixture.roll.appendingPathComponent("Extra\(index).ARW"))
                 }
             }
-            let model = try await openModel(fixture)
+            let model = try await openModel(fixture, measure: measure)
             return try BatchEditFixture(fixture, model: model, frames: #require(model.roll?.frames))
         } catch {
             try? fixture.remove()
@@ -1347,9 +1348,10 @@ final class BatchEditFixture {
         }
     }
 
-    static func openModel(_ fixture: AgentFixtureRoll) async throws -> RollModel {
+    static func openModel(_ fixture: AgentFixtureRoll,
+                          measure: @escaping (Frame) async -> FilmPreviews.MeasurementOutcome = { BatchEditFixture.measure($0) }) async throws -> RollModel {
         let model = agentFixtureModel(fixture)
-        model.measureFrame = Self.measure
+        model.measureFrame = measure
         await model.open(fixture.roll)
         await model.manualRestoreTask?.value
         _ = try #require(await model.settledDecision())
@@ -1388,11 +1390,23 @@ final class BatchEditFixture {
 
     func adjust(_ references: [AgentFrameReference], _ patch: AgentObject, deadline: Duration = .seconds(4),
                 checkAccess: @escaping (AgentAccess) throws(AgentCode) -> Void = { _ in }) async throws -> AgentToolResult {
+        try await adjust(patch.merging(["references": .array(references.map(\.value))]) { _, new in new },
+                         deadline: deadline, checkAccess: checkAccess)
+    }
+
+    func adjust(_ edits: [(AgentFrameReference, AgentObject)], beside shared: AgentObject = [:],
+                deadline: Duration = .seconds(4)) async throws -> AgentToolResult {
+        let entries = edits.map { reference, groups in
+            AgentValue.object(groups.merging(["reference": reference.value]) { _, new in new })
+        }
+        return try await adjust(shared.merging(["edits": .array(entries)]) { _, new in new }, deadline: deadline)
+    }
+
+    func adjust(_ arguments: AgentObject, deadline: Duration = .seconds(4),
+                checkAccess: @escaping (AgentAccess) throws(AgentCode) -> Void = { _ in }) async throws -> AgentToolResult {
         let context = try AgentToolContext(model: model, state: state, connectionID: connection,
             openingID: #require(state.references.synchronize(with: model)), stage: .two, deadline: .now + deadline,
             checkAccess: checkAccess, reportProgress: { _, _ in })
-        var arguments = patch
-        arguments["references"] = .array(references.map(\.value))
         return try await AgentToolHandler.adjustFrames.run(AgentCall(tool: "adjust_frames", arguments: arguments), context)
     }
 
