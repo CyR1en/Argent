@@ -70,7 +70,9 @@ public struct RemovalPatch: Sendable, Equatable {
         guard rgb.count == width * height * 3, objectAlpha.count == width * height, effectsAlpha.count == width * height else {
             throw RemovalError.invalid("a patch's planes are its width by its height")
         }
-        guard rgb.allSatisfy(\.isFinite) else { throw RemovalError.invalid("a patch's pixels are finite") }
+        let infinity = Float16.infinity.bitPattern
+        let strays = rgb.withUnsafeBufferPointer { $0.reduce(0) { $0 + ($1.bitPattern & infinity == infinity ? 1 : 0) } }
+        guard strays == 0 else { throw RemovalError.invalid("a patch's pixels are finite") }
         self.box = box; self.width = width; self.height = height
         self.rgb = rgb; self.objectAlpha = objectAlpha; self.effectsAlpha = effectsAlpha; self.notes = notes
         identity = Self.identity(box: box, width: width, height: height, rgb: rgb, objectAlpha: objectAlpha, effectsAlpha: effectsAlpha)

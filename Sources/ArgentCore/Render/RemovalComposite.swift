@@ -171,18 +171,21 @@ final class RemovalComposite: @unchecked Sendable {
         return target
     }
 
-    func pixels(of frame: LinearFrame, over box: RemovalPatch.Box, compositing shown: [Shown], bandRows: Int) throws -> [Float16] {
+    /// `texture` holds the frame's full-size pixels from `origin` on, its rows from the bottom as Core Image lays them: the whole
+    /// decode's texture and the box's place in it, or the box's own texture and its corner.
+    func pixels(of texture: MTLTexture, from origin: (x: Int, y: Int), frame: (width: Int, height: Int), over box: RemovalPatch.Box,
+                compositing shown: [Shown], bandRows: Int) throws -> [Float16] {
         let (width, height) = (box.width, box.height), bottom = frame.height - box.y - height
         let crop = try gpu.makeTexture(width: width, height: height)
         try run { commandBuffer in
             guard let blit = commandBuffer.makeBlitCommandEncoder() else { throw GPUError.noEncoder }
-            blit.copy(from: frame.texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: box.x, y: bottom, z: 0),
+            blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: origin.x, y: origin.y, z: 0),
                       sourceSize: MTLSize(width: width, height: height, depth: 1), to: crop, destinationSlice: 0, destinationLevel: 0,
                       destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
             blit.endEncoding()
         }
-        try lay(shown, into: crop, columns: box.x..<(box.x + width), rows: bottom..<(bottom + height), frame: (frame.width, frame.height),
-                full: (frame.width, frame.height), keeping: true, bandRows: bandRows)
+        try lay(shown, into: crop, columns: box.x..<(box.x + width), rows: bottom..<(bottom + height), frame: frame, full: frame,
+                keeping: true, bandRows: bandRows)
         var rgb = [Float16](repeating: 0, count: width * height * 3)
         let band = max(1, min(height, 256))
         var halves = [Float16](repeating: 0, count: width * band * 4)

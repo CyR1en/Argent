@@ -639,6 +639,160 @@ import Testing
         }
     }
 
+    private static var raw9Samples: [URL] { [uncompressed, sample, compressed].filter { FileManager.default.fileExists(atPath: $0.path) } }
+
+    /// What a removal's input is decoded with (`FilmPreviews.removalInput`).
+    private static func removalOptions(learnedTile: Int = 1024) -> DecodeOptions {
+        var options = DecodeOptions()
+        options.appleDecoder = .learned
+        options.tileSize = 768
+        options.learnedTileSize = learnedTile
+        options.lensCorrection = false
+        return options
+    }
+
+    /// The box's rows of a texture that holds the whole frame, or of the box's own.
+    private static func bits(_ texture: MTLTexture, x: Int, row: Int, width: Int, height: Int) -> [UInt64] {
+        var out = [UInt64](repeating: 0, count: width * height)
+        out.withUnsafeMutableBytes {
+            texture.getBytes($0.baseAddress!, bytesPerRow: width * 8, from: MTLRegionMake2D(x, row, width, height), mipmapLevel: 0)
+        }
+        return out
+    }
+
+    private static func differing(_ alone: DecodedBox, from whole: LinearFrame) -> Int {
+        let box = alone.box
+        guard alone.texture.width == box.width, alone.texture.height == box.height else { return -1 }
+        let a = bits(alone.texture, x: 0, row: 0, width: box.width, height: box.height)
+        let b = bits(whole.texture, x: box.x, row: whole.height - box.y - box.height, width: box.width, height: box.height)
+        return a == b ? 0 : zip(a, b).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) }
+    }
+
+    /// The decode's corners and edges, odd places and sizes, its square tiles' corners, and the least and the most a removal cuts.
+    /// Its strips are some 200 pixels wide, so every box but the smallest crosses their seams.
+    private static func boxes(width: Int, height: Int) throws -> [RemovalPatch.Box] {
+        func box(_ x: Int, _ y: Int, _ w: Int, _ h: Int) throws -> RemovalPatch.Box { try RemovalPatch.Box(x: x, y: y, width: w, height: h) }
+        func cropped(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) throws -> RemovalPatch.Box {
+            try RemovalPipeline.cropBox(around: .init(x0: x0, y0: y0, x1: x1, y1: y1), frameWidth: width, frameHeight: height)
+        }
+        return [
+            try box(0, 0, 640, 640), try box(width - 640, 0, 640, 640), try box(0, height - 640, 640, 640), try box(width - 640, height - 640, 640, 640),
+            try box(width / 2 - 351, 0, 703, 517), try box(width / 2 - 351, height - 517, 703, 517),
+            try box(0, height / 2 - 259, 517, 519), try box(width - 517, height / 2 - 259, 517, 519),
+            try box(1001, 777, 641, 899), try box(2047, 1023, 3, 3), try box(1313, 2121, 1, 1), try box(width - 1, height - 1, 1, 1),
+            try box(704, height - 1344, 640, 640), try box(1536, 512, 1344, 1344),
+            try cropped(2500, 1900, 2500, 1900), try cropped(900, 1000, 2600, 2200), try cropped(0, 0, width - 1, height - 1),
+        ]
+    }
+
+    @Test(.enabled(if: !AppleRawDecoderTests.raw9Samples.isEmpty))
+    func aBoxDecodedAloneIsTheWholeRAW9DecodesBits() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-box-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var files = Self.raw9Samples.map { ($0, CGImagePropertyOrientation.up) }
+        // No sample is a portrait, so one is turned by its Exif tag, each way a camera is held.
+        for orientation in [CGImagePropertyOrientation.left, .right] {
+            let turned = folder.appendingPathComponent("turned-\(orientation.rawValue).ARW")
+            try copyRaw(files[0].0, to: turned, orientation: orientation)
+            files.append((turned, orientation))
+        }
+        let gpu = try GPU(maxIdlePoolBytes: 0), decoder = AppleRawDecoder(gpu: gpu, contextPerDecode: true)
+        for (url, orientation) in files {
+            try autoreleasepool {
+                let whole = try decoder.decode(url, options: Self.removalOptions())
+                let size = orientation == .up ? (7008, 4672) : (4672, 7008)
+                try #require(whole.width == size.0 && whole.height == size.1, "\(url.lastPathComponent)")
+                for box in try Self.boxes(width: whole.width, height: whole.height) {
+                    let alone: DecodedBox = try decoder.decode(url, options: Self.removalOptions(), box: box, stopped: { false })
+                    #expect(Self.differing(alone, from: whole) == 0, "\(url.lastPathComponent) \(box)")
+                    #expect(alone.box == box && alone.pins == whole.pins && alone.decoderVersion == whole.decoderVersion)
+                    #expect(alone.frameWidth == whole.width && alone.frameHeight == whole.height)
+                }
+                let box = try RemovalPatch.Box(x: 1001, y: 777, width: 1501, height: 1203)
+                let larger: DecodedBox = try decoder.decode(url, options: Self.removalOptions(learnedTile: 2048), box: box, stopped: { false })
+                #expect(Self.differing(larger, from: whole) == 0 && larger.pins.tileSize == 2048, "\(url.lastPathComponent) in 2048-pixel tiles")
+            }
+        }
+    }
+
+    @Test(.enabled(if: AppleRawDecoderTests.hasSample))
+    func onlyAFullSizeRAW9BoxInsideTheFrameIsDecodedAloneAndItStopsBetweenTiles() throws {
+        let decoder = AppleRawDecoder(gpu: try GPU(), contextPerDecode: true), box = try RemovalPatch.Box(x: 700, y: 900, width: 2100, height: 1300)
+        func decode(_ box: RemovalPatch.Box, _ change: (inout DecodeOptions) -> Void = { _ in }, stopped: () -> Bool = { false }) throws -> DecodedBox {
+            var options = Self.removalOptions()
+            change(&options)
+            return try decoder.decode(Self.sample, options: options, box: box, stopped: stopped)
+        }
+        let alone = RemovalError.invalid("a box is decoded alone from RAW 9 at full size")
+        #expect(throws: alone) { try decode(box) { $0.appleDecoder = .classic } }
+        #expect(throws: alone) { try decode(box) { $0.scale = 0.5 } }
+        #expect(throws: alone) { try decode(box) { $0.lensCorrection = true } }
+        for outside in [try RemovalPatch.Box(x: 6500, y: 0, width: 509, height: 640), try RemovalPatch.Box(x: 0, y: 4033, width: 640, height: 640),
+                        try RemovalPatch.Box(x: 9000, y: 9000, width: 640, height: 640)] {
+            #expect(throws: RemovalError.invalid("a removal's input lies inside the frame")) { try decode(outside) }
+        }
+        var checks = 0
+        do {
+            _ = try decode(box, stopped: { checks += 1; return checks == 2 })
+            Issue.record("a stopped box was decoded")
+        } catch DecodeError.stopped(let url) { #expect(url == Self.sample && checks == 2) }
+    }
+
+    /// A removal's box is decoded while the frame view and the sheet decode, each in a context of its own. `raw9DecodesAtOnce…` says
+    /// what a RAW 9 decode outside Core Image's tasks came to.
+    @Test(.enabled(if: AppleRawDecoderTests.hasSample))
+    func boxesDecodedBesideOtherRAW9DecodesAreEachTheWholeDecodesBits() throws {
+        final class Lanes: @unchecked Sendable {
+            let decoder: AppleRawDecoder, whole: LinearFrame, preview: [Float16], previewOptions: DecodeOptions
+            private let lock = NSLock()
+            private var mismatches: [String] = [], working = 2, decoded = 0
+            var differing: [String] { lock.withLock { mismatches } }
+            var beside: Int { lock.withLock { decoded } }
+            private var boxesLeft: Bool { lock.withLock { working > 0 } }
+            init() throws {
+                decoder = AppleRawDecoder(gpu: try GPU(), contextPerDecode: true)
+                whole = try decoder.decode(AppleRawDecoderTests.sample, options: AppleRawDecoderTests.removalOptions())
+                var options = DecodeOptions()
+                options.appleDecoder = .learned
+                options.maxLongSide = 960
+                previewOptions = options
+                preview = ExposureAnalyzer.pixels(of: try decoder.decode(AppleRawDecoderTests.sample, options: options).texture)
+            }
+            private func differs(_ what: String) { lock.withLock { mismatches.append(what) } }
+            func boxes(lane: Int) {
+                defer { lock.withLock { working -= 1 } }
+                for round in 0..<30 {
+                    autoreleasepool {
+                        let side = 512 + 64 * (round % 9)
+                        guard let box = try? RemovalPatch.Box(x: (round * 977 + lane * 211) % (7008 - side), y: (round * 613 + lane * 97) % (4672 - side),
+                                                              width: side, height: side),
+                              let alone: DecodedBox = try? decoder.decode(AppleRawDecoderTests.sample, options: AppleRawDecoderTests.removalOptions(),
+                                                                          box: box, stopped: { false }) else { return differs("box \(round) failed") }
+                        let count = AppleRawDecoderTests.differing(alone, from: whole)
+                        if count != 0 { differs("lane \(lane) \(box): \(count) pixels") }
+                    }
+                }
+            }
+            func others(whole full: Bool) {
+                while boxesLeft {
+                    autoreleasepool {
+                        let options = full ? AppleRawDecoderTests.removalOptions() : previewOptions
+                        guard let made = try? decoder.decode(AppleRawDecoderTests.sample, options: options) else { return differs("a decode failed") }
+                        lock.withLock { decoded += 1 }
+                        if !full, ExposureAnalyzer.pixels(of: made.texture) != preview { differs("a preview") }
+                        if full, AppleRawDecoderTests.bits(made.texture, x: 0, row: 0, width: made.width, height: made.height)
+                            != AppleRawDecoderTests.bits(whole.texture, x: 0, row: 0, width: whole.width, height: whole.height) { differs("a whole decode") }
+                    }
+                }
+            }
+        }
+        let lanes = try Lanes()
+        DispatchQueue.concurrentPerform(iterations: 4) { if $0 < 2 { lanes.boxes(lane: $0) } else { lanes.others(whole: $0 == 2) } }
+        #expect(lanes.differing.isEmpty, "\(lanes.differing)")
+        #expect(lanes.beside > 1)
+    }
+
     /// RAW 9 decodes made two at once through one GPU, each in a Core Image context of its own as the
     /// previews make them, are each a lone decode's bits. Rendered into command buffers of the GPU's one
     /// queue, such decodes came back with a tile of RAW 9's network black or garbled: on the uncompressed

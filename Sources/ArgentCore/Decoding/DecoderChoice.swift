@@ -288,7 +288,30 @@ public final class ChosenDecoder: RawDecoder, @unchecked Sendable {
         return try apple.decode(url, options: classic, stopped: stopped)
     }
 
-    private static func retried(unless isTheFiles: (any Error) -> Bool, _ decode: () throws -> LinearFrame) throws -> LinearFrame {
+    /// `box` of a frame's full-size decode, made without the rest where RAW 9 decodes the frame. Nil where the box is to be cut from
+    /// the whole decode: for the other decoders, and once RAW 9 has failed on the file, which is noted as a whole decode's failure is.
+    package func decode(_ url: URL, options: DecodeOptions, box: RemovalPatch.Box, stopped: () -> Bool) throws -> DecodedBox? {
+        try MergedFrameNeedsMerge.refuse(url)
+        guard try choices.readChoice(for: url) == .raw9 else { return nil }
+        let source = DecoderChoices.stamp(url.path)
+        var learned = options
+        learned.appleDecoder = .learned
+        do {
+            return try Self.retried(unless: { $0 is DecodeError || $0 is RemovalError }) {
+                if let refusal = choices.raw9Refusal(url) { throw refusal }
+                return try apple.decode(url, options: learned, box: box, stopped: stopped)
+            }
+        } catch {
+            if case DecodeError.stopped = error { throw error }
+            guard Self.readable(url) else { throw DecodeError.unreadable(url, "\(error)") }
+            guard error is DecodeError else { throw error }
+            Self.log.error("RAW 9 decode of a box failed, decoding the frame with RAW 8: \(String(describing: error), privacy: .public)")
+            choices.noteFailure(url, readAt: source)
+            return nil
+        }
+    }
+
+    private static func retried<T>(unless isTheFiles: (any Error) -> Bool, _ decode: () throws -> T) throws -> T {
         do {
             return try decode()
         } catch let error where !isTheFiles(error) {

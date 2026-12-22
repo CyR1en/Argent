@@ -260,6 +260,53 @@ import Testing
         let gone = Frame(id: 1, url: folder.appendingPathComponent("gone.ARW"), info: frame.info)
         await #expect(throws: RemovalError.invalid("the raw cannot be read")) { try await films.removalInput(gone, lens: .default, box: box) }
     }
+
+    @Test(.enabled(if: RemovalSeamTests.hasSamples))
+    func aRAW9FramesInputIsDecodedOverItsBoxAloneWithTheWholeDecodesBits() async throws {
+        let (folder, frame, stocks) = try scene()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let box = try RemovalPatch.Box(x: 5801, y: 1103, width: 896, height: 640)
+        let over = try patch(x: 5600, y: 1300, width: 700, height: 500), inside = try patch(x: 6100, y: 1250, width: 400, height: 300, light: 2)
+        let source = FixedPatchSource([over, inside])
+        let removals = [Removal(patch: over.ref), Removal(patch: inside.ref, includesEffects: false)]
+        let films = try FilmPreviews(stocks: stocks, decoderChoices: DecoderChoices(route: .raw9), patches: source)
+        let notes = Notes(), decoding = "removal-input-decode \(frame.name) +"
+        films.observeWork = { notes.add($0) }
+        let gpu = try GPU(maxIdlePoolBytes: 0), stage = try LensStage(gpu: gpu, patches: source)
+        func whole(_ version: AppleDecoderVersion) throws -> LinearFrame {
+            var options = DecodeOptions()
+            options.appleDecoder = version
+            options.tileSize = RollDeveloper.decodeTile
+            options.learnedTileSize = RollDeveloper.learnedDecodeTile
+            options.lensCorrection = false
+            return try AppleRawDecoder(gpu: gpu, contextPerDecode: true).decode(frame.url, options: options)
+        }
+        let learned = try whole(.learned), held = films.heldBytes
+        for lens in [LensSettings.default, try LensSettings(arguments: "distortion-amount=150").settingRemovals(removals)] {
+            for tile in [1024, 2048] {
+                films.learnedDecodeTile = tile
+                let crop = try await films.removalInput(frame, lens: lens, box: box)
+                #expect(crop.rgb == (try stage.removalInput(learned, removals: lens.removals, box: box)), "\(lens.removals.count) removals, \(tile)")
+                #expect(crop.decoder == learned.decoderVersion && crop.box == box && films.lastRemovalInputTile == tile)
+                #expect(films.heldBytes == held || !lens.removals.isEmpty, "no decode is kept")
+            }
+        }
+        #expect(notes.count(decoding) == 4)
+        await #expect(throws: RemovalError.invalid("a removal's input lies inside the frame")) {
+            try await films.removalInput(frame, lens: .default, box: try RemovalPatch.Box(x: 6500, y: 0, width: 640, height: 640))
+        }
+
+        films.observeWork = { if $0 == decoding { films.removeAll() } }
+        await #expect(throws: CancellationError.self) { try await films.removalInput(frame, lens: .default, box: box) }
+        films.observeWork = nil
+        #expect(try await films.removalInput(frame, lens: .default, box: box).decoder == learned.decoderVersion, "a stopped box is not RAW 9's failure")
+
+        let refusing = DecoderChoices(route: .raw9)
+        refusing.refuseRAW9(frame.url)
+        let fellBack = try await FilmPreviews(stocks: stocks, decoderChoices: refusing).removalInput(frame, lens: .default, box: box)
+        let classic = try whole(.classic)
+        #expect(fellBack.decoder == classic.decoderVersion && fellBack.rgb == cut(classic, box), "RAW 8's whole decode after RAW 9's failure")
+    }
 }
 
 private final class Notes: @unchecked Sendable {

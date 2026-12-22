@@ -1987,7 +1987,9 @@ extension FilmPreviews {
 
     public func removalInput(_ frame: Frame, lens: LensSettings, box: RemovalPatch.Box,
                              matching stamp: SourceStamp? = nil) async throws -> RemovalPipeline.Crop {
-        try await withFullDecode(frame, for: .removal, matching: stamp) { [self] decoded, _ in
+        try await withFullDecode(frame, for: .removal, matching: stamp, alone: (box, { [self] decoded in
+            try RemovalPipeline.Crop(box: box, rgb: lensStage.removalInput(decoded, removals: lens.removals), decoder: decoded.decoderVersion)
+        })) { [self] decoded, _ in
             try RemovalPipeline.Crop(box: box, rgb: lensStage.removalInput(decoded, removals: lens.removals, box: box),
                                      decoder: decoded.decoderVersion)
         }
@@ -2011,7 +2013,10 @@ extension FilmPreviews {
         return drawn == current || (try? drawn.encoded()) == (try? current.encoded())
     }
 
+    /// `alone` takes a box decoded without the rest of the frame, where the decoder has the whole decode's bits for one and no whole
+    /// decode is held.
     private func withFullDecode<T: Sendable>(_ frame: Frame, for use: FullDecodeUse, matching expected: SourceStamp? = nil,
+                                              alone: (box: RemovalPatch.Box, process: @Sendable (DecodedBox) throws -> T)? = nil,
                                               process: @escaping @Sendable (LinearFrame, FrameHeaders.Snapshot) throws -> T) async throws -> T {
         try Task.checkCancellation()
         let operation = use.rawValue
@@ -2032,9 +2037,9 @@ extension FilmPreviews {
             if use == .removal, !Self.removalMatches(frame, expected: expected, snapshot: snapshot) {
                 return .failure(RemovalError.invalid("the raw changed while it was read"))
             }
-            let decoded: LinearFrame
+            let processed: () throws -> T
             if let input = held?.input {
-                decoded = input
+                processed = { try process(input, snapshot) }
             } else {
                 note("\(operation)-turn \(frame.name) +")
                 guard decodeTurns.beginPreview(stopped: halted) else {
@@ -2047,21 +2052,29 @@ extension FilmPreviews {
                 options.tileSize = RollDeveloper.decodeTile
                 options.learnedTileSize = lock.withLock { _learnedDecodeTile }
                 options.lensCorrection = false
-                let result = Result { try frames.decode(snapshot.frame, with: decoder, options: options, stopped: halted) }
+                let isMerged = snapshot.frame.isMerged || MergeDocument.isDocument(snapshot.frame.url)
+                let result = Result { () throws -> (tile: Int?, processed: () throws -> T) in
+                    if let alone, !isMerged, let box = try decoder.decode(snapshot.frame.url, options: options, box: alone.box, stopped: halted) {
+                        return (box.pins.tileSize, { try alone.process(box) })
+                    }
+                    let whole = try frames.decode(snapshot.frame, with: decoder, options: options, stopped: halted)
+                    return (whole.pins?.tileSize, { try process(whole, snapshot) })
+                }
                 decodeTurns.endPreview()
                 note("\(operation)-decode \(frame.name) -")
                 trimWhenIdle()
+                guard !halted() else { return nil }
                 switch result {
                 case .failure(let error): return .failure(error)
-                case .success(let whole):
-                    if use == .removal { lock.withLock { _lastRemovalInputTile = whole.pins?.tileSize } }
-                    decoded = whole
+                case .success(let made):
+                    if use == .removal { lock.withLock { _lastRemovalInputTile = made.tile } }
+                    processed = made.processed
                 }
             }
             guard !halted() else { return nil }
             note("\(operation) \(frame.name) +")
             decodeTurns.beginRender()
-            let result = Result { try process(decoded, snapshot) }
+            let result = Result { try processed() }
             decodeTurns.endRender()
             note("\(operation) \(frame.name) -")
             guard !halted() else { return nil }

@@ -15,6 +15,18 @@ public enum AppleDecoderVersion: String, Sendable, Codable, CaseIterable {
     var coreImage: CIRAWDecoderVersion { CIRAWDecoderVersion(rawValue: rawValue) }
 }
 
+/// A box of a full-size decode, made without the frame round it. Its own type, because a `LinearFrame` smaller than its picture is
+/// a scaled decode.
+public struct DecodedBox {
+    public let texture: MTLTexture
+    public let box: RemovalPatch.Box
+    public let frameWidth: Int
+    public let frameHeight: Int
+    public let pins: DecodePins
+
+    public var decoderVersion: String { pins.decoderVersion }
+}
+
 /// `DecodeOptions.appleDecoder` picks RAW 8 or RAW 9. A RAW 9 decode works in extended linear
 /// sRGB and is converted to the working space as it is written (`GPU.learnedWorkingColorSpace`).
 public final class AppleRawDecoder: RawDecoder {
@@ -69,6 +81,37 @@ public final class AppleRawDecoder: RawDecoder {
 
     public func decode(_ url: URL, options: DecodeOptions, stopped: () -> Bool) throws -> LinearFrame {
         try autoreleasepool { try decodeNow(url, options: options, stopped: stopped) }
+    }
+
+    /// A box of a frame's full-size RAW 9 decode without the rest, the whole decode's bits. Where RAW 9's tiles fall does not
+    /// change its pixels at full size, so a removal's crop waits about 0.1 s in place of 1.5 (measured 2026-12-22). RAW 8's do
+    /// change, up to 13 pixels of a box, so its boxes are cut from the whole decode.
+    public func decode(_ url: URL, options: DecodeOptions, box: RemovalPatch.Box, stopped: () -> Bool) throws -> DecodedBox {
+        try autoreleasepool {
+            let prepared = try prepare(url, options: options, stopped: stopped)
+            let extent = prepared.extent, pins = prepared.pins
+            guard pins.decoderVersion == Self.learnedDecoderVersion, pins.scale == 1, !pins.lensCorrection,
+                  extent.size == CGSize(width: prepared.picture.width, height: prepared.picture.height) else {
+                throw RemovalError.invalid("a box is decoded alone from RAW 9 at full size")
+            }
+            // The box counts its rows from the picture's top, Core Image from its bottom.
+            let region = CGRect(x: extent.minX + CGFloat(box.x), y: extent.maxY - CGFloat(box.y + box.height),
+                                width: CGFloat(box.width), height: CGFloat(box.height))
+            guard extent.contains(region) else { throw RemovalError.invalid("a removal's input lies inside the frame") }
+            // Not the pool's: boxes seldom repeat a size, and it would keep each.
+            let output = try gpu.makeTexture(width: box.width, height: box.height)
+            let context = self.context(for: pins)
+            let destination = CIRenderDestination(mtlTexture: output, commandBuffer: nil)
+            destination.colorSpace = gpu.workingColorSpace
+            for rect in renderTiles(of: region, options: options, pins: pins) {
+                guard !stopped() else { throw DecodeError.stopped(url) }
+                // Through a task, never a command buffer of the GPU's queue, for the reason `decodeNow` gives.
+                let task = try context.startTask(toRender: prepared.image, from: rect, to: destination,
+                                                 at: CGPoint(x: rect.minX - region.minX, y: rect.minY - region.minY))
+                _ = try task.waitUntilCompleted()
+            }
+            return DecodedBox(texture: output, box: box, frameWidth: prepared.picture.width, frameHeight: prepared.picture.height, pins: pins)
+        }
     }
 
     public func decode(_ url: URL, options: DecodeOptions, areaResizedTo size: (width: Int, height: Int),
