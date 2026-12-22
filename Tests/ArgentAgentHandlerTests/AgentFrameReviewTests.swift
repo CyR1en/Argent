@@ -44,9 +44,9 @@ struct AgentFrameReviewTests {
         let fixture = try await Fixture(prints: [0, 0, 9, 9, 0, 5])
         defer { fixture.remove() }
         fixture.blurs = [0.5, 0.5, 8, nil, 0.5, 0.5]
-        let page = try await fixture.review(["page_size": .integer(2)])
+        let page = try await fixture.review(["page_size": .integer(1)])
         #expect(page.frames.map { $0["group"] } == Array(repeating: .string("g1"), count: 5))
-        let rest = try await fixture.review(["page_size": .integer(2), "cursor": page.cursor])
+        let rest = try await fixture.review(["page_size": .integer(1), "cursor": page.cursor])
         #expect(rest.frames.map { $0["name"] } == [.string(Fixture.name(5))] && rest.cursor == .null)
     }
 
