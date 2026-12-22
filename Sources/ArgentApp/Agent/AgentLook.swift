@@ -149,6 +149,14 @@ enum AgentFrameLook {
         return context.makeImage()
     }
 
+    /// A mask's cover of the frame as it falls on this region of the picture, once the frame's geometry has moved it.
+    static func placed(_ cover: RegionCoverage, on image: CGImage, region: CGRect, geometry: ResolvedGeometry) -> RegionCoverage {
+        RegionCoverage(values: GeometryCoverageWarp.warp(cover.values, sourceWidth: cover.width, sourceHeight: cover.height,
+                                                         sourceFrame: cover.fractions, resolved: geometry,
+                                                         outputWidth: image.width, outputHeight: image.height, outputFrame: region),
+                       width: image.width, height: image.height, fractions: region)
+    }
+
     static func overlay(_ cover: RegionCoverage, on image: CGImage, region: CGRect) -> CGImage? {
         guard let context = canvas(width: image.width, height: image.height),
               let provider = CGDataProvider(data: Data(cover.values) as CFData),

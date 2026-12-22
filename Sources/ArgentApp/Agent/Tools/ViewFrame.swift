@@ -139,7 +139,10 @@ enum AgentFrameView {
         guard let films = model.films else { throw Refusal(code: .notReady, reference: reference) }
         let picture = try picture(for: frame, options: options, in: model)
         let starting = options.picture == .startingPoint ? model.startingPoint(for: frame).rawValue : nil
-        let cover = options.overlay.map { OffWindowPreviews.Cover(maskID: $0, fractions: options.crop ?? AgentFrameLook.Crop.full) }
+        let geometry = try overlayGeometry(for: frame, picture: picture, options: options)
+        let shown = options.crop ?? AgentFrameLook.Crop.full
+        let covered = geometry.flatMap { GeometryCoverageWarp.sourceFractions(for: shown, resolved: $0) } ?? shown
+        let cover = options.overlay.map { OffWindowPreviews.Cover(maskID: $0, fractions: covered) }
         let request = OffWindowPreviews.Request(frame: frame, picture: picture, space: .sRGB, pixels: options.renderSide,
                                                 printLimits: options.picture != .neutral, cover: cover)
         let rendered: AgentFrameLook.Rendered
@@ -152,7 +155,7 @@ enum AgentFrameView {
         guard rendered.source == source, SourceStamp.of(frame.url) == source
         else { throw Refusal(code: .sourceUnavailable, reference: reference) }
         let result = try await makeResult(rendered, reference: reference, picture: picture, starting: starting,
-                                          options: options, limits: limits)
+                                          options: options, limits: limits, geometry: geometry)
         try check(context, access: access)
         guard SourceStamp.of(frame.url) == source else { throw Refusal(code: .sourceUnavailable, reference: reference) }
         let currentRevision = references.revision(of: frame, in: model)
@@ -239,6 +242,15 @@ enum AgentFrameView {
         return look
     }
 
+    /// The geometry between the frame, which a mask covers, and the picture it is drawn on. Nil where the two are the same.
+    private static func overlayGeometry(for frame: Frame, picture: OffWindowPreviews.Picture, options: Options) throws -> ResolvedGeometry? {
+        guard options.overlay != nil, case .film(_, let settings, _) = picture, !settings.geometry.isIdentity else { return nil }
+        let source = AgentGeometryCodec.validationSourceDimensions(for: frame)
+        guard let resolved = try? ResolvedGeometry(settings.geometry, sourceWidth: source.width, sourceHeight: source.height)
+        else { throw Refusal(code: .previewUnavailable, field: "overlay_mask_id") }
+        return resolved
+    }
+
     private static func samePicture(_ first: OffWindowPreviews.Picture, _ second: OffWindowPreviews.Picture) -> Bool {
         switch (first, second) {
         case (.film(let a, let settingsA, let pinA), .film(let b, let settingsB, let pinB)):
@@ -250,7 +262,8 @@ enum AgentFrameView {
 
     @concurrent private nonisolated static func makeResult(_ rendered: AgentFrameLook.Rendered, reference: AgentFrameReference,
                                                picture: OffWindowPreviews.Picture, starting: String?,
-                                               options: Options, limits: Limits) async throws -> AgentToolResult {
+                                               options: Options, limits: Limits,
+                                               geometry: ResolvedGeometry?) async throws -> AgentToolResult {
         defer { withExtendedLifetime(rendered.retained) {} }
         let image = rendered.image
         let fullSize = AgentFrameLook.size(image.width, image.height)
@@ -292,7 +305,10 @@ enum AgentFrameView {
                 if options.measurementsOnly { return AgentToolResult(fields: fields) }
                 let output: CGImage
                 if options.overlay != nil {
-                    guard let cover = rendered.cover, let overlaid = AgentFrameLook.overlay(cover, on: sampled, region: region)
+                    let cover = rendered.cover.map { cover in
+                        geometry.map { AgentFrameLook.placed(cover, on: sampled, region: region, geometry: $0) } ?? cover
+                    }
+                    guard let cover, let overlaid = AgentFrameLook.overlay(cover, on: sampled, region: region)
                     else { throw Refusal(code: .previewUnavailable, field: "overlay_mask_id", reference: reference) }
                     output = overlaid
                 } else {
