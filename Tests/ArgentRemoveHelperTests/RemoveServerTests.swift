@@ -208,6 +208,33 @@ import Testing
         _ = try await engine.run(try Helper.job(width: 64, height: 96, steps: 2)) { _, _ in }
         let took = (ContinuousClock.now - started).seconds
         #expect(took < 5, "its own compile of 3 s and not what was left of the other: \(took) s")
+        #expect(helper.processes.count == 2 && !helper.processes[0].isRunning, "a new process, for the call that compiles cannot be stopped")
+
+        engine.prepare(width: 96, height: 64)
+        await Helper.until("it compiles for a size again") { engine.state.isPreparing }
+        engine.prepare(width: 96, height: 64)
+        await Helper.until("compiled") { engine.state == .ready }
+        #expect(helper.processes.count == 2, "the size it is at already breaks nothing off")
+        engine.prepare(width: 64, height: 96)
+        await Helper.until("it compiles for the other") { engine.state.isPreparing }
+        engine.prepare(width: 96, height: 96)
+        await engine.unload()
+        #expect(helper.processes.count == 3 && !helper.processes.contains(where: \.isRunning), "an unload leaves none of them")
+    }
+
+    @Test func aCompileThatAJobWaitsForIsNotBrokenOffByAnotherSize() async throws {
+        let root = try Helper.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = Helper(["--fake", "--fake-compile-seconds", "1.5"])
+        defer { helper.stopAll() }
+        let engine = FolderEngine(root: root, launcher: helper.launcher, unloadLimit: 20)
+        engine.load()
+        await Helper.until("ready") { engine.state == .ready }
+        let run = Task { try await engine.run(try Helper.job(width: 64, height: 96, steps: 2)) { _, _ in } }
+        await Helper.until("it compiles for the job") { engine.state.isPreparing }
+        engine.prepare(width: 96, height: 64)
+        #expect(try await run.value.width == 64)
+        #expect(helper.processes.count == 1)
     }
 
     @Test func aWarmHelperOutlivesItsOwnIdleTimeAndComesBackWhenItDies() async throws {

@@ -20,13 +20,6 @@ struct RefusedJob: Error {
 
 struct CancelledJob: Error {}
 
-private final class Flag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-    var isSet: Bool { lock.withLock { value } }
-    func set() { lock.withLock { value = true } }
-}
-
 final class RemoveServer: @unchecked Sendable {
     struct Options {
         var root: URL
@@ -52,7 +45,7 @@ final class RemoveServer: @unchecked Sendable {
     private var active = RemoveServer.awake
     private var prepared: FileIdentity?
     private var seen: FileIdentity?
-    private var cutShort: RemovalFolder.Prepare?
+    private var ahead: RemovalFolder.Prepare?
     private var scanned = -Double.infinity
     private var bell: RemovalBell!
     private let parent = getppid()
@@ -134,66 +127,26 @@ final class RemoveServer: @unchecked Sendable {
         say("loaded in \(Self.seconds(since: began))\(Self.footprint())")
     }
 
-    private func announced() -> (size: RemovalFolder.Prepare?, identity: FileIdentity)? {
-        let file = options.root.appendingPathComponent(RemovalFolder.prepareFile)
-        guard let identity = FileIdentity(file) else { return nil }
-        let size = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(RemovalFolder.Prepare.self, from: $0) }
-        return (size, identity)
-    }
-
-    /// What a compile ahead would be for if it began now: the first job's size, else the newest one announced.
-    private func wanted() -> RemovalFolder.Prepare? {
-        if let next = lock.withLock({ queue.first }),
-           let data = try? Data(contentsOf: jobs.appendingPathComponent(next).appendingPathComponent(RemovalFolder.jobFile)),
-           let job = try? JSONDecoder().decode(RemovalFolder.Job.self, from: data) {
-            return RemovalFolder.Prepare(width: job.width, height: job.height)
-        }
-        return announced()?.size
-    }
-
-    /// A model may take a size for its own at the start of a compile that then did not end.
-    private func isWarm(_ size: RemovalFolder.Prepare) async -> Bool {
-        guard size != cutShort else { return false }
-        return await model.isWarm(width: size.width, height: size.height)
-    }
-
     private func prepareAhead() async -> Bool {
-        guard let asked = announced(), asked.identity != prepared else { return false }
-        prepared = asked.identity
-        guard let size = asked.size, Self.isWorkingSize(size.width, size.height) else { return false }
+        let file = options.root.appendingPathComponent(RemovalFolder.prepareFile)
+        guard let identity = FileIdentity(file), identity != prepared else { return false }
+        prepared = identity
+        guard let data = try? Data(contentsOf: file), let size = try? JSONDecoder().decode(RemovalFolder.Prepare.self, from: data),
+              Self.isWorkingSize(size.width, size.height) else { return false }
         active = Self.awake
         defer { active = Self.awake }
-        guard await !isWarm(size) else { return true }
+        guard await !model.isWarm(width: size.width, height: size.height) else { return true }
         let started = Date()
+        lock.withLock { ahead = size }
         // With no fraction: the model knows of none between the start and the end.
         become(.preparing)
-        let compiled = Flag()
-        let compile = Task { [self] in
-            defer {
-                compiled.set()
-                bell.ring()
-            }
-            try await model.warm(width: size.width, height: size.height) { _ in }
-        }
-        var stopped: Date?
-        while !compiled.isSet {
-            await bell.wait(atMost: options.poll)
-            arrivals()
-            if stopped == nil, let wanted = wanted(), wanted != size {
-                stopped = Date()
-                compile.cancel()
-            }
-        }
         do {
-            try await compile.value
-            cutShort = nil
+            try await model.warm(width: size.width, height: size.height) { _ in }
             say("compiled for \(size.width) x \(size.height) in \(Self.seconds(since: started))\(Self.footprint())")
-        } catch is CancellationError where stopped != nil {
-            cutShort = size
-            say("compiling for \(size.width) x \(size.height) stopped \(Self.seconds(since: stopped!)) after another size was wanted")
         } catch {
             leave("compiling for \(size.width) x \(size.height) failed: \(Self.reason(error)); unloaded, for the model may not be whole")
         }
+        lock.withLock { ahead = nil }
         become(.ready)
         return true
     }
@@ -218,7 +171,7 @@ final class RemoveServer: @unchecked Sendable {
             lock.withLock { current = nil }
             active = Self.awake
         }
-        let warm = await isWarm(RemovalFolder.Prepare(width: job.width, height: job.height))
+        let warm = await model.isWarm(width: job.width, height: job.height)
         become(warm ? .running : .preparing)
         var firstStep: Date?, lastStep: Date?
         let step: (Int) async throws -> Void = { [self] done in
@@ -274,7 +227,6 @@ final class RemoveServer: @unchecked Sendable {
                 become(.ready)
                 return
             }
-            cutShort = nil
             guard status(name, .done) else { throw CancelledJob() }
             let phases = [firstStep.map { "first step at \(String(format: "%.2f", $0.timeIntervalSince(began)))" },
                           lastStep.map { "last at \(String(format: "%.2f", $0.timeIntervalSince(began)))" }].compactMap { $0 }
@@ -303,7 +255,8 @@ final class RemoveServer: @unchecked Sendable {
         lock.withLock {
             if leaving && !last { return }
             let engine = RemovalFolder.Engine(state: last ? .idle : state, preparing: !last && state == .preparing ? preparing : nil,
-                                              engine: model.engine, weights: model.weights, pid: getpid(), beat: Date().timeIntervalSince1970)
+                                              engine: model.engine, weights: model.weights, pid: getpid(), beat: Date().timeIntervalSince1970,
+                                              ahead: last ? nil : ahead)
             if let data = try? JSONEncoder().encode(engine) {
                 try? Self.place(data, at: options.root.appendingPathComponent(RemovalFolder.engineFile))
             }

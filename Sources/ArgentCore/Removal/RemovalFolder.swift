@@ -40,9 +40,12 @@ public enum RemovalFolder {
         public var weights: String
         public var pid: Int32
         public var beat: Double
+        /// The size it is compiling for because `prepare.json` says so, with no job at hand: what a client may break off.
+        public var ahead: Prepare?
 
-        public init(state: State, preparing: Double? = nil, engine: String, weights: String, pid: Int32, beat: Double) {
+        public init(state: State, preparing: Double? = nil, engine: String, weights: String, pid: Int32, beat: Double, ahead: Prepare? = nil) {
             self.state = state; self.preparing = preparing; self.engine = engine; self.weights = weights; self.pid = pid; self.beat = beat
+            self.ahead = ahead
         }
 
         public var engineState: RemovalEngineState {

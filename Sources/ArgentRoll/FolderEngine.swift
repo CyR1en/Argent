@@ -21,6 +21,8 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
 
     private let lock = NSLock()
     private var process: Process?
+    private var replaced: [Process] = []
+    private var jobsOut = 0
     private var failure: String?
     private var wish: RemovalFolder.Want?
     /// In time awake, as the server counts its idle time: a Mac that slept has not left a model unused.
@@ -60,33 +62,47 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
             let served = server()
             try? FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
             wishLoaded(served)
-            guard case .none = served else { return }
-            announced = nil
-            if size == nil {
-                try? FileManager.default.removeItem(at: root.appendingPathComponent(RemovalFolder.prepareFile))
-            } else {
-                announce()
-            }
-            do {
-                process = try launcher(root)
-                failure = nil
-            } catch {
-                process = nil
-                failure = "The model's process did not start: \(error.localizedDescription)"
-            }
+            if case .none = served { start() }
         }
     }
 
+    private func start() {
+        announced = nil
+        if size == nil {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent(RemovalFolder.prepareFile))
+        } else {
+            announce()
+        }
+        do {
+            process = try launcher(root)
+            failure = nil
+        } catch {
+            process = nil
+            failure = "The model's process did not start: \(error.localizedDescription)"
+        }
+    }
+
+    /// Core AI's call that compiles is not known to stop, and a model that takes another size is loaded again whatever it held.
+    /// Asked a second into a compile of 6 s, a new process had the new size after 7.9 s and the old one after 13.4 s.
+    private func replace(_ old: Process) {
+        kill(old.processIdentifier, SIGKILL)
+        replaced = replaced.filter(\.isRunning) + [old]
+        if write(.loaded) { asked = Self.awake }
+        start()
+    }
+
     public func unload() async {
-        let leaving = lock.withLock { () -> (process: Process, holdsNothing: Bool)? in
+        let (leaving, killed) = lock.withLock { () -> ((process: Process, holdsNothing: Bool)?, [Process]) in
             asked = nil
             size = nil
-            guard let process, process.isRunning else { return nil }
+            defer { replaced = [] }
+            guard let process, process.isRunning else { return (nil, replaced) }
             var holdsNothing = true
             if case .serving(let engine) = server(), engine.state != .idle { holdsNothing = false }
             write(.unloaded)
-            return (process, holdsNothing)
+            return ((process, holdsNothing), replaced)
         }
+        for process in killed { await Self.isGone(process) }
         guard let (process, nothing) = leaving else { return }
         var holdsNothing = nothing
         let bell = RemovalBell()
@@ -102,10 +118,15 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
         }
         if process.isRunning {
             kill(process.processIdentifier, SIGKILL)
-            // The exit is heard a moment before `Process` knows of it.
-            while process.isRunning { await bell.wait(atMost: 0.005) }
+            await Self.isGone(process)
         }
         lock.withLock { if self.process === process { self.process = nil } }
+    }
+
+    /// Waits for a process that has been killed. Its exit is heard a moment before `Process` knows of it.
+    private static func isGone(_ process: Process) async {
+        let bell = RemovalBell()
+        while process.isRunning { await bell.wait(atMost: 0.005) }
     }
 
     public func run(_ job: RemovalJob, step: @escaping @Sendable (Int, Int) -> Void) async throws -> RemovalOutput {
@@ -114,6 +135,8 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
         if case .absent(let why) = state { throw RemovalRunFailure.failed(why) }
         sweep()
         prepare(width: job.width, height: job.height)
+        lock.withLock { jobsOut += 1 }
+        defer { lock.withLock { jobsOut -= 1 } }
         let name = UUID().uuidString, folder = jobs.appendingPathComponent(name, isDirectory: true)
         let making = jobs.appendingPathComponent(".\(name)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -211,9 +234,14 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
     /// A size said with no process to hear it is kept for the next one, and forgotten by an unload.
     public func prepare(width: Int, height: Int) {
         lock.withLock {
+            let served = server()
             size = RemovalFolder.Prepare(width: width, height: height)
-            if case .none = server() { return }
-            announce()
+            if case .none = served { return }
+            if case .serving(let engine) = served, let ahead = engine.ahead, ahead != size, wish == .loaded, jobsOut == 0, let process {
+                replace(process)
+            } else {
+                announce()
+            }
         }
     }
 
