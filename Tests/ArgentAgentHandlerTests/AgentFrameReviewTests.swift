@@ -320,15 +320,23 @@ struct AgentFrameReviewTests {
         defer { fixture.remove() }
         await fixture.reads.hold(after: 1)
         let call = Task { try await fixture.run() }
-        while await fixture.reads.frames.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        try await Self.wait { await fixture.reads.frames.count == 3 }
         call.cancel()
         await #expect(throws: CancellationError.self) { try await call.value }
         await fixture.reads.hold(after: nil)
-        while await fixture.reads.stopped < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        try await Self.wait { await fixture.reads.stopped == 2 }
         #expect(await fixture.reads.frames.count == 3)
         // The next call starts again where that one was.
         #expect(try await fixture.review().frames.count == 8)
         #expect(await fixture.reads.frames.count == 10)
+    }
+
+    private static func wait(until isDone: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while await !isDone() {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     @Test func aDevelopAnotherRollAndLostAccessEndTheCall() async throws {
@@ -348,9 +356,15 @@ struct AgentFrameReviewTests {
         fixture.hasAccess = true
         fixture.onRead = { _ in }
 
+        await fixture.reads.hold(after: 0)
+        let call = Task { try await fixture.run() }
+        let before = await fixture.reads.frames.count
+        try await Self.wait { await fixture.reads.frames.count == before + 2 }
         let cursor = AgentRollCursor.value(opening: try #require(fixture.state.references.synchronize(with: fixture.model)), start: 1)
         await fixture.model.open(fixture.files.duplicateNamesRoll)
         await fixture.model.manualRestoreTask?.value
+        await fixture.reads.hold(after: nil)
+        #expect(try await call.value.code == .rollChanged)
         let stale = try await fixture.run(["cursor": cursor])
         #expect(stale.code == .rollChanged && stale.fields["field"] == .string("cursor"))
     }
