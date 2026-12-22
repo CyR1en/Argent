@@ -127,6 +127,13 @@ enum AgentResultBuilder {
             if code == .editChanged, tool.name == "view_frame" {
                 fields["next"] = .string("View the frame again, then repeat the closer look.")
             }
+            if stage >= .two, code == .noFrameOpen || code == .frameNotOpen {
+                switch tool.name {
+                case "adjust_frames": fields["next"] = .string("Send the frame in references. reference edits only the open frame.")
+                case "view_frame": fields["next"] = .string("Pass a reference from list_frames.")
+                default: break
+                }
+            }
             if case .string(let field)? = result.fields["field"],
                let schema = inputField(field, tool: tool, stage: stage) {
                 fields["field"] = .string(field)

@@ -33,7 +33,7 @@ extension AgentCatalogue {
         fields["geometry"] = batchField(geometryInputSchema)
         return ToolDescriptor(
             "adjust_frames", stage: .two,
-            description: "Set Light, Presence, Balance, Curve, Lens, Geometry, or frame look on up to \(adjustmentBatchLimit) frames in one Undo step. Take references with revisions from list_frames or get_frame. Offsets add to each frame's own values. Exposure is in EV.",
+            description: "Set Light, Presence, Balance, Curve, Lens, Geometry, or frame look on up to \(adjustmentBatchLimit) frames in one Undo step. Send references with revisions from list_frames or get_frame, or reference for the open frame alone. Offsets add to each frame's own values. Exposure is in EV.",
             readOnly: false,
             inputSchema: ToolSchema(adjustmentInputKeywords, properties: fields, alternatives: ["oneOf": [single, batch]]),
             outputSchema: ToolSchema(alternatives: ["oneOf": [adjustmentResult(applied: false), adjustmentResult(applied: true), batchAdjustmentResult]]),
