@@ -3,6 +3,21 @@
   "stage": 2,
   "cases": [
     {"name": "first_page", "arguments": {"page_size": 2}, "pictures": 0},
+    {"name": "shown", "arguments": {"page_size": 2, "only": "shown"}, "pictures": 0},
+    {
+      "name": "unknown_filter",
+      "arguments": {"only": "sharp"},
+      "pictures": 0,
+      "error": "invalid_arguments",
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {"enum": ["invalid_arguments"]},
+          "field": {"enum": ["arguments.only"]},
+          "next": {"type": "string", "minLength": 1}
+        }
+      }
+    },
     {
       "name": "page_limit",
       "arguments": {"page_size": 49},

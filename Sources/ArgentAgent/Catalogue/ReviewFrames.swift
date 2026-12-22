@@ -12,6 +12,7 @@ extension AgentCatalogue {
                 "maximum": .integer(Int64(reviewFramesMaximumPageSize)), "default": .integer(Int64(reviewFramesDefaultPageSize)),
             ]), stage: .two),
             "cursor": ToolField(readCursor, stage: .two),
+            "only": frameFilterField,
         ]),
         outputSchema: .object([
             "frames": readRequired(readArray(.object([

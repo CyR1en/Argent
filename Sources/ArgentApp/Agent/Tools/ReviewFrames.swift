@@ -19,7 +19,7 @@ enum AgentFrameReview {
             try check(context)
             let model = context.model
             guard let roll = model.roll else { throw AgentCode.rollChanged }
-            guard call.arguments.keys.allSatisfy({ $0 == "page_size" || $0 == "cursor" }) else { throw AgentCode.invalidArguments }
+            guard call.arguments.keys.allSatisfy({ ["page_size", "cursor", "only"].contains($0) }) else { throw AgentCode.invalidArguments }
             let limit: Int
             switch call.arguments["page_size"] {
             case nil: limit = AgentCatalogue.reviewFramesDefaultPageSize
@@ -30,21 +30,29 @@ enum AgentFrameReview {
             guard (1...AgentCatalogue.reviewFramesMaximumPageSize).contains(limit) else {
                 return AgentToolResult(fields: ["field": .string("page_size")], code: .outOfRange)
             }
-            let frames = selection(in: roll)
             let start: Int
             do throws(AgentCode) {
                 start = try call.arguments["cursor"].map { value throws(AgentCode) in
-                    try AgentRollCursor.start(value, opening: context.openingID, count: frames.count)
+                    try AgentRollCursor.start(value, opening: context.openingID, count: roll.frames.count)
                 } ?? 0
             } catch {
                 return AgentToolResult(fields: ["field": .string("cursor")], code: error)
             }
+            let only: AgentFrameFilter?
+            do throws(AgentCode) {
+                only = try AgentFilteredFrames.filter(call.arguments["only"])
+            } catch {
+                return AgentToolResult(fields: ["field": .string("only")], code: error)
+            }
 
+            // Groups run along the frames kept; ids and cursors count along the whole roll, as in the other tools.
+            let places = AgentFilteredFrames(only, in: model).places.filter { $0 >= start }
+            let frames = places.map { roll.frames[$0] }
             let brackets = brackets(in: roll)
             let deadline = context.deadline.advanced(by: .seconds(-1))
-            var end = min(frames.count, start + limit + NearDuplicates.lookAhead)
+            var end = min(frames.count, limit + NearDuplicates.lookAhead)
             while true {
-                let seen = try frames[start..<end].map { try Subject($0, bracket: brackets[$0.url], context: context) }
+                let seen = try frames[..<end].map { try Subject($0, bracket: brackets[$0.url], context: context) }
                 let unreadable = try await readings.fill(seen.compactMap(\.job), until: deadline, read: read) { try check(context) }
                 try check(context)
 
@@ -70,7 +78,7 @@ enum AgentFrameReview {
                 var shown: [AgentValue] = [], groups: [AgentValue] = []
                 for group in page {
                     let members = seen[group.members]
-                    let id = members.count > 1 ? AgentValue.string("g\(start + group.members.lowerBound + 1)") : nil
+                    let id = members.count > 1 ? AgentValue.string("g\(places[group.members.lowerBound] + 1)") : nil
                     shown += try members.map { try $0.fields(readings, unreadable: unreadable, group: id, context: context) }
                     guard let id else { continue }
                     let sharpest = sharpest(of: members, readings: readings, model: model)
@@ -78,15 +86,12 @@ enum AgentFrameReview {
                 }
                 return AgentToolResult(fields: [
                     "frames": .array(shown), "groups": .array(groups), "pending": .integer(0),
-                    "next_cursor": start + last < frames.count
-                        ? AgentRollCursor.value(opening: context.openingID, start: start + last) : .null,
+                    "next_cursor": last < frames.count
+                        ? AgentRollCursor.value(opening: context.openingID, start: places[last - 1] + 1) : .null,
                 ])
             }
         }
     }
-
-    /// The frames a call asks for, in order. Pages, cursors and groups count along these.
-    private static func selection(in roll: Roll) -> [Frame] { roll.frames }
 
     /// The bracket of each frame in one. It is the roll's, so a selection that leaves out some of its frames does not undo it.
     private static func brackets(in roll: Roll) -> [URL: Int] {

@@ -40,6 +40,30 @@ struct AgentFrameReviewTests {
         #expect(Set(reads).count == 12 && reads.count == 12)
     }
 
+    @Test func onlyTheFramesKeptAreReadAndGrouped() async throws {
+        // Runs of two, three and two, of which the middle one's middle frame and a frame alone are not flagged.
+        let fixture = try await Fixture(prints: [0, 0, 5, 5, 5, 9, 12, 12])
+        defer { fixture.remove() }
+        for index in [0, 1, 2, 4, 6, 7] { fixture.model.setFlag(true, for: fixture.frames[index]) }
+        let whole = try await fixture.review(["only": .string("flagged")])
+        #expect(whole.frames.map { $0["name"] } == [0, 1, 2, 4, 6, 7].map { .string(Fixture.name($0)) })
+        // A group is named by its first frame's place in the whole roll, whatever is kept.
+        #expect(whole.frames.map { $0["group"] } == ["g1", "g1", "g3", "g3", "g7", "g7"].map(AgentValue.string) && whole.cursor == .null)
+        #expect(await fixture.reads.frames.count == 6)
+
+        let first = try await fixture.review(["only": .string("flagged"), "page_size": .integer(3)])
+        #expect(first.frames == Array(whole.frames.prefix(2)))
+        // A frame unflagged between the pages is gone from the next, and nothing after it is missed.
+        fixture.model.setFlag(false, for: fixture.frames[2])
+        let rest = try await fixture.review(["only": .string("flagged"), "cursor": first.cursor])
+        #expect(rest.frames.map { $0["name"] } == [4, 6, 7].map { .string(Fixture.name($0)) })
+        #expect(rest.frames.map { $0["group"] } == [.null, .string("g7"), .string("g7")] && rest.cursor == .null)
+
+        for frame in fixture.frames { fixture.model.setFlag(false, for: frame) }
+        let none = try await fixture.review(["only": .string("flagged")])
+        #expect(none.frames.isEmpty && none.groups.isEmpty && none.cursor == .null)
+    }
+
     @Test func aMissedFocusAtAPagesEndIsNotCutOffFromItsGroup() async throws {
         let fixture = try await Fixture(prints: [0, 0, 9, 9, 0, 5])
         defer { fixture.remove() }
@@ -416,11 +440,12 @@ struct AgentFrameReviewTests {
             (["page_size": .integer(49)], .outOfRange, "page_size"), (["page_size": .string("4")], .invalidArguments, "page_size"),
             (["page_size": .integer(0)], .outOfRange, "page_size"), (["cursor": .string("x")], .invalidArguments, "cursor"),
             (["cursor": .string("\(UUID().uuidString):1")], .rollChanged, "cursor"),
+            (["only": .string("sharp")], .invalidArguments, "only"),
         ] as [(AgentObject, AgentCode, String)] {
             let refused = try await call(arguments)
             #expect(refused.code == code && refused.fields["field"] == .string(field), "\(arguments)")
         }
-        #expect(try await call(["only": .string("flagged")]).code == .invalidArguments)
+        #expect(try await call(["wanted": .string("flagged")]).code == .invalidArguments)
         await service.stop()
     }
 }
