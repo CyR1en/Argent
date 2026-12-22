@@ -141,6 +141,8 @@ struct FrameSurroundDrawState: Equatable {
         into textures: FrameSurroundTextureSet,
         on existingBuffer: MTLCommandBuffer? = nil
     ) -> MTLCommandBuffer? {
+        // If this fails, the last comparison's picture must not stand beside a new film.
+        textures.left = nil
         guard let buffer = existingBuffer ?? queue.makeCommandBuffer(), let photo = photo(of: sample, on: buffer) else { return nil }
         textures.left = photo
         return buffer

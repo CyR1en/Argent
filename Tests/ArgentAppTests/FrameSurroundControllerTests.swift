@@ -230,6 +230,37 @@ import Testing
         #expect(controller.currentSample == FrameSurroundSample.extract(from: film, targetSpace: .sRGB))
     }
 
+    @Test func aComparisonAskedForAgainWaitsForTheOneDismissed() async throws {
+        let (controller, film, neutral, extracted) = try Self.comparing()
+        let url = URL(fileURLWithPath: "/tmp/compare.ARW")
+        controller.submit(image: film, for: url, space: .sRGB, pacing: .instant)
+        await controller.waitUntilIdle()
+
+        let extract = controller.extractor
+        let (enteredStream, entered) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let active = OSAllocatedUnfairLock(initialState: (now: 0, most: 0))
+        controller.extractor = { image, space, blends in
+            active.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
+            defer { active.withLock { $0.now -= 1 } }
+            entered.yield()
+            release.wait()
+            return extract(image, space, blends)
+        }
+        var iterator = enteredStream.makeAsyncIterator()
+        for fraction in [CGFloat(0.2), 0.4, 0.6] {
+            controller.submit(image: film, split: .init(left: neutral, fraction: fraction), for: url, space: .sRGB, pacing: .instant)
+            if fraction == 0.2 { _ = await iterator.next() }
+            if fraction < 0.6 { controller.submit(image: film, for: url, space: .sRGB, pacing: .instant) }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        for _ in 0..<3 { release.signal() }
+        await controller.waitUntilIdle()
+        #expect(active.withLock { $0.most } == 1, "Only one picture should be sampled at a time")
+        #expect(controller.comparison?.fraction == 0.6)
+        #expect(extracted.withLock { $0 } == [120, 121, 121])
+    }
+
     @Test func aDividerMovedWhileThePicturesAreSampledLandsWhereItIsNow() async throws {
         let (controller, film, neutral, extracted) = try Self.comparing()
         let url = URL(fileURLWithPath: "/tmp/compare.ARW")

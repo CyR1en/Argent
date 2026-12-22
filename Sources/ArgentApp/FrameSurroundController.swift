@@ -197,6 +197,7 @@ struct FrameSurroundMotion: Equatable, Sendable {
     /// Where the divider belongs now, whatever the worker is still busy with.
     private var fraction: CGFloat?
     private var pending: Job?
+    /// What the worker is busy with, unless nobody wants the result any more.
     private var running: Job?
     private var worker: Task<Void, Never>?
     private var workerToken: UInt64 = 0
@@ -231,8 +232,10 @@ struct FrameSurroundMotion: Equatable, Sendable {
         fraction = split?.fraction
         let job = Job(image: image, left: split?.left, frameURL: frameURL, space: space, blends: blends, pacing: pacing)
         if heldSample(for: job) != nil, job.left == nil || heldLeft(for: job) != nil {
-            // Both pictures are here already, so only the divider can have moved or gone.
-            stopWorker()
+            // Both pictures are here already, so only the divider can have moved or gone. A worker keeps its place until
+            // it is done with a picture nobody wants any more, or the next one would run beside it.
+            pending = nil
+            running = nil
             showComparison(with: heldLeft(for: job), of: job.left)
             return
         }
@@ -350,9 +353,10 @@ struct FrameSurroundMotion: Equatable, Sendable {
                      heldLeft ?? job.left.flatMap { extract($0, job.space, job.blends) })
                 }.value
                 guard !Task.isCancelled, self.workerToken == token else { break }
+                let isWanted = self.running != nil
                 self.running = nil
                 if let newer = self.pending, !newer.isSameSurround(as: job) { continue }
-                if let sample {
+                if isWanted, let sample {
                     self.install(sample, left: left, from: job, pacing: job.pacing)
                 }
             }
