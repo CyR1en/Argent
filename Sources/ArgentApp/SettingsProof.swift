@@ -301,6 +301,7 @@ struct FrameSurroundSpecimen: View {
     let palette: ThemePalette
     let ambient: Bool
     let intensity: Double
+    let blends: Bool
     let showsShadow: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var controller = FrameSurroundController()
@@ -312,17 +313,17 @@ struct FrameSurroundSpecimen: View {
             let height = min(geometry.size.height * 0.78, geometry.size.width * 0.70 * 3 / 2)
             let width = height * 2 / 3
             let image = ambient ? Self.standIn : nil
+            let castsShadow = showsShadow && !blends
             ZStack {
                 GraphiteColors(palette).photoSurround
                 if ambient {
                     FrameSurroundView(controller: controller, workspaceSize: geometry.size, palette: palette,
-                                      outputSpace: .sRGB, intensity: intensity, reduceMotion: reduceMotion,
-                                      fallbackImage: image.map { (Self.sampleID, $0) })
+                                      intensity: intensity, blends: blends, showsShadow: showsShadow, reduceMotion: reduceMotion)
                 }
                 ProofPhotograph(picture: Self.standIn)
                     .frame(width: width, height: height)
-                    .shadow(color: Graphite.shadow.opacity(showsShadow ? 0.87 : 0), radius: 2, y: 1)
-                    .shadow(color: Graphite.shadow.opacity(showsShadow ? 1 : 0), radius: 10, y: 7)
+                    .shadow(color: Graphite.shadow.opacity(castsShadow ? 0.87 : 0), radius: 2, y: 1)
+                    .shadow(color: Graphite.shadow.opacity(castsShadow ? 1 : 0), radius: 10, y: 7)
             }
             .onChange(of: geometry.size, initial: true) {
                 controller.updateGeometry(photoRect: CGRect(x: (geometry.size.width - width) / 2,

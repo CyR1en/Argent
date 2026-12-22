@@ -27,20 +27,46 @@ import Testing
         ))
     }
 
-    @Test func sampleExtractionPreservesAspectRatioAndAvoidsUpscaling() throws {
-        let landscape = try Self.solidImage(width: 300, height: 200, r: 200, g: 120, b: 60)
-        let lSample = try #require(FrameSurroundSample.extract(from: landscape, targetSpace: .displayP3))
-        #expect(lSample.width == 48 && lSample.height == 32)
-        #expect(lSample.space == .displayP3)
-        #expect(lSample.bytes.count == 48 * 32 * 4)
+    @Test func samplesStayBoundedAndUseTheRequestedSpace() throws {
+        let landscape = try Self.solidImage(width: 6000, height: 1200, r: 200, g: 120, b: 60)
+        let wide = try #require(FrameSurroundSample.extract(from: landscape, targetSpace: .displayP3))
+        #expect(wide.space == .displayP3)
+        #expect(wide.rows.width == FrameSurroundSample.maxRimSide && wide.rows.height == 2 * FrameSurroundSample.rimDepth)
+        #expect(wide.columns.width == 2 * FrameSurroundSample.rimDepth && wide.columns.height == 819)
+        #expect(wide.field.width == FrameSurroundSample.maxFieldSide && wide.field.height == 96)
+        for raster in [wide.rows, wide.columns, wide.field] {
+            #expect(raster.pixels.count == raster.width * raster.height)
+            #expect(raster.pixels.allSatisfy { $0 == raster.pixels[0] && $0 >> 24 == 0xff })
+        }
 
-        let portrait = try Self.solidImage(width: 200, height: 300, r: 40, g: 140, b: 220)
-        let pSample = try #require(FrameSurroundSample.extract(from: portrait, targetSpace: .sRGB))
-        #expect(pSample.width == 32 && pSample.height == 48)
+        let tiny = try Self.solidImage(width: 1, height: 1, r: 255, g: 0, b: 0)
+        let single = try #require(FrameSurroundSample.extract(from: tiny, targetSpace: .sRGB))
+        #expect(single.rows == single.field && single.columns == single.field)
+        #expect(single.field.pixels == [0xff00_00ff])
+    }
 
-        let tiny = try Self.solidImage(width: 12, height: 8, r: 100, g: 100, b: 100)
-        let tSample = try #require(FrameSurroundSample.extract(from: tiny, targetSpace: .sRGB))
-        #expect(tSample.width == 12 && tSample.height == 8)
+    @Test func theRimHoldsThePhotographsOwnPixelsOnEverySide() throws {
+        let width = 700, height = 500
+        // Every pixel names its own position.
+        let pixels = (0..<height).flatMap { y in (0..<width).map { x in UInt32(x & 0xff) | UInt32(y & 0xff) << 8 | UInt32((x >> 8) << 4 | y >> 8) << 16 | 0xff00_0000 } }
+        let provider = try #require(CGDataProvider(data: pixels.withUnsafeBytes { Data($0) } as CFData))
+        let image = try #require(CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+            space: OutputSpace.sRGB.colorSpace, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        ))
+        let sample = try #require(FrameSurroundSample.extract(from: image, targetSpace: .sRGB))
+        let depth = FrameSurroundSample.rimDepth
+        for row in 0..<2 * depth {
+            let y = row < depth ? row : height - 2 * depth + row
+            #expect(sample.rows.pixels[row * width..<(row + 1) * width] == pixels[y * width..<(y + 1) * width])
+        }
+        for y in stride(from: 0, to: height, by: 7) {
+            for column in 0..<2 * depth {
+                let x = column < depth ? column : width - 2 * depth + column
+                #expect(sample.columns.pixels[y * 2 * depth + column] == pixels[y * width + x])
+            }
+        }
     }
 
     @Test func motionEasesSmoothlyAndStopsAtSettlement() {
@@ -71,9 +97,9 @@ import Testing
     @Test func synchronousSeedInstallsImmediatelyAndDeduplicatesRepeatedSubmissions() throws {
         let controller = FrameSurroundController()
         let extractions = OSAllocatedUnfairLock(initialState: 0)
-        controller.extractor = { image, space in
+        controller.extractor = { image, space, split in
             extractions.withLock { $0 += 1 }
-            return FrameSurroundSample.extract(from: image, targetSpace: space)
+            return FrameSurroundSample.extract(from: image, targetSpace: space, split: split)
         }
         var reasons: [FrameSurroundController.ChangeReason] = []
         controller.attach { reasons.append($0) }
@@ -112,7 +138,23 @@ import Testing
         #expect(controller.frameURL == thirdURL)
         #expect(controller.previousSample == firstSample)
         #expect(controller.lastPacing == .live)
-        #expect(controller.currentSample?.bytes.first ?? 0 > 180)
+        #expect(controller.currentSample == FrameSurroundSample.extract(from: img3, targetSpace: .sRGB))
+    }
+
+    @Test func movingOrDismissingTheComparisonUpdatesAnUnchangedFilm() async throws {
+        let controller = FrameSurroundController()
+        let url = URL(fileURLWithPath: "/tmp/compare.ARW")
+        let film = try Self.solidImage(width: 120, height: 80, r: 0, g: 0, b: 255)
+        let neutral = try Self.solidImage(width: 120, height: 80, r: 255, g: 0, b: 0)
+        for fraction in [CGFloat(0.25), 0.75, 0] {
+            let split = fraction > 0 ? FrameSurroundSample.Split(left: neutral, fraction: fraction) : nil
+            controller.submit(image: film, split: split, for: url, space: .sRGB, pacing: .instant)
+            await controller.waitUntilIdle()
+            let sample = try #require(controller.currentSample)
+            #expect(sample.rows.pixels[10] & 0xff == (fraction > 0 ? 255 : 0))
+            #expect(sample.rows.pixels[60] & 0xff == (fraction > 0.5 ? 255 : 0))
+            #expect(controller.previousSample == nil)
+        }
     }
 
     @Test func occlusionDetectionAndTokenScopedDetach() throws {
@@ -173,7 +215,7 @@ import Testing
         let thirdRanWhileSecondActive = OSAllocatedUnfairLock(initialState: false)
         let secondActive = OSAllocatedUnfairLock(initialState: false)
 
-        controller.extractor = { image, space in
+        controller.extractor = { image, space, split in
             if image.width == 60 {
                 enteredFirst.yield()
                 releaseFirst.wait()
@@ -187,7 +229,7 @@ import Testing
                     thirdRanWhileSecondActive.withLock { $0 = true }
                 }
             }
-            return FrameSurroundSample.extract(from: image, targetSpace: space)
+            return FrameSurroundSample.extract(from: image, targetSpace: space, split: split)
         }
 
         let url1 = URL(fileURLWithPath: "/tmp/worker-1.ARW")
@@ -219,7 +261,19 @@ import Testing
 
         #expect(!thirdRanWhileSecondActive.withLock { $0 })
         #expect(controller.frameURL == url3)
-        #expect(controller.currentSample?.bytes.first ?? 0 > 180)
+        #expect(controller.currentSample == FrameSurroundSample.extract(from: img3, targetSpace: .sRGB))
+    }
+
+    @Test func changingColorSpaceNeverBlendsDifferentPrimaries() async throws {
+        let controller = FrameSurroundController()
+        let url = URL(fileURLWithPath: "/tmp/frame.ARW")
+        let image = try Self.solidImage(width: 60, height: 40, r: 220, g: 80, b: 20)
+        controller.submit(image: image, for: url, space: .displayP3, pacing: .instant, seedSynchronously: true)
+        controller.submit(image: image, for: url, space: .adobeRGB, pacing: .step)
+        await controller.waitUntilIdle()
+        #expect(controller.currentSample?.space == .adobeRGB)
+        #expect(controller.previousSample == nil)
+        #expect(controller.lastPacing == .instant)
     }
 
     @Test func clampedShadowRectBoundsHighZoomAndOmitsFullyOccludedFrames() {

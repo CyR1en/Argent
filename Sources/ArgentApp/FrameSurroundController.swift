@@ -2,45 +2,85 @@ import ArgentCore
 import CoreGraphics
 import Foundation
 
+/// What the surround needs of a photograph to carry it past its own edges: the pixels near the border as they are,
+/// and a small copy of the whole picture for the wide blur further out.
 struct FrameSurroundSample: Equatable, Sendable {
-    static let longSide = 48
+    struct Split: Equatable, Sendable {
+        let left: CGImage
+        let fraction: CGFloat
+    }
 
-    var width: Int
-    var height: Int
-    var bytes: [UInt8]
-    var space: OutputSpace
-
-    static func extract(from image: CGImage, targetSpace: OutputSpace) -> Self? {
-        let sourceWidth = image.width, sourceHeight = image.height
-        guard sourceWidth > 0, sourceHeight > 0 else { return nil }
+    /// Rows of RGBX pixels in the output space, top row first.
+    struct Raster: Equatable, Sendable {
         let width: Int
         let height: Int
-        if sourceWidth >= sourceHeight {
-            width = min(Self.longSide, sourceWidth)
-            height = max(1, Int((Double(sourceHeight) / Double(sourceWidth) * Double(width)).rounded()))
-        } else {
-            height = min(Self.longSide, sourceHeight)
-            width = max(1, Int((Double(sourceWidth) / Double(sourceHeight) * Double(height)).rounded()))
+        let pixels: [UInt32]
+    }
+
+    static let maxRimSide = 4096
+    static let rimDepth = 96
+    static let maxFieldSide = 512
+
+    /// The photograph with the middle of its height cut out, so only the top and bottom borders are left.
+    let rows: Raster
+    /// The same with the middle of its width cut out.
+    let columns: Raster
+    let field: Raster
+    let space: OutputSpace
+
+    static func extract(from image: CGImage, targetSpace: OutputSpace, split: Split? = nil) -> Self? {
+        guard image.width > 0, image.height > 0 else { return nil }
+        let longest = CGFloat(max(image.width, image.height))
+        func size(within limit: Int) -> (width: Int, height: Int) {
+            let scale = min(1, CGFloat(limit) / longest)
+            return (max(1, Int((CGFloat(image.width) * scale).rounded())), max(1, Int((CGFloat(image.height) * scale).rounded())))
+        }
+        let rim = size(within: maxRimSide)
+        var small = size(within: maxFieldSide)
+        if small != rim {
+            // Halving an odd size drops a row, and by the coarse levels that shifts the picture.
+            small.width = max(32, (small.width + 16) / 32 * 32)
+            small.height = max(32, (small.height + 16) / 32 * 32)
+        }
+        let rimWidth = min(rim.width, 2 * rimDepth), rimHeight = min(rim.height, 2 * rimDepth)
+
+        func raster(_ width: Int, _ height: Int, of photo: (width: Int, height: Int)) -> Raster? {
+            var pixels = [UInt32](repeating: 0, count: width * height)
+            let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+                // The film's own format. Core Graphics copies the rows it needs; any other would convert the whole picture.
+                guard let context = CGContext(
+                    data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: targetSpace.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) else { return false }
+                context.interpolationQuality = .low
+                let slack = CGSize(width: photo.width - width, height: photo.height - height)
+                // The near half of the raster holds the photograph's near border, the far half its far border.
+                for far in slack == .zero ? [false] : [false, true] {
+                    context.saveGState()
+                    if slack.height > 0 {
+                        context.clip(to: CGRect(x: 0, y: far ? 0 : height / 2, width: width, height: height / 2))
+                    } else if slack.width > 0 {
+                        context.clip(to: CGRect(x: far ? width / 2 : 0, y: 0, width: width / 2, height: height))
+                    }
+                    let bounds = CGRect(x: far ? -slack.width : 0, y: far ? 0 : -slack.height,
+                                        width: CGFloat(photo.width), height: CGFloat(photo.height))
+                    context.draw(image, in: bounds)
+                    if let split {
+                        context.clip(to: CGRect(x: bounds.minX, y: bounds.minY,
+                                                width: bounds.width * split.fraction, height: bounds.height))
+                        context.draw(split.left, in: bounds)
+                    }
+                    context.restoreGState()
+                }
+                return true
+            }
+            return drawn ? Raster(width: width, height: height, pixels: pixels) : nil
         }
 
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(
-                data: buffer.baseAddress,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: targetSpace.colorSpace,
-                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-            ) else { return false }
-            context.setBlendMode(.copy)
-            context.interpolationQuality = .medium
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn else { return nil }
-        return Self(width: width, height: height, bytes: bytes, space: targetSpace)
+        guard let rows = raster(rim.width, rimHeight, of: rim),
+              let columns = raster(rimWidth, rim.height, of: rim),
+              let field = raster(small.width, small.height, of: small) else { return nil }
+        return Self(rows: rows, columns: columns, field: field, space: targetSpace)
     }
 }
 
@@ -110,7 +150,7 @@ struct FrameSurroundMotion: Equatable, Sendable {
 
     private struct PendingJob {
         var image: CGImage
-        var imageID: ObjectIdentifier
+        var split: FrameSurroundSample.Split?
         var frameURL: URL
         var space: OutputSpace
         var pacing: FrameSurroundMotion.Pacing
@@ -127,11 +167,11 @@ struct FrameSurroundMotion: Equatable, Sendable {
     private(set) var photoRect: CGRect?
     private var photoRectFrame: URL?
 
-    var extractor: @Sendable (CGImage, OutputSpace) -> FrameSurroundSample? = { image, space in
-        FrameSurroundSample.extract(from: image, targetSpace: space)
-    }
+    var extractor: @Sendable (CGImage, OutputSpace, FrameSurroundSample.Split?) -> FrameSurroundSample? = FrameSurroundSample.extract
 
-    private var lastSubmittedID: ObjectIdentifier?
+    private weak var lastSubmittedImage: CGImage?
+    private weak var lastSubmittedLeft: CGImage?
+    private var lastSubmittedFraction: CGFloat?
     private var lastSubmittedSpace: OutputSpace?
     private var lastSubmittedFrame: URL?
     private var pending: PendingJob?
@@ -159,17 +199,20 @@ struct FrameSurroundMotion: Equatable, Sendable {
 
     func submit(
         image: CGImage,
+        split: FrameSurroundSample.Split? = nil,
         for frameURL: URL,
         space: OutputSpace,
         pacing: FrameSurroundMotion.Pacing,
         seedSynchronously: Bool = false
     ) {
-        let imageID = ObjectIdentifier(image)
-        if lastSubmittedID == imageID, lastSubmittedSpace == space, lastSubmittedFrame == frameURL,
+        if lastSubmittedImage === image, lastSubmittedLeft === split?.left, lastSubmittedFraction == split?.fraction,
+           lastSubmittedSpace == space, lastSubmittedFrame == frameURL,
            currentSample != nil || pending != nil || worker != nil {
             return
         }
-        lastSubmittedID = imageID
+        lastSubmittedImage = image
+        lastSubmittedLeft = split?.left
+        lastSubmittedFraction = split?.fraction
         lastSubmittedSpace = space
         lastSubmittedFrame = frameURL
 
@@ -179,13 +222,13 @@ struct FrameSurroundMotion: Equatable, Sendable {
             pending = nil
             worker?.cancel()
             worker = nil
-            if let sample = extractor(image, space) {
+            if let sample = extractor(image, space, split) {
                 install(sample, for: frameURL, pacing: .instant)
             }
             return
         }
 
-        pending = PendingJob(image: image, imageID: imageID, frameURL: frameURL, space: space, pacing: pacing, epoch: epoch)
+        pending = PendingJob(image: image, split: split, frameURL: frameURL, space: space, pacing: pacing, epoch: epoch)
         if worker == nil {
             startWorker()
         }
@@ -194,7 +237,7 @@ struct FrameSurroundMotion: Equatable, Sendable {
     func updateGeometry(photoRect: CGRect, for frameURL: URL? = nil) {
         guard photoRect != self.photoRect || frameURL != self.photoRectFrame else { return }
         if let frameURL, frameURL != lastSubmittedFrame {
-            lastSubmittedID = nil
+            lastSubmittedImage = nil
         }
         self.photoRect = photoRect
         self.photoRectFrame = frameURL
@@ -247,7 +290,9 @@ struct FrameSurroundMotion: Equatable, Sendable {
             photoRect = nil
             photoRectFrame = nil
         }
-        lastSubmittedID = nil
+        lastSubmittedImage = nil
+        lastSubmittedLeft = nil
+        lastSubmittedFraction = nil
         lastSubmittedSpace = nil
         lastSubmittedFrame = nil
         lastPacing = .instant
@@ -268,10 +313,10 @@ struct FrameSurroundMotion: Equatable, Sendable {
             while let self, self.workerToken == token, let job = self.pending {
                 self.pending = nil
                 let sample = await Task.detached(priority: .userInitiated) {
-                    extract(job.image, job.space)
+                    extract(job.image, job.space, job.split)
                 }.value
                 guard !Task.isCancelled, self.workerToken == token, self.epoch == job.epoch else { break }
-                if let newer = self.pending, newer.frameURL != job.frameURL { continue }
+                if let newer = self.pending, newer.frameURL != job.frameURL || newer.space != job.space { continue }
                 if let sample {
                     self.install(sample, for: job.frameURL, pacing: job.pacing)
                 }
@@ -283,7 +328,7 @@ struct FrameSurroundMotion: Equatable, Sendable {
     }
 
     private func install(_ sample: FrameSurroundSample, for url: URL, pacing: FrameSurroundMotion.Pacing) {
-        if let existing = currentSample, pacing != .instant {
+        if let existing = currentSample, existing.space == sample.space, pacing != .instant {
             previousSample = existing
             previousPhotoRect = currentPhotoRect ?? photoRect
             lastPacing = pacing

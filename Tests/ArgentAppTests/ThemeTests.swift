@@ -411,7 +411,10 @@ import Testing
         #expect(first.showsAmbientSurround)
         #expect(first.ambientSurroundIntensity == AppearanceSettings.defaultAmbientSurroundIntensity)
         #expect(first.showsAmbientSurroundShadow)
+        #expect(first.blendsAmbientSurround)
 
+        first.setBlendsAmbientSurround(false)
+        #expect(!first.frameSurroundIsAtDefaults)
         first.setShowsAmbientSurround(false)
         #expect(!first.frameSurroundIsAtDefaults)
         first.ambientSurroundIntensity = 0.42
@@ -422,6 +425,7 @@ import Testing
         #expect(!second.showsAmbientSurround)
         #expect(second.ambientSurroundIntensity == 0.42)
         #expect(!second.showsAmbientSurroundShadow)
+        #expect(!second.blendsAmbientSurround)
         #expect(second.themeID == "tokyo-night")
 
         second.setShowsAmbientSurround(true)
@@ -441,6 +445,7 @@ import Testing
         #expect(reset.showsAmbientSurround)
         #expect(reset.ambientSurroundIntensity == 0.68)
         #expect(reset.showsAmbientSurroundShadow)
+        #expect(reset.blendsAmbientSurround)
         #expect(reset.shellTransparency == 0.5)
         #expect(reset.themeID == "tokyo-night")
     }
@@ -455,8 +460,9 @@ import Testing
         for value: Any in ["off", 0.5, 2] as [Any] {
             defaults.set(value, forKey: "appearanceAmbientSurround")
             defaults.set(value, forKey: "appearanceAmbientSurroundShadow")
+            defaults.set(value, forKey: "appearanceAmbientSurroundBlend")
             let settings = AppearanceSettings(defaults: defaults)
-            #expect(settings.showsAmbientSurround && settings.showsAmbientSurroundShadow)
+            #expect(settings.showsAmbientSurround && settings.showsAmbientSurroundShadow && settings.blendsAmbientSurround)
         }
         defaults.set(0.996, forKey: "appearanceAmbientSurroundIntensity")
         #expect(AppearanceSettings(defaults: defaults).ambientSurroundIntensity == 1)

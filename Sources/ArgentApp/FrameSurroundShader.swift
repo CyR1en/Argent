@@ -13,92 +13,51 @@ struct FrameSurroundDrawState: Equatable {
     var blend: Float
     var hasCurrent: Bool
     var hasPrevious: Bool
+    var showsShadow = true
 }
 
 @MainActor final class FrameSurroundTextureSet {
-    struct FieldSlot {
-        var near: MTLTexture
-        var broad: MTLTexture
-        var width: Int
-        var height: Int
+    /// The rows, columns and field of a photograph to blend, or the near and broad blur of one that glows.
+    struct Photo {
+        let textures: [MTLTexture]
+        let blends: Bool
     }
 
-    private(set) var current: FieldSlot?
-    private(set) var previous: FieldSlot?
-    private var scratch: MTLTexture?
+    private(set) var current: Photo?
+    private(set) var previous: Photo?
 
     func clear() {
         current = nil
         previous = nil
     }
 
-    func prepareScratch(device: MTLDevice, width: Int, height: Int) -> MTLTexture? {
-        if scratch == nil || scratch?.width != width || scratch?.height != height {
-            let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false
-            )
-            desc.usage = [.renderTarget, .shaderRead]
-            desc.storageMode = .private
-            scratch = device.makeTexture(descriptor: desc)
-            scratch?.label = "Frame surround blur scratch"
-        }
-        return scratch
-    }
-
-    func nextTargetSlot(device: MTLDevice, width: Int, height: Int, keepPrevious: Bool) -> FieldSlot? {
-        let reusable: FieldSlot?
-        if keepPrevious {
-            reusable = previous
-            previous = current
-            current = nil
-        } else {
-            reusable = current ?? previous
-            previous = nil
-            current = nil
-        }
-
-        if let reusable, reusable.width == width, reusable.height == height {
-            current = reusable
-            return reusable
-        }
-
-        let desc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false
-        )
-        desc.usage = [.renderTarget, .shaderRead]
-        desc.storageMode = .private
-        guard let near = device.makeTexture(descriptor: desc),
-              let broad = device.makeTexture(descriptor: desc)
-        else { return nil }
-        near.label = "Frame surround near field"
-        broad.label = "Frame surround broad field"
-        let slot = FieldSlot(near: near, broad: broad, width: width, height: height)
-        current = slot
-        return slot
+    func push(_ photo: Photo, keepPrevious: Bool) {
+        previous = keepPrevious && current?.blends == photo.blends ? current : nil
+        current = photo
     }
 }
 
 @MainActor final class FrameSurroundRenderer {
     nonisolated static let pixelFormat: MTLPixelFormat = .bgra8Unorm
-    nonisolated static let maxDrawableSide = 1600
-    nonisolated static let nearSigma: Float = 4.2
-    nonisolated static let nearRadius: Float = 10
-    nonisolated static let broadSigma: Float = 14.4
-    nonisolated static let broadRadius: Float = 20
+    nonisolated static let maxDrawableSide = 4096
+    nonisolated static let glowSide = 48
 
     let device: MTLDevice
     let shaderUniformsSize: Int
     let shaderUniformOffsets: [String: Int]
 
     private let queue: MTLCommandQueue
+    private let blendPipeline: MTLRenderPipelineState
+    private let glowPipeline: MTLRenderPipelineState
     private let blurPipeline: MTLRenderPipelineState
-    private let compositePipeline: MTLRenderPipelineState
-    private let fallbackTexture: MTLTexture
+    private let blank: MTLTexture
 
-    nonisolated static func drawableSize(for size: CGSize) -> (width: Int, height: Int) {
+    /// The display's own pixels when the surround blends. It meets the photograph at full sharpness, so a coarser
+    /// drawable would show the join. A glow has no detail to lose and takes a scale of 1.
+    nonisolated static func drawableSize(for size: CGSize, backingScale: CGFloat) -> (width: Int, height: Int) {
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return (1, 1) }
         let longest = max(size.width, size.height)
-        let scale = longest > CGFloat(maxDrawableSide) ? CGFloat(maxDrawableSide) / longest : 1
+        let scale = min(max(1, backingScale), CGFloat(maxDrawableSide) / longest)
         let width = max(1, Int((size.width * scale).rounded(.up)))
         let height = max(1, Int((size.height * scale).rounded(.up)))
         return (width, height)
@@ -113,29 +72,22 @@ struct FrameSurroundDrawState: Equatable {
         guard let vertex = library.makeFunction(name: Self.vertexName) else {
             throw GPUError.shaderFunctionMissing(Self.vertexName)
         }
-        guard let blurFrag = library.makeFunction(name: Self.blurFragmentName) else {
-            throw GPUError.shaderFunctionMissing(Self.blurFragmentName)
+        func pipeline(
+            _ name: String, _ format: MTLPixelFormat
+        ) throws -> (MTLRenderPipelineState, MTLRenderPipelineReflection?) {
+            guard let fragment = library.makeFunction(name: name) else { throw GPUError.shaderFunctionMissing(name) }
+            let desc = MTLRenderPipelineDescriptor()
+            desc.label = name
+            desc.vertexFunction = vertex
+            desc.fragmentFunction = fragment
+            desc.colorAttachments[0].pixelFormat = format
+            desc.colorAttachments[0].isBlendingEnabled = false
+            return try device.makeRenderPipelineState(descriptor: desc, options: .bindingInfo)
         }
-        guard let compFrag = library.makeFunction(name: Self.compositeFragmentName) else {
-            throw GPUError.shaderFunctionMissing(Self.compositeFragmentName)
-        }
-
-        let blurDesc = MTLRenderPipelineDescriptor()
-        blurDesc.label = "Frame surround separable blur"
-        blurDesc.vertexFunction = vertex
-        blurDesc.fragmentFunction = blurFrag
-        blurDesc.colorAttachments[0].pixelFormat = .rgba16Float
-        blurDesc.colorAttachments[0].isBlendingEnabled = false
-        blurPipeline = try device.makeRenderPipelineState(descriptor: blurDesc)
-
-        let compDesc = MTLRenderPipelineDescriptor()
-        compDesc.label = "Frame surround composite"
-        compDesc.vertexFunction = vertex
-        compDesc.fragmentFunction = compFrag
-        compDesc.colorAttachments[0].pixelFormat = Self.pixelFormat
-        compDesc.colorAttachments[0].isBlendingEnabled = false
-        let (pipeline, reflection) = try device.makeRenderPipelineState(descriptor: compDesc, options: .bindingInfo)
-        compositePipeline = pipeline
+        let (blend, reflection) = try pipeline(Self.blendFragmentName, Self.pixelFormat)
+        blendPipeline = blend
+        glowPipeline = try pipeline(Self.glowFragmentName, Self.pixelFormat).0
+        blurPipeline = try pipeline(Self.blurFragmentName, .rgba16Float).0
 
         let binding = reflection?.fragmentBindings
             .first { $0.type == .buffer && $0.index == Self.uniformsIndex } as? MTLBufferBinding
@@ -144,79 +96,99 @@ struct FrameSurroundDrawState: Equatable {
             uniqueKeysWithValues: (binding?.bufferStructType?.members ?? []).map { ($0.name, $0.offset) }
         )
 
-        let fbDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float, width: 1, height: 1, mipmapped: false
-        )
-        fbDesc.usage = [.shaderRead]
-        fbDesc.storageMode = .shared
-        guard let fallback = device.makeTexture(descriptor: fbDesc) else {
+        let empty = FrameSurroundSample.Raster(width: 1, height: 1, pixels: [0])
+        guard let blank = Self.texture(empty, label: "Frame surround fallback", mipmapped: false, on: device) else {
             throw GPUError.textureAllocation
         }
-        fallback.label = "Frame surround fallback"
-        var zeros: [UInt16] = [0, 0, 0, 0]
-        fallback.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &zeros, bytesPerRow: 8)
-        fallbackTexture = fallback
+        self.blank = blank
+    }
+
+    private static func texture(
+        _ raster: FrameSurroundSample.Raster, label: String, format: MTLPixelFormat = .rgba8Unorm_srgb,
+        mipmapped: Bool, on device: MTLDevice
+    ) -> MTLTexture? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: format, width: raster.width, height: raster.height, mipmapped: mipmapped
+        )
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor: desc) else { return nil }
+        texture.label = label
+        raster.pixels.withUnsafeBytes { pixels in
+            texture.replace(region: MTLRegionMake2D(0, 0, raster.width, raster.height), mipmapLevel: 0,
+                            withBytes: pixels.baseAddress!, bytesPerRow: raster.width * 4)
+        }
+        return texture
     }
 
     @discardableResult
-    func uploadAndBlur(
+    func upload(
         _ sample: FrameSurroundSample,
         into textures: FrameSurroundTextureSet,
         keepPrevious: Bool,
-        on existingBuffer: MTLCommandBuffer? = nil
+        blends: Bool
     ) -> MTLCommandBuffer? {
-        guard sample.width > 0, sample.height > 0,
-              sample.bytes.count >= sample.width * sample.height * 4
-        else { return nil }
-
-        // Allocate an immutable per-upload shared texture (at most 48×32×4 ≈ 6 KiB) so rapid
-        // back-to-back async uploads never overwrite CPU-visible memory while an earlier GPU blur
-        // command buffer is still reading it.
-        let rawDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba8Unorm, width: sample.width, height: sample.height, mipmapped: false
-        )
-        rawDesc.usage = [.shaderRead]
-        rawDesc.storageMode = .shared
-        guard let raw = device.makeTexture(descriptor: rawDesc),
-              let buffer = existingBuffer ?? queue.makeCommandBuffer(),
-              let scratch = textures.prepareScratch(device: device, width: sample.width, height: sample.height),
-              let slot = textures.nextTargetSlot(device: device, width: sample.width, height: sample.height, keepPrevious: keepPrevious)
-        else { return nil }
-        raw.label = "Frame surround raw sample"
-
-        sample.bytes.withUnsafeBytes { ptr in
-            guard let base = ptr.baseAddress else { return }
-            raw.replace(
-                region: MTLRegionMake2D(0, 0, sample.width, sample.height),
-                mipmapLevel: 0,
-                withBytes: base,
-                bytesPerRow: sample.width * 4
-            )
+        // Filtering an sRGB format happens in linear light, so a blend mixes colors as a lens would. A glow averages the
+        // stored values, which keeps bright specks from lifting it.
+        let format: MTLPixelFormat = blends ? .rgba8Unorm_srgb : .rgba8Unorm
+        // Fresh textures let earlier command buffers finish reading their own mip levels.
+        var photo: [MTLTexture] = []
+        for (raster, label) in [(sample.rows, "rows"), (sample.columns, "columns"), (sample.field, "field")]
+        where blends || label == "field" {
+            guard let texture = Self.texture(raster, label: "Frame surround \(label)", format: format,
+                                             mipmapped: true, on: device) else { return nil }
+            photo.append(texture)
         }
-
-        if existingBuffer == nil { buffer.label = "Frame surround blur" }
-
-        let invW = 1.0 / Float(sample.width)
-        let invH = 1.0 / Float(sample.height)
-        let decodeMode: Float = sample.space == .adobeRGB ? 2.0 : 1.0
-
-        encodeBlurPass(
-            buffer: buffer, source: raw, target: scratch,
-            uniforms: BlurUniforms(direction: SIMD2(invW, 0), sigma: Self.nearSigma, radius: Self.nearRadius, decodeMode: decodeMode)
-        )
-        encodeBlurPass(
-            buffer: buffer, source: scratch, target: slot.near,
-            uniforms: BlurUniforms(direction: SIMD2(0, invH), sigma: Self.nearSigma, radius: Self.nearRadius, decodeMode: 0)
-        )
-        encodeBlurPass(
-            buffer: buffer, source: slot.near, target: scratch,
-            uniforms: BlurUniforms(direction: SIMD2(invW, 0), sigma: Self.broadSigma, radius: Self.broadRadius, decodeMode: 0)
-        )
-        encodeBlurPass(
-            buffer: buffer, source: scratch, target: slot.broad,
-            uniforms: BlurUniforms(direction: SIMD2(0, invH), sigma: Self.broadSigma, radius: Self.broadRadius, decodeMode: 0)
-        )
+        guard let buffer = queue.makeCommandBuffer(), let blit = buffer.makeBlitCommandEncoder() else { return nil }
+        buffer.label = "Frame surround upload"
+        for texture in photo where texture.mipmapLevelCount > 1 {
+            blit.generateMipmaps(for: texture)
+        }
+        blit.endEncoding()
+        if !blends {
+            guard let glow = glow(of: photo[0], sample: sample, on: buffer) else { return nil }
+            photo = glow
+        }
+        textures.push(.init(textures: photo, blends: blends), keepPrevious: keepPrevious)
         return buffer
+    }
+
+    /// Two wide Gaussian blurs of the photograph at thumbnail size, the second made from the first.
+    private func glow(of field: MTLTexture, sample: FrameSurroundSample, on buffer: MTLCommandBuffer) -> [MTLTexture]? {
+        let photo = SIMD2(Float(sample.rows.width), Float(sample.columns.height))
+        let size = (photo * min(1, Float(Self.glowSide) / photo.max())).rounded(.toNearestOrAwayFromZero)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float, width: max(1, Int(size.x)), height: max(1, Int(size.y)), mipmapped: false
+        )
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .private
+        guard let near = device.makeTexture(descriptor: desc), let broad = device.makeTexture(descriptor: desc),
+              let scratch = device.makeTexture(descriptor: desc) else { return nil }
+        near.label = "Frame surround near glow"
+        broad.label = "Frame surround broad glow"
+        scratch.label = "Frame surround glow scratch"
+
+        let across = SIMD2(1 / Float(desc.width), 0), down = SIMD2(0, 1 / Float(desc.height))
+        let mip = max(0, log2(Float(max(field.width, field.height)) / Float(max(desc.width, desc.height))))
+        let nearBlur: (Float, Float) = (4.2, 10), broadBlur: (Float, Float) = (14.4, 20)
+        let passes = [(field, scratch, across, nearBlur), (scratch, near, down, nearBlur),
+                      (near, scratch, across, broadBlur), (scratch, broad, down, broadBlur)]
+        for (source, target, step, (sigma, radius)) in passes {
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = target
+            pass.colorAttachments[0].loadAction = .dontCare
+            pass.colorAttachments[0].storeAction = .store
+            guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+            let isField = source === field
+            var blur = BlurUniforms(step: step, sigma: sigma, radius: radius, mip: isField ? mip : 0,
+                                    decodes: isField ? 1 : 0, transferMode: sample.space == .adobeRGB ? 1 : 0)
+            encoder.setRenderPipelineState(blurPipeline)
+            encoder.setFragmentBytes(&blur, length: MemoryLayout<BlurUniforms>.stride, index: Self.uniformsIndex)
+            encoder.setFragmentTexture(source, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            encoder.endEncoding()
+        }
+        return [near, broad]
     }
 
     func draw(
@@ -235,39 +207,26 @@ struct FrameSurroundDrawState: Equatable {
 
         guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         var uniforms = Self.uniforms(for: state)
-        encoder.setRenderPipelineState(compositePipeline)
+        encoder.setRenderPipelineState(textures.current?.blends == false ? glowPipeline : blendPipeline)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.size, index: Self.uniformsIndex)
-        encoder.setFragmentTexture(textures.current?.near ?? fallbackTexture, index: 0)
-        encoder.setFragmentTexture(textures.current?.broad ?? fallbackTexture, index: 1)
-        encoder.setFragmentTexture(textures.previous?.near ?? fallbackTexture, index: 2)
-        encoder.setFragmentTexture(textures.previous?.broad ?? fallbackTexture, index: 3)
+        for (slot, photo) in [textures.current, textures.previous].enumerated() {
+            for index in 0..<3 {
+                let texture = photo.flatMap { index < $0.textures.count ? $0.textures[index] : nil }
+                encoder.setFragmentTexture(texture ?? blank, index: 3 * slot + index)
+            }
+        }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         return buffer
     }
 
-    private func encodeBlurPass(buffer: MTLCommandBuffer, source: MTLTexture, target: MTLTexture, uniforms: BlurUniforms) {
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = target
-        pass.colorAttachments[0].loadAction = .dontCare
-        pass.colorAttachments[0].storeAction = .store
-        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-        var copy = uniforms
-        encoder.setRenderPipelineState(blurPipeline)
-        encoder.setFragmentBytes(&copy, length: MemoryLayout<BlurUniforms>.size, index: 0)
-        encoder.setFragmentTexture(source, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        encoder.endEncoding()
-    }
-
     private struct BlurUniforms {
-        var direction: SIMD2<Float>
+        var step: SIMD2<Float>
         var sigma: Float
         var radius: Float
-        var decodeMode: Float
-        var pad0: Float = 0
-        var pad1: Float = 0
-        var pad2: Float = 0
+        var mip: Float
+        var decodes: Float
+        var transferMode: Float
     }
 
     struct Uniforms {
@@ -281,7 +240,7 @@ struct FrameSurroundDrawState: Equatable {
         var hasCurrent: Float
         var hasPrevious: Float
         var transferMode: Float
-        var pad0: Float = 0
+        var showsShadow: Float
         var pad1: Float = 0
         var pad2: Float = 0
     }
@@ -313,14 +272,16 @@ struct FrameSurroundDrawState: Equatable {
             blend: min(max(state.blend, 0), 1),
             hasCurrent: (state.hasCurrent && hasValidPhoto) ? 1 : 0,
             hasPrevious: (state.hasPrevious && hasValidPhoto) ? 1 : 0,
-            transferMode: state.outputSpace == .adobeRGB ? 1 : 0
+            transferMode: state.outputSpace == .adobeRGB ? 1 : 0,
+            showsShadow: state.showsShadow ? 1 : 0
         )
     }
 
     nonisolated static let uniformsIndex = 0
     nonisolated static let vertexName = "frame_surround_vertex"
+    nonisolated static let blendFragmentName = "frame_surround_blend_fragment"
+    nonisolated static let glowFragmentName = "frame_surround_glow_fragment"
     nonisolated static let blurFragmentName = "frame_surround_blur_fragment"
-    nonisolated static let compositeFragmentName = "frame_surround_fragment"
 
     nonisolated static let source = """
     #include <metal_stdlib>
@@ -329,16 +290,6 @@ struct FrameSurroundDrawState: Equatable {
     struct FrameSurroundVertex {
         float4 position [[position]];
         float2 uv;
-    };
-
-    struct FrameSurroundBlurUniforms {
-        float2 direction;
-        float sigma;
-        float radius;
-        float decodeMode;
-        float pad0;
-        float pad1;
-        float pad2;
     };
 
     struct FrameSurroundUniforms {
@@ -352,7 +303,7 @@ struct FrameSurroundDrawState: Equatable {
         float hasCurrent;
         float hasPrevious;
         float transferMode;
-        float pad0;
+        float showsShadow;
         float pad1;
         float pad2;
     };
@@ -384,10 +335,8 @@ struct FrameSurroundDrawState: Equatable {
         return float3(linearToSrgb(c.x), linearToSrgb(c.y), linearToSrgb(c.z));
     }
 
-    static inline float3 decodeToLinear(float3 c, float mode) {
-        if (mode > 1.5) return pow(max(c, float3(0.0)), float3(2.19921875));
-        if (mode > 0.5) return srgbToLinear(c);
-        return c;
+    static inline float3 decodeToLinear(float3 c, float transferMode) {
+        return transferMode > 0.5 ? pow(max(c, float3(0.0)), float3(2.19921875)) : srgbToLinear(c);
     }
 
     static inline float3 encodeFromLinear(float3 c, float transferMode) {
@@ -395,85 +344,88 @@ struct FrameSurroundDrawState: Equatable {
         return linearToSrgb(c);
     }
 
-    fragment float4 frame_surround_blur_fragment(
-        FrameSurroundVertex in [[stage_in]],
-        constant FrameSurroundBlurUniforms& u [[buffer(0)]],
-        texture2d<float, access::sample> src [[texture(0)]]
-    ) {
-        constexpr sampler linearClamp(filter::linear, address::clamp_to_edge);
-        int rad = int(u.radius);
-        float invTwoSigmaSq = 0.5 / max(u.sigma * u.sigma, 0.0001);
-        float3 accum = float3(0.0);
-        float weightSum = 0.0;
-        for (int k = -rad; k <= rad; k++) {
-            float fk = float(k);
-            float w = exp(-fk * fk * invTwoSigmaSq);
-            float2 coord = clamp(in.uv + u.direction * fk, float2(0.0), float2(1.0));
-            float3 sampleRgb = decodeToLinear(src.sample(linearClamp, coord).rgb, u.decodeMode);
-            accum += sampleRgb * w;
-            weightSum += w;
+    constant float3 lumaW = float3(0.2126, 0.7152, 0.0722);
+
+    // A photograph as FrameSurroundSample keeps it. Every texture mirrors at its borders, which is what
+    // continues the picture: a point just outside reads the pixel just inside.
+    struct Photo {
+        texture2d<float, access::sample> rows;
+        texture2d<float, access::sample> columns;
+        texture2d<float, access::sample> field;
+    };
+
+    // A cubic B-spline over one mip level in four bilinear taps. Plain bilinear shows the texels of a coarse level.
+    static inline float3 sampleCubic(texture2d<float, access::sample> image, float2 uv, float mip) {
+        constexpr sampler mirrored(filter::linear, mip_filter::nearest, address::mirrored_repeat);
+        float2 size = max(floor(float2(image.get_width(), image.get_height()) * exp2(-mip)), 1.0);
+        float2 texel = uv * size - 0.5;
+        float2 base = floor(texel), f = texel - base, f2 = f * f, f3 = f2 * f;
+        float2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+        float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+        float2 w3 = f3 / 6.0;
+        float2 near = w0 + w1, far = 1.0 - near;
+        float2 a = (base - 0.5 + w1 / near) / size;
+        float2 b = (base + 1.5 + w3 / far) / size;
+        return near.y * (near.x * image.sample(mirrored, a, level(mip)).rgb
+                         + far.x * image.sample(mirrored, float2(b.x, a.y), level(mip)).rgb)
+             + far.y * (near.x * image.sample(mirrored, float2(a.x, b.y), level(mip)).rgb
+                        + far.x * image.sample(mirrored, b, level(mip)).rgb);
+    }
+
+    // A round blur with a standard deviation of `sigma` texels, from none at all upward.
+    static inline float3 sampleBlurred(texture2d<float, access::sample> image, float2 uv, float sigma) {
+        constexpr sampler mirrored(filter::linear, mip_filter::nearest, address::mirrored_repeat);
+        constexpr float cubicSigma = 0.645;
+        float spread = sigma / cubicSigma;
+        if (spread < 1.0) {
+            return mix(image.sample(mirrored, uv, level(0.0)).rgb, sampleCubic(image, uv, 0.0), spread * spread);
         }
-        return float4(accum / max(weightSum, 0.0001), 1.0);
+        float mip = min(log2(spread), float(image.get_num_mip_levels() - 1));
+        float lower = floor(mip);
+        float3 fine = sampleCubic(image, uv, lower);
+        if (mip == lower) return fine;
+        // Variances add, so weigh the two levels by the square of their size or the blur grows in steps.
+        return mix(fine, sampleCubic(image, uv, lower + 1.0), (exp2(2.0 * (mip - lower)) - 1.0) / 3.0);
     }
 
-    static inline float3 sampleAmbientField(
-        float2 p,
-        float4 rect,
-        float invDiag,
-        texture2d<float, access::sample> nearTex,
-        texture2d<float, access::sample> broadTex,
-        thread float& outDistNorm
-    ) {
-        constexpr sampler linearClamp(filter::linear, address::clamp_to_edge);
-        float2 uv = (p - rect.xy) / max(rect.zw, float2(1.0));
-        float2 clampedPt = clamp(p, rect.xy, rect.xy + rect.zw);
-        float distNorm = length(p - clampedPt) * invDiag;
-        outDistNorm = distNorm;
+    // The photograph carried past its edges by reflection and thrown out of focus by `sigma` points.
+    // `margin` is the distance in from the nearer edge along each axis, negative outside the picture.
+    static inline float3 continuedPhoto(Photo photo, float2 local, float2 size, float2 margin, float sigma) {
+        float2 uv = local / size;
+        float2 rimSize = float2(photo.rows.get_width(), photo.columns.get_height());
+        float fieldSigma = sigma * float(photo.field.get_width()) / size.x;
+        float inset = min(margin.x, margin.y);
+        if (inset > 4.0) {
+            // The photograph covers this part of the surround, so one coarse tap will do.
+            constexpr sampler hidden(filter::linear, mip_filter::linear, address::clamp_to_edge);
+            return photo.field.sample(hidden, uv, level(log2(max(2.0 * fieldSigma, 1.0)))).rgb;
+        }
 
-        // Softly inset from photo border so corner vignetting doesn't bleed dark streaks.
-        float2 cu = clamp(uv, float2(0.05), float2(0.95));
-        float3 nearRgb = nearTex.sample(linearClamp, cu).rgb;
+        bool beside = margin.x < margin.y;
+        float kept = beside ? float(photo.columns.get_width()) : float(photo.rows.get_height());
+        float depth = abs(inset) * rimSize.x / size.x / (0.5 * kept);
+        // The small copy takes over once the blur hides its resolution, or where the rim runs out.
+        float wide = max(smoothstep(0.6, 1.1, fieldSigma), smoothstep(0.55, 0.85, depth));
+        if (float(photo.field.get_width()) == rimSize.x) wide = 1.0;
 
-        // Pull broad sample gently toward centre as distance grows, preventing clamp stripes.
-        float pull = smoothstep(0.0, 0.55, distNorm) * 0.35;
-        float2 bu = mix(cu, float2(0.5), pull);
-        float3 broadRgb = broadTex.sample(linearClamp, bu).rgb;
-
-        float broadMix = smoothstep(0.02, 0.42, distNorm);
-        return mix(nearRgb, broadRgb, broadMix);
+        float3 broad = wide > 0.0 ? sampleBlurred(photo.field, uv, fieldSigma) : float3(0.0);
+        if (wide == 1.0) return broad;
+        // Past the middle of the picture, count back from the far border over the part that was cut out.
+        float2 rimUV = uv;
+        float2 texel = uv * rimSize;
+        if (beside) rimUV.x = uv.x < 0.5 ? texel.x / kept : 1.0 + (texel.x - rimSize.x) / kept;
+        else rimUV.y = uv.y < 0.5 ? texel.y / kept : 1.0 + (texel.y - rimSize.y) / kept;
+        float rimSigma = sigma * rimSize.x / size.x;
+        float3 sharp = beside ? sampleBlurred(photo.columns, rimUV, rimSigma) : sampleBlurred(photo.rows, rimUV, rimSigma);
+        return mix(sharp, broad, wide);
     }
 
-    fragment float4 frame_surround_fragment(
-        FrameSurroundVertex in [[stage_in]],
-        constant FrameSurroundUniforms& u [[buffer(\(uniformsIndex))]],
-        texture2d<float, access::sample> currNear [[texture(0)]],
-        texture2d<float, access::sample> currBroad [[texture(1)]],
-        texture2d<float, access::sample> prevNear [[texture(2)]],
-        texture2d<float, access::sample> prevBroad [[texture(3)]]
+    // The color a photograph lends the workspace, held to the theme's own brightness and restraint.
+    static inline float3 themed(
+        float3 rgb, float distNorm, float2 p, float3 baseLin, constant FrameSurroundUniforms& u
     ) {
-        float3 baseLin = srgbToLinear(u.baseColor.rgb);
         bool isDark = u.baseColor.w > 0.5;
-
-        if (u.hasCurrent < 0.5 || u.intensity <= 0.001) {
-            return float4(encodeFromLinear(baseLin, u.transferMode), 1.0);
-        }
-
-        float2 p = in.uv * u.viewSize;
-        float invDiag = 1.0 / max(length(u.workspaceSize), 1.0);
-
-        float distCurr = 0.0;
-        float3 rgb = sampleAmbientField(p, u.photoRect, invDiag, currNear, currBroad, distCurr);
-        float distNorm = distCurr;
-
-        if (u.hasPrevious > 0.5 && u.blend < 0.999) {
-            float distPrev = 0.0;
-            float3 prevRgb = sampleAmbientField(p, u.prevPhotoRect, invDiag, prevNear, prevBroad, distPrev);
-            rgb = mix(prevRgb, rgb, u.blend);
-            distNorm = mix(distPrev, distCurr, u.blend);
-        }
-
         // Theme-polarity luminance anchoring & chroma restraint in linear RGB.
-        const float3 lumaW = float3(0.2126, 0.7152, 0.0722);
         float baseY = dot(baseLin, lumaW);
         float yLin = dot(rgb, lumaW);
 
@@ -512,12 +464,139 @@ struct FrameSurroundDrawState: Equatable {
         float distFalloff = smoothstep(0.0, 0.75, distNorm);
         float k = clamp(u.intensity * (1.0 - 0.30 * distFalloff - 0.18 * edgeVignette), 0.0, 1.0);
 
-        float3 color = mix(baseLin, ambient, k);
+        return mix(baseLin, ambient, k);
+    }
 
+    static inline float3 surroundColor(
+        float2 p, float4 rect, float diagonal, float3 baseLin, Photo photo, constant FrameSurroundUniforms& u
+    ) {
+        bool isDark = u.baseColor.w > 0.5;
+        float2 size = max(rect.zw, float2(1.0));
+        float2 local = p - rect.xy;
+        float2 margin = min(local, size - local);
+        float distance = length(max(-margin, 0.0)) + max(min(margin.x, margin.y), 0.0);
+
+        // Brightness falls away over the widest margin, so a photograph that nearly fills the workspace and one
+        // with room on every side fade along the same curve.
+        float2 room = max(rect.xy, u.workspaceSize - rect.xy - size);
+        float span = max(24.0, max(room.x, room.y));
+        // The first point stays sharp to meet the photograph exactly. Then focus goes quickly, however wide the
+        // margin, or leaves and poles last long enough to read as a mirror image.
+        float past = max(distance - 1.0, 0.0);
+        float sigma = min(past * (0.18 + 0.25 * past / min(span, 80.0)), 0.12 * min(size.x, size.y));
+        float3 rgb = continuedPhoto(photo, local, size, margin, sigma);
+        // The texture unit decodes the sRGB curve. Adobe RGB has its own.
+        if (u.transferMode > 0.5) rgb = decodeToLinear(linearToSrgb(rgb), u.transferMode);
+        float3 ambient = themed(rgb, distance / diagonal, p, baseLin, u);
+
+        // Mix in brightness as the eye judges it, or a bright edge holds its glow and then drops.
+        float3 near = sqrt(max(rgb, 0.0)), far = sqrt(ambient);
+        // A frame far from the theme's own brightness lets go sooner, so snow leaves a dark workspace dark.
+        float gap = abs(sqrt(max(dot(rgb, lumaW), 0.0)) - sqrt(dot(ambient, lumaW)));
+        float reach = 0.33 * span * mix(1.0, 0.45, smoothstep(0.30, 0.75, gap)) * saturate(0.4 + 0.88 * u.intensity);
+        // (1 + t) exp(-t) leaves the photograph level and trails off without a visible end.
+        float t = distance / reach;
+        float edge = (1.0 + t) * exp(-t);
+        float3 color = mix(far, near, edge);
+        float shadow = u.showsShadow * (isDark ? 0.14 : 0.09) * 4.0 * edge * (1.0 - edge);
+        return color * color * (1.0 - shadow);
+    }
+
+    static inline float4 finished(float3 color, float2 position, float transferMode) {
         // Interleaved Gradient Noise anti-banding dither (±0.5 LSB) before 8-bit quantization.
-        float ign = fract(52.9829189 * fract(dot(floor(in.position.xy), float2(0.06711056, 0.00583715)))) - 0.5;
-        float3 encoded = encodeFromLinear(color, u.transferMode) + float3(ign / 255.0);
+        float ign = fract(52.9829189 * fract(dot(floor(position), float2(0.06711056, 0.00583715)))) - 0.5;
+        float3 encoded = encodeFromLinear(color, transferMode) + float3(ign / 255.0);
         return float4(clamp(encoded, float3(0.0), float3(1.0)), 1.0);
+    }
+
+    fragment float4 frame_surround_blend_fragment(
+        FrameSurroundVertex in [[stage_in]],
+        constant FrameSurroundUniforms& u [[buffer(\(uniformsIndex))]],
+        array<texture2d<float, access::sample>, 3> current [[texture(0)]],
+        array<texture2d<float, access::sample>, 3> previous [[texture(3)]]
+    ) {
+        float3 baseLin = srgbToLinear(u.baseColor.rgb);
+
+        if (u.hasCurrent < 0.5 || u.intensity <= 0.001) {
+            return float4(encodeFromLinear(baseLin, u.transferMode), 1.0);
+        }
+
+        float2 p = in.uv * u.viewSize;
+        float diagonal = max(length(u.workspaceSize), 1.0);
+
+        float3 color = surroundColor(p, u.photoRect, diagonal, baseLin, Photo { current[0], current[1], current[2] }, u);
+        if (u.hasPrevious > 0.5 && u.blend < 0.999) {
+            float3 prior = surroundColor(p, u.prevPhotoRect, diagonal, baseLin,
+                                         Photo { previous[0], previous[1], previous[2] }, u);
+            color = mix(prior, color, u.blend);
+        }
+
+        return finished(color, in.position.xy, u.transferMode);
+    }
+
+    struct FrameSurroundBlurUniforms {
+        float2 step;
+        float sigma;
+        float radius;
+        float mip;
+        float decodes;
+        float transferMode;
+    };
+
+    fragment float4 frame_surround_blur_fragment(
+        FrameSurroundVertex in [[stage_in]],
+        constant FrameSurroundBlurUniforms& u [[buffer(\(uniformsIndex))]],
+        texture2d<float, access::sample> source [[texture(0)]]
+    ) {
+        constexpr sampler clamped(filter::linear, mip_filter::linear, address::clamp_to_edge);
+        float3 sum = float3(0.0);
+        float weights = 0.0;
+        for (float k = -u.radius; k <= u.radius; k += 1.0) {
+            float weight = exp(-0.5 * k * k / (u.sigma * u.sigma));
+            float2 uv = clamp(in.uv + u.step * k, float2(0.0), float2(1.0));
+            float3 rgb = source.sample(clamped, uv, level(u.mip)).rgb;
+            if (u.decodes > 0.5) rgb = decodeToLinear(rgb, u.transferMode);
+            sum += weight * rgb;
+            weights += weight;
+        }
+        return float4(sum / weights, 1.0);
+    }
+
+    static inline float3 glowColor(
+        float2 p, float4 rect, float diagonal, array<texture2d<float, access::sample>, 2> photo, thread float& distNorm
+    ) {
+        constexpr sampler clamped(filter::linear, address::clamp_to_edge);
+        distNorm = length(p - clamp(p, rect.xy, rect.xy + rect.zw)) / diagonal;
+        // Softly inset from photo border so corner vignetting doesn't bleed dark streaks.
+        float2 uv = clamp((p - rect.xy) / max(rect.zw, float2(1.0)), float2(0.05), float2(0.95));
+        float3 near = photo[0].sample(clamped, uv).rgb;
+        // Pull broad sample gently toward centre as distance grows, preventing clamp stripes.
+        float2 pulled = mix(uv, float2(0.5), smoothstep(0.0, 0.55, distNorm) * 0.35);
+        return mix(near, photo[1].sample(clamped, pulled).rgb, smoothstep(0.02, 0.42, distNorm));
+    }
+
+    fragment float4 frame_surround_glow_fragment(
+        FrameSurroundVertex in [[stage_in]],
+        constant FrameSurroundUniforms& u [[buffer(\(uniformsIndex))]],
+        array<texture2d<float, access::sample>, 2> current [[texture(0)]],
+        array<texture2d<float, access::sample>, 2> previous [[texture(3)]]
+    ) {
+        float3 baseLin = srgbToLinear(u.baseColor.rgb);
+        if (u.hasCurrent < 0.5 || u.intensity <= 0.001) {
+            return float4(encodeFromLinear(baseLin, u.transferMode), 1.0);
+        }
+
+        float2 p = in.uv * u.viewSize;
+        float diagonal = max(length(u.workspaceSize), 1.0);
+        float distNorm;
+        float3 rgb = glowColor(p, u.photoRect, diagonal, current, distNorm);
+        if (u.hasPrevious > 0.5 && u.blend < 0.999) {
+            float priorDist;
+            float3 prior = glowColor(p, u.prevPhotoRect, diagonal, previous, priorDist);
+            rgb = mix(prior, rgb, u.blend);
+            distNorm = mix(priorDist, distNorm, u.blend);
+        }
+        return finished(themed(rgb, distNorm, p, baseLin, u), in.position.xy, u.transferMode);
     }
     """
 }

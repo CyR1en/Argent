@@ -312,6 +312,7 @@ private struct FramePicture: View {
     @State private var refinedDecodePixels: Int?
     @State private var leaving: CGImage?
     @State private var arrival = 1.0
+    @State private var surroundPacing = FrameSurroundMotion.Pacing.instant
 
     private var cropped: Bool { !showingUncropped }
     private var showsPreWarpForQuad: Bool {
@@ -416,6 +417,7 @@ private struct FramePicture: View {
         let appearance = AppearanceSettings.shared
         return !model.graySurround
             && appearance.showsAmbientSurround
+            && !appearance.blendsAmbientSurround
             && appearance.showsAmbientSurroundShadow
             && contrast != .increased
             && (film != nil || preview != nil || outgoing != nil)
@@ -457,7 +459,7 @@ private struct FramePicture: View {
         let geometry = showingUncropped && zoom.isFitted
             ? base.fittingCrop(cropGeometry, face: model.cropFace, held: model.cropEditor.heldFit, placement: model.cropEditor.placement) : base
         let shown = geometry.picture.size
-        let surroundPhotoRect: CGRect = if zoom.scale < room.minimumScale {
+        let surroundPhotoRect: CGRect = if !AppearanceSettings.shared.blendsAmbientSurround, zoom.scale < room.minimumScale {
             FrameGeometry.make(layout: layout, zoom: zoom.settled(in: room), room: room, frame: frame,
                                isDeveloping: model.isDeveloping, rendered: renderedSizes,
                                geometry: cropGeometry, showingUncropped: showingUncropped, nativeLongSide: nativeLongSide).picture
@@ -494,8 +496,18 @@ private struct FramePicture: View {
                     .transition(.identity)
             }
             Animated(value: isSplit ? 1 : 0) { reveal in
-                pictures(showsNeutral: showsNeutral,
-                         neutralWidth: wipes(reveal) ? split.neutralWidth(at: splitPosition(reveal, in: split)) : nil)
+                let width = wipes(reveal) ? split.neutralWidth(at: splitPosition(reveal, in: split)) : nil
+                let source = surroundSource(showsNeutral: showsNeutral, neutralWidth: width, width: shown.width)
+                pictures(showsNeutral: showsNeutral, neutralWidth: width)
+                    .onChange(of: source, initial: true) { prior, next in
+                        guard let next else { return }
+                        let instant = reduceMotion || next.comparing || prior?.comparing == true
+                        model.frameSurround.submit(
+                            image: next.image, split: next.split, for: frame.url, space: next.space,
+                            pacing: instant ? .instant : surroundPacing,
+                            seedSynchronously: model.frameSurround.currentSample == nil
+                        )
+                    }
             }
             .animation(reduceMotion ? nil : Graphite.Motion.wipe, value: isSplit)
             .frame(width: shown.width, height: shown.height)
@@ -562,6 +574,28 @@ private struct FramePicture: View {
 
     private func wipes(_ reveal: CGFloat) -> Bool {
         reveal > 0.001 && !model.isComparing && visibleNeutral != nil
+    }
+
+    private struct SurroundSource: Equatable {
+        let image: CGImage
+        let space: OutputSpace
+        let comparing: Bool
+        var split: FrameSurroundSample.Split?
+    }
+
+    private func surroundSource(showsNeutral: Bool, neutralWidth: CGFloat?, width: CGFloat) -> SurroundSource? {
+        guard AppearanceSettings.shared.showsAmbientSurround, !model.graySurround, contrast != .increased else { return nil }
+        guard AppearanceSettings.shared.blendsAmbientSurround else {
+            // A glow belongs to the film and holds still while a comparison covers it.
+            return (film ?? preview).map { SurroundSource(image: $0, space: model.output.space, comparing: false) }
+        }
+        let comparison = showsNeutral ? visibleNeutral : showsAutomatic ? automatic : nil
+        guard let image = comparison ?? film ?? preview else { return nil }
+        var source = SurroundSource(image: image, space: model.output.space, comparing: comparison != nil || neutralWidth != nil)
+        if let neutralWidth, width > 0, let neutral = visibleNeutral {
+            source.split = .init(left: neutral, fraction: neutralWidth / width)
+        }
+        return source
     }
 
     private func splitPosition(_ reveal: CGFloat, in split: SplitGeometry) -> CGFloat {
@@ -768,8 +802,7 @@ private struct FramePicture: View {
         let isHeld = now - model.lastFrameStep < Self.stepHold
         model.lastFrameStep = now
         let isInitialOpen = last == nil
-        let surroundPacing: FrameSurroundMotion.Pacing = isInitialOpen ? .instant : (isHeld ? .live : .step)
-        notePicture(pacing: surroundPacing, seedSynchronously: isInitialOpen)
+        notePicture(pacing: isInitialOpen ? .instant : (isHeld ? .live : .step))
         guard let last, last.frame != frame.url, !reduceMotion, !isHeld, film != nil || preview != nil else { return }
         leaving = last.image
         arrival = 0
@@ -778,21 +811,10 @@ private struct FramePicture: View {
 
     static let stepHold = Graphite.Motion.runGap
 
-    private func notePicture(
-        pacing: FrameSurroundMotion.Pacing = .step,
-        seedSynchronously: Bool = false,
-        space: OutputSpace? = nil
-    ) {
+    private func notePicture(pacing: FrameSurroundMotion.Pacing = .step) {
         guard let image = film ?? preview else { return }
         model.framePictureShown = (frame.url, image)
-        guard AppearanceSettings.shared.showsAmbientSurround, !model.graySurround, contrast != .increased else { return }
-        model.frameSurround.submit(
-            image: image,
-            for: frame.url,
-            space: space ?? filmSpace ?? model.output.space,
-            pacing: reduceMotion ? .instant : pacing,
-            seedSynchronously: seedSynchronously
-        )
+        surroundPacing = pacing
     }
 
     private func largestThumbnail() -> CGImage? {
@@ -937,7 +959,7 @@ private struct FramePicture: View {
                 if filmGeneration == generation { layers.outgoing = nil }
             }
         }
-        notePicture(pacing: isLiveEdit ? .live : .step, space: space)
+        notePicture(pacing: isLiveEdit ? .live : .step)
     }
 
     private func loadAutomatic() async {

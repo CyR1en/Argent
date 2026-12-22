@@ -270,12 +270,14 @@ struct GraphiteColors {
     private static let rollsLayoutKey = "rollsLayout",
                        filmEdgesKey = "rollsShowFilmEdges", sourcesKey = "rollsShowSources"
     private static let ambientSurroundKey = "appearanceAmbientSurround",
+                       ambientBlendKey = "appearanceAmbientSurroundBlend",
                        ambientIntensityKey = "appearanceAmbientSurroundIntensity",
                        ambientShadowKey = "appearanceAmbientSurroundShadow"
     static let transparencyRange = 0.0...1.0, tintSaturationRange = 0.0...2.0
     static let ambientSurroundIntensityRange = 0.0...1.0
     static let defaultAmbientSurroundIntensity = 0.68
     private static let defaultShowsAmbientSurround = true
+    private static let defaultBlendsAmbientSurround = true
     private static let defaultShowsAmbientSurroundShadow = true
     private static let defaultShellTransparency = 0.82
     private static let defaultKeepsTransparencyWhenInactive = true
@@ -298,6 +300,8 @@ struct GraphiteColors {
         didSet { defaults.set(showsRollSources, forKey: Self.sourcesKey) }
     }
     private(set) var showsAmbientSurround: Bool
+    /// Carries the photograph past its edges. Off, the photograph keeps a crisp edge and its colors glow behind it.
+    private(set) var blendsAmbientSurround: Bool
     var ambientSurroundIntensity: Double {
         didSet {
             guard ambientSurroundIntensity.isFinite else {
@@ -350,6 +354,7 @@ struct GraphiteColors {
         showsRollSources = savedBool(Self.sourcesKey, fallback: true)
         keepsTransparencyWhenInactive = savedBool(Self.inactiveTransparencyKey, fallback: Self.defaultKeepsTransparencyWhenInactive)
         showsAmbientSurround = savedBool(Self.ambientSurroundKey, fallback: Self.defaultShowsAmbientSurround)
+        blendsAmbientSurround = savedBool(Self.ambientBlendKey, fallback: Self.defaultBlendsAmbientSurround)
         showsAmbientSurroundShadow = savedBool(Self.ambientShadowKey, fallback: Self.defaultShowsAmbientSurroundShadow)
         func saved(_ key: String, in range: ClosedRange<Double>, fallback: Double) -> Double {
             guard let number = defaults.object(forKey: key) as? NSNumber,
@@ -398,12 +403,14 @@ struct GraphiteColors {
 
     var frameSurroundIsAtDefaults: Bool {
         showsAmbientSurround == Self.defaultShowsAmbientSurround
+            && blendsAmbientSurround == Self.defaultBlendsAmbientSurround
             && ambientSurroundIntensity == Self.defaultAmbientSurroundIntensity
             && showsAmbientSurroundShadow == Self.defaultShowsAmbientSurroundShadow
     }
 
     func resetFrameSurround() {
         setShowsAmbientSurround(Self.defaultShowsAmbientSurround)
+        setBlendsAmbientSurround(Self.defaultBlendsAmbientSurround)
         ambientSurroundIntensity = Self.defaultAmbientSurroundIntensity
         setShowsAmbientSurroundShadow(Self.defaultShowsAmbientSurroundShadow)
     }
@@ -422,6 +429,11 @@ struct GraphiteColors {
     func setShowsAmbientSurround(_ shows: Bool) {
         showsAmbientSurround = shows
         defaults.set(shows, forKey: Self.ambientSurroundKey)
+    }
+
+    func setBlendsAmbientSurround(_ blends: Bool) {
+        blendsAmbientSurround = blends
+        defaults.set(blends, forKey: Self.ambientBlendKey)
     }
 
     func setShowsAmbientSurroundShadow(_ shows: Bool) {

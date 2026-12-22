@@ -312,10 +312,10 @@ private struct RollWorkspace: View {
                 controller: model.frameSurround,
                 workspaceSize: workspaceSize,
                 palette: appearance.palette,
-                outputSpace: model.output.space,
                 intensity: appearance.ambientSurroundIntensity,
-                reduceMotion: reduceMotion,
-                fallbackImage: model.framePictureShown
+                blends: appearance.blendsAmbientSurround,
+                showsShadow: appearance.showsAmbientSurroundShadow,
+                reduceMotion: reduceMotion
             )
             .accessibilityHidden(true)
         } else {
