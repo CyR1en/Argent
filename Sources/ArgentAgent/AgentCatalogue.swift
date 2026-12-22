@@ -135,7 +135,7 @@ public enum AgentCatalogue {
     }
 
     public static let all: [ToolDescriptor] = [
-        status, viewFrame, adjustFrames, listFrames, getFrame, viewRoll, compareFrames, listStocks, listPresets,
+        status, viewFrame, adjustFrames, listFrames, getFrame, viewRoll, compareFrames, reviewFrames, listStocks, listPresets,
         setRollLook, pasteAdjustments, resetFrames, setFlags, undo, addMask, updateMask, deleteMask, develop, developStatus,
     ].map { addingMaskFields(to: $0) }
 

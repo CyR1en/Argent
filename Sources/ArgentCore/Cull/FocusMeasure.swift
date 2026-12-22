@@ -19,13 +19,13 @@ public struct FocusEstimate: Sendable, Equatable {
 public struct FocusMap: Sendable {
     let grid: FocusMeasure.Grid
     /// By the upper left tile of each part, row by row.
-    let blurs: [Double?]
+    let blurs: [Float?]
 
     /// The sharpest of the parts wanted, or nil where none of them can be judged.
     public func sharpest(where isWanted: (CGRect) -> Bool = { _ in true }) -> FocusEstimate? {
         var best: FocusEstimate?
         for (index, blur) in blurs.enumerated() {
-            guard let blur, blur < best?.blur ?? .infinity else { continue }
+            guard let blur = blur.map(Double.init), blur < best?.blur ?? .infinity else { continue }
             let region = grid.part(index)
             if isWanted(region) { best = FocusEstimate(blur: blur, region: region) }
         }
@@ -72,7 +72,7 @@ public enum FocusMeasure {
                 // A coarse level has fewer edges in the same part of the picture, so it looks around it.
                 let (columns, rows) = grid.tiles(of: part, around: level < 2 ? 0 : partTiles << (level - 2))
                 return edges[level].ratio(columns: columns, rows: rows)
-            }
+            }.map(Float.init)
         }
         return FocusMap(grid: grid, blurs: blurs)
     }

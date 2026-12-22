@@ -103,8 +103,8 @@ META = "io.modelcontextprotocol/"
 TOOL_TIMEOUT = 25
 TOOLS_AT_STAGE = [
     {"status", "view_frame", "adjust_frames"},
-    {"list_frames", "get_frame", "view_roll", "compare_frames", "list_stocks", "list_presets",
-     "set_roll_look", "paste_adjustments", "reset_frames", "set_flags", "undo"},
+    {"list_frames", "get_frame", "view_roll", "compare_frames", "review_frames", "list_stocks",
+     "list_presets", "set_roll_look", "paste_adjustments", "reset_frames", "set_flags", "undo"},
     {"add_mask", "update_mask", "delete_mask", "develop", "develop_status"},
 ]
 

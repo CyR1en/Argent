@@ -27,7 +27,7 @@ struct WireGateCaseTests {
         #expect(checked.isSuperset(of: Self.reads), "\(checked.sorted())")
     }
 
-    private static let reads: Set<String> = ["status", "list_frames", "get_frame", "view_frame", "list_stocks", "list_presets",
+    private static let reads: Set<String> = ["status", "list_frames", "get_frame", "view_frame", "review_frames", "list_stocks", "list_presets",
                                              "develop_status"]
 
     /// What a shared schema allows and the tool leaves out.

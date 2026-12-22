@@ -120,7 +120,7 @@ extension AgentCatalogue {
     private static let viewSize = ToolSchema.object([
         "width": viewRequired(viewPositiveInteger), "height": viewRequired(viewPositiveInteger),
     ])
-    private static let viewRect = ToolSchema.object([
+    static let viewRect = ToolSchema.object([
         "x": viewRequired(viewNumber(0, 1)), "y": viewRequired(viewNumber(0, 1)),
         "width": viewRequired(viewNumber(0, 1)), "height": viewRequired(viewNumber(0, 1)),
     ])

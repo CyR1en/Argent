@@ -104,7 +104,7 @@ struct AgentToolHandler {
     }
 
     static let all: [Self] = [
-        status, viewFrame, adjustFrames, listFrames, getFrame, viewRoll, compareFrames, listStocks, listPresets,
+        status, viewFrame, adjustFrames, listFrames, getFrame, viewRoll, compareFrames, reviewFrames, listStocks, listPresets,
         setRollLook, pasteAdjustments, resetFrames, setFlags, undo, addMask, updateMask, deleteMask, develop, developStatus,
     ]
 }
