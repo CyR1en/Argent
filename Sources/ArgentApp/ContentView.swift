@@ -313,7 +313,6 @@ private struct RollWorkspace: View {
                 workspaceSize: workspaceSize,
                 palette: appearance.palette,
                 intensity: appearance.ambientSurroundIntensity,
-                blends: appearance.blendsAmbientSurround,
                 showsShadow: appearance.showsAmbientSurroundShadow,
                 reduceMotion: reduceMotion
             )

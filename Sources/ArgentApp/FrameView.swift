@@ -503,7 +503,7 @@ private struct FramePicture: View {
                         guard let next else { return }
                         let instant = reduceMotion || next.comparing || prior?.comparing == true
                         model.frameSurround.submit(
-                            image: next.image, split: next.split, for: frame.url, space: next.space,
+                            image: next.image, split: next.split, for: frame.url, space: next.space, blends: next.blends,
                             pacing: instant ? .instant : surroundPacing,
                             seedSynchronously: model.frameSurround.currentSample == nil
                         )
@@ -579,19 +579,21 @@ private struct FramePicture: View {
     private struct SurroundSource: Equatable {
         let image: CGImage
         let space: OutputSpace
+        let blends: Bool
         let comparing: Bool
-        var split: FrameSurroundSample.Split?
+        var split: FrameSurroundController.Split?
     }
 
     private func surroundSource(showsNeutral: Bool, neutralWidth: CGFloat?, width: CGFloat) -> SurroundSource? {
         guard AppearanceSettings.shared.showsAmbientSurround, !model.graySurround, contrast != .increased else { return nil }
         guard AppearanceSettings.shared.blendsAmbientSurround else {
             // A glow belongs to the film and holds still while a comparison covers it.
-            return (film ?? preview).map { SurroundSource(image: $0, space: model.output.space, comparing: false) }
+            return (film ?? preview).map { SurroundSource(image: $0, space: model.output.space, blends: false, comparing: false) }
         }
         let comparison = showsNeutral ? visibleNeutral : showsAutomatic ? automatic : nil
         guard let image = comparison ?? film ?? preview else { return nil }
-        var source = SurroundSource(image: image, space: model.output.space, comparing: comparison != nil || neutralWidth != nil)
+        var source = SurroundSource(image: image, space: model.output.space, blends: true,
+                                    comparing: comparison != nil || neutralWidth != nil)
         if let neutralWidth, width > 0, let neutral = visibleNeutral {
             source.split = .init(left: neutral, fraction: neutralWidth / width)
         }

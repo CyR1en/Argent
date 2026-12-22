@@ -318,7 +318,7 @@ struct FrameSurroundSpecimen: View {
                 GraphiteColors(palette).photoSurround
                 if ambient {
                     FrameSurroundView(controller: controller, workspaceSize: geometry.size, palette: palette,
-                                      intensity: intensity, blends: blends, showsShadow: showsShadow, reduceMotion: reduceMotion)
+                                      intensity: intensity, showsShadow: showsShadow, reduceMotion: reduceMotion)
                 }
                 ProofPhotograph(picture: Self.standIn)
                     .frame(width: width, height: height)
@@ -330,9 +330,9 @@ struct FrameSurroundSpecimen: View {
                                                             y: (geometry.size.height - height) / 2,
                                                             width: width, height: height), for: Self.sampleID)
             }
-            .task(id: image.map(ObjectIdentifier.init)) {
+            .task(id: image.map { _ in blends }) {
                 if let image {
-                    controller.submit(image: image, for: Self.sampleID, space: .sRGB,
+                    controller.submit(image: image, for: Self.sampleID, space: .sRGB, blends: blends,
                                       pacing: reduceMotion ? .instant : .step, seedSynchronously: true)
                 }
             }

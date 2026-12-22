@@ -14,6 +14,8 @@ struct FrameSurroundDrawState: Equatable {
     var hasCurrent: Bool
     var hasPrevious: Bool
     var showsShadow = true
+    /// How far across the photograph a comparison's divider stands.
+    var divider: CGFloat?
 }
 
 @MainActor final class FrameSurroundTextureSet {
@@ -25,10 +27,13 @@ struct FrameSurroundDrawState: Equatable {
 
     private(set) var current: Photo?
     private(set) var previous: Photo?
+    /// The photograph left of a comparison's divider.
+    var left: Photo?
 
     func clear() {
         current = nil
         previous = nil
+        left = nil
     }
 
     func push(_ photo: Photo, keepPrevious: Bool) {
@@ -121,41 +126,54 @@ struct FrameSurroundDrawState: Equatable {
         return texture
     }
 
-    @discardableResult
     func upload(
         _ sample: FrameSurroundSample,
         into textures: FrameSurroundTextureSet,
-        keepPrevious: Bool,
-        blends: Bool
+        keepPrevious: Bool
     ) -> MTLCommandBuffer? {
+        guard let buffer = queue.makeCommandBuffer(), let photo = photo(of: sample, on: buffer) else { return nil }
+        textures.push(photo, keepPrevious: keepPrevious)
+        return buffer
+    }
+
+    func uploadLeft(
+        _ sample: FrameSurroundSample,
+        into textures: FrameSurroundTextureSet,
+        on existingBuffer: MTLCommandBuffer? = nil
+    ) -> MTLCommandBuffer? {
+        guard let buffer = existingBuffer ?? queue.makeCommandBuffer(), let photo = photo(of: sample, on: buffer) else { return nil }
+        textures.left = photo
+        return buffer
+    }
+
+    private func photo(of sample: FrameSurroundSample, on buffer: MTLCommandBuffer) -> FrameSurroundTextureSet.Photo? {
         // Filtering an sRGB format happens in linear light, so a blend mixes colors as a lens would. A glow averages the
         // stored values, which keeps bright specks from lifting it.
-        let format: MTLPixelFormat = blends ? .rgba8Unorm_srgb : .rgba8Unorm
+        let format: MTLPixelFormat = sample.blends ? .rgba8Unorm_srgb : .rgba8Unorm
+        let rasters = (sample.rim.map { [($0.rows, "rows"), ($0.columns, "columns")] } ?? []) + [(sample.field, "field")]
         // Fresh textures let earlier command buffers finish reading their own mip levels.
         var photo: [MTLTexture] = []
-        for (raster, label) in [(sample.rows, "rows"), (sample.columns, "columns"), (sample.field, "field")]
-        where blends || label == "field" {
+        for (raster, label) in rasters {
             guard let texture = Self.texture(raster, label: "Frame surround \(label)", format: format,
                                              mipmapped: true, on: device) else { return nil }
             photo.append(texture)
         }
-        guard let buffer = queue.makeCommandBuffer(), let blit = buffer.makeBlitCommandEncoder() else { return nil }
+        guard let blit = buffer.makeBlitCommandEncoder() else { return nil }
         buffer.label = "Frame surround upload"
         for texture in photo where texture.mipmapLevelCount > 1 {
             blit.generateMipmaps(for: texture)
         }
         blit.endEncoding()
-        if !blends {
+        if !sample.blends {
             guard let glow = glow(of: photo[0], sample: sample, on: buffer) else { return nil }
             photo = glow
         }
-        textures.push(.init(textures: photo, blends: blends), keepPrevious: keepPrevious)
-        return buffer
+        return .init(textures: photo, blends: sample.blends)
     }
 
     /// Two wide Gaussian blurs of the photograph at thumbnail size, the second made from the first.
     private func glow(of field: MTLTexture, sample: FrameSurroundSample, on buffer: MTLCommandBuffer) -> [MTLTexture]? {
-        let photo = SIMD2(Float(sample.rows.width), Float(sample.columns.height))
+        let photo = SIMD2(Float(sample.width), Float(sample.height))
         let size = (photo * min(1, Float(Self.glowSide) / photo.max())).rounded(.toNearestOrAwayFromZero)
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba16Float, width: max(1, Int(size.x)), height: max(1, Int(size.y)), mipmapped: false
@@ -209,7 +227,8 @@ struct FrameSurroundDrawState: Equatable {
         var uniforms = Self.uniforms(for: state)
         encoder.setRenderPipelineState(textures.current?.blends == false ? glowPipeline : blendPipeline)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.size, index: Self.uniformsIndex)
-        for (slot, photo) in [textures.current, textures.previous].enumerated() {
+        // A comparison never fades from one photograph to the next, so the two share a slot.
+        for (slot, photo) in [textures.current, state.divider == nil ? textures.previous : textures.left].enumerated() {
             for index in 0..<3 {
                 let texture = photo.flatMap { index < $0.textures.count ? $0.textures[index] : nil }
                 encoder.setFragmentTexture(texture ?? blank, index: 3 * slot + index)
@@ -241,8 +260,8 @@ struct FrameSurroundDrawState: Equatable {
         var hasPrevious: Float
         var transferMode: Float
         var showsShadow: Float
-        var pad1: Float = 0
-        var pad2: Float = 0
+        var divider: Float
+        var pad: Float = 0
     }
 
     nonisolated static func uniforms(for state: FrameSurroundDrawState) -> Uniforms {
@@ -271,9 +290,10 @@ struct FrameSurroundDrawState: Equatable {
             intensity: min(max(state.intensity, 0), 1),
             blend: min(max(state.blend, 0), 1),
             hasCurrent: (state.hasCurrent && hasValidPhoto) ? 1 : 0,
-            hasPrevious: (state.hasPrevious && hasValidPhoto) ? 1 : 0,
+            hasPrevious: (state.hasPrevious && state.divider == nil && hasValidPhoto) ? 1 : 0,
             transferMode: state.outputSpace == .adobeRGB ? 1 : 0,
-            showsShadow: state.showsShadow ? 1 : 0
+            showsShadow: state.showsShadow ? 1 : 0,
+            divider: state.divider.map { Float(min(max($0, 0), 1)) } ?? -1
         )
     }
 
@@ -304,8 +324,8 @@ struct FrameSurroundDrawState: Equatable {
         float hasPrevious;
         float transferMode;
         float showsShadow;
-        float pad1;
-        float pad2;
+        float divider;
+        float pad;
     };
 
     // Fullscreen triangle covering the render target; uv = (0,0) at top-left, (1,1) at bottom-right.
@@ -420,6 +440,18 @@ struct FrameSurroundDrawState: Equatable {
         return mix(sharp, broad, wide);
     }
 
+    // How much of the light at `x` comes from left of the divider once the two pictures blur together by `sigma`.
+    // The photograph mirrors at its borders, and the divider with it.
+    static inline float shareLeft(float x, float divider, float width, float sigma) {
+        float from = abs(x - 2.0 * width * round(x / (2.0 * width)));
+        float3 z = float3(divider - from, -divider - from, 2.0 * width - divider - from) / max(sigma, 0.25);
+        z = clamp(z, -5.0, 5.0);
+        // Page's approximation of the normal distribution.
+        float3 below = 0.5 + 0.5 * tanh(z * (0.7988 + 0.03528 * z * z));
+        float share = below.x - below.y + 1.0 - below.z;
+        return share < 0.002 ? 0.0 : share > 0.998 ? 1.0 : share;
+    }
+
     // The color a photograph lends the workspace, held to the theme's own brightness and restraint.
     static inline float3 themed(
         float3 rgb, float distNorm, float2 p, float3 baseLin, constant FrameSurroundUniforms& u
@@ -468,7 +500,7 @@ struct FrameSurroundDrawState: Equatable {
     }
 
     static inline float3 surroundColor(
-        float2 p, float4 rect, float diagonal, float3 baseLin, Photo photo, constant FrameSurroundUniforms& u
+        float2 p, float4 rect, float diagonal, float3 baseLin, Photo photo, Photo left, constant FrameSurroundUniforms& u
     ) {
         bool isDark = u.baseColor.w > 0.5;
         float2 size = max(rect.zw, float2(1.0));
@@ -484,7 +516,9 @@ struct FrameSurroundDrawState: Equatable {
         // margin, or leaves and poles last long enough to read as a mirror image.
         float past = max(distance - 1.0, 0.0);
         float sigma = min(past * (0.18 + 0.25 * past / min(span, 80.0)), 0.12 * min(size.x, size.y));
-        float3 rgb = continuedPhoto(photo, local, size, margin, sigma);
+        float share = u.divider < 0.0 ? 0.0 : shareLeft(local.x, u.divider * size.x, size.x, sigma);
+        float3 rgb = share < 1.0 ? continuedPhoto(photo, local, size, margin, sigma) : float3(0.0);
+        if (share > 0.0) rgb = mix(rgb, continuedPhoto(left, local, size, margin, sigma), share);
         // The texture unit decodes the sRGB curve. Adobe RGB has its own.
         if (u.transferMode > 0.5) rgb = decodeToLinear(linearToSrgb(rgb), u.transferMode);
         float3 ambient = themed(rgb, distance / diagonal, p, baseLin, u);
@@ -513,7 +547,7 @@ struct FrameSurroundDrawState: Equatable {
         FrameSurroundVertex in [[stage_in]],
         constant FrameSurroundUniforms& u [[buffer(\(uniformsIndex))]],
         array<texture2d<float, access::sample>, 3> current [[texture(0)]],
-        array<texture2d<float, access::sample>, 3> previous [[texture(3)]]
+        array<texture2d<float, access::sample>, 3> previousOrLeft [[texture(3)]]
     ) {
         float3 baseLin = srgbToLinear(u.baseColor.rgb);
 
@@ -524,10 +558,11 @@ struct FrameSurroundDrawState: Equatable {
         float2 p = in.uv * u.viewSize;
         float diagonal = max(length(u.workspaceSize), 1.0);
 
-        float3 color = surroundColor(p, u.photoRect, diagonal, baseLin, Photo { current[0], current[1], current[2] }, u);
+        Photo photo { current[0], current[1], current[2] };
+        Photo other { previousOrLeft[0], previousOrLeft[1], previousOrLeft[2] };
+        float3 color = surroundColor(p, u.photoRect, diagonal, baseLin, photo, other, u);
         if (u.hasPrevious > 0.5 && u.blend < 0.999) {
-            float3 prior = surroundColor(p, u.prevPhotoRect, diagonal, baseLin,
-                                         Photo { previous[0], previous[1], previous[2] }, u);
+            float3 prior = surroundColor(p, u.prevPhotoRect, diagonal, baseLin, other, other, u);
             color = mix(prior, color, u.blend);
         }
 

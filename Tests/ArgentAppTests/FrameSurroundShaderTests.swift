@@ -76,6 +76,22 @@ import Testing
         ))
     }
 
+    private static func finish(_ buffer: MTLCommandBuffer) throws {
+        buffer.waitUntilCompleted()
+        if let error = buffer.error { throw error }
+        try #require(buffer.status == .completed)
+    }
+
+    private static func read(_ target: MTLTexture, of viewSize: CGSize) throws -> RenderedImage {
+        try #require(CGSize(width: target.width, height: target.height) == viewSize)
+        var bytes = [UInt8](repeating: 0, count: target.width * target.height * 4)
+        target.getBytes(
+            &bytes, bytesPerRow: target.width * 4,
+            from: MTLRegionMake2D(0, 0, target.width, target.height), mipmapLevel: 0
+        )
+        return RenderedImage(width: target.width, height: target.height, bytes: bytes)
+    }
+
     private static func render(
         _ state: FrameSurroundDrawState,
         textures: FrameSurroundTextureSet,
@@ -90,27 +106,27 @@ import Testing
         let target = try #require(renderer.device.makeTexture(descriptor: desc))
         let buffer = try #require(renderer.draw(state, textures: textures, to: target))
         buffer.commit()
-        buffer.waitUntilCompleted()
-        #expect(buffer.status == .completed)
-        var bytes = [UInt8](repeating: 0, count: size.width * size.height * 4)
-        target.getBytes(
-            &bytes, bytesPerRow: size.width * 4,
-            from: MTLRegionMake2D(0, 0, size.width, size.height), mipmapLevel: 0
-        )
-        return RenderedImage(width: size.width, height: size.height, bytes: bytes)
+        try finish(buffer)
+        return try read(target, of: state.viewSize)
     }
 
     private static func upload(
         _ sample: FrameSurroundSample,
         into textures: FrameSurroundTextureSet,
         keepPrevious: Bool = false,
-        blends: Bool = true,
         with renderer: Renderer
     ) throws {
-        let buffer = try #require(renderer.upload(sample, into: textures, keepPrevious: keepPrevious, blends: blends))
+        let buffer = try #require(renderer.upload(sample, into: textures, keepPrevious: keepPrevious))
         buffer.commit()
-        buffer.waitUntilCompleted()
-        #expect(buffer.status == .completed)
+        try finish(buffer)
+    }
+
+    private static func uploadLeft(
+        _ sample: FrameSurroundSample, into textures: FrameSurroundTextureSet, with renderer: Renderer
+    ) throws {
+        let buffer = try #require(renderer.uploadLeft(sample, into: textures))
+        buffer.commit()
+        try finish(buffer)
     }
 
     @Test func theShaderCompilesAndUniformOffsetsMatchSwift() throws {
@@ -127,6 +143,7 @@ import Testing
         #expect(renderer.shaderUniformOffsets["hasPrevious"] == MemoryLayout<Renderer.Uniforms>.offset(of: \.hasPrevious))
         #expect(renderer.shaderUniformOffsets["transferMode"] == MemoryLayout<Renderer.Uniforms>.offset(of: \.transferMode))
         #expect(renderer.shaderUniformOffsets["showsShadow"] == MemoryLayout<Renderer.Uniforms>.offset(of: \.showsShadow))
+        #expect(renderer.shaderUniformOffsets["divider"] == MemoryLayout<Renderer.Uniforms>.offset(of: \.divider))
     }
 
     @Test(arguments: [true, false])
@@ -137,8 +154,8 @@ import Testing
         let image = try Self.makeTestImage(width: 96, height: 64) { _, y in
             y < 32 ? (40, 125, 240) : (240, 130, 35)
         }
-        let sample = try #require(FrameSurroundSample.extract(from: image, targetSpace: .sRGB))
-        try Self.upload(sample, into: textures, blends: blends, with: renderer)
+        let sample = try #require(FrameSurroundSample.extract(from: image, targetSpace: .sRGB, blends: blends))
+        try Self.upload(sample, into: textures, with: renderer)
 
         let viewSize = CGSize(width: 400, height: 400)
         let photoRect = CGRect(x: 20, y: 110, width: 360, height: 180)
@@ -162,8 +179,8 @@ import Testing
         let image = try Self.makeTestImage(width: 64, height: 96) { x, _ in
             x < 32 ? (235, 110, 40) : (35, 145, 230)
         }
-        let sample = try #require(FrameSurroundSample.extract(from: image, targetSpace: .sRGB))
-        try Self.upload(sample, into: textures, blends: blends, with: renderer)
+        let sample = try #require(FrameSurroundSample.extract(from: image, targetSpace: .sRGB, blends: blends))
+        try Self.upload(sample, into: textures, with: renderer)
 
         let viewSize = CGSize(width: 400, height: 320)
         let photoRect = CGRect(x: 120, y: 20, width: 160, height: 240)
@@ -229,8 +246,8 @@ import Testing
         let renderer = try Renderer(device: Self.device())
         let textures = FrameSurroundTextureSet()
         let image = try Self.makeTestImage(width: 64, height: 48) { _, _ in (250, 40, 40) }
-        let sample = try #require(FrameSurroundSample.extract(from: image, targetSpace: .sRGB))
-        try Self.upload(sample, into: textures, blends: blends, with: renderer)
+        let sample = try #require(FrameSurroundSample.extract(from: image, targetSpace: .sRGB, blends: blends))
+        try Self.upload(sample, into: textures, with: renderer)
 
         let viewSize = CGSize(width: 240, height: 240)
         let photoRect = CGRect(x: 20, y: 60, width: 200, height: 120)
@@ -312,7 +329,8 @@ import Testing
         let data = try #require(image.dataProvider?.data) as Data
         let pixels = data.withUnsafeBytes { Array($0.bindMemory(to: UInt32.self)) }
         let whole = FrameSurroundSample.Raster(width: width, height: height, pixels: pixels)
-        let reference = FrameSurroundSample(rows: whole, columns: whole, field: whole, space: .sRGB)
+        let reference = FrameSurroundSample(width: width, height: height, rim: .init(rows: whole, columns: whole),
+                                            field: whole, space: .sRGB)
 
         let size = CGSize(width: 1300, height: 900)
         let scale = min(900 / photo.width, 640 / photo.height)
@@ -417,15 +435,15 @@ import Testing
         let film = try Self.makeTestImage(width: 480, height: 320) { _, _ in (0, 0, 255) }
         let neutral = try Self.makeTestImage(width: 240, height: 160) { _, _ in (255, 0, 0) }
         let size = CGSize(width: 520, height: 400)
-        let state = FrameSurroundDrawState(
+        var state = FrameSurroundDrawState(
             viewSize: size, workspaceSize: size, photoRect: CGRect(x: 20, y: 40, width: 480, height: 320),
             previousPhotoRect: nil, palette: Self.darkPalette, outputSpace: .sRGB, intensity: 0.68,
             blend: 1, hasCurrent: true, hasPrevious: false
         )
+        try Self.upload(#require(FrameSurroundSample.extract(from: film, targetSpace: .sRGB)), into: textures, with: renderer)
+        try Self.uploadLeft(#require(FrameSurroundSample.extract(from: neutral, targetSpace: .sRGB)), into: textures, with: renderer)
         for fraction in [CGFloat(0.25), 0.75] {
-            let split = FrameSurroundSample.Split(left: neutral, fraction: fraction)
-            let sample = try #require(FrameSurroundSample.extract(from: film, targetSpace: .sRGB, split: split))
-            try Self.upload(sample, into: textures, with: renderer)
+            state.divider = fraction
             let rendered = try Self.render(state, textures: textures, with: renderer)
             let divider = 20 + Int(480 * fraction)
             for y in [39, 360] {
@@ -435,6 +453,47 @@ import Testing
             #expect(rendered.pixel(19, 200).r > 0.98)
             #expect(rendered.pixel(500, 200).b > 0.98)
         }
+    }
+
+    // The divider goes on after the blur, so it has to come out as if one picture had been made of both and blurred.
+    @Test(arguments: [(OutputSpace.sRGB, CGFloat(0)), (.sRGB, 0.04), (.adobeRGB, 0.5), (.displayP3, 0.97), (.sRGB, 1)])
+    func aDividerLooksLikeOnePictureMadeOfBoth(_ space: OutputSpace, _ fraction: CGFloat) throws {
+        let renderer = try Renderer(device: Self.device())
+        let width = 400, height = 600
+        func film(_ x: Int, _ y: Int) -> (UInt8, UInt8, UInt8) { (UInt8(40 + x / 3), 90, UInt8(60 + y / 4)) }
+        func neutral(_ x: Int, _ y: Int) -> (UInt8, UInt8, UInt8) { (UInt8(230 - y / 4), UInt8(150 + x / 5), 120) }
+        func sample(_ fill: (Int, Int) -> (UInt8, UInt8, UInt8)) throws -> FrameSurroundSample {
+            try #require(FrameSurroundSample.extract(
+                from: Self.makeTestImage(width: width, height: height, space: space, fill: fill), targetSpace: space
+            ))
+        }
+        // Margins wider than the photograph, so the picture mirrors more than once.
+        let size = CGSize(width: 1000, height: 470)
+        let rect = CGRect(x: 366, y: 35, width: 268, height: 402)
+        var state = FrameSurroundDrawState(
+            viewSize: size, workspaceSize: size, photoRect: rect, previousPhotoRect: nil,
+            palette: Self.darkPalette, outputSpace: space, intensity: 1,
+            blend: 1, hasCurrent: true, hasPrevious: false
+        )
+        let textures = FrameSurroundTextureSet()
+        try Self.upload(sample { x, y in CGFloat(x) < fraction * CGFloat(width) ? neutral(x, y) : film(x, y) }, into: textures, with: renderer)
+        let whole = try Self.render(state, textures: textures, with: renderer)
+        try Self.upload(sample(film), into: textures, with: renderer)
+        try Self.uploadLeft(sample(neutral), into: textures, with: renderer)
+        state.divider = fraction
+        let divided = try Self.render(state, textures: textures, with: renderer)
+        var worst = 0, at = (0, 0)
+        for y in 0..<whole.height {
+            for x in 0..<whole.width where !rect.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) {
+                let i = (y * whole.width + x) * 4
+                for c in 0..<3 {
+                    let off = abs(Int(whole.bytes[i + c]) - Int(divided.bytes[i + c]))
+                    if off > worst { (worst, at) = (off, (x, y)) }
+                }
+            }
+        }
+        // The pictures are up to 190 levels apart, and a coarse mip level places a hard edge less exactly than the shader.
+        #expect(worst <= 30, "Off by \(worst) levels at \(at)")
     }
 
     @Test func shadowFallsBeyondTheJoinEvenAtHighZoom() throws {
@@ -468,11 +527,11 @@ import Testing
 
         let whiteImage = try Self.makeTestImage(width: 48, height: 32) { _, _ in (255, 255, 255) }
         let blackImage = try Self.makeTestImage(width: 48, height: 32) { _, _ in (0, 0, 0) }
-        let whiteSample = try #require(FrameSurroundSample.extract(from: whiteImage, targetSpace: .sRGB))
-        let blackSample = try #require(FrameSurroundSample.extract(from: blackImage, targetSpace: .sRGB))
+        let whiteSample = try #require(FrameSurroundSample.extract(from: whiteImage, targetSpace: .sRGB, blends: blends))
+        let blackSample = try #require(FrameSurroundSample.extract(from: blackImage, targetSpace: .sRGB, blends: blends))
 
         let darkTextures = FrameSurroundTextureSet()
-        try Self.upload(whiteSample, into: darkTextures, blends: blends, with: renderer)
+        try Self.upload(whiteSample, into: darkTextures, with: renderer)
         let darkWhite = try Self.render(
             FrameSurroundDrawState(
                 viewSize: viewSize, workspaceSize: viewSize, photoRect: photoRect, previousPhotoRect: nil,
@@ -485,7 +544,7 @@ import Testing
         #expect(darkWhiteLuma < 0.25, "White photo in dark mode should stay dark-gallery bounded: \(darkWhiteLuma)")
 
         let lightTextures = FrameSurroundTextureSet()
-        try Self.upload(blackSample, into: lightTextures, blends: blends, with: renderer)
+        try Self.upload(blackSample, into: lightTextures, with: renderer)
         let lightBlack = try Self.render(
             FrameSurroundDrawState(
                 viewSize: viewSize, workspaceSize: viewSize, photoRect: photoRect, previousPhotoRect: nil,
@@ -517,8 +576,8 @@ import Testing
         let image = try Self.makeTestImage(width: 64, height: 96) { x, y in
             y < 48 ? (x < 32 ? (185, 205, 230) : (210, 215, 225)) : (115, 88, 62)
         }
-        let sample = try #require(FrameSurroundSample.extract(from: image, targetSpace: .sRGB))
-        try Self.upload(sample, into: textures, blends: blends, with: renderer)
+        let sample = try #require(FrameSurroundSample.extract(from: image, targetSpace: .sRGB, blends: blends))
+        try Self.upload(sample, into: textures, with: renderer)
 
         let viewSize = CGSize(width: 400, height: 320)
         let photoRect = CGRect(x: 120, y: 40, width: 160, height: 240)
@@ -558,13 +617,13 @@ import Testing
         let renderer = try Renderer(device: Self.device())
         let textures = FrameSurroundTextureSet()
         let blue = try #require(FrameSurroundSample.extract(
-            from: try Self.makeTestImage(width: 48, height: 32) { _, _ in (30, 100, 240) }, targetSpace: .sRGB
+            from: try Self.makeTestImage(width: 48, height: 32) { _, _ in (30, 100, 240) }, targetSpace: .sRGB, blends: blends
         ))
         let orange = try #require(FrameSurroundSample.extract(
-            from: try Self.makeTestImage(width: 48, height: 32) { _, _ in (240, 120, 30) }, targetSpace: .sRGB
+            from: try Self.makeTestImage(width: 48, height: 32) { _, _ in (240, 120, 30) }, targetSpace: .sRGB, blends: blends
         ))
-        try Self.upload(blue, into: textures, keepPrevious: false, blends: blends, with: renderer)
-        try Self.upload(orange, into: textures, keepPrevious: true, blends: blends, with: renderer)
+        try Self.upload(blue, into: textures, keepPrevious: false, with: renderer)
+        try Self.upload(orange, into: textures, keepPrevious: true, with: renderer)
 
         let viewSize = CGSize(width: 240, height: 240)
         let photoRect = CGRect(x: 20, y: 60, width: 200, height: 120)
@@ -592,10 +651,7 @@ import Testing
     @Test func theTwoLooksNeverCrossfadeIntoEachOther() throws {
         let renderer = try Renderer(device: Self.device())
         let textures = FrameSurroundTextureSet()
-        let sample = try #require(FrameSurroundSample.extract(
-            from: try Self.makeTestImage(width: 480, height: 320) { x, _ in x % 8 < 4 ? (250, 250, 250) : (5, 5, 5) },
-            targetSpace: .sRGB
-        ))
+        let image = try Self.makeTestImage(width: 480, height: 320) { x, _ in x % 8 < 4 ? (250, 250, 250) : (5, 5, 5) }
         let size = CGSize(width: 520, height: 400)
         let state = FrameSurroundDrawState(
             viewSize: size, workspaceSize: size, photoRect: CGRect(x: 20, y: 40, width: 480, height: 320),
@@ -607,10 +663,11 @@ import Testing
             let row = (200..<300).map { rendered.pixel($0, 39).r }
             return try #require(row.max()) - #require(row.min())
         }
-        try Self.upload(sample, into: textures, with: renderer)
+        try Self.upload(#require(FrameSurroundSample.extract(from: image, targetSpace: .sRGB)), into: textures, with: renderer)
         #expect(try contrastAtTheEdge() > 0.9, "A blend carries the photograph's stripes over the edge")
         for blends in [false, true] {
-            try Self.upload(sample, into: textures, keepPrevious: true, blends: blends, with: renderer)
+            let sample = try #require(FrameSurroundSample.extract(from: image, targetSpace: .sRGB, blends: blends))
+            try Self.upload(sample, into: textures, keepPrevious: true, with: renderer)
             #expect(textures.previous == nil)
             #expect(try (contrastAtTheEdge() > 0.9) == blends)
         }
@@ -644,10 +701,10 @@ import Testing
         let renderer = try Renderer(device: Self.device())
         let textures = FrameSurroundTextureSet()
         let blue = try #require(FrameSurroundSample.extract(
-            from: try Self.makeTestImage(width: 48, height: 32) { _, _ in (20, 90, 245) }, targetSpace: .sRGB
+            from: try Self.makeTestImage(width: 48, height: 32) { _, _ in (20, 90, 245) }, targetSpace: .sRGB, blends: blends
         ))
         let orange = try #require(FrameSurroundSample.extract(
-            from: try Self.makeTestImage(width: 48, height: 32) { _, _ in (245, 115, 25) }, targetSpace: .sRGB
+            from: try Self.makeTestImage(width: 48, height: 32) { _, _ in (245, 115, 25) }, targetSpace: .sRGB, blends: blends
         ))
 
         let viewSize = CGSize(width: 240, height: 240)
@@ -666,25 +723,18 @@ import Testing
             hasCurrent: true, hasPrevious: false
         )
 
-        let buf1 = try #require(renderer.upload(blue, into: textures, keepPrevious: false, blends: blends))
+        let buf1 = try #require(renderer.upload(blue, into: textures, keepPrevious: false))
         let draw1 = try #require(renderer.draw(state, textures: textures, to: target1, on: buf1))
         draw1.commit()
 
-        let buf2 = try #require(renderer.upload(orange, into: textures, keepPrevious: true, blends: blends))
+        let buf2 = try #require(renderer.upload(orange, into: textures, keepPrevious: true))
         let draw2 = try #require(renderer.draw(state, textures: textures, to: target2, on: buf2))
         draw2.commit()
 
-        draw1.waitUntilCompleted()
-        draw2.waitUntilCompleted()
-        #expect(draw1.status == .completed && draw2.status == .completed)
-
-        func read(_ texture: MTLTexture) -> RenderedImage {
-            var bytes = [UInt8](repeating: 0, count: 240 * 240 * 4)
-            texture.getBytes(&bytes, bytesPerRow: 240 * 4, from: MTLRegionMake2D(0, 0, 240, 240), mipmapLevel: 0)
-            return RenderedImage(width: 240, height: 240, bytes: bytes)
-        }
-        let first = read(target1).mean(in: CGRect(x: 40, y: 12, width: 160, height: 36))
-        let second = read(target2).mean(in: CGRect(x: 40, y: 12, width: 160, height: 36))
+        try Self.finish(draw1)
+        try Self.finish(draw2)
+        let first = try Self.read(target1, of: viewSize).mean(in: CGRect(x: 40, y: 12, width: 160, height: 36))
+        let second = try Self.read(target2, of: viewSize).mean(in: CGRect(x: 40, y: 12, width: 160, height: 36))
         #expect(first.b > first.r + 0.03, "First async upload should stay blue, got \(first)")
         #expect(second.r > second.b + 0.03, "Second async upload should be orange, got \(second)")
     }
