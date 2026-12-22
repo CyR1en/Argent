@@ -259,15 +259,18 @@ struct DevelopFolderField: View {
                     .fixedSize()
                     .help("Choose another folder for this roll's developed files")
             }
+            if let trashed = choice.trashedName {
+                Text(verbatim: "The last folder, “\(trashed)”, is in the Trash. New files go here instead.")
+                    .font(Graphite.Typeface.small)
+                    .foregroundStyle(Graphite.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Toggle("Save in a subfolder", isOn: $choice.usesSubfolder)
                 .toggleStyle(.checkbox)
                 .font(Graphite.Typeface.label)
             if choice.usesSubfolder {
-                TextField("Subfolder name", text: $choice.subfolderName)
-                    .textFieldStyle(.roundedBorder)
-                    .focusEffectDisabled()
+                EntryField("Subfolder name", text: $choice.subfolderName, isBordered: true)
                     .font(Graphite.Typeface.body)
-                    .accessibilityLabel("Subfolder name")
                 if choice.destination == nil {
                     Text("Enter a single folder name.")
                         .font(Graphite.Typeface.small)

@@ -80,15 +80,11 @@ private struct OutputSizeControl: View {
                     HStack {
                         Text("Long edge").font(Graphite.Typeface.label)
                         Spacer()
-                        TextField("Long edge in pixels", text: $draft)
+                        EntryField("Long edge in pixels", text: $draft, isBordered: true, onSubmit: apply)
                             .focused($focused)
-                            .focusEffectDisabled()
-                            .textFieldStyle(.roundedBorder)
                             .multilineTextAlignment(.trailing)
-                            .monospacedDigit()
+                            .font(Graphite.Typeface.number)
                             .frame(width: 82)
-                            .onSubmit(apply)
-                            .accessibilityLabel("Long edge in pixels")
                         Text("px").foregroundStyle(Graphite.secondaryText)
                     }
                     Group {
@@ -180,6 +176,7 @@ struct OutputMenu<Value: Hashable>: View {
 struct QualityControl: View {
     @Binding var output: OutputSettings
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.locale) private var locale
     /// The number being typed in. The page opens with nothing typed in: AppKit would give the
     /// field its first focus and select "92" in the system's highlight, the only colour on the
     /// page, where the keyboard belongs to the grid.
@@ -202,9 +199,12 @@ struct QualityControl: View {
         })
     }
 
-    private var typed: Binding<Int> {
-        let range = OutputSettings.qualityRange
-        return Binding(get: { output.quality }, set: { value in
+    private var typed: Binding<String> {
+        // `Int` alone reads only 0 to 9, not the digits other languages write. The format reads those, but also the 1 of "1,000".
+        let range = OutputSettings.qualityRange, digits = IntegerFormatStyle<Int>().grouping(.never).locale(locale)
+        return Binding(get: { output.quality.formatted(digits) }, set: { text in
+            let text = text.trimmingCharacters(in: .whitespaces)
+            guard let value = Int(text) ?? (text.allSatisfy(\.isWholeNumber) ? try? digits.parseStrategy.parse(text) : nil) else { return }
             let clamped = min(max(value, range.lowerBound), range.upperBound)
             if clamped != output.quality { output.quality = clamped }
         })
@@ -226,17 +226,14 @@ struct QualityControl: View {
     @ViewBuilder private var number: some View {
         Group {
             if output.format.hasQuality {
-                TextField("Quality", value: typed, format: IntegerFormatStyle<Int>().grouping(.never))
-                    .textFieldStyle(.plain)
+                EntryField("Quality number", text: typed, color: Graphite.text)
                     .multilineTextAlignment(.center)
                     .focused($isTyping)
-                    .focusEffectDisabled()
                     .task {
                         // After the window has made the field its first responder.
                         await Task.yield()
                         isTyping = false
                     }
-                    .accessibilityLabel("Quality number")
             } else {
                 Text(verbatim: "–").accessibilityHidden(true)
             }
