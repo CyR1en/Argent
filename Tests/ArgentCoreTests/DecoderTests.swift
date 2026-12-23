@@ -775,7 +775,8 @@ import Testing
                 }
             }
             func others(whole full: Bool) {
-                while boxesLeft {
+                // Once at least, however late a busy machine starts it.
+                repeat {
                     autoreleasepool {
                         let options = full ? AppleRawDecoderTests.removalOptions() : previewOptions
                         guard let made = try? decoder.decode(AppleRawDecoderTests.sample, options: options) else { return differs("a decode failed") }
@@ -784,7 +785,7 @@ import Testing
                         if full, AppleRawDecoderTests.bits(made.texture, x: 0, row: 0, width: made.width, height: made.height)
                             != AppleRawDecoderTests.bits(whole.texture, x: 0, row: 0, width: whole.width, height: whole.height) { differs("a whole decode") }
                     }
-                }
+                } while boxesLeft
             }
         }
         let lanes = try Lanes()
