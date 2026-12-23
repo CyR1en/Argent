@@ -239,6 +239,9 @@ public enum SubjectMatte {
 
     static func tileLoop(trimap: [UInt8], picturePixels bytes: UnsafeRawBufferPointer, width w: Int, height h: Int, rowBytes: Int, bytesPerPixel: Int,
                          run: ([Float16]) async throws -> [Float]) async throws -> (alpha: [Float], tiles: Int) {
+        precondition(w > 0 && h > 0 && trimap.count == w * h, "a trimap is the picture's size")
+        precondition(bytesPerPixel >= 3 && rowBytes >= w * bytesPerPixel && bytes.count >= (h - 1) * rowBytes + w * bytesPerPixel,
+                     "a picture is height rows of rowBytes")
         var acc = [Float](repeating: 0, count: w * h), weight = [Float](repeating: 0, count: w * h)
         let window1 = rampWindow(count: tile, ramp: ramp)
         let codes: [Float16] = (0...255).map { Float16((Float($0) / 255 - 0.5) / 0.5) }

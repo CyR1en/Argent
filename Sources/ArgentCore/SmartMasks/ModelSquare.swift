@@ -185,7 +185,7 @@ public struct ModelSquare: Sendable {
     /// additions is OpenCV's, across a row and then down it: another order rounds otherwise.
     public static func areaResize(_ src: UnsafeRawBufferPointer, width srcW: Int, height srcH: Int, bytesPerPixel: Int, bytesPerRow: Int,
                                   toWidth dstW: Int, height dstH: Int) -> [UInt8] {
-        precondition(bytesPerPixel >= 3 && src.count >= (srcH - 1) * bytesPerRow + srcW * bytesPerPixel, "a picture is height rows of bytesPerRow")
+        precondition(srcW > 0 && srcH > 0 && dstW > 0 && dstH > 0 && bytesPerPixel >= 3 && bytesPerRow >= srcW * bytesPerPixel && src.count >= (srcH - 1) * bytesPerRow + srcW * bytesPerPixel, "a picture is height rows of bytesPerRow")
         let across = areaTable(srcSize: srcW, dstSize: dstW), down = areaTable(srcSize: srcH, dstSize: dstH)
         return MaskPlanes.made(dstH * dstW * 3) { (out: UnsafeMutablePointer<UInt8>) in
             withUnsafeTemporaryAllocation(of: SIMD4<Float>.self, capacity: 2 * dstW) { scratch in
