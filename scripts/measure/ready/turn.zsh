@@ -28,9 +28,10 @@ case $kind in
   shared-in-slot)
     [[ -z ${ARGENT_READY_TICKET:-} ]] || rm -f $ARGENT_READY_TICKET
     unset ARGENT_READY_TICKET
+    # Kept until the gate is had: a measurement that came between the two would have this run in the middle of its queue.
     zsystem flock -f measuring $turns/measuring
-    zsystem flock -u $measuring
     zsystem flock -f gate $turns/gate
+    zsystem flock -u $measuring
     zsystem flock -r -f machine $turns/machine
     zsystem flock -u $gate ;;
   alone)
@@ -46,8 +47,21 @@ typeset -A before now
 tree() { ps -axo pid=,ppid=,time= | awk -v root=$child '
   { parent[$1] = $2; n = split($3, t, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + t[i]; used[$1] = s }
   END { for (p in parent) { q = p; while (q > 1 && q != root) q = parent[q]; if (q == root) print p, used[p] } }' }
-stop() { local pids=(${(f)"$(tree | cut -d' ' -f1)"}); (( $#pids )) && kill -${1:-TERM} $pids 2>/dev/null; true }
-"$@" <&0 & child=$!
+# The command has a process group of its own, which outlives the parents in it. A process that left the group is found by the tree, and
+# remembered: once its parent has gone the tree no longer has it.
+stop() {
+  local pids=(${(f)"$(tree | cut -d' ' -f1)"}) p n
+  for p in -$child $pids; do kill -TERM -- $p 2>/dev/null || true; done
+  for n in {1..20}; do
+    local alive=
+    for p in -$child $pids; do if kill -0 -- $p 2>/dev/null; then alive=1; fi; done
+    [[ -n $alive ]] || return 0
+    sleep 0.1
+  done
+  for p in -$child $pids; do kill -KILL -- $p 2>/dev/null || true; done
+}
+# zsh gives a job its own group only at a terminal.
+/usr/bin/perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV; print STDERR "turn.zsh: $ARGV[0]: $!\n"; exit 127' -- "$@" <&0 & child=$!
 trap 'stop; exit 143' INT TERM HUP
 idle=${ARGENT_READY_IDLE:-180} spent=0.0 since=$SECONDS
 while kill -0 $child 2>/dev/null; do
@@ -62,7 +76,7 @@ while kill -0 $child 2>/dev/null; do
     for p in ${(k)now}; do
       sample $p 1 -file $logs/stalled-$p.txt >/dev/null 2>&1 && print -u2 "  what $p ($(ps -o comm= -p $p)) was waiting for: $logs/stalled-$p.txt"
     done
-    stop; sleep 2; stop KILL; exit 124
+    stop; exit 124
   fi
 done
 wait $child
