@@ -259,6 +259,9 @@ final class EditReadiness {
             targetSince = now
         }
         if seen.isPanelShown || wasPanelShown { wantedAt = now }
+        #if DEBUG
+        if wasPanelShown, !seen.isPanelShown { ReadyProbe.drop([.panel]) }
+        #endif
         wasPanelShown = seen.isPanelShown
         if seen.isStopped || isPressed {
             wantedAt = nil
@@ -289,7 +292,8 @@ final class EditReadiness {
     private func frameChanged(to next: Target?) {
         frameWork?.cancel()
         #if DEBUG
-        ReadyProbe.drop([.picture, .snap])
+        // Closed, the same frame may open again, and what was noted of it then is no part of that.
+        ReadyProbe.drop(next == nil ? [.picture, .frame, .panel] : [.picture])
         if let next { ReadyProbe.note(.frame, on: next.frame.url) }
         #endif
         readied = nil
@@ -347,7 +351,6 @@ final class EditReadiness {
             await previous?.value
             guard !Task.isCancelled else { return }
             await steps.warmModels(compiles: level == .compiled, pass: pass)
-            if Task.isCancelled { steps.cool() }
         }
         #if DEBUG
         ReadyProbe.watch(steps, compiles: level == .compiled)
@@ -564,7 +567,7 @@ extension EditReadiness {
             return done ? String(format: "%@ %.0f", name, (CACurrentMediaTime() - start) * 1000) : "\(name) failed"
         }
         var parts = [await time("picture") { await films.maskInputPicture(frame, lens: lens) != nil }]
-        if let picture = await films.maskInputPicture(frame, lens: lens), let stamp = model.sourceStamp(for: frame) {
+        if let stamp = SourceStamp.of(frame.url), let picture = await films.maskInputPicture(frame, lens: lens), SourceStamp.of(frame.url) == stamp {
             let width = picture.source.pictureWidth, height = picture.source.pictureHeight, side = min(512, width, height)
             parts.append(await time("crop") {
                 let box = try RemovalPatch.Box(x: (width - side) / 2, y: (height - side) / 2, width: side, height: side)

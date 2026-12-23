@@ -104,6 +104,16 @@ import Testing
         await steps.warmModels(compiles: false, pass: steps.warmPass)
         try await waitFor { made.engines.count == 2 && made.engines[1].counts.loads == 1 }
         #expect(made.engines[0].counts.loads == 1)
+
+        // Let cool, its idle time runs, and what was decided before that may not stop it.
+        let held = steps.warmPass
+        steps.cool()
+        await made.engines[1].unload()
+        await steps.warmModels(compiles: true, pass: held)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(made.engines.count == 2 && made.engines[1].state == .idle && made.engines[1].counts.loads == 1)
+        await steps.warmModels(compiles: true, pass: steps.warmPass)
+        try await waitFor { made.engines[1].counts.loads == 2 }
         await steps.forgetEngine()
     }
 

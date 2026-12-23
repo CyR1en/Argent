@@ -36,8 +36,8 @@ protocol RemovalSteps: Sendable {
     func prepareSize(width: Int, height: Int)
     func developWillStart() async
     func developDidEnd()
-    /// Taken when warming is decided on and handed to it. Once the engine has been forgotten an older pass warms nothing: work begun
-    /// before the model was deleted may not start its engine again.
+    /// Taken when warming is decided on and handed to it. Once the engine has been let cool or forgotten an older pass warms nothing:
+    /// work begun before that may not start it again.
     var warmPass: Int { get }
     /// Everything a removal on this frame waits for, made ready before it is asked for.
     func warm(for frame: Frame, lens: LensSettings, pass: Int) async
@@ -270,7 +270,11 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
         guard let picture = await films.maskInputPicture(frame, lens: lens) else {
             throw RemovalRunFailure.failed("The RAW could not be decoded.")
         }
-        return try await selector.select(prompt, excluded: excluded.map { (x: Float($0.x), y: Float($0.y)) }, in: picture.image)
+        let selection = try await selector.select(prompt, excluded: excluded.map { (x: Float($0.x), y: Float($0.y)) }, in: picture.image)
+        #if DEBUG
+        ReadyProbe.note(.snap)
+        #endif
+        return selection
     }
 
     func decoder(for frame: Frame) -> String? { films.decoderChoices.decoderVersion(for: frame) }
@@ -321,7 +325,7 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
     private func warmQueue(compiles: Bool, pass mine: Int) {
         guard warmPass == mine else { return }
         let queue = queue
-        // Asked and warmed under the lock `forgetEngine` begins with, so that it comes wholly before or not at all.
+        // Asked and warmed under the lock `cool` and `forgetEngine` begin with, so that it comes wholly before or not at all.
         lock.withLock {
             guard pass == mine, made === queue else { return }
             if case .absent = queue.state { return }
@@ -332,21 +336,29 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
     func warmModels(compiles: Bool, pass: Int) async {
         warmQueue(compiles: compiles, pass: pass)
         guard hasSnapAnswered, let blank = Self.blank else { return }
-        await selector.warm(in: blank)
+        await warmSnap(in: blank)
+    }
+
+    private func warmSnap(in picture: CGImage) async {
+        guard await selector.warm(in: picture) else { return }
+        #if DEBUG
+        ReadyProbe.note(.snap)
+        #endif
     }
 
     func warm(for frame: Frame, lens: LensSettings, pass: Int) async {
         warmQueue(compiles: true, pass: pass)
         guard let picture = await films.maskInputPicture(frame, lens: lens, priority: .veryLow, ahead: true), !Task.isCancelled else { return }
-        if hasSnapAnswered {
-            await selector.warm(in: picture.image)
-            #if DEBUG
-            ReadyProbe.note(.snap, on: frame.url)
-            #endif
-        }
+        if hasSnapAnswered { await warmSnap(in: picture.image) }
     }
 
-    func cool() { lock.withLock { made }?.cool() }
+    /// Under the lock a warming holds, so that one decided on before this comes wholly before it or not at all.
+    func cool() {
+        lock.withLock {
+            pass += 1
+            made?.cool()
+        }
+    }
 
     func unloadForMemory() { lock.withLock { made }?.unloadForMemory() }
 

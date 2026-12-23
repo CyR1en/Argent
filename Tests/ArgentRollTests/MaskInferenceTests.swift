@@ -371,6 +371,57 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
         await queue.waitUntilIdle()
     }
 
+    @Test func aPictureNobodyAskedForIsMadeOnlyWhileTheModelsAreHeldForIt() async throws {
+        let (frame, folder) = try frame()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let engine = FakeSmartEngine(), queue = MaskInference(engine: engine, turns: DecodeTurns())
+        engine.holdsPictures = true
+        let other = try LensSettings(arguments: "distortion=off")
+        @Sendable func letGo() -> Int { engine.lock.withLock { engine.picturesLetGo }.count }
+        @Sendable func made() -> Int { engine.lock.withLock { engine.pictures } }
+        queue.readyPicture(frame, lens: .default)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(made() == 0, "work that was on its way when all was let go")
+
+        queue.holdAhead()
+        queue.readyPicture(frame, lens: .default)
+        try await until { made() == 1 }
+        queue.readyPicture(frame, lens: .default)
+        queue.readyPicture(frame, lens: other)
+        try await until { made() == 2 && letGo() == 1 }
+
+        queue.tabOpened()
+        queue.unloadForMemory()
+        try await until { letGo() == 2 }
+        queue.tabShows(frame, lens: other)
+        try await until { made() == 3 }
+        queue.unloadForMemory()
+        queue.releaseAhead()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(letGo() == 2, "the open tab's own picture is wanted")
+        queue.tabClosed()
+        try await until { letGo() == 3 }
+        await queue.waitUntilIdle()
+    }
+
+    /// The one that gives up and the one that comes may meet anywhere, and what the one that comes asked for stays.
+    @Test func aCallToWarmGivenUpTakesNothingFromTheNext() async throws {
+        let engine = FakeSmartEngine(), queue = MaskInference(engine: engine, turns: DecodeTurns())
+        for round in 0..<300 {
+            let given = Task { await queue.warm() }
+            if round % 3 > 0 { await Task.yield() }
+            async let cancelled: Void = Task.detached { given.cancel() }.value
+            async let next: Void = Task.detached { await queue.warm() }.value
+            _ = await (cancelled, next)
+            await given.value
+            await queue.waitUntilIdle()
+            try #require(engine.lock.withLock { engine.skyLoaded }, "round \(round)")
+            queue.cool()
+            await queue.waitUntilIdle()
+            try #require(!engine.lock.withLock { engine.skyLoaded }, "round \(round)")
+        }
+    }
+
     @Test func aSubjectClickThatLoadedAModelSettlesAndNoOtherDoes() async throws {
         let (frame, folder) = try frame()
         defer { try? FileManager.default.removeItem(at: folder) }
