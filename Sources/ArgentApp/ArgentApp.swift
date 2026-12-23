@@ -52,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.watchCards()
         agents.start(for: model)
         model.updates.start(for: model)
+        model.readiness.start(for: model)
         Task {
             await model.bookmarks.sweepExpiredCovers(in: model.coverStore)
             await model.sweepMaskModelStaging()
@@ -82,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await model.maskModelRemovalTask?.value
                 await model.removeModel.cancelForQuit()
                 await model.removeModelRemovalTask?.value
+                model.readiness.letGo()
                 await model.removalRuns.steps?.developWillStart()
             }
             sender.reply(toApplicationShouldTerminate: quits)

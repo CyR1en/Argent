@@ -61,6 +61,31 @@ import Testing
         #expect(RemoveCoverage(width: 2, height: 2, values: [0, 0, 0, 0]).selection == nil)
     }
 
+    @Test func coveragesAreOneWhereTheirSizePlaceAndEveryValueAre() throws {
+        let held = RemoveCoverage(try Self.columns(0, 20))
+        #expect(held == RemoveCoverage(width: 60, height: 40, values: held.values.map { $0 }))
+        for index in [0, 1201, held.values.count - 1] {
+            var other = held
+            other.values[index] ^= 1
+            #expect(held != other, "\(index)")
+        }
+        var turned = held, moved = held
+        turned.width = 40; turned.height = 60
+        moved.frame.origin.x = 0.1
+        #expect(held != turned && held != moved && held != RemoveCoverage(width: 60, height: 40, values: []))
+        #expect(RemoveCoverage(width: 0, height: 0, values: []) == RemoveCoverage(width: 0, height: 0, values: []))
+    }
+
+    @Test func aStrokeOfAnotherSizeIsReadAtTheMiddleOfEachValue() {
+        let small = RemoveCoverage(width: 3, height: 2, values: [255, 0, 0, 0, 0, 255])
+        let onto = RemoveCoverage(width: 7, height: 5, values: [UInt8](repeating: 0, count: 35))
+        let wanted = (0..<35).map { index -> UInt8 in
+            let x = (Double(index % 7) + 0.5) * 3 / 7, y = (Double(index / 7) + 0.5) * 2 / 5
+            return small.values[Int(y) * 3 + Int(x)]
+        }
+        #expect(onto.adding(small).values == wanted)
+    }
+
     @Test func aPaintedStrokeIsTheSelectionAndOptionTakesItAway() async throws {
         let fixture = try await RemoveFixture()
         defer { fixture.close() }

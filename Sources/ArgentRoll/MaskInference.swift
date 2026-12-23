@@ -122,15 +122,30 @@ public protocol SmartMaskEngine: AnyObject, Sendable {
     func picture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async -> SmartPictureHandle?
     func find(_ kind: SmartKind, on picture: SmartPictureHandle, frame: Frame, sourceSHA256: String,
               stage: @escaping @Sendable (SmartStage) -> Void) async throws -> (SmartResult, MaskFrame)
+    /// Unloads every model still loaded, not only Sky's, and says whether there was one.
     func unloadSky() async -> Bool
     func releasePictures()
+    /// Makes a frame's picture before anyone asks for it. What a click finds may not depend on whether this ran.
+    func readyPicture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async
+    /// The tab closed while the pictures are kept for the next one: each is from now on as one made ahead.
+    func setPicturesAside()
     func takeReleasedModels() -> Bool
+    /// Loads what the clicks use, a step at a time. It asks `stopped` and waits for `giveWay` before each, since a click may be running.
+    func warm(stopped: @escaping @Sendable () -> Bool, giveWay: @escaping @Sendable () async -> Void) async
 }
 
 extension SmartMaskEngine {
     public func pictureKey(of frame: Frame, lens: LensSettings) -> String? { nil }
 
     public func takeReleasedModels() -> Bool { false }
+
+    public func readyPicture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async {
+        _ = await picture(of: frame, lens: lens, stopped: stopped)
+    }
+
+    public func setPicturesAside() {}
+
+    public func warm(stopped: @escaping @Sendable () -> Bool, giveWay: @escaping @Sendable () async -> Void) async {}
 }
 
 public final class MaskInference: @unchecked Sendable {
@@ -178,6 +193,17 @@ public final class MaskInference: @unchecked Sendable {
         init(key: SceneKey) { self.key = key }
     }
 
+    private final class Warming: @unchecked Sendable {
+        var task: Task<Void, Never>?
+        var isStopped = false
+    }
+
+    /// Another lens setting makes another picture of the frame.
+    private struct Ahead: Equatable {
+        let frame: URL
+        let lens: LensSettings
+    }
+
     private enum Request {
         case pending(Key)
         case running(Run)
@@ -198,9 +224,15 @@ public final class MaskInference: @unchecked Sendable {
     private var kept: [(key: SceneKey, outcome: SmartOutcome)] = []
     /// Counted, not a flag, since SwiftUI may show the next frame's tab before the last one's has gone.
     private var openTabs = 0
-    private var keepsSky: Bool { openTabs > 0 }
+    private var isHeldAhead = false
+    private var isHeldWarm = false
+    private var isWarm = false
+    private var warmAskers: Set<UUID> = []
+    private var warming: Warming?
+    private var keepsModels: Bool { openTabs > 0 || isHeldAhead || isHeldWarm }
     private var ahead: Task<Void, Never>?
-    private var aheadFrame: URL?
+    private var aheadOf: Ahead?
+    private var aheadIsAsked = false
     private var aheadGeneration = 0
     private var counts = (runs: 0, joined: 0, kept: 0, unloads: 0)
 
@@ -326,22 +358,130 @@ public final class MaskInference: @unchecked Sendable {
 
     public func forget(_ frame: URL) { lock.withLock { kept.removeAll { $0.key.request.frame == frame } } }
 
+    /// Has the smart masks' models loaded and their first call paid, so a click only infers. Returns when they are, or at once
+    /// where there is nothing to do. Safe to call again. Cancelled before it is done, it lets go as `cool` does.
+    ///
+    /// Only its start takes a turn on the queue. The rest runs beside it, so that a click never waits behind a model it does not use.
+    public func warm() async {
+        let asker = UUID()
+        lock.withLock {
+            isHeldWarm = true
+            _ = warmAskers.insert(asker)
+        }
+        await withTaskCancellationHandler {
+            let warming = await QueuedWork.run(on: queue, priority: .low) { self.startWarming() }
+            await warming?.value
+        } onCancel: {
+            // Another call may have begun as this one ended, and what an earlier one finished stays. Let go under the lock that says
+            // nobody else asks, or a call that begins between the two would lose what it holds.
+            let wasHeld = lock.withLock {
+                warmAskers.remove(asker) != nil && warmAskers.isEmpty && !isWarm ? letWarmthGo() : false
+            }
+            if wasHeld { unload(ifHeld: false, releasingPictures: false) }
+        }
+        lock.withLock { _ = warmAskers.remove(asker) }
+    }
+
+    var warmCalls: Int { lock.withLock { warmAskers.count } }
+
+    private func startWarming() -> Task<Void, Never>? {
+        guard !turns.isDevelopRunning else { return nil }
+        return lock.withLock {
+            guard isHeldWarm else { return nil }
+            if let warming, !warming.isStopped { return warming.task }
+            let made = Warming(), before = warming?.task
+            made.task = Task.detached(priority: .utility) { [self] in
+                await before?.value
+                await warmModels(made)
+                let isDeveloping = turns.isDevelopRunning
+                lock.withLock {
+                    guard warming === made else { return }
+                    warming = nil
+                    isWarm = !made.isStopped && !isDeveloping
+                }
+            }
+            warming = made
+            return made.task
+        }
+    }
+
+    private func warmModels(_ warming: Warming) async {
+        // A develop that starts now waits for the step in flight, as it does for a click's inference.
+        guard turns.beginPreview(stopped: { true }) else { return }
+        turns.beginRender()
+        defer {
+            turns.endRender()
+            turns.endPreview()
+        }
+        let stopped: @Sendable () -> Bool = { [self] in turns.isDevelopRunning || lock.withLock { warming.isStopped } }
+        await engine.warm(stopped: stopped, giveWay: { [self] in
+            // Not once a develop runs: a click then waits for the turn held here.
+            while !stopped(), lock.withLock({ !requests.isEmpty }) { try? await Task.sleep(for: .milliseconds(10)) }
+        })
+    }
+
+    /// Lets go what `warm` holds and nothing else needs.
+    public func cool() {
+        if lock.withLock({ letWarmthGo() }) { unload(ifHeld: false, releasingPictures: false) }
+    }
+
+    private func letWarmthGo() -> Bool {
+        defer { isHeldWarm = false }
+        warming?.isStopped = true
+        return isHeldWarm
+    }
+
     public func tabOpened() { lock.withLock { openTabs += 1 } }
 
-    public func tabShows(_ frame: Frame, lens: LensSettings) {
-        let engine = engine
+    public func tabShows(_ frame: Frame, lens: LensSettings) { makePicture(of: frame, lens: lens, isAsked: true) }
+
+    /// Holds the models as an open tab does, for a panel that may open one, until `releaseAhead`.
+    public func holdAhead() { lock.withLock { isHeldAhead = true } }
+
+    public func releaseAhead() {
+        cool()
+        let (none, left) = lock.withLock { () -> (Bool, Task<Void, Never>?) in
+            guard isHeldAhead else { return (false, nil) }
+            isHeldAhead = false
+            return (openTabs == 0, openTabs == 0 || !aheadIsAsked ? leaveAhead() : nil)
+        }
+        left?.cancel()
+        if none { unload(ifHeld: false, releasingPictures: true) }
+    }
+
+    public var isHolding: Bool { lock.withLock { isHeldAhead } }
+
+    /// The frame a tab would show next, its picture made before the tab is there. Nothing once `releaseAhead` has been called:
+    /// work begun before it may get here after it.
+    public func readyPicture(_ frame: Frame, lens: LensSettings) { makePicture(of: frame, lens: lens, isAsked: false) }
+
+    /// The memory is wanted now: every model goes, under an open tab too, once the click in flight has ended. The next click loads
+    /// what it uses. A picture nobody has asked for is left unmade.
+    public func unloadForMemory() {
+        let left = lock.withLock { aheadIsAsked ? nil : leaveAhead() }
+        left?.cancel()
+        unload(ifHeld: true, releasingPictures: false)
+    }
+
+    private func makePicture(of frame: Frame, lens: LensSettings, isAsked: Bool) {
+        let engine = engine, next = Ahead(frame: frame.url, lens: lens)
         let left = lock.withLock { () -> Task<Void, Never>? in
-            if ahead != nil, aheadFrame == frame.url { return nil }
-            let left = ahead
+            guard isAsked || isHeldAhead else { return nil }
+            if ahead != nil, aheadOf == next, aheadIsAsked || !isAsked { return nil }
+            // The same picture, made ahead, runs on: the one asked for shares its work.
+            let left = aheadOf == next ? nil : ahead
             aheadGeneration += 1
             let generation = aheadGeneration
-            aheadFrame = frame.url
+            aheadOf = next
+            aheadIsAsked = isAsked
             ahead = Task.detached(priority: .utility) { [self] in
-                _ = await engine.picture(of: frame, lens: lens, stopped: { [self] in lock.withLock { aheadGeneration != generation } })
+                let stopped: @Sendable () -> Bool = { [self] in lock.withLock { aheadGeneration != generation } }
+                if isAsked { _ = await engine.picture(of: frame, lens: lens, stopped: stopped) }
+                else { await engine.readyPicture(of: frame, lens: lens, stopped: stopped) }
                 lock.withLock {
                     guard aheadGeneration == generation else { return }
                     ahead = nil
-                    aheadFrame = nil
+                    aheadOf = nil
                 }
             }
             return left
@@ -352,36 +492,54 @@ public final class MaskInference: @unchecked Sendable {
     private func leaveAhead() -> Task<Void, Never>? {
         defer {
             ahead = nil
-            aheadFrame = nil
+            aheadOf = nil
         }
         aheadGeneration += 1
         return ahead
     }
 
     public func tabClosed() {
-        let (none, left) = lock.withLock { () -> (Bool, Task<Void, Never>?) in
+        let (none, isHeld, left) = lock.withLock { () -> (Bool, Bool, Task<Void, Never>?) in
             openTabs = max(0, openTabs - 1)
-            return openTabs == 0 ? (true, leaveAhead()) : (false, nil)
+            return openTabs == 0 ? (true, isHeldAhead, leaveAhead()) : (false, isHeldAhead, nil)
         }
         left?.cancel()
-        if none { unloadSky(releasingPictures: true) }
+        guard none else { return }
+        if isHeld { queue.addOperation { [engine] in engine.setPicturesAside() } } else { unload(ifHeld: false, releasingPictures: true) }
     }
 
-    public var isTabOpen: Bool { lock.withLock { keepsSky } }
+    public var isTabOpen: Bool { lock.withLock { openTabs > 0 } }
 
     public func developWillStart() {
-        let left = lock.withLock { leaveAhead() }
+        let left = lock.withLock {
+            warming?.isStopped = true
+            return leaveAhead()
+        }
         left?.cancel()
-        unloadSky(releasingPictures: true)
+        unload(ifHeld: true, releasingPictures: true)
     }
 
-    private func unloadSky(releasingPictures: Bool) {
+    private func unload(ifHeld: Bool, releasingPictures: Bool) {
         let engine = engine, turns = turns
         queue.addOperation { [self] in
-            let wasLoaded = Self.wait { await engine.unloadSky() } ?? false
+            let wasLoaded = ifHeld || !lock.withLock({ keepsModels }) ? unloadModels() : false
             if releasingPictures { engine.releasePictures() }
             if wasLoaded { settle(turns) }
         }
+    }
+
+    /// Called on the queue. `warm` runs beside the queue, so its step in flight has to end first, or it would load a model again.
+    private func unloadModels() -> Bool {
+        let engine = engine
+        let task = lock.withLock { () -> Task<Void, Never>? in
+            isWarm = false
+            warming?.isStopped = true
+            return warming?.task
+        }
+        return Self.wait {
+            await task?.value
+            return await engine.unloadSky()
+        } ?? false
     }
 
     private func settle(_ turns: DecodeTurns) {
@@ -400,7 +558,7 @@ public final class MaskInference: @unchecked Sendable {
 
     func serialized<T: Sendable>(onQueued: (@Sendable () -> Void)?, _ work: @escaping @Sendable () throws -> T) async throws -> T {
         try Task.checkCancellation()
-        let engine = engine, turns = turns
+        let turns = turns
         let state = SerializedState<T>()
         let operation = BlockOperation()
         operation.queuePriority = .high
@@ -414,7 +572,7 @@ public final class MaskInference: @unchecked Sendable {
                 state.resume(nil)
                 return
             }
-            if Self.wait({ await engine.unloadSky() }) == true { settle(turns) }
+            if unloadModels() { settle(turns) }
             let stillActive = state.lock.withLock { !state.cancelled && operation?.isCancelled == false }
             guard stillActive else {
                 state.resume(nil)
@@ -507,10 +665,9 @@ public final class MaskInference: @unchecked Sendable {
             do { return .success(try await engine.find(kind, on: picture, frame: frame, sourceSHA256: sourceSHA256, stage: tell)) }
             catch { return .failure(error) }
         }
-        if kind == .sky, !lock.withLock({ keepsSky }) || turns.isDevelopRunning {
-            if Self.wait({ await engine.unloadSky() }) == true { settle(turns) }
-        }
-        if kind == .subject, engine.takeReleasedModels() { settle(turns) }
+        let unloaded = !lock.withLock({ keepsModels }) || turns.isDevelopRunning ? unloadModels() : false
+        let released = kind == .subject && engine.takeReleasedModels()
+        if unloaded || released { settle(turns) }
         guard !halted() else { return .cancelled }
         switch result {
         case .success((.seed(let seed), let maskFrame))?: return .found(seed, maskFrame)

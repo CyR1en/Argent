@@ -1,3 +1,4 @@
+import Accelerate
 import ArgentCore
 import Foundation
 
@@ -14,32 +15,69 @@ enum ObjectClear {
 
     @inline(__always) static func half(_ x: Float) -> Float { Float(Float16(x)) }
 
-    static func half(_ values: [Float]) -> [Float] { values.map { Float(Float16($0)) } }
+    static func half(_ values: [Float]) -> [Float] { each(values) { half($0) } }
 
-    static func pictureTensor(_ rgb: [UInt8], width: Int, height: Int) -> [Float] {
-        let plane = width * height
-        var out = [Float](repeating: 0, count: 3 * plane)
-        rgb.withUnsafeBufferPointer { rgb in
-            out.withUnsafeMutableBufferPointer { out in
-                for p in 0..<plane {
-                    for c in 0..<3 { out[c * plane + p] = Float(rgb[p * 3 + c]) / 255 * 2 - 1 }
+    /// `value` of every float by itself, in a loop the compiler can run several at a time, as it cannot run `map`.
+    @inline(__always) static func each(_ a: [Float], _ value: (Float) -> Float) -> [Float] {
+        a.withUnsafeBufferPointer { a in
+            [Float](unsafeUninitializedCapacity: a.count) { out, count in
+                for i in 0..<a.count { out[i] = value(a[i]) }
+                count = a.count
+            }
+        }
+    }
+
+    @inline(__always) static func each(_ a: [Float], _ b: [Float], _ value: (Float, Float) -> Float) -> [Float] {
+        let shared = min(a.count, b.count)
+        return a.withUnsafeBufferPointer { a in
+            b.withUnsafeBufferPointer { b in
+                [Float](unsafeUninitializedCapacity: shared) { out, count in
+                    for i in 0..<shared { out[i] = value(a[i], b[i]) }
+                    count = shared
                 }
             }
         }
-        return out
+    }
+
+    static func pictureTensor(_ rgb: [UInt8], width: Int, height: Int) -> [Float] {
+        let plane = width * height
+        precondition(rgb.count == 3 * plane)
+        return rgb.withUnsafeBufferPointer { rgb in
+            [Float](unsafeUninitializedCapacity: 3 * plane) { out, count in
+                for c in 0..<3 {
+                    let to = out.baseAddress! + c * plane
+                    vDSP_vfltu8(rgb.baseAddress! + c, 3, to, 1, vDSP_Length(plane))
+                    for p in 0..<plane { to[p] = to[p] / 255 * 2 - 1 }
+                }
+                count = 3 * plane
+            }
+        }
     }
 
     static func maskTensor(_ gray: [UInt8]) -> [Float] {
-        gray.map { Float($0) / 255 >= 0.5 ? 1 : 0 }
+        // 128 is the first byte whose 255th is half or more.
+        gray.withUnsafeBufferPointer { gray in
+            [Float](unsafeUninitializedCapacity: gray.count) { out, count in
+                for p in 0..<gray.count { out[p] = gray[p] >= 128 ? 1 : 0 }
+                count = gray.count
+            }
+        }
     }
 
     static func objectAlone(_ picture: [Float], mask: [Float]) -> [Float] {
         let plane = mask.count
-        var out = picture
-        for c in 0..<3 {
-            for p in 0..<plane where !(mask[p] > 0.5) { out[c * plane + p] = picture[c * plane + p] * 0 }
+        precondition(picture.count == 3 * plane)
+        return picture.withUnsafeBufferPointer { picture in
+            mask.withUnsafeBufferPointer { mask in
+                [Float](unsafeUninitializedCapacity: 3 * plane) { out, count in
+                    for c in 0..<3 {
+                        let from = picture.baseAddress! + c * plane, to = out.baseAddress! + c * plane
+                        for p in 0..<plane { to[p] = from[p] * (mask[p] > 0.5 ? 1 : 0) }
+                    }
+                    count = 3 * plane
+                }
+            }
         }
-        return out
     }
 
     /// `mask_latents`: the mask's every eighth pixel from (0, 0), as F.interpolate's nearest does.
@@ -65,31 +103,37 @@ enum ObjectClear {
     }
 
     static func resizeAntialias(_ x: [Float], channels: Int, width: Int, height: Int, side: Int = objectSide) -> [Float] {
+        precondition(x.count == channels * width * height)
         let columns = antialiasWeights(from: width, to: side), rows = antialiasWeights(from: height, to: side)
-        var across = [Double](repeating: 0, count: channels * height * side)
-        x.withUnsafeBufferPointer { x in
-            for c in 0..<channels {
-                for y in 0..<height {
-                    let row = (c * height + y) * width
-                    for (i, column) in columns.enumerated() {
-                        var sum = 0.0
-                        for (k, weight) in column.weights.enumerated() { sum += Double(x[row + column.first + k]) * weight }
-                        across[(c * height + y) * side + i] = sum
+        return x.withUnsafeBufferPointer { x in
+            withUnsafeTemporaryAllocation(of: Double.self, capacity: (channels * height + 1) * side) { room in
+                let across = room.baseAddress!, total = across + channels * height * side
+                for (i, column) in columns.enumerated() {
+                    column.weights.withUnsafeBufferPointer { weights in
+                        for y in 0..<(channels * height) {
+                            let from = x.baseAddress! + y * width + column.first
+                            var sum = 0.0
+                            for k in 0..<weights.count { sum += Double(from[k]) * weights[k] }
+                            across[y * side + i] = sum
+                        }
                     }
                 }
-            }
-        }
-        var out = [Float](repeating: 0, count: channels * side * side)
-        for c in 0..<channels {
-            for (j, row) in rows.enumerated() {
-                for i in 0..<side {
-                    var sum = 0.0
-                    for (k, weight) in row.weights.enumerated() { sum += across[(c * height + row.first + k) * side + i] * weight }
-                    out[(c * side + j) * side + i] = Float(sum)
+                return [Float](unsafeUninitializedCapacity: channels * side * side) { out, count in
+                    for c in 0..<channels {
+                        for (j, row) in rows.enumerated() {
+                            // Weight by weight over a whole row: each value's terms are still added in their order.
+                            total.update(repeating: 0, count: side)
+                            for (k, weight) in row.weights.enumerated() {
+                                let from = across + (c * height + row.first + k) * side
+                                for i in 0..<side { total[i] += from[i] * weight }
+                            }
+                            for i in 0..<side { out[(c * side + j) * side + i] = Float(total[i]) }
+                        }
+                    }
+                    count = channels * side * side
                 }
             }
         }
-        return out
     }
 
     /// NumPy's sum of a short row of doubles, so a weight divided by it is the reference's to the last bit: pairwise, by eight
@@ -124,26 +168,22 @@ enum ObjectClear {
     }
 
     static func initialLatents(noise: [Float], factor: Float) -> [Float] {
-        noise.map { half($0 * factor) }
+        each(noise) { half($0 * factor) }
     }
 
     static func unetSample(latents: [Float], sigma: Float, maskLatents: [Float], maskedPictureLatents: [Float]) -> [Float] {
         let divisor = Foundation.pow(sigma * sigma + 1, 0.5)
-        var out = latents.map { half($0 / divisor) }
-        out.reserveCapacity(9 * maskLatents.count)
-        out += maskLatents
-        out += maskedPictureLatents
-        return out
+        return each(latents) { half($0 / divisor) } + maskLatents + maskedPictureLatents
     }
 
     static func guide(unconditional: [Float], conditional: [Float], guidance: Float) -> [Float] {
-        zip(unconditional, conditional).map { u, c in half(u + half(guidance * half(c - u))) }
+        each(unconditional, conditional) { u, c in half(u + half(guidance * half(c - u))) }
     }
 
     /// `euler_step`: `x + eps * (sigma_next - sigma)` as the scheduler computes it, `sigma * eps` in half and the rest in floats.
     static func eulerStep(latents: [Float], noise: [Float], sigma: Float, next: Float) -> [Float] {
         let delta = next - sigma
-        return zip(latents, noise).map { x, eps in
+        return each(latents, noise) { x, eps in
             let denoised = x - half(sigma * eps)
             return half(x + (x - denoised) / sigma * delta)
         }
@@ -157,6 +197,8 @@ enum ObjectClear {
             return half(half((1 - m) * noised) + half(m * stepped[i]))
         }
     }
+
+    static func decoderLatents(_ latents: [Float]) -> [Float] { each(latents) { half($0 / scaling) } }
 
     static func attentionBytes(_ reduced: [Float], latentWidth w: Int, latentHeight h: Int) -> [UInt8]? {
         let up = upsampleBilinear2x(half(reduced), width: w / 2, height: h / 2).map(half)
@@ -193,12 +235,20 @@ enum ObjectClear {
 
     static func pictureBytes(_ decoded: [Float], width: Int, height: Int) -> [UInt8] {
         let plane = width * height
+        precondition(decoded.count == 3 * plane)
         var out = [UInt8](repeating: 0, count: 3 * plane)
-        decoded.withUnsafeBufferPointer { decoded in
-            for c in 0..<3 {
-                for p in 0..<plane {
-                    let unit = min(max(half(half(decoded[c * plane + p] / 2) + 0.5), 0), 1)
-                    out[p * 3 + c] = UInt8((unit * 255).rounded(.toNearestOrEven))
+        out.withUnsafeMutableBufferPointer { out in
+            decoded.withUnsafeBufferPointer { decoded in
+                withUnsafeTemporaryAllocation(of: Float.self, capacity: plane) { values in
+                    let values = values.baseAddress!
+                    for c in 0..<3 {
+                        let from = decoded.baseAddress! + c * plane
+                        for p in 0..<plane {
+                            let unit = min(max(half(half(from[p] / 2) + 0.5), 0), 1)
+                            values[p] = (unit * 255).rounded(.toNearestOrEven)
+                        }
+                        vDSP_vfixu8(values, 1, out.baseAddress! + c, 3, vDSP_Length(plane))
+                    }
                 }
             }
         }

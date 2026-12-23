@@ -218,6 +218,7 @@ final class RollModel {
     }
     let remove = RemoveSession()
     let removalRuns = RemovalRuns()
+    @ObservationIgnored let readiness = EditReadiness()
     var curveGraphFocusRequest: CurveGraphFocusRequest?
     var requestedPage = WorkspacePage.roll {
         didSet {

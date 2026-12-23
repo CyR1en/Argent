@@ -71,6 +71,9 @@ struct ManualAdjustmentsView: View {
             lens = (file, hasProfile)
         }
         .onChange(of: page) { _, _ in isScrolled = false }
+        #if DEBUG
+        .onChange(of: frame.url, initial: true) { ReadyProbe.note(.panel, on: frame.url) }
+        #endif
         .onDisappear { model.isComparingAuto = false; model.lightClipping = nil; model.histogramZone = nil }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { model.isComparingAuto = false; model.lightClipping = nil }

@@ -24,7 +24,8 @@ final class RemoveServer: @unchecked Sendable {
     struct Options {
         var root: URL
         var beat: TimeInterval = RemovalFolder.beatInterval
-        var poll: TimeInterval = 0.05
+        /// The longest it goes without a look of its own at what the folder asks. An event of the folder brings one at once.
+        var poll: TimeInterval = 0.25
         var stale: TimeInterval = 30
         var idle: TimeInterval = 600
     }
@@ -41,9 +42,12 @@ final class RemoveServer: @unchecked Sendable {
     private var told = Date.distantPast
     private var known = Set<String>()
     private var refusal: String?
-    private var active = Date()
+    private var active = RemoveServer.awake
     private var prepared: FileIdentity?
     private var seen: FileIdentity?
+    private var ahead: RemovalFolder.Prepare?
+    private var scanned = -Double.infinity
+    private var bell: RemovalBell!
     private let parent = getppid()
     private let wishAtStart: (word: String?, identity: FileIdentity?)
 
@@ -53,8 +57,10 @@ final class RemoveServer: @unchecked Sendable {
         jobs = options.root.appendingPathComponent(RemovalFolder.jobsFolder, isDirectory: true)
         wishAtStart = Self.want(in: options.root)
         seen = wishAtStart.identity
-        prepared = FileIdentity(options.root.appendingPathComponent(RemovalFolder.prepareFile))
     }
+
+    /// Time awake, so that a Mac that slept for an hour has not left a model unused for one.
+    private static var awake: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     func serve() async -> Never {
         try? FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
@@ -63,9 +69,11 @@ final class RemoveServer: @unchecked Sendable {
             try? FileManager.default.removeItem(at: options.root.appendingPathComponent(name))
         }
         tell()
-        let watcher = Thread { [self] in watch() }
-        watcher.qualityOfService = .userInitiated
-        watcher.start()
+        bell = RemovalBell { [self] in look() }
+        bell.watch(options.root)
+        bell.watch(jobs)
+        bell.watch(exitOf: parent)
+        bell.ring(every: min(options.poll, options.beat))
         say("\(model.engine) serves \(options.root.path) (pid \(getpid())), idle")
         arrivals(first: true)
         while true {
@@ -73,7 +81,7 @@ final class RemoveServer: @unchecked Sendable {
             let wish = Self.want(in: options.root)
             if wish.identity != seen {
                 seen = wish.identity
-                active = Date()
+                active = Self.awake
             }
             if lock.withLock({ state }) == .idle, refusal == nil, wish.word == RemovalFolder.Want.loaded.rawValue || !lock.withLock({ queue.isEmpty }) {
                 await load()
@@ -89,10 +97,10 @@ final class RemoveServer: @unchecked Sendable {
                 }
                 if await prepareAhead() { continue }
             }
-            if options.idle > 0, -active.timeIntervalSinceNow > options.idle {
+            if options.idle > 0, Self.awake - active > options.idle {
                 leave("nothing asked for \(Int(options.idle)) s: unloaded")
             }
-            try? await Task.sleep(for: .seconds(options.poll))
+            await bell.wait(atMost: options.poll)
         }
     }
 
@@ -114,7 +122,7 @@ final class RemoveServer: @unchecked Sendable {
             become(.idle)
             return
         }
-        active = Date()
+        active = Self.awake
         become(.ready)
         say("loaded in \(Self.seconds(since: began))\(Self.footprint())")
     }
@@ -122,21 +130,29 @@ final class RemoveServer: @unchecked Sendable {
     private func prepareAhead() async -> Bool {
         let file = options.root.appendingPathComponent(RemovalFolder.prepareFile)
         guard let identity = FileIdentity(file), identity != prepared else { return false }
+        // A job says its size a moment before it comes, and one that compiles for itself is done sooner than one that waits
+        // for a compile ahead.
+        try? await Task.sleep(for: .milliseconds(50))
+        arrivals()
+        guard lock.withLock({ queue.isEmpty }) else { return true }
         prepared = identity
         guard let data = try? Data(contentsOf: file), let size = try? JSONDecoder().decode(RemovalFolder.Prepare.self, from: data),
               Self.isWorkingSize(size.width, size.height) else { return false }
-        active = Date()
-        defer { active = Date() }
+        active = Self.awake
+        defer { active = Self.awake }
         guard await !model.isWarm(width: size.width, height: size.height) else { return true }
         let started = Date()
-        become(.preparing, 0)
+        lock.withLock { ahead = size }
+        // With no fraction: the model knows of none between the start and the end.
+        become(.preparing)
         do {
-            try await model.warm(width: size.width, height: size.height) { [weak self] fraction in self?.progress(fraction) }
+            try await model.warm(width: size.width, height: size.height) { _ in }
             say("compiled for \(size.width) x \(size.height) in \(Self.seconds(since: started))\(Self.footprint())")
-            become(.ready)
         } catch {
             leave("compiling for \(size.width) x \(size.height) failed: \(Self.reason(error)); unloaded, for the model may not be whole")
         }
+        lock.withLock { ahead = nil }
+        become(.ready)
         return true
     }
 
@@ -158,7 +174,7 @@ final class RemoveServer: @unchecked Sendable {
         lock.withLock { current = name }
         defer {
             lock.withLock { current = nil }
-            active = Date()
+            active = Self.awake
         }
         let warm = await model.isWarm(width: job.width, height: job.height)
         become(warm ? .running : .preparing)
@@ -168,7 +184,7 @@ final class RemoveServer: @unchecked Sendable {
             if done == 1 { firstStep = Date() }
             if done == steps { lastStep = Date() }
             let written = status(name, .running, step: done, steps: steps)
-            arrivals()
+            if lock.withLock({ !queue.isEmpty }) || Self.awake - scanned > options.poll { arrivals() }
             if !written || FileManager.default.fileExists(atPath: folder.appendingPathComponent(RemovalFolder.cancelFile).path) {
                 throw CancelledJob()
             }
@@ -178,16 +194,32 @@ final class RemoveServer: @unchecked Sendable {
             guard Self.isWorkingSize(job.width, job.height), (1...100).contains(job.steps), job.guidance.isFinite, job.guidance >= 1 else {
                 throw RefusedJob(why: "a job is a working size, multiples of \(RemovalPatch.sideMultiple), 1 to 100 steps at a guidance of 1 or more")
             }
-            guard let image = Pictures.pixels(of: folder.appendingPathComponent(RemovalFolder.imageFile), width: job.width, height: job.height, channels: 3),
-                  let mask = Pictures.pixels(of: folder.appendingPathComponent(RemovalFolder.maskFile), width: job.width, height: job.height, channels: 1) else {
-                throw RefusedJob(why: "image.png and mask.png are not 8-bit PNGs of the job's size")
+            let isRaw = FileManager.default.fileExists(atPath: folder.appendingPathComponent(RemovalFolder.rawImageFile).path)
+            let image: [UInt8], mask: [UInt8]
+            if isRaw {
+                guard let colours = RemovalFolder.bytes(of: folder.appendingPathComponent(RemovalFolder.rawImageFile), count: job.width * job.height * 3),
+                      let greys = RemovalFolder.bytes(of: folder.appendingPathComponent(RemovalFolder.rawMaskFile), count: job.width * job.height) else {
+                    throw RefusedJob(why: "\(RemovalFolder.rawImageFile) and \(RemovalFolder.rawMaskFile) are not of the job's size")
+                }
+                (image, mask) = (colours, greys)
+            } else {
+                guard let colours = Pictures.pixels(of: folder.appendingPathComponent(RemovalFolder.imageFile), width: job.width, height: job.height, channels: 3),
+                      let greys = Pictures.pixels(of: folder.appendingPathComponent(RemovalFolder.maskFile), width: job.width, height: job.height, channels: 1) else {
+                    throw RefusedJob(why: "image.png and mask.png are not 8-bit PNGs of the job's size")
+                }
+                (image, mask) = (colours, greys)
             }
             let drawn = try await model.run(job, image: image, mask: mask, step: step)
             do {
-                try Self.place(try Pictures.png(drawn.picture, width: job.width, height: job.height, channels: 3),
-                               at: folder.appendingPathComponent(RemovalFolder.outputFile))
-                try Self.place(try Pictures.png(drawn.attention, width: job.width, height: job.height, channels: 1),
-                               at: folder.appendingPathComponent(RemovalFolder.attentionFile))
+                if isRaw {
+                    try Self.place(Data(drawn.picture), at: folder.appendingPathComponent(RemovalFolder.rawOutputFile))
+                    try Self.place(Data(drawn.attention), at: folder.appendingPathComponent(RemovalFolder.rawAttentionFile))
+                } else {
+                    try Self.place(try Pictures.png(drawn.picture, width: job.width, height: job.height, channels: 3),
+                                   at: folder.appendingPathComponent(RemovalFolder.outputFile))
+                    try Self.place(try Pictures.png(drawn.attention, width: job.width, height: job.height, channels: 1),
+                                   at: folder.appendingPathComponent(RemovalFolder.attentionFile))
+                }
             } catch {
                 if FileManager.default.fileExists(atPath: folder.appendingPathComponent(RemovalFolder.cancelFile).path)
                     || !FileManager.default.fileExists(atPath: folder.path) {
@@ -227,7 +259,8 @@ final class RemoveServer: @unchecked Sendable {
         lock.withLock {
             if leaving && !last { return }
             let engine = RemovalFolder.Engine(state: last ? .idle : state, preparing: !last && state == .preparing ? preparing : nil,
-                                              engine: model.engine, weights: model.weights, pid: getpid(), beat: Date().timeIntervalSince1970)
+                                              engine: model.engine, weights: model.weights, pid: getpid(), beat: Date().timeIntervalSince1970,
+                                              ahead: last ? nil : ahead)
             if let data = try? JSONEncoder().encode(engine) {
                 try? Self.place(data, at: options.root.appendingPathComponent(RemovalFolder.engineFile))
             }
@@ -262,6 +295,7 @@ final class RemoveServer: @unchecked Sendable {
     }
 
     private func arrivals(first: Bool = false) {
+        scanned = Self.awake
         let names = (try? FileManager.default.contentsOfDirectory(atPath: jobs.path)) ?? []
         var came: [(when: Int, name: String)] = []
         for name in names where !name.hasPrefix(".") && !known.contains(name) {
@@ -307,17 +341,14 @@ final class RemoveServer: @unchecked Sendable {
         lock.withLock { queue.append(name) }
     }
 
-    private func watch() {
-        let atStart = wishAtStart
-        while true {
-            Thread.sleep(forTimeInterval: options.poll)
-            let wish = Self.want(in: options.root)
-            if wish.word == RemovalFolder.Want.unloaded.rawValue, wish.identity != atStart.identity || atStart.word != wish.word {
-                leave("unloaded")
-            }
-            if getppid() != parent { leave("the app has gone: unloaded") }
-            if lock.withLock({ -told.timeIntervalSinceNow }) >= options.beat { tell() }
+    private func look() {
+        let wish = Self.want(in: options.root)
+        if wish.word == RemovalFolder.Want.unloaded.rawValue, wish.identity != wishAtStart.identity || wishAtStart.word != wish.word {
+            leave("unloaded")
         }
+        // A parent already gone at the start is launchd in its place.
+        if parent == 1 || getppid() != parent { leave("the app has gone: unloaded") }
+        if lock.withLock({ -told.timeIntervalSinceNow }) >= options.beat { tell() }
     }
 
     private func leave(_ why: String) -> Never {

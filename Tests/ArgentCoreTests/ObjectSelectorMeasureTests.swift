@@ -26,6 +26,27 @@ import Vision
         return getloadavg(&loads, 3) == 3 ? String(format: "%.1f", loads[0]) : "unknown"
     }
 
+    /// Alone in its process (`--filter aFirstClickAfterWarming`), with ARGENT_SNAP_COLD=1 to leave the warming out. It asks for
+    /// nothing before it warms, as the panel does not.
+    @Test(.enabled(if: ObjectSelectorMeasureTests.enabled))
+    func aFirstClickAfterWarming() async throws {
+        let scene = SnapScene.shapes(width: 2560, height: 1707), selector = ObjectSelector()
+        let isCold = Self.environment["ARGENT_SNAP_COLD"] == "1"
+        if !isCold {
+            let warming = await Self.milliseconds { await selector.warm(in: scene.image) }
+            print(String(format: "MEASURE snap warming: %.1f ms", warming.time))
+        }
+        guard await SnapModel.isReady() else {
+            print("MEASURE snap: Vision's segmentation model is not ready on this Mac; nothing was timed")
+            return
+        }
+        let click = ObjectSelector.Prompt.point(x: SnapScene.discCentre.x, y: SnapScene.discCentre.y)
+        var times: [Double] = []
+        for _ in 0..<9 { times.append(try await Self.milliseconds { try await selector.select(click, in: scene.image) }.time) }
+        print(String(format: "MEASURE snap the first click %@: %.1f ms", isCold ? "unwarmed" : "after warming", times[0]))
+        print("MEASURE snap the clicks after it: \(Self.summary(Array(times.dropFirst())))")
+    }
+
     @Test(.enabled(if: ObjectSelectorMeasureTests.enabled))
     func aClickAndARefinement() async throws {
         guard await SnapModel.isReady() else {

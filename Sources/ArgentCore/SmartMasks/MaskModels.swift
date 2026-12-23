@@ -1,5 +1,4 @@
 import CoreAI
-import CryptoKit
 import Darwin
 import Foundation
 
@@ -119,66 +118,6 @@ public enum MaskModelError: Error, CustomStringConvertible, Equatable {
         guard let function = try model.loadFunction(named: "main") else { throw noFunction("main could not be loaded") }
         return (function, image)
     }
-
-    static func array(_ values: [Float16], descriptor: NDArrayDescriptor) throws -> NDArray {
-        var array = NDArray(descriptor: descriptor)
-        guard array.scalarType == .float16 else { throw badInput("the model wants \(array.scalarType), not half floats") }
-        var view = array.mutableView(as: Float16.self)
-        view.copyElements(fromContentsOf: values)
-        return array
-    }
-
-    /// An output array as floats, row-major; honours strides, because Core AI may pad rows.
-    static func flatten(_ array: NDArray) throws -> [Float] {
-        switch array.scalarType {
-        case .float16: return flat(array, as: Float16.self)
-        case .float32: return flat(array, as: Float.self)
-        default: throw unsupportedScalarType("\(array.scalarType)")
-        }
-    }
-
-    private static func flat<T: BinaryFloatingPoint & BitwiseCopyable>(_ array: NDArray, as type: T.Type) -> [Float] {
-        let total = array.shape.reduce(1, *)
-        var result = [Float](repeating: 0, count: total)
-        array.view(as: type).withUnsafePointer { pointer, shape, strides in
-            var contiguous = true, expected = 1
-            for d in (0..<shape.count).reversed() {
-                if strides[d] != expected { contiguous = false }
-                expected *= shape[d]
-            }
-            if contiguous {
-                for i in 0..<total { result[i] = Float(pointer[i]) }
-                return
-            }
-            var index = [Int](repeating: 0, count: shape.count)
-            for i in 0..<total {
-                var offset = 0
-                for d in 0..<shape.count { offset += index[d] * strides[d] }
-                result[i] = Float(pointer[offset])
-                var d = shape.count - 1
-                while d >= 0 {
-                    index[d] += 1
-                    if index[d] < shape[d] { break }
-                    index[d] = 0
-                    d -= 1
-                }
-            }
-        }
-        return result
-    }
-
-    static func digest(of planes: [[Float]]) -> String {
-        var hash = SHA256()
-        for plane in planes { plane.map { Float16($0) }.withUnsafeBytes { hash.update(bufferPointer: $0) } }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
-    }
-
-    static func digest(ofHalves halves: [[Float]], thenFloats floats: [[Float]]) -> String {
-        var hash = SHA256()
-        for plane in halves { plane.map { Float16($0) }.withUnsafeBytes { hash.update(bufferPointer: $0) } }
-        for plane in floats { plane.withUnsafeBytes { hash.update(bufferPointer: $0) } }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
-    }
 }
 
 public struct MaskPreparationProgress: Sendable, Equatable {
@@ -193,11 +132,57 @@ public struct MaskPreparationProgress: Sendable, Equatable {
     public var fraction: Double
 }
 
+protocol MaskModelRunner: Actor {
+    var isLoaded: Bool { get }
+    func load(from url: URL) async throws
+    func unload()
+}
+
+extension SkyModelRunner: MaskModelRunner {}
+extension EomtModelRunner: MaskModelRunner {}
+extension S3odModelRunner: MaskModelRunner {}
+extension MatteRunner: MaskModelRunner {}
+
 public final class MaskModels: @unchecked Sendable {
+    private final class Preparation: @unchecked Sendable {
+        var task: Task<MaskPreparationReport, any Error>?
+        var askers: [Asker] = []
+        var last: Told?
+    }
+
+    struct Told: Sendable {
+        let progress: MaskPreparationProgress
+        let place: Int
+    }
+
+    /// Joining, an asker is told what was said last while the preparation may be saying the next thing. It hears each in its place,
+    /// one at a time, and nothing older than what it has heard.
+    final class Asker: @unchecked Sendable {
+        let stopped: @Sendable () -> Bool
+        private let progress: @Sendable (MaskPreparationProgress) -> Void
+        private let telling = NSLock()
+        private var heard = -1
+
+        init(progress: @escaping @Sendable (MaskPreparationProgress) -> Void, stopped: @escaping @Sendable () -> Bool) {
+            self.progress = progress
+            self.stopped = stopped
+        }
+
+        func tell(_ told: Told) {
+            telling.withLock {
+                guard told.place > heard else { return }
+                heard = told.place
+                progress(told.progress)
+            }
+        }
+    }
+
     public static let specializationOptions = SpecializationOptions.default
     public static let optionsName = "default"
     public static let subjectModels: [BundledMaskModel] = [.subject, .water, .matte]
     public static let skyModels: [BundledMaskModel] = [.sky, .water]
+    /// The models left loaded between clicks while the panel or its tab holds them.
+    public static let keptModels: [BundledMaskModel] = [.sky]
     public static var bundledDirectory: URL? { Bundle.main.resourceURL?.appendingPathComponent("Models", isDirectory: true) }
 
     public let directories: [URL]
@@ -208,7 +193,8 @@ public final class MaskModels: @unchecked Sendable {
     public let subjectRunner = S3odModelRunner()
     public let matteRunner = MatteRunner()
     private let lock = NSLock()
-    private var preparing: Task<MaskPreparationReport, any Error>?
+    private var preparing: Preparation?
+    private var loads: [BundledMaskModel: Task<Void, any Error>] = [:]
 
     public init(directories: [URL], downloadableDirectory: URL? = nil, ledgerFile: URL) {
         self.directories = directories
@@ -315,6 +301,8 @@ public final class MaskModels: @unchecked Sendable {
             var options: String
             var bookmark: Data
             var prepared: Date
+            /// Its first call failed, so it is compiled and not ready. Kept, since only the bookmark finds the compiled copy again.
+            var isUnfinished: Bool?
         }
         var models: [String: Entry] = [:]
     }
@@ -339,37 +327,76 @@ public final class MaskModels: @unchecked Sendable {
         try encoder.encode(ledger).write(to: ledgerFile, options: .atomic)
     }
 
-    public var needsPreparation: Bool {
+    /// True until the preparation in flight has ended, since it unloads the models it called.
+    public var needsPreparation: Bool { lock.withLock { preparing != nil } || !unprepared().isEmpty }
+
+    private func unprepared() -> [BundledMaskModel] {
         let ledger = readLedger(), build = Self.osBuild
-        return BundledMaskModel.allCases.contains { model in
+        return BundledMaskModel.allCases.filter { model in
             guard let identity = try? identity(of: model) else { return false }
             guard let entry = ledger.models[model.rawValue] else { return true }
             return entry.fileSHA256 != identity.fileSHA256 || entry.osBuild != build || entry.options != Self.optionsName
+                || entry.isUnfinished == true
         }
     }
 
     /// "Preparing masks" (plan section 7): for each model here, the compiled copy an earlier file or macOS left is deleted by the
     /// bookmark stored when it was made (`deleteEntries(for:)` needs the old file, which an update has replaced, S5)
+    ///
+    /// Askers share one preparation and each hears its progress. It ends early, between two models, once every asker has stopped;
+    /// what it did is in the ledger, and the next one goes on from there.
     @discardableResult
-    public func prepare(progress: @escaping @Sendable (MaskPreparationProgress) -> Void = { _ in }) async throws -> MaskPreparationReport {
-        let task: Task<MaskPreparationReport, any Error> = lock.withLock {
-            if let preparing { return preparing }
-            let made = Task { try await self.runPreparation(progress: progress) }
+    public func prepare(progress: @escaping @Sendable (MaskPreparationProgress) -> Void = { _ in },
+                        stopped: @escaping @Sendable () -> Bool = { false }) async throws -> MaskPreparationReport {
+        let asker = Asker(progress: progress, stopped: stopped)
+        let (task, last) = lock.withLock { () -> (Task<MaskPreparationReport, any Error>, Told?) in
+            if let preparing, let task = preparing.task {
+                preparing.askers.append(asker)
+                return (task, preparing.last)
+            }
+            let made = Preparation()
+            made.askers = [asker]
+            let task = Task {
+                defer { lock.withLock { if preparing === made { preparing = nil } } }
+                return try await runPreparation(made)
+            }
+            made.task = task
             preparing = made
-            return made
+            return (task, nil)
         }
-        defer { lock.withLock { if preparing == task { preparing = nil } } }
+        if let last { asker.tell(last) }
         return try await task.value
     }
 
-    private func runPreparation(progress: @escaping @Sendable (MaskPreparationProgress) -> Void) async throws -> MaskPreparationReport {
-        let models = BundledMaskModel.allCases.filter { (try? identity(of: $0)) != nil }
+    /// Someone who asks while the others are being asked is not left with a preparation that has just ended.
+    private func isAbandoned(_ preparation: Preparation) -> Bool {
+        let askers = lock.withLock { preparation.askers }
+        guard askers.allSatisfy({ $0.stopped() }) else { return false }
+        return lock.withLock {
+            guard preparation.askers.count == askers.count else { return false }
+            if preparing === preparation { preparing = nil }
+            return true
+        }
+    }
+
+    private func runPreparation(_ preparation: Preparation) async throws -> MaskPreparationReport {
+        let models = unprepared()
         let total = models.reduce(0) { $0 + $1.preparationSeconds.specialise + $1.preparationSeconds.warm }
         var done = 0.0
-        func tell(_ step: MaskPreparationProgress.Step) { progress(MaskPreparationProgress(step: step, fraction: total > 0 ? min(done / total, 1) : 1)) }
+        func tell(_ step: MaskPreparationProgress.Step) {
+            let progress = MaskPreparationProgress(step: step, fraction: total > 0 ? min(done / total, 1) : 1)
+            let (told, askers) = lock.withLock {
+                let told = Told(progress: progress, place: (preparation.last?.place ?? -1) + 1)
+                preparation.last = told
+                return (told, preparation.askers)
+            }
+            for asker in askers { asker.tell(told) }
+        }
         var ledger = readLedger()
         var report = MaskPreparationReport(osBuild: Self.osBuild)
         for model in models {
+            // A model the ledger names has had its first call too, so a stop falls between models and never within one.
+            if isAbandoned(preparation) { throw CancellationError() }
             let identity = try identity(of: model), url = try url(of: model)
             if let old = ledger.models[model.rawValue],
                old.fileSHA256 != identity.fileSHA256 || old.osBuild != report.osBuild || old.options != Self.optionsName {
@@ -389,38 +416,62 @@ public final class MaskModels: @unchecked Sendable {
                                                          bookmark: specialised.bookmarkData, prepared: Date())
             try writeLedger(ledger)
             done += model.preparationSeconds.specialise
-        }
-        for model in models {
             tell(.warming(model))
-            let started = ContinuousClock.now
-            let url = try url(of: model)
-            switch model {
-            case .sky:
-                let wasLoaded = await skyRunner.isLoaded
-                if !wasLoaded { try await skyRunner.load(from: url) }
-                _ = try await skyRunner.run(Self.blankSquare(side: model.side))
-                if !wasLoaded { await skyRunner.unload() }
-            case .water:
-                let wasLoaded = await waterRunner.isLoaded
-                if !wasLoaded { try await waterRunner.load(from: url) }
-                _ = try await waterRunner.run(Self.blankSquare(side: model.side))
-                if !wasLoaded { await waterRunner.unload() }
-            case .subject:
-                let wasLoaded = await subjectRunner.isLoaded
-                if !wasLoaded { try await subjectRunner.load(from: url) }
-                _ = try await subjectRunner.run(Self.blankSquare(side: model.side))
-                if !wasLoaded { await subjectRunner.unload() }
-            case .matte:
-                let wasLoaded = await matteRunner.isLoaded
-                if !wasLoaded { try await matteRunner.load(from: url) }
-                _ = try await matteRunner.run(tile: [Float16](repeating: 0, count: 4 * model.side * model.side))
-                if !wasLoaded { await matteRunner.unload() }
+            let warmed = ContinuousClock.now
+            let wasLoaded = await isLoaded(model)
+            do {
+                if !wasLoaded { try await load(model) }
+                try await callBlank(model)
+            } catch {
+                if !wasLoaded { await unload(model) }
+                ledger.models[model.rawValue]?.isUnfinished = true
+                try? writeLedger(ledger)
+                throw error
             }
-            report.warmSeconds[model] = (ContinuousClock.now - started).seconds
+            if !wasLoaded { await unload(model) }
+            report.warmSeconds[model] = (ContinuousClock.now - warmed).seconds
             done += model.preparationSeconds.warm
         }
         tell(.done)
         return report
+    }
+
+    private func runner(of model: BundledMaskModel) -> any MaskModelRunner {
+        switch model {
+        case .sky: return skyRunner
+        case .water: return waterRunner
+        case .subject: return subjectRunner
+        case .matte: return matteRunner
+        }
+    }
+
+    public func isLoaded(_ model: BundledMaskModel) async -> Bool { await runner(of: model).isLoaded }
+
+    /// Loads a model that is not loaded, once however many ask: a click that comes as `warm` loads its model waits for the rest of
+    /// that load and no more.
+    public func load(_ model: BundledMaskModel) async throws {
+        let task = lock.withLock { () -> Task<Void, any Error> in
+            if let loading = loads[model] { return loading }
+            let made = Task {
+                defer { lock.withLock { loads[model] = nil } }
+                let runner = runner(of: model)
+                if await !runner.isLoaded { try await runner.load(from: try url(of: model)) }
+            }
+            loads[model] = made
+            return made
+        }
+        try await task.value
+    }
+
+    public func unload(_ model: BundledMaskModel) async { await runner(of: model).unload() }
+
+    private func callBlank(_ model: BundledMaskModel) async throws {
+        switch model {
+        case .sky: _ = try await skyRunner.run(Self.blankSquare(side: model.side))
+        case .water: _ = try await waterRunner.run(Self.blankSquare(side: model.side))
+        case .subject: _ = try await subjectRunner.run(Self.blankSquare(side: model.side))
+        case .matte: _ = try await matteRunner.run(tile: [Float16](repeating: 0, count: 4 * model.side * model.side))
+        }
     }
 
     /// A square of zeros: the inputs' values do not matter to the shaders compiled.
@@ -441,47 +492,44 @@ public final class MaskModels: @unchecked Sendable {
     }
 
     public func sky(for picture: MaskInputPicture) async throws -> SkyOutputs {
-        if await !skyRunner.isLoaded { try await skyRunner.load(from: try url(of: .sky)) }
+        try await load(.sky)
         return try await skyRunner.run(ModelSquare(picture, side: SkyModelRunner.side, padding: SkyModelRunner.padding))
     }
 
     public func water(for picture: MaskInputPicture, keepLoaded: Bool = false) async throws -> EomtMaps {
-        let wasLoaded = await waterRunner.isLoaded
-        if !wasLoaded { try await waterRunner.load(from: try url(of: .water)) }
-        do {
-            let maps = try await waterRunner.run(ModelSquare(picture, side: EomtModelRunner.side, padding: EomtModelRunner.padding))
-            if !keepLoaded { await waterRunner.unload() }
-            return maps
-        } catch {
-            if !keepLoaded { await waterRunner.unload() }
-            throw error
-        }
+        try await using(.water, keepLoaded: keepLoaded) {
+            ModelSquare(picture, side: EomtModelRunner.side, padding: EomtModelRunner.padding)
+        } run: { try await waterRunner.run($0) }
     }
 
-    public func subject(for picture: MaskInputPicture) async throws -> S3odOutputs {
-        try await subjectRunner.load(from: try url(of: .subject))
-        do {
-            let outputs = try await subjectRunner.run(ModelSquare(picture, side: S3odModelRunner.side, padding: S3odModelRunner.padding))
-            await subjectRunner.unload()
-            return outputs
-        } catch {
-            await subjectRunner.unload()
-            throw error
-        }
+    public func subject(for picture: MaskInputPicture, keepLoaded: Bool = false) async throws -> S3odOutputs {
+        try await using(.subject, keepLoaded: keepLoaded) {
+            ModelSquare(picture, side: S3odModelRunner.side, padding: S3odModelRunner.padding)
+        } run: { try await subjectRunner.run($0) }
     }
 
-    public func matte(seed: MaskRaster, on picture: MaskInputPicture) async throws -> SubjectMatte.Result {
-        try await matteRunner.load(from: try url(of: .matte))
-        do {
+    public func matte(seed: MaskRaster, on picture: MaskInputPicture, keepLoaded: Bool = false) async throws -> SubjectMatte.Result {
+        try await using(.matte, keepLoaded: keepLoaded) { } run: {
             let runner = matteRunner
-            let result = try await picture.withPixelsAsync { bytes, rowBytes in
+            return try await picture.withPixelsAsync { bytes, rowBytes in
                 try await SubjectMatte.alpha(seed: seed, picturePixels: bytes, width: picture.width, height: picture.height, rowBytes: rowBytes,
                                              bytesPerPixel: MaskInputPicture.bytesPerPixel, run: { try await runner.run(tile: $0) })
             }
-            await matteRunner.unload()
-            return result
+        }
+    }
+
+    /// The input is made while the model loads. Both are done before the model goes again: a load begun late would bring it back.
+    private func using<Input, T>(_ model: BundledMaskModel, keepLoaded: Bool, _ input: () -> Input,
+                                 run: (Input) async throws -> T) async throws -> T {
+        do {
+            async let loaded: Void = load(model)
+            let input = input()
+            try await loaded
+            let made = try await run(input)
+            if !keepLoaded { await unload(model) }
+            return made
         } catch {
-            await matteRunner.unload()
+            if !keepLoaded { await unload(model) }
             throw error
         }
     }
@@ -489,10 +537,7 @@ public final class MaskModels: @unchecked Sendable {
     public func unloadSky() async { await skyRunner.unload() }
 
     public func unloadAll() async {
-        await skyRunner.unload()
-        await waterRunner.unload()
-        await subjectRunner.unload()
-        await matteRunner.unload()
+        for model in BundledMaskModel.allCases { await unload(model) }
     }
 }
 

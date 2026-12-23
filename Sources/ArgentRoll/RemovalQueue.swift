@@ -25,7 +25,12 @@ public final class RemovalQueue: @unchecked Sendable {
     public static let idleUnload: TimeInterval = 120
     public static let silenceLimit: TimeInterval = 10
     public static let developLimit: TimeInterval = 2
-    public static let statePoll: Duration = .milliseconds(50)
+    public static let statePoll: Duration = .milliseconds(10)
+    /// How often a warm engine is looked at, and how often in a row one that has gone is started again: after 2 s, then 8 s
+    /// and 32 s more. One that then stays up for `warmProven` has earned its tries back.
+    public static let warmCheck: TimeInterval = 2
+    public static let warmTries = 3
+    static let warmProven: TimeInterval = 60
 
     public enum Progress: Sendable, Equatable {
         case waiting(RemovalEngineState, forDevelop: Bool)
@@ -52,6 +57,17 @@ public final class RemovalQueue: @unchecked Sendable {
     private var reloads = false
     private var idleTimer: Task<Void, Never>?
     private var idleGeneration = 0
+    private var isWarm = false
+    private var goesWhenDone = false
+    /// The size the next job will likely have: the newest one said, or that of the newest job to have begun. A job given up before
+    /// that says nothing of the next one. The engine hears of it only while no job runs or waits.
+    private var size: (width: Int, height: Int)?
+    private var sizeSaid = 0
+    private var sayings = 0
+    private var keeper: Task<Void, Never>?
+    private var keeperGeneration = 0
+    private var revivals = 0
+    private var revived: TimeInterval = 0
     private var idlers: [CheckedContinuation<Void, Never>] = []
 
     public init(engine: any RemovalEngine, idleUnload: TimeInterval = RemovalQueue.idleUnload,
@@ -65,24 +81,126 @@ public final class RemovalQueue: @unchecked Sendable {
         self.statePoll = statePoll
     }
 
-    deinit { idleTimer?.cancel() }
+    deinit {
+        idleTimer?.cancel()
+        keeper?.cancel()
+    }
 
     public var state: RemovalEngineState { engine.state }
 
     public func noteUse() {
         lock.withLock {
             restartIdleTimer()
-            if isUnloading {
-                reloads = true
-            } else if !isHeld {
-                engine.load()
-            }
+            wake()
         }
     }
 
     public func prepare(width: Int, height: Int) {
-        noteUse()
-        engine.prepare(width: width, height: height)
+        lock.withLock {
+            say((width, height))
+            restartIdleTimer()
+            wake()
+        }
+    }
+
+    /// Has the engine loaded and compiled for a size, and keeps it so until `cool`. A size of nil only loads it.
+    public func warm(size: (width: Int, height: Int)?) {
+        lock.withLock {
+            isWarm = true
+            say(size)
+            restartIdleTimer()
+            wake()
+            keepWarm()
+        }
+    }
+
+    private func say(_ size: (width: Int, height: Int)?) {
+        sayings += 1
+        sizeSaid = sayings
+        self.size = size
+    }
+
+    /// Lets the engine go after the idle time, as any other use does.
+    public func cool() {
+        lock.withLock {
+            guard isWarm else { return }
+            isWarm = false
+            keeperGeneration += 1
+            keeper?.cancel()
+            keeper = nil
+            restartIdleTimer()
+        }
+    }
+
+    /// The memory is wanted now: the engine goes at once, or as soon as the jobs in hand are done.
+    public func unloadForMemory() {
+        lock.withLock {
+            guard !isHeld, !isUnloading else { return }
+            switch engine.state {
+            case .idle, .absent: return
+            case .preparing, .loading, .ready, .running: goesWhenDone = true
+            }
+            goIfDone()
+        }
+    }
+
+    private func goIfDone() {
+        guard goesWhenDone, current == nil, waiting.isEmpty else { return }
+        goesWhenDone = false
+        idleGeneration += 1
+        idleTimer?.cancel()
+        idleTimer = nil
+        wantsUnload = true
+        startServer()
+    }
+
+    private func wake() {
+        if isUnloading {
+            reloads = true
+        } else if !isHeld {
+            engine.load()
+            announce()
+        }
+    }
+
+    /// Not while a job runs or waits: compiling for another size would put out what the job is compiled for.
+    private func announce() {
+        guard !isHeld, !isUnloading, current == nil, waiting.isEmpty, let size else { return }
+        engine.prepare(width: size.width, height: size.height)
+    }
+
+    private func keepWarm() {
+        keeperGeneration += 1
+        let mine = keeperGeneration, clock = clock, first = clock.now() + Self.warmCheck
+        keeper?.cancel()
+        keeper = Task.detached(priority: .utility) { [weak self] in
+            var next = first
+            while (try? await clock.sleep(next)) != nil {
+                guard let then = self?.lookAfterWarmth(mine) else { return }
+                next = then
+            }
+        }
+    }
+
+    private func lookAfterWarmth(_ mine: Int) -> TimeInterval? {
+        lock.withLock {
+            guard mine == keeperGeneration, isWarm else { return nil }
+            let now = clock.now(), soon = now + Self.warmCheck
+            guard !isHeld, !isUnloading, current == nil, waiting.isEmpty else { return soon }
+            switch engine.state {
+            case .idle, .absent:
+                guard revivals < Self.warmTries else { return nil }
+                if revivals > 0, now < revived + Self.warmCheck * pow(4, Double(revivals)) { return soon }
+                revivals += 1
+                revived = now
+                wake()
+                return soon
+            case .preparing, .loading, .ready, .running:
+                if now - revived >= Self.warmProven { revivals = 0 }
+                engine.load()
+                return soon
+            }
+        }
     }
 
     public func run(_ job: RemovalJob, progress: @escaping @Sendable (Progress) -> Void) async throws -> RemovalOutput {
@@ -98,6 +216,8 @@ public final class RemovalQueue: @unchecked Sendable {
         let (serving, flying, watching) = lock.withLock {
             () -> (Task<Void, Never>?, Task<RemovalOutput, any Error>?, RemovalSilenceWatch?) in
             isHeld = true
+            goesWhenDone = false
+            if !isWarm { size = nil }
             return (server, flight, watch)
         }
         watching?.arm(developLimit)
@@ -112,6 +232,7 @@ public final class RemovalQueue: @unchecked Sendable {
         lock.withLock {
             guard isHeld else { return }
             isHeld = false
+            if isWarm { wake() }
             startServer()
         }
     }
@@ -134,6 +255,8 @@ public final class RemovalQueue: @unchecked Sendable {
         private var told: Progress?
         var continuation: CheckedContinuation<RemovalOutput, any Error>?
         var isCancelled = false
+        /// Among the sizes said, so that one said after it was asked for outlives it.
+        var place = 0
 
         init(job: RemovalJob, progress: @escaping @Sendable (Progress) -> Void) {
             self.job = job
@@ -157,6 +280,8 @@ public final class RemovalQueue: @unchecked Sendable {
             let behind = current != nil || !waiting.isEmpty
             entry.continuation = continuation
             waiting.append(entry)
+            sayings += 1
+            entry.place = sayings
             startServer()
             return (false, behind, isHeld)
         }
@@ -190,6 +315,7 @@ public final class RemovalQueue: @unchecked Sendable {
     private func emptied() -> [CheckedContinuation<Void, Never>] {
         guard current == nil, waiting.isEmpty else { return [] }
         restartIdleTimer()
+        if goesWhenDone { goIfDone() } else { announce() }
         defer { idlers = [] }
         return idlers
     }
@@ -199,6 +325,8 @@ public final class RemovalQueue: @unchecked Sendable {
         wantsUnload = false
         let mine = idleGeneration, deadline = clock.now() + idleUnload, clock = clock
         idleTimer?.cancel()
+        idleTimer = nil
+        guard !isWarm else { return }
         idleTimer = Task.detached(priority: .utility) { [weak self] in
             guard (try? await clock.sleep(deadline)) != nil else { return }
             self?.idleElapsed(mine)
@@ -236,13 +364,20 @@ public final class RemovalQueue: @unchecked Sendable {
                     wantsUnload = false
                     if waiting.isEmpty {
                         isUnloading = true
+                        size = nil
                         return .unload
                     }
                 }
                 guard !waiting.isEmpty else { server = nil; return nil }
                 let entry = waiting.removeFirst()
                 current = entry
+                if entry.place > sizeSaid {
+                    size = (entry.job.width, entry.job.height)
+                    sizeSaid = entry.place
+                }
                 engine.load()
+                // Said before the wait for the engine, so that a compile for a size this job does not have gives way to it.
+                engine.prepare(width: entry.job.width, height: entry.job.height)
                 return .run(entry)
             }
             switch work {
@@ -251,7 +386,7 @@ public final class RemovalQueue: @unchecked Sendable {
                 await engine.unload()
                 lock.withLock {
                     isUnloading = false
-                    if reloads, !isHeld { engine.load() }
+                    if reloads { wake() }
                     reloads = false
                 }
             case .run(let entry)?:

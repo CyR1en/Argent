@@ -17,6 +17,21 @@ import Testing
         return String(decoding: try encoder.encode(value), as: UTF8.self)
     }
 
+    @Test func aJobsFileIsReadOnlyWhereItIsOfItsSize() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-job-bytes-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent(RemovalFolder.rawImageFile), bytes = (0..<70_000).map { UInt8(truncatingIfNeeded: $0 &* 31) }
+        #expect(RemovalFolder.bytes(of: file, count: bytes.count) == nil, "there is none")
+        try Data(bytes).write(to: file)
+        #expect(RemovalFolder.bytes(of: file, count: bytes.count) == bytes)
+        for count in [bytes.count - 1, bytes.count + 1, 0, -1, .max] { #expect(RemovalFolder.bytes(of: file, count: count) == nil, "\(count)") }
+        #expect(RemovalFolder.bytes(of: folder, count: 64) == nil, "a folder")
+        let pipe = folder.appendingPathComponent("pipe")
+        try #require(mkfifo(pipe.path, 0o600) == 0)
+        #expect(RemovalFolder.bytes(of: pipe, count: 64) == nil, "nobody writes to it, and nothing waits for that")
+    }
+
     @Test func aRemovalWritesItsSwitchesOnlyWhenTheyAreNotTheDefault() throws {
         let plain = try Self.removal()
         let text = try Self.json(plain)

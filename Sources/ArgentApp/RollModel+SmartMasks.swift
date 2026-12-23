@@ -131,6 +131,7 @@ extension RollModel {
         guard !maskModels.isRunning, !isRemovingMaskModels else { return }
         isRemovingMaskModels = true
         maskModelsRemovalError = nil
+        readiness.refresh()
         let task = Task { @MainActor in
             await maskModelStagingSweep?.value
             guard !maskModels.isRunning else { return }

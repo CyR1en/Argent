@@ -56,10 +56,11 @@ enum ObjectClearRun {
         guard let attentionLatent = ObjectClear.attentionBytes(seen, latentWidth: w, latentHeight: h) else {
             throw ObjectClearError.failed("the UNet's attention map is flat: the call failed")
         }
-        let decoded = try await networks.decode(latents.map { ObjectClear.half($0 / ObjectClear.scaling) }, width: width, height: height)
+        async let prepared = AttentionGuidedFusion.prepare(original: image, attention: attentionLatent, width: width, height: height)
+        async let attention = AttentionGuidedFusion.resizeBicubic(attentionLatent, width: w, height: h, toWidth: width, toHeight: height)
+        let decoded = try await networks.decode(ObjectClear.decoderLatents(latents), width: width, height: height)
         let generated = ObjectClear.pictureBytes(decoded, width: width, height: height)
-        let fused = AttentionGuidedFusion.fuse(original: image, removed: generated, attention: attentionLatent, width: width, height: height)
-        let attention = AttentionGuidedFusion.resizeBicubic(attentionLatent, width: w, height: h, toWidth: width, toHeight: height)
-        return Result(fused: fused, attention: attention, attentionLatent: attentionLatent, generated: generated)
+        let fused = AttentionGuidedFusion.fuse(await prepared, removed: generated)
+        return Result(fused: fused, attention: await attention, attentionLatent: attentionLatent, generated: generated)
     }
 }

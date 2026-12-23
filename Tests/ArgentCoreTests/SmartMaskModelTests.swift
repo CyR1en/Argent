@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import ImageIO
 import Metal
+import Synchronization
 import Testing
 @testable import ArgentCore
 
@@ -159,6 +160,34 @@ enum SmartMaskFixtures {
         #expect(Set(ModelSquare.areaResize(flat, width: 2560, height: 1707, toWidth: 756, height: 504)) == [77])
     }
 
+    /// OpenCV's INTER_AREA as it is written down: every row shrunk across, then the rows down, each addition in the table's order.
+    @Test func areaResizeIsTheTwoPassesOverAWholePicture() {
+        var generator = SystemRandomNumberGenerator()
+        for (w, h, toW, toH, bytesPerPixel) in [(257, 171, 103, 69, 4), (171, 257, 69, 103, 4), (37, 23, 16, 9, 3), (8, 8, 16, 16, 3), (30, 20, 30, 20, 4), (64, 1, 9, 1, 4)] {
+            let bytesPerRow = w * bytesPerPixel + 5
+            let source = (0..<(bytesPerRow * h)).map { _ in UInt8.random(in: 0...255, using: &generator) }
+            var rows = [Float](repeating: 0, count: h * toW * 3), sums = [Float](repeating: 0, count: toH * toW * 3)
+            for y in 0..<h { for t in ModelSquare.areaTable(srcSize: w, dstSize: toW) { for c in 0..<3 {
+                rows[(y * toW + t.dst) * 3 + c] += t.alpha * Float(source[y * bytesPerRow + t.src * bytesPerPixel + c])
+            } } }
+            for t in ModelSquare.areaTable(srcSize: h, dstSize: toH) { for i in 0..<(toW * 3) { sums[t.dst * toW * 3 + i] += t.alpha * rows[t.src * toW * 3 + i] } }
+            let expected = sums.map { UInt8(min(max($0.rounded(.toNearestOrEven), 0), 255)) }
+            let resized = source.withUnsafeBytes {
+                ModelSquare.areaResize($0, width: w, height: h, bytesPerPixel: bytesPerPixel, bytesPerRow: bytesPerRow, toWidth: toW, height: toH)
+            }
+            #expect(resized == expected, "\(w) × \(h) to \(toW) × \(toH)")
+        }
+    }
+
+    @Test func aPlaneIsCroppedFromAmongOthers() {
+        let layout = ModelSquareLayout(side: 8, contentWidth: 3, contentHeight: 4, originX: 2, originY: 1)
+        let planes = (0..<192).map { Float($0) }
+        for k in 0..<3 {
+            let expected = (0..<12).map { Float(k * 64 + ($0 / 3 + 1) * 8 + $0 % 3 + 2) }
+            #expect(ModelSquare.crop(planes, plane: k, planeSide: 8, layout: layout) == expected)
+        }
+    }
+
     @Test func cropAndResampleReadTheContentOnly() {
         let layout = ModelSquareLayout(side: 8, contentWidth: 8, contentHeight: 4, originX: 0, originY: 2)
         let plane: [Float] = (0..<64).map { (i: Int) -> Float in Float(i / 8) }
@@ -168,6 +197,67 @@ enum SmartMaskFixtures {
         let rows = ModelSquare.resample(quarter, planeSide: 2, layout: layout, toWidth: 2, height: 2)
         #expect(rows == [0.25, 0.25, 0.75, 0.75])
         #expect(Set(ModelSquare.resample([Float](repeating: 0.3, count: 4), planeSide: 2, layout: layout, toWidth: 5, height: 3)) == [0.3])
+    }
+}
+
+/// Each loop over a plane against the plain form it stands for, on values chosen to round and on random bits.
+@Suite struct MaskPlanesTests {
+    static let edges: [Float] = [0, -0.0, 1, -1, 0.5, 0.49999997, 0.6, (0.6 as Float).nextDown, (0.6 as Float).nextUp, 0.5 / 255, 1.5 / 255, 2.5 / 255, 2, 300,
+                                 .leastNonzeroMagnitude, -.leastNonzeroMagnitude, .leastNormalMagnitude, 65504, 65519.996, 65520, 1e10, .infinity, -.infinity, .nan, -.nan,
+                                 Float(bitPattern: 0x7F80_0001), Float(bitPattern: 0xFFC1_2345), 2.9802322e-8, 2.980233e-8, 8.940697e-8, 1.00048828125, 1.00146484375]
+    static let halves = (0...UInt16.max).map { Float16(bitPattern: $0) }
+
+    static func bits(_ values: [Float]) -> [UInt32] { values.map(\.bitPattern) }
+
+    @Test func everyHalfWidensAsItDoesAlone() throws {
+        let array = NDArray(scalars: Self.halves, shape: [4, 128, 128])
+        #expect(Self.bits(try MaskModelError.flatten(array)) == Self.halves.map { Float($0).bitPattern })
+    }
+
+    @Test func anOutputWithPaddedOrSpacedRowsIsReadInItsOwnOrder() throws {
+        for strides in [[15, 5, 1], [32, 8, 1], [30, 10, 2], [100, 5, 1]] {
+            var array = NDArray(shape: [2, 3, 5], scalarType: .float16, strides: strides)
+            array.mutableView(as: Float16.self).withUnsafeMutablePointer { pointer, _, _ in
+                for z in 0..<2 { for y in 0..<3 { for x in 0..<5 { let at: Int = z * strides[0] + y * strides[1] + x * strides[2]; pointer[at] = Float16(z * 100 + y * 10 + x) } } }
+            }
+            let expected = (0..<30).map { (i: Int) -> Float in
+                let z = i / 15, y = i / 5 % 3, x = i % 5
+                return Float(z * 100 + y * 10 + x)
+            }
+            #expect(try MaskModelError.flatten(array) == expected, "strides \(strides)")
+        }
+    }
+
+    @Test func aDigestHashesTheHalvesEachFloatRoundsTo() {
+        var generator = SystemRandomNumberGenerator()
+        var plane = Self.edges + (0..<40_003).map { _ in Float(bitPattern: UInt32.random(in: 0...UInt32.max, using: &generator)) }
+        for half in Self.halves where half.isFinite {
+            let value = Float(half)
+            plane += [value, value.nextUp, value.nextDown, (value + Float(half.nextUp)) / 2]
+        }
+        func plain(_ halves: [[Float]], _ floats: [[Float]]) -> String {
+            var hash = SHA256()
+            for plane in halves { plane.map { Float16($0) }.withUnsafeBytes { hash.update(bufferPointer: $0) } }
+            for plane in floats { plane.withUnsafeBytes { hash.update(bufferPointer: $0) } }
+            return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        }
+        #expect(MaskModelError.digest(of: [plane, Self.edges]) == plain([plane, Self.edges], []))
+        #expect(MaskModelError.digest(ofHalves: [plane], thenFloats: [Self.edges]) == plain([plane], [Self.edges]))
+    }
+
+    @Test func oneValueThatIsNotFiniteIsFoundWhereverItIs() {
+        for count in [1, 2, 8, 33] {
+            for edge in Self.edges {
+                var values = [Float](repeating: 1, count: count)
+                values[count - 1] = edge
+                #expect(MaskPlanes.areFinite(values) == edge.isFinite, "\(edge) last of \(count)")
+            }
+        }
+        #expect(MaskPlanes.areFinite([]))
+    }
+
+    @Test func aWholeNumberBecomesItsByte() {
+        for code in 0...255 { #expect(MaskPlanes.byte(Float(code)) == UInt8(code)) }
     }
 }
 
@@ -239,6 +329,62 @@ enum SmartMaskFixtures {
         #expect(throws: MaskInputError.decodeTooSmall(longSide: 2190)) { try MaskInputPictureMaker(gpu: gpu).make(from: small) }
     }
 
+    /// Every half there is, against the rounding a CPU gives it: 255 times the value, half to even, held to a byte, and 0 for
+    /// what is not a number.
+    @Test(arguments: [3, 4])
+    func theGPUGivesEveryHalfTheCodeTheCPUDoes(channels: Int) throws {
+        let gpu = try GPU(maxIdlePoolBytes: 0), maker = try MaskInputPictureMaker(gpu: gpu)
+        let side = 256, texture = try gpu.makeTexture(width: side, height: side)
+        var halves = [UInt16](repeating: 0, count: side * side * 4)
+        for i in 0..<(side * side) {
+            halves[i * 4] = UInt16(i); halves[i * 4 + 1] = UInt16(65535 - i); halves[i * 4 + 2] = UInt16(i) ^ 0x8000
+        }
+        halves.withUnsafeBytes { texture.replace(region: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: side * 8) }
+        let codes = try maker.buffer(side * side * channels)
+        try maker.run { try maker.encodeCodes(of: texture, channels: channels, to: codes, into: $0) }
+        let made = [UInt8](UnsafeRawBufferPointer(start: codes.contents(), count: codes.length))
+        var expected = [UInt8](repeating: 255, count: made.count)
+        for y in 0..<side {
+            for x in 0..<side {
+                for c in 0..<3 {
+                    let v = Float(Float16(bitPattern: halves[((side - 1 - y) * side + x) * 4 + c])) * 255
+                    expected[(y * side + x) * channels + c] = v.isNaN ? 0 : UInt8(min(max(v.rounded(.toNearestOrEven), 0), 255))
+                }
+            }
+        }
+        #expect(made == expected)
+    }
+
+    @Test func theMedianLuminanceOfAnyHalvesIsTheCPUs() throws {
+        let gpu = try GPU(maxIdlePoolBytes: 0), maker = try MaskInputPictureMaker(gpu: gpu)
+        func median(_ pixels: [SIMD3<Float16>], width: Int) throws -> (gpu: Float?, cpu: Float?) {
+            let texture = try gpu.makeTexture(width: width, height: pixels.count / width)
+            var halves = [Float16](repeating: 1, count: pixels.count * 4)
+            for (i, pixel) in pixels.enumerated() { for c in 0..<3 { halves[i * 4 + c] = pixel[c] } }
+            halves.withUnsafeBytes {
+                texture.replace(region: MTLRegionMake2D(0, 0, width, pixels.count / width), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: width * 8)
+            }
+            var luma = pixels.map { 0.2627 * Float($0.x) + 0.6780 * Float($0.y) + 0.0593 * Float($0.z) }
+            return (try maker.medianLuminance(of: texture), luma.contains { $0.isNaN } ? nil : LowLightRule.median(&luma))
+        }
+        var state: UInt64 = 42
+        func bits() -> UInt16 {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return UInt16(truncatingIfNeeded: state >> 48)
+        }
+        func finite() -> Float16 { let v = Float16(bitPattern: bits()); return v.isFinite ? v : 0.18 }
+        for count in [101, 102, 64 * 1001, 64 * 1001 + 1001] {
+            let found = try median((0..<count).map { _ in SIMD3(finite(), finite(), finite()) }, width: count > 1001 ? 1001 : count)
+            #expect(found.gpu?.bitPattern == found.cpu?.bitPattern && found.gpu != nil, "\(count) pixels: \(found)")
+        }
+        let tiny = try median((0..<100).map { SIMD3(Float16(bitPattern: UInt16($0)), Float16(bitPattern: UInt16($0 / 2)), -Float16(bitPattern: UInt16($0))) }, width: 10)
+        #expect(tiny.gpu?.bitPattern == tiny.cpu?.bitPattern && tiny.gpu != nil, "the smallest halves: \(tiny)")
+        let flat = try median([SIMD3<Float16>](repeating: SIMD3(0.18, 0.18, 0.18), count: 90_000), width: 300)
+        #expect(flat.gpu?.bitPattern == flat.cpu?.bitPattern && flat.gpu != nil)
+        #expect(try median([SIMD3(1, 1, 1), SIMD3(1, .nan, 1), SIMD3(1, 1, 1)], width: 3).gpu == nil)
+        #expect(try median([SIMD3(.infinity, 1, 1), SIMD3(.infinity, 1, 1), SIMD3(1, 1, 1)], width: 3).gpu == nil)
+    }
+
     @Test(arguments: [(1500, 1101), (1501, 1101), (700, 300)])
     func theMedianLuminanceIsTheWholeDecodes(w: Int, h: Int) throws {
         let gpu = try GPU(maxIdlePoolBytes: 0)
@@ -258,8 +404,8 @@ enum SmartMaskFixtures {
             0.2627 * Float(halves[i * 4]) + 0.6780 * Float(halves[i * 4 + 1]) + 0.0593 * Float(halves[i * 4 + 2])
         }
         let whole = try #require(LowLightRule.median(&luma))
-        #expect(w * h > MaskInputPictureMaker.medianStripTexels || h < 400, "the larger ones span several strips")
-        #expect(MaskInputPictureMaker.medianLuminance(of: texture)?.bitPattern == whole.bitPattern)
+        let maker = try MaskInputPictureMaker(gpu: gpu)
+        #expect(try maker.medianLuminance(of: texture)?.bitPattern == whole.bitPattern)
         #expect(whole > 0.05 && whole < 0.6)
     }
 
@@ -350,11 +496,12 @@ enum SmartMaskFixtures {
         let ledgerFile = folder.appendingPathComponent("Support/Mask models.json")
         let models = MaskModels(directory: folder, ledgerFile: ledgerFile)
         #expect(models.needsPreparation)
-        func write(build: String, skyFile: String) throws {
+        func write(build: String, skyFile: String, unfinished: BundledMaskModel? = nil) throws {
             var ledger = MaskModels.Ledger()
             for model in BundledMaskModel.allCases {
                 ledger.models[model.rawValue] = .init(fileSHA256: model == .sky ? skyFile : try models.identity(of: model).fileSHA256,
-                                                      osBuild: build, options: "default", bookmark: Data(), prepared: Date())
+                                                      osBuild: build, options: "default", bookmark: Data(), prepared: Date(),
+                                                      isUnfinished: model == unfinished ? true : nil)
             }
             try FileManager.default.createDirectory(at: ledgerFile.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(ledger).write(to: ledgerFile)
@@ -362,11 +509,35 @@ enum SmartMaskFixtures {
         let skyFile = try models.identity(of: .sky).fileSHA256
         try write(build: MaskModels.osBuild, skyFile: skyFile)
         #expect(!models.needsPreparation)
+        #expect(try !String(contentsOf: ledgerFile, encoding: .utf8).contains("isUnfinished"), "written as an earlier Argent reads it")
+        try write(build: MaskModels.osBuild, skyFile: skyFile, unfinished: .matte)
+        #expect(models.needsPreparation, "its first call failed")
         try write(build: "1A1", skyFile: skyFile)
         #expect(models.needsPreparation)
         try write(build: MaskModels.osBuild, skyFile: String(repeating: "0", count: 64))
         #expect(models.needsPreparation)
         #expect(MaskModels.osBuild.count >= 5 && MaskModels.osBuild != "unknown")
+    }
+
+    @Test func anAskerHearsNothingOlderThanWhatItHasHeard() {
+        let heard = Mutex<[Double]>([])
+        let asker = MaskModels.Asker(progress: { progress in heard.withLock { $0.append(progress.fraction) } }, stopped: { false })
+        func told(_ place: Int) -> MaskModels.Told { .init(progress: .init(step: .done, fraction: Double(place)), place: place) }
+        for place in [2, 1, 2, 3, 0, 5] { asker.tell(told(place)) }
+        #expect(heard.withLock { $0 } == [2, 3, 5])
+        DispatchQueue.concurrentPerform(iterations: 200) { asker.tell(told(6 + $0)) }
+        let all = heard.withLock { $0 }
+        #expect(all == all.sorted() && all.last == 205)
+    }
+
+    @Test func aPreparationNobodyWantsEndsBeforeItsNextModel() async throws {
+        let folder = try Self.fakeModels()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let models = MaskModels(directory: folder, ledgerFile: folder.appendingPathComponent("ledger.json"))
+        await #expect(throws: CancellationError.self) { try await models.prepare(stopped: { true }) }
+        #expect(models.needsPreparation && !FileManager.default.fileExists(atPath: models.ledgerFile.path))
+        await #expect("the next asker's own, which meets files Core AI cannot read") { try await models.prepare() } throws: { !($0 is CancellationError) }
+        #expect(models.needsPreparation)
     }
 
     @Test func thePinsAreTheRecipes() throws {
@@ -515,6 +686,19 @@ struct MaskModelCanaryTests {
         print("MEASURE EoMT canary \(maps.digest), \(String(format: "%.3f", mapsAgain.seconds)) s warm")
         #expect(maps.digest == BundledMaskModel.water.canarySHA256 && mapsAgain.digest == maps.digest)
         #expect(maps.water.allSatisfy { $0 < 0.5 })
+    }
+
+    @Test func aModelLoadedByManyAtOnceIsLoadedOnceAndLetGoOnce() async throws {
+        let support = try SmartMaskFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let models = MaskModels(directory: SmartMaskFixtures.models, ledgerFile: support.appendingPathComponent("ledger.json"))
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<4 { group.addTask { try await models.load(.matte) } }
+            try await group.waitForAll()
+        }
+        #expect(await models.isLoaded(.matte))
+        await models.unload(.matte)
+        #expect(await !models.isLoaded(.matte))
     }
 }
 

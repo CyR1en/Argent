@@ -30,6 +30,13 @@ import Vision
 /// - **A click takes 57 to 63 ms and a refinement 10 to 18 ms** at 2560 pixels on a quiet machine, at any of the three
 ///   quality levels, which is why the level is left at the request's own, `balanced`: `fast` returns a 256-pixel mask, and
 ///   `accurate` cost the same and chose differently where a click was ambiguous, not visibly better.
+/// - **An app's first request takes seconds, once.** macOS compiles the model for each app and keeps it in the app's own cache
+///   folder, by the build of macOS: 2.6 s under a name nothing had used, and 0.16 s for the first request of its next process.
+///   A process that has made one is not cold again (80 ms after twelve idle minutes), and a picture of 64 pixels pays as much
+///   as a large one, so `warm` makes one request a process. The model holds about 160 MB from then on (2026-12-22).
+/// - **A click cannot keep the picture's encoding and stay the same click.** One handler kept for the picture encodes it again
+///   each time (56 ms against 61), and a request made to refine at once, by giving it its seed as an included point too, took
+///   13 ms and selected something else.
 ///
 /// No request here is given a compute device. Forcing one on this request killed the masking research's process with SIGKILL
 /// (docs/masking-plan.md, R2), and Vision already runs it on the GPU, the only device it lists for it on this Mac.
@@ -154,6 +161,38 @@ public struct ObjectSelector: Sendable {
         "Snap to Object needs a model macOS could not download. \(error.localizedDescription)"
     }
 
+    /// Pays the process's first request, so that the first click answers as later ones do. Any picture does. It never asks for the
+    /// model to be downloaded, and says nothing where it fails: the click that wants the model says why it cannot be had. It gives
+    /// way to a selection, and one made while it runs waits only for what it would have had to pay for itself. True once a request
+    /// of this process has succeeded, whoever made it.
+    @discardableResult
+    public func warm(in picture: CGImage) async -> Bool {
+        guard !Task.isCancelled, Self.mayWarm(await Self.keeper.assetStatus) else { return false }
+        return (try? await Turns.shared.takeFirst {
+            _ = try await Self.perform(GenerateIterativeSegmentationRequest(seedPoint: NormalizedPoint(x: 0.5, y: 0.5)), on: picture)
+        }) ?? false
+    }
+
+    /// Not begun for a caller that has given up, and once begun, waited for to its end. A cancelled request returns at once while its
+    /// work goes on, and leaves the process refining the wrong picture: of six selections made as one was cancelled, four came
+    /// back as 25,860 pixels where 173,068 were right (2026-12-22). So it runs in a task of its own, which no caller cancels.
+    private static func perform(_ request: GenerateIterativeSegmentationRequest, on picture: CGImage) async throws -> PixelBufferObservation? {
+        try Task.checkCancellation()
+        return try await uncancelled { try await request.perform(on: picture, orientation: .up) }
+    }
+
+    static func uncancelled<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await Task { try await work() }.value
+    }
+
+    static func mayWarm(_ status: DownloadableAssetsRequestStatus) -> Bool {
+        switch status {
+        case .ready, .notReady: return true
+        case .downloading, .error: return false
+        @unknown default: return false
+        }
+    }
+
     public func select(_ prompt: Prompt, excluded: [(x: Float, y: Float)] = [], in picture: CGImage) async throws -> RemovalPipeline.Selection {
         let asked = try Self.asked(prompt, excluded: excluded, reading: strokes)
         let availability = await availability()
@@ -173,13 +212,13 @@ public struct ObjectSelector: Sendable {
                 // The seed alone first: only that run encodes the picture, and the points refine what it finds. Performing a
                 // request once more than this refines its own answer again, so there is no third run. The picture is upright,
                 // as every picture the masks are given is.
-                let seeded = try await request.perform(on: picture, orientation: .up)
+                let seeded = try await Self.perform(request, on: picture)
                 if asked.included.isEmpty && asked.excluded.isEmpty {
                     observation = seeded
                 } else {
                     for point in asked.included { try request.addIncludedPoint(point) }
                     for point in asked.excluded { try request.addExcludedPoint(point) }
-                    observation = try await request.perform(on: picture, orientation: .up)
+                    observation = try await Self.perform(request, on: picture)
                 }
             } catch {
                 throw Failure.request(error.localizedDescription)
@@ -459,6 +498,7 @@ private actor Turns {
 
     private var taken = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var hasRun = false
 
     func take<T: Sendable>(_ work: @Sendable () async throws -> T) async rethrows -> T {
         // An actor lets another caller in at every wait, so the turn is held by hand and handed to the next in line.
@@ -467,9 +507,23 @@ private actor Turns {
         } else {
             taken = true
         }
-        defer {
-            if waiting.isEmpty { taken = false } else { waiting.removeFirst().resume() }
-        }
-        return try await work()
+        defer { end() }
+        let made = try await work()
+        hasRun = true
+        return made
+    }
+
+    /// Only while no request of this process has run and none is running. Says whether one has.
+    func takeFirst(_ work: @Sendable () async throws -> Void) async rethrows -> Bool {
+        guard !taken, !hasRun else { return hasRun }
+        taken = true
+        defer { end() }
+        try await work()
+        hasRun = true
+        return true
+    }
+
+    private func end() {
+        if waiting.isEmpty { taken = false } else { waiting.removeFirst().resume() }
     }
 }

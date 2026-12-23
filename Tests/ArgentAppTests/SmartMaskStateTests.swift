@@ -30,7 +30,8 @@ final class SessionSmartEngine: SmartMaskEngine, @unchecked Sendable {
         if let failure = lock.withLock({ failure }) { throw failure }
         return (lock.withLock { answers[kind] } ?? .seed(Self.seed(kind)), Self.maskFrame)
     }
-    func unloadSky() async -> Bool { false }
+    var unloads = 0
+    func unloadSky() async -> Bool { lock.withLock { unloads += 1 }; return false }
     func releasePictures() {}
 
     func release() {

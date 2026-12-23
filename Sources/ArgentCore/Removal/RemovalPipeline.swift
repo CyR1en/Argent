@@ -136,8 +136,17 @@ public enum RemovalPipeline {
                                        frameHeight: plan.frameHeight,
                                        face: redrawnFace(faces, changed: changed, object: job.mask, width: width, height: height, plan: plan),
                                        made: made, growth: maskGrowth)
-        let limit = Float(Float16.greatestFiniteMagnitude)
-        return try RemovalPatch(box: plan.box, width: width, height: height, rgb: fill.map { Float16(min(max($0, -limit), limit)) },
+        return try RemovalPatch(box: plan.box, width: width, height: height, rgb: halves(fill),
                                 objectAlpha: objectAlpha, effectsAlpha: effectsAlpha, notes: notes)
+    }
+
+    static func halves(_ fill: [Float]) -> [Float16] {
+        let limit = Float(Float16.greatestFiniteMagnitude)
+        return made(fill.count) { out in
+            fill.withUnsafeBufferPointer { fill in
+                nonisolated(unsafe) let fill = fill, out = out
+                inBands(fill.count) { for i in $0 { out[i] = Float16(min(max(fill[i], -limit), limit)) } }
+            }
+        }
     }
 }

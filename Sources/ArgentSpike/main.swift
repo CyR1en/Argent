@@ -46,6 +46,7 @@ func usage() -> Never {
            argent-spike cull FOLDER | --scores FILE [cull options]
            argent-spike bracket-synth SAMPLE.ARW FOLDER [bracket options]
            argent-spike merge FOLDER | FILE.ARW ... [merge options]
+           argent-spike ready masks | render | snap | crop | helper [ready options]
            (argent-spike merge --help for the last two)
 
     options:
@@ -505,6 +506,15 @@ if CommandLine.arguments.dropFirst().first == "cull" { cull(Array(CommandLine.ar
 if CommandLine.arguments.dropFirst().first == "copy" { copyKeepers(Array(CommandLine.arguments.dropFirst(2))) }
 if CommandLine.arguments.dropFirst().first == "bracket-synth" { bracketSynth(Array(CommandLine.arguments.dropFirst(2))) }
 if CommandLine.arguments.dropFirst().first == "merge" { mergeBracket(Array(CommandLine.arguments.dropFirst(2))) }
+if CommandLine.arguments.dropFirst().first == "ready" {
+    do {
+        try await ReadyBench.run(Array(CommandLine.arguments.dropFirst(2)))
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("error: \(error)\n".utf8))
+        exit(1)
+    }
+}
 let options = parse(CommandLine.arguments)
 let light: ManualAdjustments
 do {

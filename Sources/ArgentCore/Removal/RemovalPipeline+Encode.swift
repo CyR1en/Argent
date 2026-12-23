@@ -55,7 +55,12 @@ extension RemovalPipeline {
     static func resized(_ rgb: [Float16], width: Int, height: Int, to size: (width: Int, height: Int), wholePixels: Bool = false) -> [Float] {
         let nw = size.width, nh = size.height
         if nw >= width && nh >= height {
-            return enlarged(rgb.map { Float($0).isFinite ? Float($0) : 0 }, width: width, height: height, channels: 3, to: size)
+            return enlarged(made(rgb.count) { finite in
+                rgb.withUnsafeBufferPointer { rgb in
+                    nonisolated(unsafe) let rgb = rgb, finite = finite
+                    inBands(rgb.count) { for i in $0 { finite[i] = rgb[i].isFinite ? Float(rgb[i]) : 0 } }
+                }
+            }, width: width, height: height, channels: 3, to: size)
         }
         guard wholePixels else { return areaMean(rgb, width: width, height: height, to: size) }
         let sx = Float(width) / Float(nw), sy = Float(height) / Float(nh)
@@ -139,11 +144,11 @@ extension RemovalPipeline {
 
     static func enlarged(_ values: [Float], width: Int, height: Int, channels c: Int, to size: (width: Int, height: Int)) -> [Float] {
         let nw = size.width, nh = size.height
-        var out = [Float](repeating: 0, count: nw * nh * c)
         let sx = Float(width) / Float(nw), sy = Float(height) / Float(nh)
-        values.withUnsafeBufferPointer { source in
-            out.withUnsafeMutableBufferPointer { out in
-                for y in 0..<nh {
+        return made(nw * nh * c) { out in
+            values.withUnsafeBufferPointer { source in
+                nonisolated(unsafe) let source = source, out = out
+                inBands(nh, each: nw * c) { for y in $0 {
                     let fy = min(max((Float(y) + 0.5) * sy - 0.5, 0), Float(height - 1))
                     let y0 = Int(fy), y1 = min(y0 + 1, height - 1), wy = fy - Float(y0)
                     for x in 0..<nw {
@@ -157,33 +162,31 @@ extension RemovalPipeline {
                             out[to + k] = top * (1 - wy) + bottom * wy
                         }
                     }
-                }
+                } }
             }
         }
-        return out
     }
 
     static func encoded(_ rgb: [Float], gain: Float) -> [UInt8] {
         let white = shoulderWhite * shoulderWhite
-        func byte(_ light: Float) -> UInt8 {
+        @Sendable func byte(_ light: Float) -> UInt8 {
             // Past ten thousand the curve is white whatever the value, and this keeps an infinity from becoming no number.
             let x = light > 0 ? min(light, 1e4) : 0
             let y = x * (1 + x / white) / (1 + x)
             let s = y <= 0.0031308 ? 12.92 * y : 1.055 * powf(y, 1 / 2.4) - 0.055
             return UInt8(min(max(s, 0), 1) * 255 + 0.5)
         }
-        var out = [UInt8](repeating: 0, count: rgb.count)
-        rgb.withUnsafeBufferPointer { rgb in
-            out.withUnsafeMutableBufferPointer { out in
-                for p in stride(from: 0, to: rgb.count, by: 3) {
-                    let r = rgb[p], g = rgb[p + 1], b = rgb[p + 2]
+        return made(rgb.count) { out in
+            rgb.withUnsafeBufferPointer { rgb in
+                nonisolated(unsafe) let rgb = rgb, out = out
+                inBands(rgb.count / 3, each: 3) { for i in $0 {
+                    let p = i * 3, r = rgb[p], g = rgb[p + 1], b = rgb[p + 2]
                     out[p] = byte((1.6605 * r - 0.5876 * g - 0.0728 * b) * gain)
                     out[p + 1] = byte((-0.1246 * r + 1.1329 * g - 0.0083 * b) * gain)
                     out[p + 2] = byte((-0.0182 * r - 0.1006 * g + 1.1187 * b) * gain)
-                }
+                } }
             }
         }
-        return out
     }
 
     static func decoded(_ image: [UInt8], gain: Float) -> [Float] {
@@ -193,18 +196,17 @@ extension RemovalPipeline {
             let y = min(s <= 0.04045 ? s / 12.92 : powf((s + 0.055) / 1.055, 2.4), 0.999)
             return white / 2 * (-(1 - y) + ((1 - y) * (1 - y) + 4 * y / white).squareRoot()) / gain
         }
-        var out = [Float](repeating: 0, count: image.count)
-        image.withUnsafeBufferPointer { image in
-            out.withUnsafeMutableBufferPointer { out in
-                for p in stride(from: 0, to: image.count, by: 3) {
-                    let r = light[Int(image[p])], g = light[Int(image[p + 1])], b = light[Int(image[p + 2])]
+        return made(image.count) { out in
+            image.withUnsafeBufferPointer { image in
+                nonisolated(unsafe) let image = image, out = out
+                inBands(image.count / 3, each: 3) { for i in $0 {
+                    let p = i * 3, r = light[Int(image[p])], g = light[Int(image[p + 1])], b = light[Int(image[p + 2])]
                     out[p] = 0.6274 * r + 0.3293 * g + 0.0433 * b
                     out[p + 1] = 0.0691 * r + 0.9195 * g + 0.0114 * b
                     out[p + 2] = 0.0164 * r + 0.0880 * g + 0.8956 * b
-                }
+                } }
             }
         }
-        return out
     }
 
     static func resampled(_ mask: [UInt8], width: Int, height: Int, to size: (width: Int, height: Int)) -> [UInt8] {
@@ -235,7 +237,8 @@ extension RemovalPipeline {
         var rows = [UInt8](repeating: 0, count: mask.count), out = rows
         mask.withUnsafeBufferPointer { mask in
             rows.withUnsafeMutableBufferPointer { rows in
-                for y in 0..<height {
+                nonisolated(unsafe) let mask = mask, rows = UnsafeMutableBufferPointer(rebasing: rows[...])
+                inBands(height, each: width) { for y in $0 {
                     var away = reach + 1
                     for x in 0..<width {
                         away = mask[y * width + x] >= 128 ? 0 : min(away + 1, reach + 1)
@@ -246,18 +249,24 @@ extension RemovalPipeline {
                         away = mask[y * width + x] >= 128 ? 0 : min(away + 1, reach + 1)
                         if away <= reach { rows[y * width + x] = 255 }
                     }
-                }
+                } }
                 out.withUnsafeMutableBufferPointer { out in
-                    for x in 0..<width {
-                        var away = reach + 1
-                        for y in 0..<height {
-                            away = rows[y * width + x] != 0 ? 0 : min(away + 1, reach + 1)
-                            if away <= reach { out[y * width + x] = 255 }
-                        }
-                        away = reach + 1
-                        for y in stride(from: height - 1, through: 0, by: -1) {
-                            away = rows[y * width + x] != 0 ? 0 : min(away + 1, reach + 1)
-                            if away <= reach { out[y * width + x] = 255 }
+                    nonisolated(unsafe) let out = UnsafeMutableBufferPointer(rebasing: out[...])
+                    let limit = Int32(reach + 1)
+                    inBands(width, each: height) { columns in
+                        withUnsafeTemporaryAllocation(of: Int32.self, capacity: columns.count) { away in
+                            func pass(_ y: Int) {
+                                let from = rows.baseAddress! + y * width + columns.lowerBound, to = out.baseAddress! + y * width + columns.lowerBound
+                                for x in 0..<columns.count {
+                                    let near = from[x] != 0 ? 0 : min(away[x] &+ 1, limit)
+                                    away[x] = near
+                                    to[x] |= near < limit ? 255 : 0
+                                }
+                            }
+                            away.initialize(repeating: limit)
+                            for y in 0..<height { pass(y) }
+                            away.update(repeating: limit)
+                            for y in stride(from: height - 1, through: 0, by: -1) { pass(y) }
                         }
                     }
                 }

@@ -64,13 +64,12 @@ extension RemoveCoverage {
         guard other.width != width || other.height != height else { return other.values }
         var values = [UInt8](repeating: 0, count: width * height)
         let width = width, height = height
+        let columns = (0..<width).map { min(other.width - 1, (2 * $0 + 1) * other.width / (2 * width)) }
         values.withUnsafeMutableBufferPointer { out in
             other.values.withUnsafeBufferPointer { source in
                 for y in 0..<height {
                     let row = min(other.height - 1, (2 * y + 1) * other.height / (2 * height)) * other.width
-                    for x in 0..<width {
-                        out[y * width + x] = source[row + min(other.width - 1, (2 * x + 1) * other.width / (2 * width))]
-                    }
+                    for x in 0..<width { out[y * width + x] = source[row + columns[x]] }
                 }
             }
         }

@@ -73,6 +73,8 @@ private enum Make {
         #expect(Make.rgb(picture.image) == Make.rgb(rgbx))
         #expect(picture.bytes.enumerated().allSatisfy { $0.offset % 4 != 3 || $0.element == 255 })
         #expect(picture.image.bitsPerComponent == 8 && picture.image.colorSpace?.name == CGColorSpace.sRGB)
+        let again = try AppleSegmentation.Picture(picture.image)
+        #expect(again.image === picture.image && again.sha256 == picture.sha256, "a picture already on the path is not drawn again")
         let rgb = Make.rgb(rgbx)
         var bgra = [UInt8](repeating: 255, count: 61 * 37 * 4)
         for i in 0..<(61 * 37) { bgra[i * 4] = rgb[i * 3 + 2]; bgra[i * 4 + 1] = rgb[i * 3 + 1]; bgra[i * 4 + 2] = rgb[i * 3] }
@@ -87,6 +89,17 @@ private enum Make {
         let once = try AppleSegmentation.Picture(p3), twice = try AppleSegmentation.Picture(p3)
         #expect(once.sha256 == twice.sha256 && once.sha256 != picture.sha256 && once.image.bitsPerComponent == 8)
         #expect(picture.sha256.count == 64 && RasterID(hex: picture.sha256) != nil)
+    }
+
+    @Test func warmingChangesNothingThatIsFound() throws {
+        let picture = try Make.picture()
+        let subject = try AppleSegmentation.subject(picture, source: Make.source), person = try AppleSegmentation.person(picture, source: Make.source)
+        let water = try AppleSegmentation.waterScore(picture)
+        AppleSegmentation.warm()
+        let subjectAgain = try AppleSegmentation.subject(picture, source: Make.source), personAgain = try AppleSegmentation.person(picture, source: Make.source)
+        #expect(subjectAgain.seed?.raster == subject.seed?.raster && subjectAgain.provenance == subject.provenance)
+        #expect(personAgain.seed?.raster == person.seed?.raster && personAgain.provenance == person.provenance)
+        #expect(try AppleSegmentation.waterScore(picture) == water)
     }
 
     @Test func anEmptyResultIsAResult() throws {

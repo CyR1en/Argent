@@ -70,7 +70,24 @@ public final class LensStage {
         guard box.x + box.width <= frame.width, box.y + box.height <= frame.height else {
             throw RemovalError.invalid("a removal's input lies inside the frame")
         }
-        return try composite().pixels(of: frame, over: box, compositing: shown(removals), bandRows: bandRows)
+        return try composite().pixels(of: frame.texture, from: (box.x, frame.height - box.y - box.height), frame: (frame.width, frame.height),
+                                      over: box, compositing: shown(removals), bandRows: bandRows)
+    }
+
+    /// The same of a box decoded alone.
+    public func removalInput(_ decoded: DecodedBox, removals: [Removal]) throws -> [Float16] {
+        let box = decoded.box
+        guard !decoded.pins.lensCorrection else { throw LensCorrectionError.decoderCorrected }
+        guard decoded.texture.pixelFormat == .rgba16Float else {
+            throw NSError(domain: "LensStage", code: 1, userInfo: [NSLocalizedDescriptionKey: "LensStage requires rgba16Float."])
+        }
+        guard decoded.pins.scale == 1 else { throw RemovalError.invalid("a removal's input is cut from the full-size decode") }
+        guard box.x + box.width <= decoded.frameWidth, box.y + box.height <= decoded.frameHeight,
+              decoded.texture.width == box.width, decoded.texture.height == box.height else {
+            throw RemovalError.invalid("a removal's input lies inside the frame")
+        }
+        return try composite().pixels(of: decoded.texture, from: (0, 0), frame: (decoded.frameWidth, decoded.frameHeight), over: box,
+                                      compositing: shown(removals), bandRows: bandRows)
     }
 
     public static func isFullSize(_ frame: LinearFrame) -> Bool {

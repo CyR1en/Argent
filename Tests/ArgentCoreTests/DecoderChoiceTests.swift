@@ -26,6 +26,25 @@ func copyRaw(_ source: URL, to url: URL, iso: Int) throws {
     try data.write(to: url)
 }
 
+/// A copy with another orientation in every directory of the file, as a camera writes it. macOS turns these RAWs by the second
+/// directory's, the preview's, and pays the first one's no heed.
+func copyRaw(_ source: URL, to url: URL, orientation: CGImagePropertyOrientation) throws {
+    var data = try Data(contentsOf: source)
+    func u16(_ o: Int) -> Int { Int(data[o]) | Int(data[o + 1]) << 8 }
+    func u32(_ o: Int) -> Int { u16(o) | u16(o + 2) << 16 }
+    var directory = u32(4), written = 0
+    while directory != 0 {
+        let count = u16(directory)
+        if let entry = (0..<count).map({ directory + 2 + 12 * $0 }).first(where: { u16($0) == 0x0112 }), u16(entry + 2) == 3 {
+            withUnsafeBytes(of: UInt16(orientation.rawValue).littleEndian) { data.replaceSubrange(entry + 8..<entry + 10, with: $0) }
+            written += 1
+        }
+        directory = u32(directory + 2 + 12 * count)
+    }
+    guard written > 1 else { throw ARWLayout.ReadError.noRawIFD }
+    try data.write(to: url)
+}
+
 @Suite struct DecoderChoiceTests {
     @Test func scaledSizesRoundUpAsApplesDo() {
         func size(_ long: Int, _ w: Int = 7008, _ h: Int = 4672) -> (Int, Int) {
@@ -220,6 +239,46 @@ func copyRaw(_ source: URL, to url: URL, iso: Int) throws {
         try readable(true)
         #expect(choices.choice(for: copy) == .raw9)
         #expect(try chosen.decode(copy, options: options).decoderVersion == AppleRawDecoder.learnedDecoderVersion)
+    }
+
+    @Test(.enabled(if: DecoderChoiceSampleTests.hasSamples))
+    func aBoxIsRAW9sAloneAndFailsAsAWholeDecodeDoes() throws {
+        let gpu = try GPU()
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let copy = folder.appendingPathComponent("frame.ARW")
+        try FileManager.default.copyItem(at: Self.lossless, to: copy)
+        var options = DecodeOptions()
+        options.lensCorrection = false
+        options.tileSize = 1024
+        let box = try RemovalPatch.Box(x: 2001, y: 1203, width: 640, height: 512)
+        func decode(_ chosen: ChosenDecoder, _ box: RemovalPatch.Box, stopped: () -> Bool = { false }) throws -> DecodedBox? {
+            try chosen.decode(copy, options: options, box: box, stopped: stopped)
+        }
+        let learned = AppleRawDecoder.learnedDecoderVersion, plain = ChosenDecoder(gpu: gpu, choices: DecoderChoices(route: .raw9))
+        #expect(try decode(plain, box)?.decoderVersion == learned)
+        for route in [DecoderRoute.apple, .inHouse] {
+            #expect(try decode(ChosenDecoder(gpu: gpu, choices: DecoderChoices(route: route)), box) == nil, "\(route)")
+        }
+        #expect(throws: DecodeError.self) { try decode(plain, box, stopped: { true }) }
+        #expect(throws: RemovalError.self) { try decode(plain, try RemovalPatch.Box(x: 7000, y: 0, width: 640, height: 512)) }
+        #expect(throws: MergedFrameNeedsMerge.self) {
+            try plain.decode(folder.appendingPathComponent("frame.argentmerge"), options: options, box: box, stopped: { false }) as DecodedBox?
+        }
+        #expect(plain.choices.choice(for: copy) == .raw9, "none of them is RAW 9's failure")
+
+        let refusing = DecoderChoices(route: .raw9), fellBack = ChosenDecoder(gpu: gpu, choices: refusing)
+        refusing.refuseRAW9(copy)
+        #expect(try decode(fellBack, box) == nil && refusing.choice(for: copy) == .apple)
+        #expect(try fellBack.decode(copy, options: options).decoderVersion == AppleRawDecoder.pinnedDecoderVersion)
+        #expect(try decode(fellBack, box) == nil)
+
+        let machine = DecoderChoices(route: .raw9), again = ChosenDecoder(gpu: gpu, choices: machine)
+        machine.refuseRAW9(copy, with: GPUError.textureAllocation, times: 1)
+        #expect(try decode(again, box)?.decoderVersion == learned)
+        machine.refuseRAW9(copy, with: GPUError.textureAllocation)
+        #expect(throws: GPUError.self) { try decode(again, box) }
+        #expect(machine.choice(for: copy) == .raw9)
     }
 
     @Test(.enabled(if: DecoderChoiceSampleTests.hasSamples))

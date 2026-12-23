@@ -8,6 +8,17 @@ struct RemoveCoverage: Equatable, Sendable {
     var height: Int
     var values: [UInt8]
     var frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+    /// Compared several times on the main thread at each stroke's end, by the model and by every view that shows the selection.
+    static func == (a: RemoveCoverage, b: RemoveCoverage) -> Bool {
+        guard a.width == b.width, a.height == b.height, a.frame == b.frame, a.values.count == b.values.count else { return false }
+        return a.values.withUnsafeBytes { mine in
+            b.values.withUnsafeBytes { other in
+                guard let at = mine.baseAddress, let to = other.baseAddress, at != to else { return true }
+                return memcmp(at, to, mine.count) == 0
+            }
+        }
+    }
 }
 
 struct RemoveSelectionState: Equatable, Sendable {

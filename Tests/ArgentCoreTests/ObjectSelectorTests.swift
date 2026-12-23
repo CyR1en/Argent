@@ -293,6 +293,45 @@ struct SnapScene: Sendable {
         #expect(lines.contains { $0.contains("compute device") }, "and it says why")
     }
 
+    /// Only `ask` may begin a download, and it is `availability`'s alone: warming is done unasked, on Macs that never snap.
+    @Test func warmingAsksForNoDownloadAndLeavesAModelThatIsNotThereAlone() throws {
+        #expect(ObjectSelector.mayWarm(.ready) && ObjectSelector.mayWarm(.notReady))
+        #expect(!ObjectSelector.mayWarm(.downloading) && !ObjectSelector.mayWarm(.error(CancellationError())))
+
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/ArgentCore/Removal/ObjectSelector.swift")
+        let text = try String(contentsOf: source, encoding: .utf8)
+        #expect(text.components(separatedBy: ".downloadAssets(").count == 2 && text.components(separatedBy: "ask()").count == 3)
+        let warm = try #require(text.components(separatedBy: "public func warm(").last?.components(separatedBy: "\n    }\n").first)
+        #expect(!warm.contains("ask()") && !warm.contains("availability()"))
+    }
+
+    @Test func aWarmingThatWasGivenUpDoesNothing() async {
+        let picture = SnapScene.twoShapes.image
+        let warming = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            let start = ContinuousClock.now
+            await ObjectSelector().warm(in: picture)
+            return ContinuousClock.now - start
+        }
+        #expect(await warming.value < .milliseconds(50))
+    }
+
+    /// Vision answers a cancelled request at once and works on. So a caller that gives up is not heard until the work has ended.
+    @Test func aRequestThatHasBegunIsWaitedForByACallerThatGivesUp() async throws {
+        let begun = AsyncStream<Void>.makeStream()
+        let caller = Task {
+            try await ObjectSelector.uncancelled { () -> Bool in
+                begun.continuation.yield()
+                try? await Task.sleep(for: .milliseconds(50))
+                return !Task.isCancelled
+            }
+        }
+        for await _ in begun.stream { break }
+        caller.cancel()
+        #expect(try await caller.value)
+    }
+
     @Test func availabilityAnswersAndASelectionIsRefusedWhereTheModelIsNotReady() async throws {
         let selector = ObjectSelector()
         let availability = await selector.availability()
@@ -389,6 +428,22 @@ struct ObjectSelectorModelTests {
         #expect(scene.share(of: SnapScene.disc, in: less) <= 0.01)
     }
 
+    /// A cancelled request returns at once and its work goes on, so the next selection's points could refine its picture.
+    @Test func aSelectionGivenUpLeavesNothingForTheNextToRefine() async throws {
+        let (shapes, figure, selector) = (SnapScene.twoShapes, SnapScene.oneFigure, selector)
+        func disc() async throws -> RemovalPipeline.Selection {
+            try await selector.select(.point(x: SnapScene.discCentre.x, y: SnapScene.discCentre.y), excluded: [SnapScene.squareCentre], in: shapes.image)
+        }
+        let wanted = try await disc()
+        for delay in [0, 0, 0, 0, 0, 0, 2, 5, 10, 20] {
+            let given = Task { try await selector.select(.point(x: SnapScene.bodyCentre.x, y: SnapScene.bodyCentre.y), in: figure.image) }
+            try await Task.sleep(for: .milliseconds(delay))
+            given.cancel()
+            #expect(try await disc() == wanted, "given up after \(delay) ms")
+            _ = await given.result
+        }
+    }
+
     /// What a request refines is the process's, so two selections that ran into each other would each answer from the other's
     /// picture (measured: 5,282 pixels of a 38,000-pixel disc). Each of these has a point to refine with; they take turns.
     @Test func selectionsMadeAtOnceKeepToTheirOwnPictures() async throws {
@@ -403,6 +458,11 @@ struct ObjectSelectorModelTests {
                         : (false, try await selector.select(.point(x: SnapScene.bodyCentre.x, y: SnapScene.bodyCentre.y),
                                                             excluded: [SnapScene.legsCentre], in: figure.image))
                 }
+            }
+            group.addTask {
+                await selector.warm(in: shapes.image)
+                return (false, try await selector.select(.point(x: SnapScene.bodyCentre.x, y: SnapScene.bodyCentre.y),
+                                                         excluded: [SnapScene.legsCentre], in: figure.image))
             }
             for try await (isShapes, selection) in group {
                 if isShapes {

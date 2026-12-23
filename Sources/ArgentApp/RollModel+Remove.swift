@@ -104,7 +104,10 @@ extension RollModel {
         removalRuns.availabilityTask = Task { [weak self] in
             let availability = await steps.snapAvailability()
             guard let self, !Task.isCancelled, generation == self.manualGeneration else { return }
-            if self.remove.selection.snap != availability { self.remove.selection.snap = availability }
+            if self.remove.selection.snap != availability {
+                self.remove.selection.snap = availability
+                if availability == .ready { self.readiness.readyFrameAgain() }
+            }
         }
         readPatchFacts(for: manualAdjustments(for: frame).removals.map(\.patch), again: true)
     }
@@ -577,6 +580,7 @@ extension RollModel {
         let generation = manualGeneration
         removalRuns.modelTask = Task { [weak self] in
             await steps.forgetEngine()
+            self?.readiness.engineForgotten()
             guard let self, generation == self.manualGeneration else { return }
             if self.isRemoveTabShown { steps.noteUse() }
             self.noteRemoveEngine()
@@ -600,6 +604,7 @@ extension RollModel {
         guard canRemoveRemoveModel else { return }
         isRemovingRemoveModel = true
         removeModelRemovalError = nil
+        readiness.refresh()
         let task = Task { @MainActor in
             await removeModelStagingSweep?.value
             guard !removeModel.isRunning else { return }
@@ -635,6 +640,7 @@ extension RollModel {
     }
 
     func removalsYieldToDevelop() async {
+        readiness.letGo()
         await removalRuns.steps?.developWillStart()
     }
 

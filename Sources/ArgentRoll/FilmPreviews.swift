@@ -209,7 +209,23 @@ public final class FilmPreviews: @unchecked Sendable {
     private var cropSessionHits = 0
     private var cropSessionMisses = 0
     private var cropSessionGeneration: UInt64 = 0
-    private var maskInput: (key: String, picture: MaskInputPicture)?
+    private struct KeptMaskInput {
+        let key: String
+        let picture: MaskInputPicture
+        /// The frame view's decode it was made from; nil for one made from a decode of its own.
+        let decode: UUID?
+        /// The files it was made from, a merged frame's exposures among them.
+        let snapshot: FrameHeaders.Snapshot
+        /// The last picture anyone asked for stays its frame's, whatever the frame view decodes next. One made ahead, or stepped
+        /// from, answers an ask only while the ask would have it made from the same decode: another decode has other pixels, and a
+        /// mask may not depend on what was made before it was asked for.
+        var isAsked = false
+    }
+
+    /// Least recently used first, at most `maskInputsKept`: this frame's and the one stepped from.
+    private var maskInputs: [KeptMaskInput] = []
+    private static let maskInputsKept = 2
+    private let maskInputWork = SharedWork<String, KeptMaskInput>()
     private var refinedOverlays: [(key: RefinedOverlayKey, values: [UInt8])] = []
     static let refinedOverlaysKept = 4
     private var refinedOverlayCounts = (made: 0, kept: 0)
@@ -1178,7 +1194,7 @@ public final class FilmPreviews: @unchecked Sendable {
 
     var heldBytes: Int {
         lock.withLock {
-            frameLinear.reduce(0) { $0 + $1.entry.heldBytes } + (maskInput?.picture.byteCount ?? 0)
+            frameLinear.reduce(0) { $0 + $1.entry.heldBytes } + maskInputs.reduce(0) { $0 + $1.picture.byteCount }
                 + refinedOverlays.reduce(0) { $0 + $1.values.count }
                 + (cropSessionFilm.map { $0.texture.width * $0.texture.height * 8 } ?? 0)
         }
@@ -1467,7 +1483,7 @@ public final class FilmPreviews: @unchecked Sendable {
             if diskCache != nil { linear.removeAllObjects() }
             frameLinear.removeAll()
             invalidateCropSession()
-            maskInput = nil
+            maskInputs.removeAll()
             refinedOverlays.removeAll()
         }
         decoder.trim()
@@ -1501,7 +1517,7 @@ public final class FilmPreviews: @unchecked Sendable {
             renderedImages.removeAll()
             frameLinear.removeAll()
             invalidateCropSession()
-            maskInput = nil
+            maskInputs.removeAll()
             refinedOverlays.removeAll()
             frameDecodes.removeAll()
             sheetDecodes.removeAll()
@@ -1998,7 +2014,9 @@ extension FilmPreviews {
 extension FilmPreviews {
     public func removalInput(_ frame: Frame, lens: LensSettings, box: RemovalPatch.Box,
                              matching stamp: SourceStamp? = nil) async throws -> RemovalPipeline.Crop {
-        try await withFullDecode(frame, for: .removal, matching: stamp) { [self] decoded, _ in
+        try await withFullDecode(frame, for: .removal, matching: stamp, alone: (box, { [self] decoded in
+            try RemovalPipeline.Crop(box: box, rgb: lensStage.removalInput(decoded, removals: lens.removals), decoder: decoded.decoderVersion)
+        })) { [self] decoded, _ in
             try RemovalPipeline.Crop(box: box, rgb: lensStage.removalInput(decoded, removals: lens.removals, box: box),
                                      decoder: decoded.decoderVersion)
         }
@@ -2022,7 +2040,10 @@ extension FilmPreviews {
         return drawn == current || (try? drawn.encoded()) == (try? current.encoded())
     }
 
+    /// `alone` takes a box decoded without the rest of the frame, where the decoder has the whole decode's bits for one and no whole
+    /// decode is held.
     private func withFullDecode<T: Sendable>(_ frame: Frame, for use: FullDecodeUse, matching expected: SourceStamp? = nil,
+                                              alone: (box: RemovalPatch.Box, process: @Sendable (DecodedBox) throws -> T)? = nil,
                                               process: @escaping @Sendable (LinearFrame, FrameHeaders.Snapshot) throws -> T) async throws -> T {
         try Task.checkCancellation()
         let operation = use.rawValue
@@ -2043,9 +2064,9 @@ extension FilmPreviews {
             if use == .removal, !Self.removalMatches(frame, expected: expected, snapshot: snapshot) {
                 return .failure(RemovalError.invalid("the raw changed while it was read"))
             }
-            let decoded: LinearFrame
+            let processed: () throws -> T
             if let input = held?.input {
-                decoded = input
+                processed = { try process(input, snapshot) }
             } else {
                 note("\(operation)-turn \(frame.name) +")
                 guard decodeTurns.beginPreview(stopped: halted) else {
@@ -2058,21 +2079,29 @@ extension FilmPreviews {
                 options.tileSize = RollDeveloper.decodeTile
                 options.learnedTileSize = lock.withLock { _learnedDecodeTile }
                 options.lensCorrection = false
-                let result = Result { try frames.decode(snapshot.frame, with: decoder, options: options, stopped: halted) }
+                let isMerged = snapshot.frame.isMerged || MergeDocument.isDocument(snapshot.frame.url)
+                let result = Result { () throws -> (tile: Int?, processed: () throws -> T) in
+                    if let alone, !isMerged, let box = try decoder.decode(snapshot.frame.url, options: options, box: alone.box, stopped: halted) {
+                        return (box.pins.tileSize, { try alone.process(box) })
+                    }
+                    let whole = try frames.decode(snapshot.frame, with: decoder, options: options, stopped: halted)
+                    return (whole.pins?.tileSize, { try process(whole, snapshot) })
+                }
                 decodeTurns.endPreview()
                 note("\(operation)-decode \(frame.name) -")
                 trimWhenIdle()
+                guard !halted() else { return nil }
                 switch result {
                 case .failure(let error): return .failure(error)
-                case .success(let whole):
-                    if use == .removal { lock.withLock { _lastRemovalInputTile = whole.pins?.tileSize } }
-                    decoded = whole
+                case .success(let made):
+                    if use == .removal { lock.withLock { _lastRemovalInputTile = made.tile } }
+                    processed = made.processed
                 }
             }
             guard !halted() else { return nil }
             note("\(operation) \(frame.name) +")
             decodeTurns.beginRender()
-            let result = Result { try process(decoded, snapshot) }
+            let result = Result { try processed() }
             decodeTurns.endRender()
             note("\(operation) \(frame.name) -")
             guard !halted() else { return nil }
@@ -2107,21 +2136,70 @@ extension FilmPreviews {
 
     func isCurrent(_ request: MaskInputRequest) -> Bool { isCurrentDecode(request.generation) }
 
-    public func maskInputPicture(_ frame: Frame, lens: LensSettings, priority: Operation.QueuePriority = .high) async -> MaskInputPicture? {
+    /// `ahead` is for a picture made before anyone needs it: the ask that comes later uses it if it is what the ask would make.
+    public func maskInputPicture(_ frame: Frame, lens: LensSettings, priority: Operation.QueuePriority = .high,
+                                 ahead: Bool = false) async -> MaskInputPicture? {
         guard let request = maskInputRequest(frame) else { return nil }
-        return await maskInputPicture(request, lens: lens, priority: priority)
+        return await maskInputPicture(request, lens: lens, priority: priority, ahead: ahead)
     }
 
-    func maskInputPicture(_ request: MaskInputRequest, lens: LensSettings,
-                          priority: Operation.QueuePriority = .high) async -> MaskInputPicture? {
-        guard !Task.isCancelled, isCurrent(request) else { return nil }
+    func maskInputPicture(_ request: MaskInputRequest, lens: LensSettings, priority: Operation.QueuePriority = .high,
+                          ahead: Bool = false) async -> MaskInputPicture? {
+        guard !Task.isCancelled, isCurrent(request), request.snapshot.isCurrent else { return nil }
+        let key = cachedKey(request.snapshot.frame, lens: lens, source: request.snapshot.source)
+        let held = peekFrameEntry(key).flatMap { entry in
+            MaskInputPicture.canBeMade(fromDecodeLongSide: entry.longSide, scale: entry.frame.scale)
+                && entry.snapshot?.hasSameSource(as: request.snapshot) == true ? entry : nil
+        }
+        if let kept = keptMaskInput(key, request, decode: held?.id, ahead: ahead) { return kept }
+        let work = "\(request.generation)|\(held?.id.uuidString ?? "own")|\(self.key(request.snapshot, lens: lens))"
+        let made = await maskInputWork.value(for: work) { [self] in
+            await makeMaskInputPicture(request, lens: lens, from: held, priority: priority)
+        }
+        // It was right when it was made, and this one may have waited since.
+        guard !Task.isCancelled, let made, made.snapshot.hasSameSource(as: request.snapshot), made.snapshot.isCurrent else { return nil }
+        return ahead ? made.picture : askedMaskInput(made, generation: request.generation)
+    }
+
+    /// Everything here is made from files that were read before; the request has just looked at what they are now.
+    private func keptMaskInput(_ key: String, _ request: MaskInputRequest, decode: UUID?, ahead: Bool) -> MaskInputPicture? {
+        lock.withLock {
+            guard decodeGeneration == request.generation, let index = maskInputs.firstIndex(where: {
+                $0.key == key && ($0.isAsked || $0.decode == decode) && $0.snapshot.hasSameSource(as: request.snapshot)
+            }) else { return nil }
+            let found = maskInputs.remove(at: index)
+            maskInputs.append(found)
+            if !ahead { askedLast() }
+            return found.picture
+        }
+    }
+
+    /// The frame's picture from now on. One made ahead from another decode may have taken its place since it was made, and gives way;
+    /// one asked for before it does not.
+    private func askedMaskInput(_ made: KeptMaskInput, generation: UInt64) -> MaskInputPicture? {
+        lock.withLock {
+            guard !Task.isCancelled, decodeGeneration == generation else { return nil }
+            let asked = maskInputs.first { $0.key == made.key && $0.isAsked && $0.snapshot.hasSameSource(as: made.snapshot) } ?? made
+            maskInputs.removeAll { $0.key == asked.key }
+            maskInputs.append(asked)
+            askedLast()
+            trimMaskInputs()
+            return asked.picture
+        }
+    }
+
+    private func askedLast() {
+        for index in maskInputs.indices { maskInputs[index].isAsked = index == maskInputs.count - 1 }
+    }
+
+    private func trimMaskInputs() {
+        while maskInputs.count > Self.maskInputsKept, let first = maskInputs.firstIndex(where: { !$0.isAsked }) { maskInputs.remove(at: first) }
+    }
+
+    private func makeMaskInputPicture(_ request: MaskInputRequest, lens: LensSettings, from held: LinearEntry?,
+                                      priority: Operation.QueuePriority) async -> KeptMaskInput? {
         let snapshot = request.snapshot, generation = request.generation
         let frame = snapshot.frame
-        let decodeKey = cachedKey(frame, lens: lens, source: snapshot.source)
-        if let kept = lock.withLock({ decodeGeneration == generation ? maskInput : nil }), kept.key == decodeKey { return kept.picture }
-        let held = peekFrameEntry(decodeKey).flatMap { entry in
-            MaskInputPicture.canBeMade(fromDecodeLongSide: entry.longSide, scale: entry.frame.scale) && entry.source != nil ? entry : nil
-        }
         return await QueuedWork.runStoppable(on: held == nil ? decodeQueue : renderQueue, priority: priority) { [self] stopped in
             func halted() -> Bool { stopped() || !isCurrentDecode(generation) }
             guard !halted() else { return nil }
@@ -2157,8 +2235,12 @@ extension FilmPreviews {
             guard let picture, !halted(), SourceStamp.of(frame.url) == snapshot.source, snapshot.membersAreCurrent else { return nil }
             return lock.withLock {
                 guard !stopped(), decodeGeneration == generation else { return nil }
-                maskInput = (keepKey(frame, madeFrom: entry), picture)
-                return picture
+                let made = KeptMaskInput(key: keepKey(frame, madeFrom: entry), picture: picture, decode: held?.id, snapshot: snapshot)
+                maskInputs.removeAll { $0.key == made.key && !($0.isAsked && $0.snapshot.hasSameSource(as: snapshot)) }
+                guard !maskInputs.contains(where: { $0.key == made.key }) else { return made }
+                maskInputs.append(made)
+                trimMaskInputs()
+                return made
             }
         }
     }
