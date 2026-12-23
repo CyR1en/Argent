@@ -45,7 +45,7 @@ public enum SubjectMatte {
     /// Pillow's `ImagingResample` for an 8-bit single-channel image with a bilinear filter: the horizontal pass to 8 bits, then the vertical pass.
     static func pilBilinear(_ plane: [UInt8], width w: Int, height h: Int, toWidth W: Int, toHeight H: Int) -> [UInt8] {
         if w == W && h == H { return plane }
-        precondition(plane.count == w * h, "a plane is width times height")
+        precondition(cellCount(w, h) == plane.count, "a plane is width times height")
         let across = coefficients(inSize: w, outSize: W), down = coefficients(inSize: h, outSize: H)
         let half = Int32(1) << (preciseBits - 1)
         // The weights of a sample add to 2²², give or take their rounding, so a sum of bytes times them stays within 32 bits.
@@ -147,7 +147,7 @@ public enum SubjectMatte {
     /// The squared distance from each pixel to the nearest that is on the other side of the contour, exact to `reach` pixels; further off
     /// it is only more than `reach` squared. First the steps up or down a column, then the least of those over `reach` columns each side.
     static func squaredDistances(across inside: [Bool], width w: Int, height h: Int, reach r: Int) -> [UInt16] {
-        precondition(inside.count == w * h && w > 0 && h > 0 && (1...100).contains(r), "a mask is width times height, and the reach fits its sums")
+        precondition(cellCount(w, h) == inside.count && (1...100).contains(r), "a mask is width times height, and the reach fits its sums")
         let far = UInt8(r + 1), block = 64, lanes = 8
         precondition(block >= r && block % lanes == 0)
         let steps: [UInt8] = inside.withUnsafeBytes { inside in
@@ -239,8 +239,8 @@ public enum SubjectMatte {
 
     static func tileLoop(trimap: [UInt8], picturePixels bytes: UnsafeRawBufferPointer, width w: Int, height h: Int, rowBytes: Int, bytesPerPixel: Int,
                          run: ([Float16]) async throws -> [Float]) async throws -> (alpha: [Float], tiles: Int) {
-        precondition(w > 0 && h > 0 && trimap.count == w * h, "a trimap is the picture's size")
-        precondition(bytesPerPixel >= 3 && rowBytes >= w * bytesPerPixel && bytes.count >= (h - 1) * rowBytes + w * bytesPerPixel,
+        precondition(cellCount(w, h) == trimap.count, "a trimap is the picture's size")
+        precondition(ModelSquare.holds(bytes.count, width: w, height: h, bytesPerPixel: bytesPerPixel, bytesPerRow: rowBytes),
                      "a picture is height rows of rowBytes")
         var acc = [Float](repeating: 0, count: w * h), weight = [Float](repeating: 0, count: w * h)
         let window1 = rampWindow(count: tile, ramp: ramp)

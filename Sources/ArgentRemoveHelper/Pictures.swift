@@ -1,3 +1,4 @@
+import ArgentCore
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -8,10 +9,10 @@ enum Pictures {
     /// An 8-bit PNG with its pixels stored, not deflated: the app reads the file once and deletes it, and ImageIO takes a hundred
     /// times as long over one a third smaller.
     static func png(_ bytes: [UInt8], width: Int, height: Int, channels: Int) throws -> Data {
-        let row = width * channels
-        guard width > 0, height > 0, channels == 1 || channels == 3, bytes.count == row * height else {
+        guard channels == 1 || channels == 3, cellCount(width, height, channels) == bytes.count else {
             throw ObjectClearError.failed("a picture could not be made")
         }
+        let row = width * channels
         // Each row after a byte that names its filter: 0, none.
         var rows = [UInt8](repeating: 0, count: (row + 1) * height)
         rows.withUnsafeMutableBufferPointer { rows in

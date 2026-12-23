@@ -13,7 +13,7 @@ public enum SubjectDesign {
         let x0 = Int((Double(maps.layout.originX) / Double(cell)).rounded()), y0 = Int((Double(maps.layout.originY) / Double(cell)).rounded())
         let mw = max(1, Int((Double(maps.layout.contentWidth) / Double(cell)).rounded())), mh = max(1, Int((Double(maps.layout.contentHeight) / Double(cell)).rounded()))
         let cw = layout.contentWidth, ch = layout.contentHeight, side = EomtModelRunner.mapSide
-        precondition(selected.count == cw * ch && maps.classIndex.count == side * side, "the selection and the classes are whole planes")
+        precondition(cellCount(cw, ch) == selected.count && cellCount(side, side) == maps.classIndex.count, "the selection and the classes are whole planes")
         let isStuff = (0..<256).map { Self.stuff.contains($0) }
         let cells = maps.classIndex.map { $0 > -1 && $0 < 256 ? isStuff[Int($0)] : false }
         let columns = (0..<cw).map { min(mw - 1, Int((Double($0) + 0.5) * Double(mw) / Double(cw))) + x0 }
@@ -49,7 +49,7 @@ public enum SubjectDesign {
     /// A hole is a 4-connected region under the selected level that touches no edge of the frame. Its rows' runs are joined, not its pixels.
     public static func fillHoles(seed: [UInt8], width w: Int, height h: Int, vision: MaskRaster?) -> [UInt8] {
         guard let vision else { return seed }
-        precondition(seed.count == w * h, "a seed is width times height")
+        precondition(cellCount(w, h) == seed.count, "a seed is width times height")
         struct Run { var y: Int, start: Int, end: Int, hole: Int }
         struct Hole { var parent: Int, count: Int, touchesEdge: Bool }
         var runs: [Run] = [], holes: [Hole] = []

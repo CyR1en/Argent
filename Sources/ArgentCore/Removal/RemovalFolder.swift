@@ -26,6 +26,30 @@ public enum RemovalFolder {
 
     public static let beatInterval: TimeInterval = 1
 
+    /// The bytes of a file that holds exactly `count` of them, or nil. The other side wrote the file, so no more of it is read, or
+    /// room made for it, than the job has pixels.
+    public static func bytes(of file: URL, count: Int) -> [UInt8]? {
+        guard count > 0 else { return nil }
+        let descriptor = open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size == count else { return nil }
+        var isWhole = false
+        let bytes = [UInt8](unsafeUninitializedCapacity: count) { out, made in
+            while made < count {
+                let got = read(descriptor, out.baseAddress! + made, count - made)
+                if got < 0, errno == EINTR { continue }
+                guard got > 0 else { return }
+                made += got
+            }
+            // Written to since it was measured, it may have grown.
+            var more: UInt8 = 0
+            isWhole = read(descriptor, &more, 1) == 0
+        }
+        return isWhole ? bytes : nil
+    }
+
     public enum Want: String, Sendable {
         case loaded, unloaded
     }

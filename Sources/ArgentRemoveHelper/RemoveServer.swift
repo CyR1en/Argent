@@ -197,12 +197,11 @@ final class RemoveServer: @unchecked Sendable {
             let isRaw = FileManager.default.fileExists(atPath: folder.appendingPathComponent(RemovalFolder.rawImageFile).path)
             let image: [UInt8], mask: [UInt8]
             if isRaw {
-                guard let colours = try? Data(contentsOf: folder.appendingPathComponent(RemovalFolder.rawImageFile)),
-                      let greys = try? Data(contentsOf: folder.appendingPathComponent(RemovalFolder.rawMaskFile)),
-                      colours.count == job.width * job.height * 3, greys.count == job.width * job.height else {
+                guard let colours = RemovalFolder.bytes(of: folder.appendingPathComponent(RemovalFolder.rawImageFile), count: job.width * job.height * 3),
+                      let greys = RemovalFolder.bytes(of: folder.appendingPathComponent(RemovalFolder.rawMaskFile), count: job.width * job.height) else {
                     throw RefusedJob(why: "\(RemovalFolder.rawImageFile) and \(RemovalFolder.rawMaskFile) are not of the job's size")
                 }
-                (image, mask) = ([UInt8](colours), [UInt8](greys))
+                (image, mask) = (colours, greys)
             } else {
                 guard let colours = Pictures.pixels(of: folder.appendingPathComponent(RemovalFolder.imageFile), width: job.width, height: job.height, channels: 3),
                       let greys = Pictures.pixels(of: folder.appendingPathComponent(RemovalFolder.maskFile), width: job.width, height: job.height, channels: 1) else {

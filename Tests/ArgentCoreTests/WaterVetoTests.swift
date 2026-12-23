@@ -17,6 +17,24 @@ private enum Scene {
 }
 
 @Suite struct WaterVetoTests {
+    @Test func aSizeIsRefusedBeforeAnythingIsMultipliedByIt() {
+        #expect(cellCount(3, 4, 2) == 24 && cellCount(0, 4) == nil && cellCount(4, -1) == nil)
+        #expect(cellCount(.max, 1) == .max && cellCount(.max, 2) == nil && cellCount(1 << 40, 1 << 40, 3) == nil)
+        for (width, height) in [(Int.max, 64), (64, Int.max), (1 << 40, 1 << 40), (0, 64), (64, -64)] {
+            #expect(throws: MaskError.self) { try SkySeed(width: width, height: height, values: [0], model: Scene.model) }
+        }
+        func map(side: Int = 2, square: Int = 8, width: Int = 8, height: Int = 8, x: Int = 0, y: Int = 0) throws -> WaterMap {
+            try WaterMap(side: side, values: [0, 0, 0, 0], square: square, contentWidth: width, contentHeight: height, originX: x, originY: y,
+                         model: Scene.model, mapsSHA256: "")
+        }
+        #expect(throws: Never.self) { try map() }
+        #expect(throws: MaskError.self) { try map(side: .max, square: .max) }
+        #expect(throws: MaskError.self) { try map(side: 1 << 40, square: 1 << 41) }
+        #expect(throws: MaskError.self) { try map(width: .max, x: 1) }
+        #expect(throws: MaskError.self) { try map(height: 4, y: .max) }
+        #expect(throws: MaskError.self) { try map(width: 4, x: 5) }
+    }
+
     @Test func theConstantsAreS5s() {
         #expect(WaterGate.threshold == 0.03 && WaterVeto.gate == 0.03)
         #expect(WaterVeto.selected == 0.5 && WaterVeto.waterThreshold == 0.5 && WaterVeto.minimumShare == 0.01)

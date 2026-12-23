@@ -20,7 +20,8 @@ public struct ModelSquareLayout: Sendable, Equatable, Codable {
     }
 
     var isInside: Bool {
-        contentWidth > 0 && contentHeight > 0 && originX >= 0 && originY >= 0 && originX + contentWidth <= side && originY + contentHeight <= side
+        contentWidth > 0 && contentHeight > 0 && originX >= 0 && originY >= 0 && contentWidth <= side && contentHeight <= side
+            && originX <= side - contentWidth && originY <= side - contentHeight
     }
 }
 
@@ -52,7 +53,7 @@ public struct ModelSquare: Sendable {
     public let input: [Float16]
 
     public init(layout: ModelSquareLayout, padding: Padding = .edge, input: [Float16]) {
-        precondition(input.count == 3 * layout.side * layout.side, "a square's input is 3 × side × side")
+        precondition(cellCount(3, layout.side, layout.side) == input.count, "a square's input is 3 × side × side")
         self.layout = layout
         self.padding = padding
         self.input = input
@@ -84,9 +85,10 @@ public struct ModelSquare: Sendable {
     }
 
     public init(contentRGB8 content: [UInt8], layout: ModelSquareLayout, padding: Padding = .edge) {
-        let n = layout.side, plane = n * n, w = layout.contentWidth, h = layout.contentHeight, left = layout.originX, top = layout.originY
-        precondition(content.count == w * h * 3, "content is contentWidth × contentHeight RGB")
-        precondition(layout.isInside, "content lies inside its square")
+        let n = layout.side, w = layout.contentWidth, h = layout.contentHeight, left = layout.originX, top = layout.originY
+        precondition(layout.isInside && cellCount(3, n, n) != nil, "content lies inside its square")
+        precondition(cellCount(w, h, 3) == content.count, "content is contentWidth × contentHeight RGB")
+        let plane = n * n
         let columns = (0..<n).map { Self.source($0 - left, count: w, padding: padding) }
         let input = MaskPlanes.made(3 * plane) { (input: UnsafeMutablePointer<Float16>) in
             content.withUnsafeBufferPointer { content in
@@ -114,10 +116,10 @@ public struct ModelSquare: Sendable {
 
     /// The picture's part of plane `index` of planes laid one after another.
     public static func crop(_ planes: [Float], plane index: Int = 0, planeSide: Int, layout: ModelSquareLayout) -> [Float] {
-        let plane = planeSide * planeSide, w = layout.contentWidth
-        precondition(planeSide == layout.side && index >= 0 && planes.count >= (index + 1) * plane && planes.count % plane == 0,
-                     "crop takes planes at the square's own size")
+        guard planeSide == layout.side, let plane = cellCount(planeSide, planeSide), planes.count % plane == 0,
+              index >= 0, index < planes.count / plane else { preconditionFailure("crop takes planes at the square's own size") }
         precondition(layout.isInside, "content lies inside its square")
+        let w = layout.contentWidth
         return planes.withUnsafeBufferPointer { planes in
             let from = planes.baseAddress! + index * plane + layout.originY * planeSide + layout.originX
             return MaskPlanes.made(w * layout.contentHeight) { out in
@@ -127,7 +129,7 @@ public struct ModelSquare: Sendable {
     }
 
     public static func resample(_ plane: [Float], planeSide: Int, layout: ModelSquareLayout, toWidth width: Int, height: Int) -> [Float] {
-        precondition(plane.count == planeSide * planeSide, "a plane is planeSide × planeSide")
+        precondition(cellCount(planeSide, planeSide) == plane.count && cellCount(width, height) != nil, "a plane is planeSide × planeSide")
         let k = Double(layout.side) / Double(planeSide), last = Double(planeSide - 1)
         func reach(_ i: Int, origin: Int, content: Int, count: Int) -> (low: Int, high: Int, weight: Float) {
             let f = min(max((Double(origin) + (Double(i) + 0.5) * Double(content) / Double(count)) / k - 0.5, 0), last)
@@ -181,11 +183,18 @@ public struct ModelSquare: Sendable {
         return table
     }
 
+    /// Whether a picture's bytes are all there: the last row may end with its last pixel.
+    static func holds(_ byteCount: Int, width: Int, height: Int, bytesPerPixel: Int, bytesPerRow: Int) -> Bool {
+        guard bytesPerPixel >= 3, let row = cellCount(width, bytesPerPixel), row <= bytesPerRow, let whole = cellCount(height, bytesPerRow) else { return false }
+        return byteCount >= whole - (bytesPerRow - row)
+    }
+
     /// Each source row is shrunk to `dstW` as the row it goes into needs it, so nothing the height of the source is held. The order of the
     /// additions is OpenCV's, across a row and then down it: another order rounds otherwise.
     public static func areaResize(_ src: UnsafeRawBufferPointer, width srcW: Int, height srcH: Int, bytesPerPixel: Int, bytesPerRow: Int,
                                   toWidth dstW: Int, height dstH: Int) -> [UInt8] {
-        precondition(srcW > 0 && srcH > 0 && dstW > 0 && dstH > 0 && bytesPerPixel >= 3 && bytesPerRow >= srcW * bytesPerPixel && src.count >= (srcH - 1) * bytesPerRow + srcW * bytesPerPixel, "a picture is height rows of bytesPerRow")
+        precondition(holds(src.count, width: srcW, height: srcH, bytesPerPixel: bytesPerPixel, bytesPerRow: bytesPerRow) && cellCount(dstW, dstH, 3) != nil,
+                     "a picture is height rows of bytesPerRow")
         let across = areaTable(srcSize: srcW, dstSize: dstW), down = areaTable(srcSize: srcH, dstSize: dstH)
         return MaskPlanes.made(dstH * dstW * 3) { (out: UnsafeMutablePointer<UInt8>) in
             withUnsafeTemporaryAllocation(of: SIMD4<Float>.self, capacity: 2 * dstW) { scratch in

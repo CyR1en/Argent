@@ -57,7 +57,7 @@ public struct SkySeed: Sendable, Equatable {
     public let square: String?
 
     public init(width: Int, height: Int, values: [Float], model: ModelProvenance, square: String? = nil) throws {
-        guard RasterRef.sideRange.contains(width), RasterRef.sideRange.contains(height), values.count == width * height else {
+        guard RasterRef.sideRange.contains(width), RasterRef.sideRange.contains(height), cellCount(width, height) == values.count else {
             throw MaskError.invalid("a sky seed is width times height values")
         }
         let outside = values.withUnsafeBufferPointer { values in
@@ -97,11 +97,10 @@ public struct WaterMap: Sendable, Equatable {
 
     public init(side: Int, values: [Float], square: Int, contentWidth: Int, contentHeight: Int, originX: Int, originY: Int,
                 model: ModelProvenance, mapsSHA256: String) throws {
-        guard side > 1, values.count == side * side, square >= side, square % side == 0 else {
+        guard side > 1, cellCount(side, side) == values.count, square >= side, square % side == 0 else {
             throw MaskError.invalid("a water map is side times side values over a square a whole multiple of it")
         }
-        guard contentWidth > 0, contentHeight > 0, originX >= 0, originY >= 0,
-              originX + contentWidth <= square, originY + contentHeight <= square else {
+        guard ModelSquareLayout(side: square, contentWidth: contentWidth, contentHeight: contentHeight, originX: originX, originY: originY).isInside else {
             throw MaskError.invalid("a water map's picture lies inside its square")
         }
         self.side = side; self.values = values; self.square = square
@@ -176,7 +175,7 @@ public enum WaterVeto {
     }
 
     public static func candidates(seed: [Float], water: [Float], width w: Int, height h: Int) -> (mask: [Bool], share: Double) {
-        precondition(seed.count == w * h && water.count == w * h, "a seed and its water are width times height values")
+        precondition(cellCount(w, h) == seed.count && water.count == seed.count, "a seed and its water are width times height values")
         let on = seed.withUnsafeBufferPointer { seed in
             water.withUnsafeBufferPointer { water in
                 MaskPlanes.made(w * h) { (out: UnsafeMutablePointer<Bool>) in
@@ -195,7 +194,7 @@ public enum WaterVeto {
     }
 
     public static func clear(seed: [Float], veto: [Bool], water: [Float], width w: Int, height h: Int) -> [Float] {
-        precondition(seed.count == w * h && veto.count == w * h && water.count == w * h, "a seed, its veto and its water are width times height values")
+        precondition(cellCount(w, h) == seed.count && veto.count == seed.count && water.count == seed.count, "a seed, its veto and its water are width times height values")
         guard veto.contains(true) else { return seed }
         let grow = dilateEllipse(veto, width: w, height: h, radius: fringeRadius)
         return seed.withUnsafeBufferPointer { seed in
@@ -240,7 +239,7 @@ public enum WaterVeto {
 
     /// Joins each pixel with its eight neighbours; one past the edge says nothing.
     @inline(__always) private static func box3x3(_ m: [Bool], width w: Int, height h: Int, _ join: (Bool, Bool) -> Bool) -> [Bool] {
-        precondition(m.count == w * h, "a mask is width times height")
+        precondition(cellCount(w, h) == m.count, "a mask is width times height")
         return m.withUnsafeBufferPointer { m in
             withUnsafeTemporaryAllocation(of: Bool.self, capacity: w) { column in
                 MaskPlanes.made(w * h) { (out: UnsafeMutablePointer<Bool>) in
@@ -259,7 +258,7 @@ public enum WaterVeto {
     }
 
     static func dilateEllipse(_ m: [Bool], width w: Int, height h: Int, radius r: Int) -> [Bool] {
-        precondition(m.count == w * h && r >= 0 && r < 255, "a mask is width times height, and the ellipse smaller than a byte counts")
+        precondition(cellCount(w, h) == m.count && r >= 0 && r < 255, "a mask is width times height, and the ellipse smaller than a byte counts")
         let half = ellipseHalfWidths(radius: r).map(UInt8.init)
         var out = [Bool](repeating: false, count: w * h)
         // How far along its row each pixel is from one that is set, or 255 past the ellipse's reach; the row stands in a margin of `r`.

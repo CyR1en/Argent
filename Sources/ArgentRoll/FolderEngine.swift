@@ -286,13 +286,13 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
     }
 
     private func output(of job: RemovalJob, in folder: URL) throws -> RemovalOutput {
-        guard let image = try? Data(contentsOf: folder.appendingPathComponent(RemovalFolder.rawOutputFile)),
-              let attention = try? Data(contentsOf: folder.appendingPathComponent(RemovalFolder.rawAttentionFile)),
-              image.count == job.width * job.height * 3, attention.count == job.width * job.height else {
+        guard let pixels = cellCount(job.width, job.height), let samples = cellCount(pixels, 3),
+              let image = RemovalFolder.bytes(of: folder.appendingPathComponent(RemovalFolder.rawOutputFile), count: samples),
+              let attention = RemovalFolder.bytes(of: folder.appendingPathComponent(RemovalFolder.rawAttentionFile), count: pixels) else {
             throw RemovalRunFailure.failed("The engine's pictures are not of the job's size")
         }
         guard let engine = engineFile() else { throw RemovalRunFailure.failed("The engine does not say which it is") }
-        return try RemovalOutput(width: job.width, height: job.height, image: [UInt8](image), attention: [UInt8](attention),
+        return try RemovalOutput(width: job.width, height: job.height, image: image, attention: attention,
                                  engine: engine.engine, weights: engine.weights)
     }
 }
