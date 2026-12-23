@@ -46,7 +46,7 @@ func usage() -> Never {
            argent-spike cull FOLDER | --scores FILE [cull options]
            argent-spike bracket-synth SAMPLE.ARW FOLDER [bracket options]
            argent-spike merge FOLDER | FILE.ARW ... [merge options]
-           argent-spike ready masks | render | remove [ready options]
+           argent-spike ready masks | render | snap | crop | helper [ready options]
            (argent-spike merge --help for the last two)
 
     options:

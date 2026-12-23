@@ -247,13 +247,15 @@ import Testing
         queue.warm(size: (96, 64))
         await Helper.until("ready") { engine.state == .ready }
         try await Task.sleep(for: .seconds(8))
-        #expect(helper.processes.count == 1 && helper.processes[0].isRunning, "wanted, so not idle")
+        let first = try #require(helper.processes.first)
+        #expect(helper.processes.count == 1 && first.isRunning, "wanted, so not idle")
 
-        kill(helper.processes[0].processIdentifier, SIGKILL)
+        kill(first.processIdentifier, SIGKILL)
         await Helper.until("another has taken its place") { helper.processes.count == 2 && engine.state == .ready }
+        let second = try #require(helper.processes.dropFirst().first)
         #expect(try await queue.run(try Helper.job(width: 96, height: 64, steps: 2)) { _ in }.width == 96)
         queue.cool()
-        await Helper.until("the helper leaves by itself once it is let cool", seconds: 30) { !helper.processes[1].isRunning }
+        await Helper.until("the helper leaves by itself once it is let cool", seconds: 30) { !second.isRunning }
         #expect(helper.processes.count == 2)
     }
 

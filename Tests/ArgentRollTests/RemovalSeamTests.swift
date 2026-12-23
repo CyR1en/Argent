@@ -54,6 +54,12 @@ import Testing
         return out
     }
 
+    /// To the bit, which `==` is not for floats, and of a box that something was drawn into.
+    private func isSame(_ made: [Float16], as wanted: [Float16], over box: RemovalPatch.Box) -> Bool {
+        made.count == box.width * box.height * 3 && wanted.count == made.count && wanted.contains { $0 != wanted[0] }
+            && zip(made, wanted).allSatisfy { $0.bitPattern == $1.bitPattern }
+    }
+
     @Test(.enabled(if: RemovalSeamTests.hasSamples))
     func aRemovalThatIsOnNamesTheDecodeAndOneThatIsOffDoesNot() throws {
         let (folder, frame, stocks) = try scene()
@@ -286,7 +292,7 @@ import Testing
             for tile in [1024, 2048] {
                 films.learnedDecodeTile = tile
                 let crop = try await films.removalInput(frame, lens: lens, box: box)
-                #expect(crop.rgb == (try stage.removalInput(learned, removals: lens.removals, box: box)), "\(lens.removals.count) removals, \(tile)")
+                #expect(isSame(crop.rgb, as: try stage.removalInput(learned, removals: lens.removals, box: box), over: box), "\(lens.removals.count) removals, \(tile)")
                 #expect(crop.decoder == learned.decoderVersion && crop.box == box && films.lastRemovalInputTile == tile)
                 #expect(films.heldBytes == held || !lens.removals.isEmpty, "no decode is kept")
             }
@@ -305,7 +311,7 @@ import Testing
         refusing.refuseRAW9(frame.url)
         let fellBack = try await FilmPreviews(stocks: stocks, decoderChoices: refusing).removalInput(frame, lens: .default, box: box)
         let classic = try whole(.classic)
-        #expect(fellBack.decoder == classic.decoderVersion && fellBack.rgb == cut(classic, box), "RAW 8's whole decode after RAW 9's failure")
+        #expect(fellBack.decoder == classic.decoderVersion && isSame(fellBack.rgb, as: cut(classic, box), over: box), "RAW 8's whole decode after RAW 9's failure")
     }
 }
 

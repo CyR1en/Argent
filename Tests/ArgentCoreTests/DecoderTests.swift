@@ -662,7 +662,9 @@ import Testing
 
     private static func differing(_ alone: DecodedBox, from whole: LinearFrame) -> Int {
         let box = alone.box
-        guard alone.texture.width == box.width, alone.texture.height == box.height else { return -1 }
+        guard alone.texture.width == box.width, alone.texture.height == box.height,
+              whole.texture.width == whole.width, whole.texture.height == whole.height,
+              box.x + box.width <= whole.width, box.y + box.height <= whole.height else { return -1 }
         let a = bits(alone.texture, x: 0, row: 0, width: box.width, height: box.height)
         let b = bits(whole.texture, x: box.x, row: whole.height - box.y - box.height, width: box.width, height: box.height)
         return a == b ? 0 : zip(a, b).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) }
@@ -744,7 +746,7 @@ import Testing
     @Test(.enabled(if: AppleRawDecoderTests.hasSample))
     func boxesDecodedBesideOtherRAW9DecodesAreEachTheWholeDecodesBits() throws {
         final class Lanes: @unchecked Sendable {
-            let decoder: AppleRawDecoder, whole: LinearFrame, preview: [Float16], previewOptions: DecodeOptions
+            let decoder: AppleRawDecoder, whole: LinearFrame, wholeBits: [UInt64], preview: LinearFrame, previewBits: [UInt64], previewOptions: DecodeOptions
             private let lock = NSLock()
             private var mismatches: [String] = [], working = 2, decoded = 0
             var differing: [String] { lock.withLock { mismatches } }
@@ -757,7 +759,16 @@ import Testing
                 options.appleDecoder = .learned
                 options.maxLongSide = 960
                 previewOptions = options
-                preview = ExposureAnalyzer.pixels(of: try decoder.decode(AppleRawDecoderTests.sample, options: options).texture)
+                preview = try decoder.decode(AppleRawDecoderTests.sample, options: options)
+                try #require(whole.width == 7008 && whole.height == 4672 && preview.width == 960 && preview.height == 640)
+                wholeBits = try #require(Self.bits(whole))
+                previewBits = try #require(Self.bits(preview))
+                for bits in [wholeBits, previewBits] { try #require(bits.contains { $0 != bits[0] }, "a decode made nothing to compare") }
+            }
+            /// Nil where the texture is not the frame's size: a read past its edge is no answer.
+            private static func bits(_ frame: LinearFrame) -> [UInt64]? {
+                guard frame.texture.width == frame.width, frame.texture.height == frame.height else { return nil }
+                return AppleRawDecoderTests.bits(frame.texture, x: 0, row: 0, width: frame.width, height: frame.height)
             }
             private func differs(_ what: String) { lock.withLock { mismatches.append(what) } }
             func boxes(lane: Int) {
@@ -781,9 +792,9 @@ import Testing
                         let options = full ? AppleRawDecoderTests.removalOptions() : previewOptions
                         guard let made = try? decoder.decode(AppleRawDecoderTests.sample, options: options) else { return differs("a decode failed") }
                         lock.withLock { decoded += 1 }
-                        if !full, ExposureAnalyzer.pixels(of: made.texture) != preview { differs("a preview") }
-                        if full, AppleRawDecoderTests.bits(made.texture, x: 0, row: 0, width: made.width, height: made.height)
-                            != AppleRawDecoderTests.bits(whole.texture, x: 0, row: 0, width: whole.width, height: whole.height) { differs("a whole decode") }
+                        let serial = full ? whole : preview
+                        guard made.width == serial.width, made.height == serial.height, let bits = Self.bits(made) else { return differs("a decode's size") }
+                        if bits != (full ? wholeBits : previewBits) { differs(full ? "a whole decode" : "a preview") }
                     }
                 } while boxesLeft
             }

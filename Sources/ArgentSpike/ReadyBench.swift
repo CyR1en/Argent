@@ -76,7 +76,11 @@ enum ReadyBench {
             guard let path = options[name] else { throw Failure("--\(name) is needed\n\(usage)") }
             return URL(fileURLWithPath: path).standardizedFileURL
         }
-        let recorder = Recorder(section), raw = try url("raw"), runs = options["runs"].flatMap(Int.init)
+        let recorder = Recorder(section), raw = try url("raw")
+        let runs = try options["runs"].map { given in
+            guard let runs = Int(given), runs >= 0 else { throw Failure("--runs must be a whole number of 0 or more\n\(usage)") }
+            return runs
+        }
         let frame = Frame(id: 0, url: raw, info: try ARWFrameInfo.read(from: raw))
         switch section {
         case "masks":
