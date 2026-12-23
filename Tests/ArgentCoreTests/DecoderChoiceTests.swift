@@ -26,15 +26,22 @@ func copyRaw(_ source: URL, to url: URL, iso: Int) throws {
     try data.write(to: url)
 }
 
-/// A copy with another orientation in its first directory, the tag Core Image turns a RAW by.
+/// A copy with another orientation in every directory of the file, as a camera writes it. macOS turns these RAWs by the second
+/// directory's, the preview's, and pays the first one's no heed.
 func copyRaw(_ source: URL, to url: URL, orientation: CGImagePropertyOrientation) throws {
     var data = try Data(contentsOf: source)
     func u16(_ o: Int) -> Int { Int(data[o]) | Int(data[o + 1]) << 8 }
-    let first = u16(4) | u16(6) << 16
-    guard let entry = (0..<u16(first)).map({ first + 2 + 12 * $0 }).first(where: { u16($0) == 0x0112 }), u16(entry + 2) == 3 else {
-        throw ARWLayout.ReadError.noRawIFD
+    func u32(_ o: Int) -> Int { u16(o) | u16(o + 2) << 16 }
+    var directory = u32(4), written = 0
+    while directory != 0 {
+        let count = u16(directory)
+        if let entry = (0..<count).map({ directory + 2 + 12 * $0 }).first(where: { u16($0) == 0x0112 }), u16(entry + 2) == 3 {
+            withUnsafeBytes(of: UInt16(orientation.rawValue).littleEndian) { data.replaceSubrange(entry + 8..<entry + 10, with: $0) }
+            written += 1
+        }
+        directory = u32(directory + 2 + 12 * count)
     }
-    withUnsafeBytes(of: UInt16(orientation.rawValue).littleEndian) { data.replaceSubrange(entry + 8..<entry + 10, with: $0) }
+    guard written > 1 else { throw ARWLayout.ReadError.noRawIFD }
     try data.write(to: url)
 }
 
