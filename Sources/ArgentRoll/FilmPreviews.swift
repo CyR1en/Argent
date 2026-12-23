@@ -2156,7 +2156,8 @@ extension FilmPreviews {
         let made = await maskInputWork.value(for: work) { [self] in
             await makeMaskInputPicture(request, lens: lens, from: held, priority: priority)
         }
-        guard !Task.isCancelled, let made else { return nil }
+        // It was right when it was made, and this one may have waited since.
+        guard !Task.isCancelled, let made, made.snapshot.hasSameSource(as: request.snapshot), made.snapshot.isCurrent else { return nil }
         return ahead ? made.picture : askedMaskInput(made, generation: request.generation)
     }
 
@@ -2175,9 +2176,9 @@ extension FilmPreviews {
 
     /// The frame's picture from now on. One made ahead from another decode may have taken its place since it was made, and gives way;
     /// one asked for before it does not.
-    private func askedMaskInput(_ made: KeptMaskInput, generation: UInt64) -> MaskInputPicture {
+    private func askedMaskInput(_ made: KeptMaskInput, generation: UInt64) -> MaskInputPicture? {
         lock.withLock {
-            guard decodeGeneration == generation else { return made.picture }
+            guard !Task.isCancelled, decodeGeneration == generation else { return nil }
             let asked = maskInputs.first { $0.key == made.key && $0.isAsked && $0.snapshot.hasSameSource(as: made.snapshot) } ?? made
             maskInputs.removeAll { $0.key == asked.key }
             maskInputs.append(asked)

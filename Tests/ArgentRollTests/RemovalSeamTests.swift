@@ -292,8 +292,8 @@ import Testing
             for tile in [1024, 2048] {
                 films.learnedDecodeTile = tile
                 let crop = try await films.removalInput(frame, lens: lens, box: box)
+                try #require(crop.box == box && crop.decoder == learned.decoderVersion && films.lastRemovalInputTile == tile)
                 #expect(isSame(crop.rgb, as: try stage.removalInput(learned, removals: lens.removals, box: box), over: box), "\(lens.removals.count) removals, \(tile)")
-                #expect(crop.decoder == learned.decoderVersion && crop.box == box && films.lastRemovalInputTile == tile)
                 #expect(films.heldBytes == held || !lens.removals.isEmpty, "no decode is kept")
             }
         }
@@ -311,7 +311,8 @@ import Testing
         refusing.refuseRAW9(frame.url)
         let fellBack = try await FilmPreviews(stocks: stocks, decoderChoices: refusing).removalInput(frame, lens: .default, box: box)
         let classic = try whole(.classic)
-        #expect(fellBack.decoder == classic.decoderVersion && isSame(fellBack.rgb, as: cut(classic, box), over: box), "RAW 8's whole decode after RAW 9's failure")
+        try #require(fellBack.box == box && fellBack.decoder == classic.decoderVersion)
+        #expect(isSame(fellBack.rgb, as: cut(classic, box), over: box), "RAW 8's whole decode after RAW 9's failure")
     }
 }
 

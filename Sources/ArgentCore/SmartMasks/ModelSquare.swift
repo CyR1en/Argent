@@ -129,6 +129,7 @@ public struct ModelSquare: Sendable {
     }
 
     public static func resample(_ plane: [Float], planeSide: Int, layout: ModelSquareLayout, toWidth width: Int, height: Int) -> [Float] {
+        precondition(layout.isInside, "content lies inside its square")
         precondition(cellCount(planeSide, planeSide) == plane.count && cellCount(width, height) != nil, "a plane is planeSide × planeSide")
         let k = Double(layout.side) / Double(planeSide), last = Double(planeSide - 1)
         func reach(_ i: Int, origin: Int, content: Int, count: Int) -> (low: Int, high: Int, weight: Float) {
