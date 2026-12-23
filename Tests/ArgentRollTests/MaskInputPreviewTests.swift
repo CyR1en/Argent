@@ -101,7 +101,9 @@ import Testing
         }
         func asked(_ masks: BundledSmartMasks) async throws -> MaskInputPicture {
             let handle = try #require(await masks.picture(of: frame, lens: .default, stopped: { false }))
-            return try #require(handle.content as? BundledSmartMasks.Picture).input
+            let picture = try #require(handle.content as? BundledSmartMasks.Picture)
+            #expect(picture.metadata.iso != nil && picture.metadata == BundledSmartMasks.metadata(of: picture.frame))
+            return picture.input
         }
 
         let cold = try films()

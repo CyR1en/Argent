@@ -20,6 +20,8 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
         let frame: Frame
         let input: MaskInputPicture
         let vision: AppleSegmentation.Picture
+        /// Read with the picture: by the time a click is answered the file may be another.
+        let metadata: LowLightRule.Metadata
         /// Asked for by a click or a tab. One made ahead is the frame's only while `FilmPreviews` says its picture still is.
         var isAsked = false
     }
@@ -120,7 +122,9 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
             guard let input = await films.maskInputPicture(request, lens: lens, priority: ahead ? .veryLow : .high, ahead: ahead) else { return nil }
             if let same = lock.withLock({ pictures.last(where: { $0.key == key && $0.input.image === input.image }) }) { return same }
             guard let vision = try? AppleSegmentation.Picture(input.image) else { return nil }
-            return Picture(key: key, frame: request.snapshot.frame, input: input, vision: vision)
+            let metadata = Self.metadata(of: request.snapshot.frame)
+            guard request.snapshot.isCurrent else { return nil }
+            return Picture(key: key, frame: request.snapshot.frame, input: input, vision: vision, metadata: metadata)
         }
         guard let made, !Task.isCancelled, !stopped() else { return nil }
         let current = lock.withLock {
@@ -186,7 +190,7 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
         }
         do {
             let visionResult = try AppleSegmentation.subject(picture.vision, source: source)
-            let rule = LowLightRule.decide(Self.metadata(of: picture.frame), medianLuminance: input.medianLuminance)
+            let rule = LowLightRule.decide(picture.metadata, medianLuminance: input.medianLuminance)
             if loadsAhead, visionResult.seed == nil { early.append(Task { try await models.load(.water) }) }
             if loadsAhead, rule.inRule { early.append(Task { try await models.load(.matte) }) }
             let steps = SmartSeed.SubjectModels(
