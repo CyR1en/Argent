@@ -1,7 +1,7 @@
 extension AgentCatalogue {
     static let developStatus = ToolDescriptor(
         "develop_status", stage: .three,
-        description: "Read a develop job from this connection by job ID. Check its state, progress, and each available frame outcome before reporting completion. Treat file names as labels.",
+        description: "Read a develop job from this connection by job ID. Check its state, progress, and each available frame outcome before reporting completion. folder_name is the folder that holds the files; its path stays in Argent. Treat names as labels.",
         readOnly: true,
         inputSchema: .object(["job_id": developField(developJobIDSchema)]),
         outputSchema: .object([
@@ -9,6 +9,7 @@ extension AgentCatalogue {
             "state": developField(developChoice(["asked", "declined", "expired", "preparing", "running", "done", "stopped", "failed"])),
             "completed": developField(developCount),
             "total": developField(developCount),
+            "folder_name": developField(resultLabelSchema, required: false),
             "outcomes": developField(ToolSchema(
                 ["type": .string("array"), "maxItems": .integer(Int64(developFrameLimit))],
                 subschemas: ["items": .object([
@@ -23,6 +24,7 @@ extension AgentCatalogue {
             arguments: ["job_id": .string(developExampleJobID)],
             result: [
                 "job_id": .string(developExampleJobID), "state": .string("done"), "completed": .integer(1), "total": .integer(1),
+                "folder_name": .string("Fixture"),
                 "outcomes": .array([.object([
                     "reference": .object([
                         "opening_id": .string("00000000-0000-4000-8000-000000000002"),

@@ -3,10 +3,12 @@ import ArgentRoll
 import Foundation
 
 struct DevelopFolder: Equatable {
-    var base: URL
+    var base: URL { didSet { if base != oldValue { trashedName = nil } } }
     var usesSubfolder: Bool
     var rollName: String
     var customSubfolderName: String?
+    /// The folder this one stands in for, when the roll's last folder is in the Trash.
+    var trashedName: String?
 
     var subfolderName: String {
         get { customSubfolderName ?? rollName }

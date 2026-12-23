@@ -303,11 +303,12 @@ func temporaryFolder() throws -> URL {
         let gpu = try GPU()
         let cache = LinearDiskCache(folder: directory)
         let sha256 = String(repeating: "ab", count: 32)
-        let now = LinearDiskCache.key(sha256: sha256, longSide: 960, decoderVersion: "9")
-        for version in ["", "2|"] {
-            let context = "\(version)\(sha256)|\(DecodePins.currentVersion)|9|960|\(ProcessInfo.processInfo.operatingSystemVersionString)"
+        // RAW 8's third version could hold the noise stage's ceiling of a lossless M or S.
+        for (version, decoder) in [("", "9"), ("2|", "9"), ("3|", "8")] {
+            let now = LinearDiskCache.key(sha256: sha256, longSide: 960, decoderVersion: decoder)
+            let context = "\(version)\(sha256)|\(DecodePins.currentVersion)|\(decoder)|960|\(ProcessInfo.processInfo.operatingSystemVersionString)"
             let before = SHA256.hash(data: Data(context.utf8)).map { String(format: "%02x", $0) }.joined()
-            cache.store(LinearFrame(image: try gpu.texturePool.acquire(width: 4, height: 4), decoderVersion: "9", scale: 0.137), key: before)
+            cache.store(LinearFrame(image: try gpu.texturePool.acquire(width: 4, height: 4), decoderVersion: decoder, scale: 0.137), key: before)
             cache.flush()
             #expect(cache.load(before, pool: gpu.texturePool) != nil)
             #expect(now != before && cache.load(now, pool: gpu.texturePool) == nil)

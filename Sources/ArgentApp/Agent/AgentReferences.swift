@@ -130,6 +130,8 @@ final class AgentReferences {
         return AgentFrameReference(openingID: openingID, frameID: id, revision: revision(of: frame, in: model))
     }
 
+    func frameID(of frame: Frame) -> UUID? { opening?.ids[frame.url] }
+
     func resolve(_ reference: AgentFrameReference, in model: RollModel, forWrite: Bool = false) throws(AgentCode) -> Frame {
         guard synchronize(with: model) == reference.openingID else { throw .rollChanged }
         guard let roll = model.roll, let slot = opening?.slots[reference.frameID], let frame = roll.frames[safe: slot],
@@ -209,6 +211,11 @@ final class AgentReferences {
     static func committedEdit(for frame: Frame, in model: RollModel) -> ManualEdit? {
         if let gesture = model.manualGestures[frame.url] { return gesture.edit }
         return model.manualEdits[frame.url]
+    }
+
+    /// What list_frames gives as `edited`: a committed edit, or a look of the frame's own.
+    static func isEdited(_ frame: Frame, in model: RollModel) -> Bool {
+        !model.frameControls(frame).isEmpty || committedEdit(for: frame, in: model) != nil
     }
 
     private static func isInsideRoll(_ frame: Frame, roll: Roll) -> Bool {

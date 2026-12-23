@@ -329,6 +329,150 @@ struct AgentBatchTests {
         #expect(fixture.model.manualAdjustments(for: second).presence.clarity == 20)
     }
 
+    @Test func balanceMatchesTheInspectorsSlidersAndOffsetsAddToEachFrame() async throws {
+        let hand = try await BatchEditFixture.open(), agent = try await BatchEditFixture.open()
+        defer { hand.remove(); agent.remove() }
+        let handFrame = hand.frames[0]
+        try await hand.openInspector(on: handFrame)
+        hand.model.beginManualGesture(for: handFrame)
+        _ = hand.model.setManualAdjustments(.identity.settingBalance(PrintBalance(warmth: 12)), for: handFrame)
+        hand.model.endManualGesture(for: handFrame)
+
+        let first = agent.frames[0], second = agent.frames[1]
+        let result = try await agent.adjust([agent.reference(first)], ["balance": .object(["warmth": .integer(12)])])
+        #expect(try agent.outcomes(result)[0]["outcome"] == .string("applied"))
+        #expect(agent.manager.undoActionName == "Agent: Warmth on 1 Frame")
+        #expect(agent.model.manualAdjustments(for: first) == hand.model.manualAdjustments(for: handFrame))
+        #expect(agent.model.manualAdjustments(for: first).balance == PrintBalance(warmth: 12))
+
+        _ = try await agent.adjust([agent.reference(first), agent.reference(second)],
+                                   ["balance_offset": .object(["warmth": .integer(-5), "magenta": .number(2.1)])])
+        #expect(agent.model.manualAdjustments(for: first).balance == PrintBalance(warmth: 7, magenta: 2.1))
+        #expect(agent.model.manualAdjustments(for: second).balance == PrintBalance(warmth: -5, magenta: 2.1))
+        #expect(agent.manager.undoActionName == "Agent: Balance on 2 Frames")
+        agent.manager.undo()
+        #expect(agent.model.manualAdjustments(for: first).balance == PrintBalance(warmth: 12))
+        #expect(agent.model.manualAdjustments(for: second).balance.isNeutral)
+
+        let far = try await agent.adjust([agent.reference(first)], ["balance_offset": .object(["warmth": .integer(90)])])
+        let refused = try agent.outcomes(far)[0]
+        #expect(refused["code"] == .string("out_of_range") && refused["field"] == .string("arguments.balance_offset.warmth"))
+        #expect(refused["minimum"] == .number(-112) && refused["maximum"] == .number(88))
+    }
+
+    @Test func balanceIsRefusedOnABlackAndWhiteStockTheFrameHasOrIsGiven() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let gray = try #require(MonochromeFilm.stocks.first)
+        installAgentTestStocks([gray], in: model)
+        let index = try #require(model.installedStocks.firstIndex { $0.id == gray.id })
+        let revision = try #require(AgentReferences.stockRevision(gray, renderDigest: model.stockDigests[index]))
+        let frame = fixture.frames[0]
+        let look: AgentValue = .object(["stock": .object(["id": .string(gray.id), "revision": .string(revision)])])
+        let balance: AgentValue = .object(["magenta": .integer(4)])
+        let advice = AgentResultBuilder.RefusalAdvice.balanceOnMonochrome.rawValue
+
+        let given = try fixture.outcomes(await fixture.adjust([fixture.reference(frame)], ["look": look, "balance": balance]))[0]
+        #expect(given["code"] == .string("invalid_arguments") && given["field"] == .string("arguments.balance"))
+        #expect(given["next"] == .string(advice))
+        #expect(model.frameControls(frame).isEmpty && model.manualAdjustments(for: frame).isIdentity)
+
+        model.setRestoredFrameControls(FrameControls(stock: gray.id), url: frame.url)
+        let offset = try fixture.outcomes(await fixture.adjust([fixture.reference(frame)], ["balance_offset": balance]))[0]
+        #expect(offset["code"] == .string("invalid_arguments") && offset["field"] == .string("arguments.balance_offset"))
+        #expect(model.manualAdjustments(for: frame).isIdentity)
+    }
+
+    @Test func aFrameNamesTheEditedPartsAStageOneReaderCannotSee() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model, frame = fixture.frames[0]
+        func parts() throws -> [AgentEditedPart] {
+            guard case .array(let names) = AgentResultBuilder.editedParts(of: frame, in: model) else { throw AgentCode.internalError }
+            return try names.map { name in
+                let raw = try agentTestString(name)
+                return try #require(AgentEditedPart(rawValue: raw))
+            }
+        }
+        func edit(_ patch: AgentObject) async throws {
+            let result = try fixture.outcomes(await fixture.adjust([fixture.reference(frame)], patch))[0]
+            #expect(result["outcome"] == .string("applied"), "\(result)")
+        }
+        // Other tests save the roll's output, and a frame's own grain is dropped where it is the roll's.
+        let grain: OutputSettings.Grain = model.output.grain == .off ? .natural : .off
+        #expect(try parts().isEmpty)
+        try await edit([
+            "lens": .object(["vignetting": .object(["amount": .integer(-12)])]),
+            "geometry": .object(["crop": .object(["x": .number(0.1), "y": .number(0.1), "width": .number(0.8), "height": .number(0.8)])]),
+        ])
+        #expect(try parts() == [.lens, .geometry])
+
+        try await edit([
+            "light": .object(["contrast": .integer(3)]), "presence": .object(["clarity": .integer(3)]),
+            "balance": .object(["warmth": .integer(3)]), "look": .object(["grain": .string(grain.rawValue)]),
+            "curves": .object(["red": .object(["regions": .object(["lights": .integer(3)])])]),
+        ])
+        #expect(try parts() == [.light, .presence, .balance, .curves, .lens, .geometry, .look])
+        var masked = try #require(model.manualEdits[frame.url])
+        masked.adjustments = .identity.settingMasks(try MaskSet(masks: [
+            Mask(components: [MaskComponent(shape: .linear(.init(full: .init(x: 0, y: 0), zero: .init(x: 1, y: 1))))]),
+        ]))
+        model.manualEdits[frame.url] = masked
+        #expect(try parts() == [.masks, .look])
+    }
+
+    @Test func numbersComeBackAsTheyWereSet() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        let set: AgentObject = [
+            "light": .object(["exposure": .number(0.1), "contrast": .number(-7.3)]),
+            "presence": .object(["texture": .number(33.3)]), "balance": .object(["warmth": .number(1.7)]),
+            "curves": .object(["tone": .object(["regions": .object(["lights": .number(4.1)])])]),
+            "lens": .object(["vignetting": .object(["amount": .number(-12.6)])]),
+            "geometry": .object(["straighten": .number(0.7),
+                                 "crop": .object(["x": .number(0.1), "y": .number(0.15), "width": .number(0.6), "height": .number(0.55)])]),
+        ]
+        _ = try await fixture.adjust([fixture.reference(frame)], set)
+        let read = try await fixture.read(frame)
+        func value(_ path: String...) throws -> AgentValue? {
+            try path.dropLast().reduce(read) { try agentTestObject($0[$1]) }[path.last!]
+        }
+        #expect(try value("light", "exposure") == .number(0.1))
+        #expect(try value("light", "contrast") == .number(-7.3))
+        #expect(try value("presence", "texture") == .number(33.3))
+        #expect(try value("balance", "warmth") == .number(1.7))
+        #expect(try value("curves", "tone", "regions", "lights") == .number(4.1))
+        #expect(try value("lens", "vignette") == .number(-12.6))
+        #expect(try value("geometry", "straighten") == .number(0.7))
+        #expect(try value("geometry", "crop", "x") == .number(0.1) && value("geometry", "crop", "height") == .number(0.55))
+        #expect(String(decoding: try JSONEncoder().encode(read), as: UTF8.self).contains(/\d\.\d{12}/) == false)
+
+        _ = try await fixture.adjust([fixture.reference(frame)], ["light": .object(["exposure": .number(4.9)])])
+        let far = try fixture.outcomes(await fixture.adjust([fixture.reference(frame)], ["light_offset": .object(["exposure": .integer(1)])]))[0]
+        #expect(far["minimum"] == .number(-9.9) && far["maximum"] == .number(0.1))
+        let edge = try await fixture.adjust([fixture.reference(frame)], ["light_offset": .object(["exposure": .number(0.1)])])
+        #expect(try fixture.outcomes(edge)[0]["outcome"] == .string("applied"))
+        #expect(fixture.model.manualAdjustments(for: frame).exposureEV == 5)
+    }
+
+    @Test(arguments: [1.0 / 3, 2.0 / 3, -1.0 / 7, 4.123_456_7])
+    func theLimitsOfARefusedOffsetAreAccepted(exposure: Double) async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let frame = fixture.frames[0]
+        for name in ["minimum", "maximum"] {
+            _ = try await fixture.adjust([fixture.reference(frame)], ["light": .object(["exposure": .number(exposure)])])
+            let far: AgentObject = ["light_offset": .object(["exposure": .number(name == "minimum" ? -10 : 10)])]
+            let refused = try fixture.outcomes(await fixture.adjust([fixture.reference(frame)], far))[0]
+            let limit = try #require(refused[name])
+            let applied = try await fixture.adjust([fixture.reference(frame)], ["light_offset": .object(["exposure": limit])])
+            #expect(try fixture.outcomes(applied)[0]["outcome"] == .string("applied"), "\(name) \(limit)")
+            #expect(abs(abs(fixture.model.manualAdjustments(for: frame).exposureEV) - 5) < 0.00001)
+        }
+    }
+
     @Test func curvesAndHuePairsReplaceWholeAndLookFollowsTheRollAgain() async throws {
         let fixture = try await BatchEditFixture.open()
         defer { fixture.remove() }
@@ -1164,7 +1308,8 @@ final class BatchEditFixture {
         }
     }
 
-    static func open(count: Int = 8, beforeOpening: (AgentFixtureRoll) throws -> Void = { _ in }) async throws -> BatchEditFixture {
+    static func open(count: Int = 8, beforeOpening: (AgentFixtureRoll) throws -> Void = { _ in },
+                     measure: @escaping (Frame) async -> FilmPreviews.MeasurementOutcome = { BatchEditFixture.measure($0) }) async throws -> BatchEditFixture {
         let fixture = try AgentFixtureRoll.make()
         do {
             try beforeOpening(fixture)
@@ -1176,7 +1321,7 @@ final class BatchEditFixture {
                     try header.write(to: fixture.roll.appendingPathComponent("Extra\(index).ARW"))
                 }
             }
-            let model = try await openModel(fixture)
+            let model = try await openModel(fixture, measure: measure)
             return try BatchEditFixture(fixture, model: model, frames: #require(model.roll?.frames))
         } catch {
             try? fixture.remove()
@@ -1184,9 +1329,10 @@ final class BatchEditFixture {
         }
     }
 
-    static func openModel(_ fixture: AgentFixtureRoll) async throws -> RollModel {
+    static func openModel(_ fixture: AgentFixtureRoll,
+                          measure: @escaping (Frame) async -> FilmPreviews.MeasurementOutcome = { BatchEditFixture.measure($0) }) async throws -> RollModel {
         let model = agentFixtureModel(fixture)
-        model.measureFrame = Self.measure
+        model.measureFrame = measure
         await model.open(fixture.roll)
         await model.manualRestoreTask?.value
         _ = try #require(await model.settledDecision())
@@ -1225,12 +1371,35 @@ final class BatchEditFixture {
 
     func adjust(_ references: [AgentFrameReference], _ patch: AgentObject, deadline: Duration = .seconds(4),
                 checkAccess: @escaping (AgentAccess) throws(AgentCode) -> Void = { _ in }) async throws -> AgentToolResult {
+        try await adjust(patch.merging(["references": .array(references.map(\.value))]) { _, new in new },
+                         deadline: deadline, checkAccess: checkAccess)
+    }
+
+    func adjust(_ edits: [(AgentFrameReference, AgentObject)], beside shared: AgentObject = [:],
+                deadline: Duration = .seconds(4)) async throws -> AgentToolResult {
+        let entries = edits.map { reference, groups in
+            AgentValue.object(groups.merging(["reference": reference.value]) { _, new in new })
+        }
+        return try await adjust(shared.merging(["edits": .array(entries)]) { _, new in new }, deadline: deadline)
+    }
+
+    func adjust(_ arguments: AgentObject, deadline: Duration = .seconds(4),
+                checkAccess: @escaping (AgentAccess) throws(AgentCode) -> Void = { _ in }) async throws -> AgentToolResult {
         let context = try AgentToolContext(model: model, state: state, connectionID: connection,
             openingID: #require(state.references.synchronize(with: model)), stage: .two, deadline: .now + deadline,
             checkAccess: checkAccess, reportProgress: { _, _ in })
-        var arguments = patch
-        arguments["references"] = .array(references.map(\.value))
         return try await AgentToolHandler.adjustFrames.run(AgentCall(tool: "adjust_frames", arguments: arguments), context)
+    }
+
+    func read(_ frame: Frame) async throws -> AgentObject {
+        let context = try AgentToolContext(model: model, state: state, connectionID: connection,
+            openingID: #require(state.references.synchronize(with: model)), stage: .two, deadline: .now + .seconds(4),
+            checkAccess: { _ in }, reportProgress: { _, _ in })
+        let result = try await AgentToolHandler.getFrame.run(AgentCall(tool: "get_frame", arguments: ["frame": reference(frame).value]), context)
+        let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "get_frame" })
+        let projected = AgentResultBuilder.build(result, for: descriptor, stage: .two)
+        try #require(projected.code == nil)
+        return projected.fields
     }
 
     func outcomes(_ result: AgentToolResult) throws -> [AgentObject] {

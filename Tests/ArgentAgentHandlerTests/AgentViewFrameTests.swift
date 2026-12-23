@@ -300,6 +300,81 @@ struct AgentViewFrameTests {
         #expect(!undo.canUndo && !undo.canRedo)
     }
 
+    @Test func aTriedEditIsThePictureTheSameEditGives() async throws {
+        let fixture = try await BatchEditFixture.open()
+        defer { fixture.remove() }
+        let model = fixture.model
+        let settled = fixture.frames[0], untouched = fixture.frames[1], pinned = fixture.frames[2]
+        _ = try await fixture.adjust([fixture.reference(settled)], [
+            "light": .object(["contrast": .integer(12), "exposure": .number(0.3)]),
+            "geometry": .object(["straighten": .number(-1.31)]),
+        ])
+        let trial: AgentObject = [
+            "light": .object(["exposure": .number(0.7)]), "presence": .object(["clarity": .integer(-8)]),
+            "balance": .object(["warmth": .integer(9)]),
+            "geometry": .object(["crop_to": .object(["aspect": .string("3:4"), "center": .object(["x": .number(0.35), "y": .number(0.5)])])]),
+        ]
+        // Auto has moved since this frame's edit, so clearing the edit prints it anew.
+        _ = try await fixture.adjust([fixture.reference(pinned)], ["light": .object(["exposure": .integer(1)])])
+        model.manualEdits[pinned.url]?.baseline.baseRender.printExposure += 0.5
+        let clearing: AgentObject = ["light": .object(["exposure": .integer(0)])]
+        for (frame, trial) in [(settled, trial), (untouched, trial), (pinned, clearing)] {
+            var seen: [DevelopSettings] = []
+            func view(_ arguments: AgentObject) async throws -> AgentToolResult {
+                let reference = try fixture.reference(frame)
+                let context = AgentToolContext(model: model, state: fixture.state, connectionID: fixture.connection,
+                                               openingID: reference.openingID, stage: .two,
+                                               deadline: ContinuousClock.now.advanced(by: .seconds(20)),
+                                               checkAccess: { _ in }, reportProgress: { _, _ in })
+                let handler = AgentFrameView.handler { _, request in
+                    guard case .film(_, let settings, _) = request.picture else { throw AgentCode.internalError }
+                    seen.append(settings)
+                    return .init(image: try Self.picture(width: 32, height: 32), source: try #require(SourceStamp.of(frame.url)))
+                }
+                let result = try await handler.run(.init(tool: "view_frame", arguments: ["reference": reference.value]
+                    .merging(arguments) { $1 }), context)
+                let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "view_frame" })
+                return AgentResultBuilder.build(result, for: descriptor, stage: .two)
+            }
+            let before = model.manualAdjustments(for: frame), edits = model.manualEdits[frame.url]
+            let tried = try await view(["try_settings": .object(trial)])
+            try #require(tried.code == nil)
+            #expect(model.manualAdjustments(for: frame) == before && model.manualEdits[frame.url] == edits)
+
+            let written = try await fixture.adjust([fixture.reference(frame)], trial)
+            #expect(try fixture.outcomes(written)[0]["outcome"] == .string("applied"))
+            let after = try await view([:])
+            #expect(after.fields["geometry"] == nil)
+            #expect(tried.fields["geometry"] == trial["geometry"].map { _ in
+                AgentGeometryCodec.encode(model.manualAdjustments(for: frame).geometry)
+            })
+            try #require(seen.count == 2)
+            #expect(seen[0] == seen[1])
+        }
+        #expect(model.manualEdits[pinned.url] == nil)
+    }
+
+    @Test func triedSettingsAreRefusedByTheirOwnField() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        func refuse(_ trial: AgentObject) async throws -> AgentToolResult {
+            try await fixture.run(["reference": fixture.reference.value, "try_settings": .object(trial)], stage: .two) { _, _ in
+                Issue.record("Refused settings reached the renderer")
+                throw AgentCode.internalError
+            }
+        }
+        let twice = try await refuse(["exposure": .integer(1), "light": .object(["exposure": .integer(1)])])
+        #expect(twice.code == .invalidArguments && twice.fields["field"] == .string("try_settings.exposure"))
+        let far = try await refuse(["light": .object(["contrast": .integer(120)])])
+        #expect(far.code == .outOfRange && far.fields["field"] == .string("try_settings.light.contrast"))
+        #expect(far.fields["maximum"] == .integer(100))
+        let outside = try await refuse(["geometry": .object([
+            "straighten": .integer(20), "crop": .object(["x": .integer(0), "y": .integer(0), "width": .integer(1), "height": .integer(1)]),
+        ])])
+        #expect(outside.code == .outOfRange && outside.fields["field"] == .string("try_settings.geometry.crop"))
+        #expect(outside.fields["next"] == .string(AgentResultBuilder.RefusalAdvice.cropLeavesPicture.rawValue))
+    }
+
     @Test func onlyLaterStagesSeeAnUnopenedFrameOrItsCover() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
@@ -379,6 +454,92 @@ struct AgentViewFrameTests {
         let top = try #require(FrameMeasurements.measure(image, region: CGRect(x: 0, y: 0, width: 1, height: 0.25)))
         let bottom = try #require(FrameMeasurements.measure(image, region: CGRect(x: 0, y: 0.75, width: 1, height: 0.25)))
         #expect(top.channelMeans.red > bottom.channelMeans.red + 50)
+    }
+
+    @Test(arguments: [nil, CGRect(x: 0.25, y: 0, width: 0.5, height: 1)] as [CGRect?])
+    func theMaskLiesOnTheSamePartOfACroppedPicture(closer: CGRect?) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let mask = Mask(components: [MaskComponent(shape: .linear(.init(full: .init(x: 0, y: 0), zero: .init(x: 1, y: 1))))])
+        let stock = try #require(fixture.model.stock(for: fixture.frame))
+        let baseline = AutomaticBaseline.original(sourceSHA256: "fixture", stockID: stock.id, stockDigest: stock.digest,
+                                                  controls: fixture.model.controls(for: fixture.frame),
+                                                  baseRender: Recipe.Render(settings: DevelopSettings(), grain: .off))
+        // The picture is the frame's right half, and the mask covers all but the frame's last quarter: the picture's left half.
+        let adjustments = ManualAdjustments.identity.settingMasks(try MaskSet(masks: [mask]))
+            .settingGeometry(try GeometrySettings(crop: .init(x: 0.5, y: 0, width: 0.5, height: 1), aspectLock: .free))
+        fixture.model.manualEdits[fixture.frame.url] = ManualEdit(adjustments: adjustments, baseline: baseline)
+        let reference = try #require(fixture.state.references.reference(for: fixture.frame, in: fixture.model))
+        var arguments: AgentObject = ["reference": reference.value, "long_side_px": .integer(256),
+                                      "overlay_mask_id": .string(mask.id.uuidString)]
+        arguments["crop"] = closer.map(AgentFrameLook.rectangle)
+        let result = try await fixture.run(arguments, stage: .three) { _, request in
+            let picture = try fixture.render(request)
+            let asked = try #require(request.cover?.fractions), width = 400
+            let row = (0..<width).map { column -> UInt8 in
+                asked.minX + (Double(column) + 0.5) / Double(width) * asked.width < 0.75 ? 255 : 0
+            }
+            return .init(image: picture.image, source: picture.source, limits: picture.limits,
+                         cover: RegionCoverage(values: row + row, width: width, height: 2, fractions: asked))
+        }
+        try #require(result.code == nil)
+        let jpeg = try #require(result.pictures.first)
+        let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        func red(_ x: Double) throws -> Double {
+            try #require(FrameMeasurements.measure(image, region: CGRect(x: x, y: 0.25, width: 0.08, height: 0.5))).channelMeans.red
+        }
+        #expect(try red(0.40) > red(0.52) + 50)
+        #expect(try abs(red(0.05) - red(0.40)) < 5 && abs(red(0.52) - red(0.9)) < 5)
+    }
+
+    /// The cover is of the frame, so where it shows on the picture follows the frame's own turn, tilt and crop.
+    @Test(arguments: [
+        GeometrySettings.identity.settingOrientation(.init(quarterTurns: 1)),
+        try! GeometrySettings.identity.settingStraighten(8),
+        try! GeometrySettings(crop: .init(x: 0.3, y: 0.2, width: 0.6, height: 0.7), aspectLock: .free).settingStraighten(-6),
+    ], [nil, CGRect(x: 0.2, y: 0.3, width: 0.6, height: 0.5)] as [CGRect?])
+    func theMaskFollowsATurnedOrStraightenedPicture(geometry: GeometrySettings, closer: CGRect?) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let mask = Mask(components: [MaskComponent(shape: .linear(.init(full: .init(x: 0, y: 0), zero: .init(x: 1, y: 1))))])
+        let stock = try #require(fixture.model.stock(for: fixture.frame))
+        let baseline = AutomaticBaseline.original(sourceSHA256: "fixture", stockID: stock.id, stockDigest: stock.digest,
+                                                  controls: fixture.model.controls(for: fixture.frame),
+                                                  baseRender: Recipe.Render(settings: DevelopSettings(), grain: .off))
+        fixture.model.manualEdits[fixture.frame.url] = ManualEdit(
+            adjustments: ManualAdjustments.identity.settingMasks(try MaskSet(masks: [mask])).settingGeometry(geometry), baseline: baseline)
+        let source = AgentGeometryCodec.validationSourceDimensions(for: fixture.frame)
+        let resolved = try ResolvedGeometry(geometry, sourceWidth: source.width, sourceHeight: source.height)
+        let side = 256, longest = max(resolved.outputWidth, resolved.outputHeight)
+        let whole = try Self.picture(width: side * resolved.outputWidth / longest, height: side * resolved.outputHeight / longest)
+        let reference = try #require(fixture.state.references.reference(for: fixture.frame, in: fixture.model))
+        var arguments: AgentObject = ["reference": reference.value, "long_side_px": .integer(256),
+                                      "overlay_mask_id": .string(mask.id.uuidString)]
+        arguments["crop"] = closer.map(AgentFrameLook.rectangle)
+        let result = try await fixture.run(arguments, stage: .three) { _, _ in
+            // Covers the left 55% of the frame.
+            let width = 400, row = (0..<width).map { UInt8($0 < 220 ? 255 : 0) }
+            return .init(image: whole, source: try #require(SourceStamp.of(fixture.frame.url)),
+                         cover: RegionCoverage(values: row + row, width: width, height: 2, fractions: CGRect(x: 0, y: 0, width: 1, height: 1)))
+        }
+        try #require(result.code == nil)
+        let jpeg = try #require(result.pictures.first)
+        let decoded = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(decoded, 0, nil))
+        let region = closer ?? CGRect(x: 0, y: 0, width: 1, height: 1), size = 0.06
+        var covered: [Double] = [], bare: [Double] = []
+        for x in stride(from: 0.1, through: 0.9, by: 0.1) {
+            for y in stride(from: 0.1, through: 0.9, by: 0.1) {
+                let across = resolved.outputToSource(CGPoint(x: region.minX + x * region.width, y: region.minY + y * region.height)).x
+                guard abs(across - 0.55) > 0.08 else { continue }
+                let patch = CGRect(x: x - size / 2, y: y - size / 2, width: size, height: size)
+                let red = try #require(FrameMeasurements.measure(image, region: patch)).channelMeans.red
+                if across < 0.55 { covered.append(red) } else { bare.append(red) }
+            }
+        }
+        try #require(covered.count > 5 && bare.count > 5)
+        #expect(try #require(covered.min()) > #require(bare.max()) + 40)
     }
 
     @Test func reportsAnEditMadeDuringTheRenderAndKeepsTheOriginalReference() async throws {

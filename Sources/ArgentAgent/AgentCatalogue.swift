@@ -25,6 +25,7 @@ public struct ToolSchema: Sendable {
     public let properties: [String: ToolField]?
     public let subschemas: [String: ToolSchema]
     public let alternatives: [String: [ToolSchema]]
+    private var listing: [ToolSchema] = []
 
     public init(_ keywords: AgentObject = [:], properties: [String: ToolField]? = nil,
                 subschemas: [String: ToolSchema] = [:], alternatives: [String: [ToolSchema]] = [:]) {
@@ -38,13 +39,41 @@ public struct ToolSchema: Sendable {
         Self(["type": .string("object"), "additionalProperties": .bool(false)], properties: properties)
     }
 
-    public func json(at stage: AgentStage) -> AgentObject {
+    /// This schema, shown in tools/list as an object the description explains. For a shape the list spells out elsewhere, so that
+    /// repeating it does not use up the list's budget. A call is still checked against the whole of it.
+    public func listed(as description: String? = nil) -> Self {
+        var keywords: AgentObject = ["type": .string("object")]
+        keywords["description"] = description.map(AgentValue.string)
+        return listed(as: ToolSchema(keywords))
+    }
+
+    /// This schema, shown in tools/list as `short`.
+    public func listed(as short: ToolSchema) -> Self {
+        var copy = self
+        copy.listing = [short]
+        return copy
+    }
+
+    /// This schema, shown in tools/list as a pointer to where the tool's input spells out the same shape.
+    public func listed(like pointer: String) -> Self {
+        var copy = self
+        copy.listing = [ToolSchema(["$ref": .string(pointer)])]
+        return copy
+    }
+
+    public func json(at stage: AgentStage) -> AgentObject { json(at: stage, listed: false) }
+
+    /// The schema as tools/list shows it.
+    public func listedJSON(at stage: AgentStage) -> AgentObject { json(at: stage, listed: true) }
+
+    private func json(at stage: AgentStage, listed: Bool) -> AgentObject {
+        if listed, let short = listing.first { return short.json(at: stage, listed: true) }
         var fields = keywords
-        for (name, schema) in subschemas { fields[name] = .object(schema.json(at: stage)) }
-        for (name, schemas) in alternatives { fields[name] = .array(schemas.map { .object($0.json(at: stage)) }) }
+        for (name, schema) in subschemas { fields[name] = .object(schema.json(at: stage, listed: listed)) }
+        for (name, schemas) in alternatives { fields[name] = .array(schemas.map { .object($0.json(at: stage, listed: listed)) }) }
         if let properties {
             let visible = properties.filter { $0.value.stage <= stage }
-            fields["properties"] = .object(visible.mapValues { .object($0.schema.json(at: stage)) })
+            fields["properties"] = .object(visible.mapValues { .object($0.schema.json(at: stage, listed: listed)) })
             let required = visible.keys.filter { visible[$0]?.required == true }.sorted()
             fields["required"] = required.isEmpty ? nil : .array(required.map(AgentValue.string))
         }
@@ -111,7 +140,7 @@ public enum AgentCatalogue {
     }
 
     public static let all: [ToolDescriptor] = [
-        status, viewFrame, adjustFrames, listFrames, getFrame, viewRoll, compareFrames, listStocks, listPresets,
+        status, viewFrame, adjustFrames, listFrames, getFrame, viewRoll, compareFrames, reviewFrames, listStocks, listPresets,
         setRollLook, pasteAdjustments, resetFrames, setFlags, undo, addMask, updateMask, deleteMask, develop, developStatus,
     ].map { addingMaskFields(to: $0) }
 

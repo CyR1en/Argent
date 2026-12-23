@@ -45,7 +45,7 @@ struct AgentReadTests {
             let item = try #require(rows.first)
             #expect(Set(item.keys) == [
                 "reference", "name", "gap_seconds", "iso", "shutter_seconds", "aperture", "focal_length_mm",
-                "pixel_size", "flagged", "edited", "has_own_stock", "has_develop_receipt", "has_issue",
+                "pixel_size", "flagged", "edited", "edited_parts", "has_own_stock", "has_develop_receipt", "has_issue",
             ])
             #expect(item["iso"] == .integer(400))
             #expect(item["shutter_seconds"] == .number(1.0 / 250))
@@ -79,6 +79,68 @@ struct AgentReadTests {
                                                from: newConnection, stage: .two)
             #expect(stale?.code == .rollChanged)
             #expect(stale?.fields["field"] == .string("cursor"))
+        }
+    }
+
+    @Test func aFilterListsTheSameRowsAndItsCursorStaysAPlaceInTheRoll() async throws {
+        try await withSession { fixture, model, service in
+            model.measureFrame = { _ in .stopped }
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            let frames = try #require(model.roll?.frames)
+            try #require(frames.count >= 7)
+            for index in [1, 3, 5] { model.setFlag(true, for: frames[index]) }
+            let edit = try agentTestEdit(SourceDigests.read(frames[2].url).sha256, exposure: 1)
+            model.setRestoredFrameControls(FrameControls(ratedAt: .oneStopUnder), url: frames[0].url)
+            model.manualEdits[frames[2].url] = edit
+            model.beginManualGesture(for: frames[4])
+            model.manualEdits[frames[4].url] = edit
+            defer {
+                model.manualGestures[frames[4].url] = nil
+                for index in [2, 4] { model.manualEdits[frames[index].url] = nil }
+            }
+            let connection = try await allow(service)
+            @MainActor func list(_ arguments: AgentObject = [:]) async throws -> (rows: [AgentObject], next: AgentValue?) {
+                let fields = try await read("list_frames", arguments, service: service, connection: connection)
+                return (try objects(fields["frames"]), fields["next_cursor"])
+            }
+
+            let whole = try await list().rows
+            #expect(whole.map { $0["edited"] } == frames.indices.map { .bool([0, 2].contains($0)) })
+            for (only, key, value) in [("flagged", "flagged", true), ("unflagged", "flagged", false),
+                                       ("edited", "edited", true), ("unedited", "edited", false)] {
+                let kept = try await list(["only": .string(only)])
+                #expect(kept.rows == whole.filter { $0[key] == .bool(value) } && kept.next == .null, "\(only)")
+            }
+
+            for filter in FlagFilter.allCases {
+                model.flagFilter = filter
+                let selection = model.selected, page = model.workspacePage
+                let shown = try await list(["only": .string("shown")]).rows
+                #expect(shown.map { $0["name"] } == model.shownFrames.map { .string($0.name) }, "\(filter)")
+                #expect(try await list().rows.count == frames.count)
+                #expect(model.flagFilter == filter && model.selected == selection && model.workspacePage == page)
+            }
+            model.flagFilter = .all
+
+            let first = try await list(["only": .string("flagged"), "page_size": .integer(2)])
+            #expect(first.rows == [whole[1], whole[3]])
+            let cursor = try #require(first.next)
+            model.setFlag(false, for: frames[1])
+            model.setFlag(true, for: frames[2])
+            model.setFlag(true, for: frames[4])
+            let rest = try await list(["only": .string("flagged"), "page_size": .integer(2), "cursor": cursor])
+            #expect(rest.rows.map { $0["name"] } == [whole[4]["name"], whole[5]["name"]] && rest.next == .null)
+            #expect(rest.rows.map { $0["gap_seconds"] } == [whole[4]["gap_seconds"], whole[5]["gap_seconds"]])
+
+            model.setFlag(false, for: frames)
+            let none = try await list(["only": .string("flagged")])
+            #expect(none.rows.isEmpty && none.next == .null)
+            for unknown in [AgentValue.string("all"), .bool(true), .null] {
+                let refused = await service.dispatch(AgentCall(tool: "list_frames", arguments: ["only": unknown]),
+                                                     from: connection, stage: .two)
+                #expect(refused?.code == .invalidArguments && refused?.fields["field"] == .string("only"))
+            }
         }
     }
 
@@ -177,7 +239,7 @@ struct AgentReadTests {
         try await withSession { fixture, model, service in
             model.measureFrame = { _ in .stopped }
             let monochrome = MonochromeFilm.stocks
-            installMonochrome(monochrome, in: model)
+            installAgentTestStocks(monochrome, in: model)
             try await Task.sleep(for: .milliseconds(2_100))
             await model.open(fixture.roll)
             await model.manualRestoreTask?.value
@@ -230,7 +292,7 @@ struct AgentReadTests {
             let fields = try await read("get_frame", ["frame": reference.value], service: service, connection: connection)
             print("get_frame edited monochrome", try wireJSON(fields))
             #expect(Set(fields.keys) == [
-                "reference", "name", "look", "auto", "starting_point", "light", "presence", "curves", "lens", "geometry",
+                "reference", "name", "look", "auto", "starting_point", "light", "presence", "balance", "curves", "lens", "geometry",
                 "output_dimensions", "masks", "can_adjust", "merged_from",
             ])
             #expect(fields["merged_from"] == .array([]))
@@ -273,7 +335,7 @@ struct AgentReadTests {
             try store.install(stock(id, midGray: 0.18))
             _ = model.reloadUserStocks()
             let monochrome = MonochromeFilm.stocks
-            installMonochrome(monochrome, in: model)
+            installAgentTestStocks(monochrome, in: model)
             await model.open(fixture.roll)
             let rollConnection = try await allow(service)
             let before = try await read("list_stocks", service: service, connection: rollConnection)
@@ -485,7 +547,7 @@ struct AgentReadTests {
         }
     }
 
-    private let readToolNames: Set<String> = ["list_frames", "get_frame", "list_stocks", "list_presets"]
+    private let readToolNames: Set<String> = ["list_frames", "get_frame", "review_frames", "list_stocks", "list_presets"]
 
     private func withSession(_ body: (AgentFixtureRoll, RollModel, AgentService) async throws -> Void) async throws {
         let fixture = try AgentFixtureRoll.make()
@@ -544,15 +606,6 @@ struct AgentReadTests {
               origin: .userImported)
     }
 
-    private func installMonochrome(_ monochrome: [Stock], in model: RollModel) {
-        let stocks = model.installedStocks + monochrome
-        model.films?.reloadStocks(stocks)
-        model.stockDigests = stocks.map(\.digest)
-        model.stockNames = stocks.map(\.displayName)
-        model.stockAfterLines = stocks.map(\.afterLine)
-        model.stockVersion += 1
-    }
-
     private func addRawLayout(to url: URL) throws {
         func u16(_ value: UInt16) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
         func u32(_ value: UInt32) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
@@ -573,4 +626,14 @@ struct AgentReadTests {
         raw.replaceSubrange(4..<8, with: u32(mainIFD))
         try raw.write(to: url)
     }
+}
+
+@MainActor
+func installAgentTestStocks(_ added: [Stock], in model: RollModel) {
+    let stocks = model.installedStocks + added
+    model.films?.reloadStocks(stocks)
+    model.stockDigests = stocks.map(\.digest)
+    model.stockNames = stocks.map(\.displayName)
+    model.stockAfterLines = stocks.map(\.afterLine)
+    model.stockVersion += 1
 }

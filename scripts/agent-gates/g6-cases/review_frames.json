@@ -1,0 +1,113 @@
+{
+  "tool": "review_frames",
+  "stage": 2,
+  "cases": [
+    {"name": "first_page", "arguments": {"page_size": 2}, "pictures": 0},
+    {"name": "shown", "arguments": {"page_size": 2, "only": "shown"}, "pictures": 0},
+    {
+      "name": "unknown_filter",
+      "arguments": {"only": "sharp"},
+      "pictures": 0,
+      "error": "invalid_arguments",
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {"enum": ["invalid_arguments"]},
+          "field": {"enum": ["arguments.only"]},
+          "next": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    {
+      "name": "page_limit",
+      "arguments": {"page_size": 49},
+      "pictures": 0,
+      "error": "out_of_range",
+      "error_schema": {
+        "type": "object",
+        "properties": {
+          "code": {"enum": ["out_of_range"]},
+          "field": {"enum": ["arguments.page_size"]},
+          "minimum": {"enum": [1]},
+          "maximum": {"enum": [48]},
+          "next": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    {
+      "name": "old_cursor",
+      "arguments": {"cursor": "00000000-0000-4000-8000-000000000001:1"},
+      "pictures": 0,
+      "error": "roll_changed"
+    }
+  ],
+  "schema": {
+    "type": "object",
+    "required": ["frames", "groups", "next_cursor", "pending"],
+    "properties": {
+      "frames": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 48,
+        "items": {
+          "type": "object",
+          "required": ["reference", "name", "flagged", "group", "bracket", "focus", "face_quality"],
+          "properties": {
+            "reference": {"$ref": "frame"},
+            "name": {"type": "string", "maxLength": 120},
+            "flagged": {"type": "boolean"},
+            "group": {"type": ["string", "null"], "pattern": "^g[1-9][0-9]{0,18}$"},
+            "bracket": {"type": "boolean"},
+            "focus": {"anyOf": [{"$ref": "focus"}, {"type": "null"}]},
+            "face_quality": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+            "issue": {"enum": ["source_unavailable", "preview_unavailable", "not_ready"]}
+          }
+        }
+      },
+      "groups": {
+        "type": "array",
+        "maxItems": 48,
+        "items": {
+          "type": "object",
+          "required": ["id", "sharpest", "continues"],
+          "properties": {
+            "id": {"type": "string", "pattern": "^g[1-9][0-9]{0,18}$"},
+            "sharpest": {"anyOf": [{"$ref": "frame"}, {"type": "null"}]},
+            "continues": {"type": "boolean"}
+          }
+        }
+      },
+      "next_cursor": {"type": ["string", "null"], "maxLength": 56},
+      "pending": {"type": "integer", "minimum": 0},
+      "next": {"type": "string", "minLength": 1, "maxLength": 120}
+    }
+  },
+  "definitions": {
+    "frame": {
+      "type": "object",
+      "required": ["opening_id", "frame_id"],
+      "properties": {
+        "opening_id": {"type": "string", "format": "uuid"},
+        "frame_id": {"type": "string", "format": "uuid"},
+        "revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "focus": {
+      "type": "object",
+      "required": ["blur_pixels", "region"],
+      "properties": {
+        "blur_pixels": {"type": "number", "minimum": 0},
+        "region": {
+          "type": "object",
+          "required": ["x", "y", "width", "height"],
+          "properties": {
+            "x": {"type": "number", "minimum": 0, "maximum": 1},
+            "y": {"type": "number", "minimum": 0, "maximum": 1},
+            "width": {"type": "number", "minimum": 0, "maximum": 1},
+            "height": {"type": "number", "minimum": 0, "maximum": 1}
+          }
+        }
+      }
+    }
+  }
+}

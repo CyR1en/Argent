@@ -49,8 +49,8 @@ struct QuickDevelopSheet: View {
                 }
                     .buttonStyle(.graphite(.secondary))
                     .keyboardShortcut(.cancelAction)
-                // A number typed in Quality is written when its field lets go of the keys, which a click on this button
-                // does not make it do: the field lets go first, so the develop is made with what the dialog shows.
+                // A click on this button does not take the keys from a field: it lets go first, so a number typed out of range
+                // settles on the one the develop uses.
                 Button(question == nil ? DevelopPrimary.develop(count: frames.count).title : "Develop") {
                     NSApp.keyWindow?.makeFirstResponder(nil)
                     if let question {
@@ -87,6 +87,11 @@ struct QuickDevelopSheet: View {
                     Text(verbatim: agentFrameNames)
                         .foregroundStyle(Graphite.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let suggestion = question?.suggestion {
+                        Text(verbatim: "Suggested settings: \(suggestion)")
+                            .foregroundStyle(Graphite.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if replacementReview?.changed == true {
                         Text("The list of files to replace has changed. Review the destination and choose Develop again.")
                             .foregroundStyle(Graphite.text)

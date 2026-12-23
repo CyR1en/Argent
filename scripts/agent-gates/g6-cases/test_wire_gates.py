@@ -9,6 +9,7 @@ from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from uuid import UUID
 
 
 gate = runpy.run_path(Path(__file__).with_name("wire-gates.py"))
@@ -156,6 +157,17 @@ class WireGateTests(unittest.TestCase):
         self.assertEqual(commands[0][:-1], ["codesign", "--verify", "--deep", "--strict"])
         self.assertEqual(commands[1][:-1], ["codesign", "-dv", "--verbose=4"])
         self.assertEqual(commands[2][:-1], ["codesign", "-d", "--entitlements", "-", "--xml"])
+
+    def test_a_schema_reference_is_not_taken_for_a_path(self):
+        scan = gate["scan_result"]
+        for reference in ("#/properties/reference", "#/$defs/point",
+                          "#/properties/geometry/properties/quad/anyOf/0/properties/top_left"):
+            scan({"$ref": reference}, [])
+            with self.subTest(reference=reference), self.assertRaises(gate["GateFailure"]):
+                scan({"name": f" {reference[1:]}"}, [])
+        for path in ("/Users/someone/roll", "#/Users/someone/roll", "#/properties/a.b/../roll", "file:///roll"):
+            with self.subTest(path=path), self.assertRaises(gate["GateFailure"]):
+                scan({"$ref": path}, [])
 
     def test_refuses_human_readable_entitlements_with_clear_error(self):
         status, _, error, _, requests, _ = self.run_signed_gate(entitlement_output="human")
@@ -365,6 +377,66 @@ class WireGateTests(unittest.TestCase):
             self.assertEqual(requests, [("status", None), ("get_frame", {"reference": reference})])
             self.assertEqual(result, {"reference": reference, "mask_id": "seeded-mask"})
 
+    def test_adjust_frames_edits_case_sends_a_crop_for_each_live_frame(self):
+        folder = Path(__file__).parent
+        suite = json.loads((folder / "adjust_frames.json").read_text())
+        case = next(item for item in suite["cases"] if item["name"] == "crop_each_frame")
+        references = [{"opening_id": str(UUID(int=1)), "frame_id": str(UUID(int=index)), "revision": "a" * 64} for index in (2, 3)]
+
+        looked = []
+
+        def call_tool(name, arguments=None):
+            self.assertEqual(arguments, {"page_size": 2})
+            looked.append(name)
+            # An unread frame has no revision yet.
+            read = "view_roll" in looked
+            return {"frames": [{"reference": dict(reference, revision=reference["revision"] if read else None)}
+                               for reference in references]}, None
+
+        arguments = gate["prepare_case"](None, folder, "adjust_frames", case, call_tool)
+        self.assertEqual(looked, ["view_roll", "list_frames"])
+        self.assertEqual([edit["reference"] for edit in arguments["edits"]], references)
+        self.assertEqual(len({json.dumps(edit["geometry"]) for edit in arguments["edits"]}), 2)
+        with self.assertRaisesRegex(gate["GateFailure"], "missing preparation script"):
+            gate["prepare_case"](None, folder, "adjust_frames", dict(case, prepare="absent.py"), call_tool)
+
+        fields = {"step_id": str(UUID(int=4)), "outcomes": [
+            {"reference": reference, "outcome": "applied", "save": "saved", "published": True} for reference in references]}
+        gate["check_case_success"](fields, suite, case)
+        skipped = {"reference": references[0], "outcome": "skipped", "code": "edit_changed", "next": "Read the frame again."}
+        for malformed in [dict(fields, outcomes=fields["outcomes"][:1]), dict(fields, outcomes=[skipped, fields["outcomes"][1]])]:
+            with self.subTest(fields=malformed), self.assertRaises(gate["GateFailure"]):
+                gate["check_case_success"](malformed, suite, case)
+
+    def test_adjust_frames_closed_case_names_a_frame_that_is_not_open(self):
+        folder = Path(__file__).parent
+        suite = json.loads((folder / "adjust_frames.json").read_text())
+        case = next(item for item in suite["cases"] if item["name"] == "set_contrast_on_a_frame_that_is_not_open")
+        references = [{"opening_id": str(UUID(int=1)), "frame_id": str(UUID(int=index)), "revision": "a" * 64} for index in (2, 3)]
+        unread = dict(references[0], revision=None)
+        for opened, first, expected in [(references[0], references[0], references[1]), (references[1], references[0], references[0]),
+                                        (None, references[0], references[0]), (None, unread, references[1])]:
+            replies = {"view_roll": {}, "status": {"open_frame": opened and {"reference": opened}},
+                       "list_frames": {"frames": [{"reference": reference} for reference in (first, references[1])]}}
+            with self.subTest(opened=opened, first=first):
+                arguments = gate["prepare_case"](None, folder, "adjust_frames", case, lambda name, _=None: (replies[name], None))
+                self.assertEqual(arguments["reference"], expected)
+
+    def test_adjust_frames_edits_cases_name_the_entry_refused(self):
+        suite = json.loads(Path(__file__).with_name("adjust_frames.json").read_text())
+        cases = {item["name"]: item for item in suite["cases"]}
+        refused = {
+            "edit_value_out_of_range": {"code": "out_of_range", "field": "arguments.edits[1].geometry.crop_to.center.x",
+                                        "minimum": 0, "maximum": 1, "next": "Use a value within the range in the tool's input schema."},
+            "edit_group_given_twice": {"code": "invalid_arguments", "field": "arguments.edits[1].light",
+                                       "next": "Give this group beside edits for every frame, or in each entry that needs it."},
+        }
+        for name, fields in refused.items():
+            with self.subTest(case=name):
+                gate["check_case_error"](fields, suite, cases[name])
+                with self.assertRaises(gate["GateFailure"]):
+                    gate["check_case_error"](dict(fields, field=fields["field"].replace("edits[1].", "")), suite, cases[name])
+
     def test_progress_requires_a_token_and_finite_numbers(self):
         def receive_progress(params):
             bridge = gate["Bridge"].__new__(gate["Bridge"])
@@ -394,6 +466,14 @@ class WireGateTests(unittest.TestCase):
         ]:
             with self.subTest(label=label), self.assertRaises(gate["GateFailure"]):
                 gate["scan_result"]({"stock_name": label}, [])
+
+    def test_a_schema_reference_is_not_a_path(self):
+        gate["scan_result"]({"inputSchema": {"properties": {"amount": {"$ref": "#/properties/amount"}}}}, [])
+        for value in ("/Users/fixture/roll", "#/Users/fixture/roll", "#/properties/amount /Users/fixture"):
+            with self.subTest(value=value), self.assertRaises(gate["GateFailure"]):
+                gate["scan_result"]({"$ref": value}, [])
+        with self.assertRaises(gate["GateFailure"]):
+            gate["scan_result"]({"name": "#/properties/amount"}, [])
 
     def test_image_base64_is_checked_separately_from_text_paths(self):
         message = reply({"stock_name": "Before/after"})

@@ -38,6 +38,8 @@ struct AgentDevelopJob: Identifiable {
     var phase: Phase = .asked
     var completed = 0
     var outcomes: [Outcome] = []
+    /// Where the person had the files go, once they approved.
+    var destination: URL?
 }
 
 struct AgentChange: Identifiable {
@@ -102,7 +104,7 @@ struct AgentToolHandler {
     }
 
     static let all: [Self] = [
-        status, viewFrame, adjustFrames, listFrames, getFrame, viewRoll, compareFrames, listStocks, listPresets,
+        status, viewFrame, adjustFrames, listFrames, getFrame, viewRoll, compareFrames, reviewFrames, listStocks, listPresets,
         setRollLook, pasteAdjustments, resetFrames, setFlags, undo, addMask, updateMask, deleteMask, develop, developStatus,
     ]
 }

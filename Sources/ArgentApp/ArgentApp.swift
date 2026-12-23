@@ -163,6 +163,9 @@ struct MenuState: Equatable {
     var isAskingToDevelop = false
     var isShowingMaskModels = false
     var isShowingOnboarding = false
+    /// A file panel has the keyboard. It navigates with keys the menus use too: Go to Folder is Shift-Command-G, as Gray Surround
+    /// is, and the menu bar answers a key before the panel does.
+    var isFilePanelKey = false
     var isShowingStockImport = false
     var isShowingStockBuilder = false
     var isShowingPresetSheet = false
@@ -170,8 +173,9 @@ struct MenuState: Equatable {
     var canImportStock = false
     var canEditStock = false
     var canExportStock = false
+    var isInterrupted: Bool { isShowingOnboarding || isFilePanelKey }
     var isSheetShown: Bool {
-        isAskingToDevelop || isShowingMaskModels || isShowingOnboarding || isShowingStockImport || isShowingStockBuilder || isShowingPresetSheet
+        isAskingToDevelop || isShowingMaskModels || isInterrupted || isShowingStockImport || isShowingStockBuilder || isShowingPresetSheet
     }
     var canCheckForUpdates = false
     var merge = MergeFacts()
@@ -240,6 +244,7 @@ struct ArgentCommands: Commands {
                 model.showWorkspacePage(.settings)
             }
             .keyboardShortcut(",")
+            .disabled(state.isFilePanelKey)
         }
         CommandGroup(replacing: .help) {
             Button("Welcome to Argent…") {
@@ -256,10 +261,10 @@ struct ArgentCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Import Roll…") { model.showImportSource() }
                 .keyboardShortcut("i")
-                .disabled(!state.canImportRoll || state.isShowingOnboarding)
+                .disabled(!state.canImportRoll || state.isInterrupted)
             Button("Add Existing Folder…") { model.chooseExistingFolder() }
                 .keyboardShortcut("o")
-                .disabled(state.isShowingOnboarding)
+                .disabled(state.isInterrupted)
             Menu("Open Recent") {
                 ForEach(state.recents, id: \.path) { recent in
                     Button(recent.name) { model.openRecent(path: recent.path) }
@@ -269,19 +274,19 @@ struct ArgentCommands: Commands {
                 Button("Clear Menu") { model.clearRecents() }
                     .disabled(state.recents.isEmpty)
             }
-            .disabled(state.isShowingOnboarding)
+            .disabled(state.isInterrupted)
             // One item whose title names the card: the menu bar does not follow items that
             // come and go.
             Button(state.card.map { "Open Card \u{201C}\($0)\u{201D}" } ?? "Open Card") {
                 if let card = model.latestCard { model.openCard(card) }
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
-            .disabled(state.card == nil || state.isShowingOnboarding)
+            .disabled(state.card == nil || state.isInterrupted)
             Button(state.card.map { "Import Card \u{201C}\($0)\u{201D}" } ?? "Import Card") {
                 if let card = model.latestCard { model.startImport(card) }
             }
             .keyboardShortcut("i", modifiers: [.command, .shift])
-            .disabled(!state.canImportCard || state.isShowingOnboarding)
+            .disabled(!state.canImportCard || state.isInterrupted)
         }
         CommandGroup(after: .pasteboard) {
             Divider()
@@ -375,13 +380,13 @@ struct ArgentCommands: Commands {
             Button(state.page == .develop ? "Develop" : "Develop…") { model.developCommand() }
                 .keyboardShortcut("d")
                 .disabled(!state.hasRoll || state.page == .importReview || state.page == .develop && !state.canDevelop
-                          || state.isShowingOnboarding || !state.isDeveloping && !model.isDevelopEntryAvailable())
+                          || state.isInterrupted || !state.isDeveloping && !model.isDevelopEntryAvailable())
             Button("Stop Developing") { model.stopDevelop() }
                 .keyboardShortcut(".")
-                .disabled(!state.isDeveloping)
+                .disabled(!state.isDeveloping || state.isFilePanelKey)
             Button("Reveal Developed Files in Finder") { model.revealDeveloped() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(!state.canReveal || state.isShowingOnboarding)
+                .disabled(!state.canReveal || state.isInterrupted)
         }
         CommandMenu("Frame") {
             Button("Open Frame") { model.openFrame() }
@@ -475,11 +480,11 @@ struct ArgentCommands: Commands {
             Button(state.isSeveralSelected ? "Show RAWs in Finder" : state.merge.isMergedSelected ? "Show RAW Files in Finder" : "Show RAW in Finder") {
                 model.showSelectionInFinder()
             }
-                .disabled(!state.canShowRAW || !state.showsFrames || state.isShowingOnboarding)
+                .disabled(!state.canShowRAW || !state.showsFrames || state.isInterrupted)
             Button(state.isSeveralSelected ? "Show Developed Files in Finder" : "Show Developed File in Finder") {
                 model.showSelectionDevelopedInFinder()
             }
-                .disabled(!state.canShowDevelopedFile || !state.showsFrames || state.isShowingOnboarding)
+                .disabled(!state.canShowDevelopedFile || !state.showsFrames || state.isInterrupted)
             Divider()
             Menu("Move to Roll") {
                 ForEach(state.moveTargets) { target in
@@ -510,25 +515,25 @@ struct ArgentCommands: Commands {
                 if model.isFrameOpen || buildsStock { model.zoomFrame(.zoomIn) } else { model.changeSize(by: 1) }
             }
             .keyboardShortcut("+")
-            .disabled(!buildsStock && (state.openFrame == nil && !state.canGrow || !state.showsFrames || state.isShowingMaskModels || state.isShowingOnboarding))
+            .disabled(state.isFilePanelKey || !buildsStock && (state.openFrame == nil && !state.canGrow || !state.showsFrames || state.isShowingMaskModels || state.isInterrupted))
             Button(state.openFrame == nil && !buildsStock ? "Smaller Thumbnails" : "Zoom Out") {
                 if model.isFrameOpen || buildsStock { model.zoomFrame(.zoomOut) } else { model.changeSize(by: -1) }
             }
             .keyboardShortcut("-")
-            .disabled(!buildsStock && (state.openFrame == nil && !state.canShrink || !state.showsFrames || state.isShowingMaskModels || state.isShowingOnboarding))
+            .disabled(state.isFilePanelKey || !buildsStock && (state.openFrame == nil && !state.canShrink || !state.showsFrames || state.isShowingMaskModels || state.isInterrupted))
             Button("Actual Size") { model.zoomFrame(.actualSize) }
                 .keyboardShortcut("0")
-                .disabled(!buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isShowingOnboarding))
+                .disabled(state.isFilePanelKey || !buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isInterrupted))
             Button("Zoom to Fit") { model.zoomFrame(.fit) }
                 .keyboardShortcut("9")
-                .disabled(!buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isShowingOnboarding))
+                .disabled(state.isFilePanelKey || !buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isInterrupted))
             Divider()
             Toggle("Split Compare", isOn: Binding(get: { model.stockBuilderSession?.isSplit ?? model.isSplitComparing },
                                                   set: { on in
                 if let builder = model.stockBuilderSession { builder.isSplit = on } else { model.isSplitComparing = on }
             }))
                 .keyboardShortcut("c", modifiers: [.command, .shift])
-                .disabled(!buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isShowingOnboarding))
+                .disabled(state.isFilePanelKey || !buildsStock && (state.openFrame == nil || state.page != .roll || state.isShowingMaskModels || state.isInterrupted))
             Toggle("Adjustments", isOn: Binding(get: { model.isAdjustmentsShown }, set: { model.isAdjustmentsShown = $0 }))
                 .keyboardShortcut("a", modifiers: [.command, .shift])
                 .disabled(state.openFrame == nil || !state.actsOnRoll)
@@ -557,7 +562,7 @@ struct ArgentCommands: Commands {
                 .disabled(state.openFrame == nil || !state.actsOnRoll)
             Toggle("Gray Surround", isOn: Binding(get: { model.graySurround }, set: { model.graySurround = $0 }))
                 .keyboardShortcut("g", modifiers: [.command, .shift])
-                .disabled(state.isShowingOnboarding)
+                .disabled(state.isInterrupted)
             Divider()
             Menu("Rolls") {
                 Picker("Layout", selection: Binding(
@@ -581,7 +586,7 @@ struct ArgentCommands: Commands {
                 ))
                 .disabled(state.rollsLayout != .filmstrips)
             }
-            .disabled(state.isShowingOnboarding)
+            .disabled(state.isInterrupted)
             Divider()
         }
     }

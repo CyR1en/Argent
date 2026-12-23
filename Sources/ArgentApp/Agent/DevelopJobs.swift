@@ -58,7 +58,8 @@ extension AgentState {
 extension RollModel {
     @discardableResult
     func askForDevelop(_ frames: [Frame], in state: AgentState, connectionID: UUID, openingID: UUID,
-                       requester: String, expiresAt: ContinuousClock.Instant = .now.advanced(by: .seconds(60)),
+                       requester: String, proposal: AgentDevelopProposal? = nil,
+                       expiresAt: ContinuousClock.Instant = .now.advanced(by: .seconds(60)),
                        checkAccess: @escaping @MainActor () throws(AgentCode) -> Void) throws(AgentCode) -> AgentDevelopJob {
         agentDevelopQuestion?.expireIfNeeded()
         try checkAccess()
@@ -73,7 +74,7 @@ extension RollModel {
         let snapshot = try AgentDevelopSnapshot(model: self, frames: ordered)
         let job = AgentDevelopJob(id: UUID(), connectionID: connectionID, openingID: openingID, total: ordered.count)
         let question = AgentDevelopQuestion(jobID: job.id, model: self, state: state, snapshot: snapshot,
-                                            requester: requester, expiresAt: expiresAt, checkAccess: checkAccess)
+                                            requester: requester, proposal: proposal, expiresAt: expiresAt, checkAccess: checkAccess)
         state.jobs[job.id] = job
         question.enqueue()
         return job

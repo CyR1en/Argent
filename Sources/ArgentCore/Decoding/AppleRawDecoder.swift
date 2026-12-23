@@ -101,14 +101,9 @@ public final class AppleRawDecoder: RawDecoder {
             // Not the pool's: boxes seldom repeat a size, and it would keep each.
             let output = try gpu.makeTexture(width: box.width, height: box.height)
             let context = self.context(for: pins)
-            let destination = CIRenderDestination(mtlTexture: output, commandBuffer: nil)
-            destination.colorSpace = gpu.workingColorSpace
             for rect in renderTiles(of: region, options: options, pins: pins) {
                 guard !stopped() else { throw DecodeError.stopped(url) }
-                // Through a task, never a command buffer of the GPU's queue, for the reason `decodeNow` gives.
-                let task = try context.startTask(toRender: prepared.image, from: rect, to: destination,
-                                                 at: CGPoint(x: rect.minX - region.minX, y: rect.minY - region.minY))
-                _ = try task.waitUntilCompleted()
+                try render(prepared, rect, with: context, to: output, at: CGPoint(x: rect.minX - region.minX, y: rect.minY - region.minY))
             }
             return DecodedBox(texture: output, box: box, frameWidth: prepared.picture.width, frameHeight: prepared.picture.height, pins: pins)
         }
@@ -126,10 +121,7 @@ public final class AppleRawDecoder: RawDecoder {
             for rect in Self.tiles(of: extent, side: pins.tileSize ?? max(width, height)) {
                 guard !stopped() else { throw DecodeError.stopped(url) }
                 let piece = try gpu.texturePool.acquire(width: Int(rect.width), height: Int(rect.height))
-                let destination = CIRenderDestination(mtlTexture: piece.texture, commandBuffer: nil)
-                destination.colorSpace = gpu.workingColorSpace
-                let task = try context.startTask(toRender: prepared.image, from: rect, to: destination, at: .zero)
-                _ = try task.waitUntilCompleted()
+                try render(prepared, rect, with: context, to: piece.texture, at: .zero)
                 // Core Image lays a tile's rows into its own texture as into the frame's, so the
                 // tile goes in at its offset in the frame (tested against the whole decode).
                 try pieces.add(piece.texture, x: Int(rect.minX - extent.minX), y: Int(rect.minY - extent.minY))
@@ -144,10 +136,52 @@ public final class AppleRawDecoder: RawDecoder {
     private struct Prepared {
         let filter: CIRAWFilter
         let image: CIImage
+        /// The same picture without noise reduction, where the noise stage's ceiling needs repair.
+        let plain: CIImage?
         let extent: CGRect
         let pins: DecodePins
         let readback: DecodeReadback
         let picture: MaskSpace
+    }
+
+    /// Each render goes through a Core Image task, on the context's own command queue. Rendered into command buffers of
+    /// the GPU's one queue, RAW 9 decodes made at once in contexts of their own came back with a tile of RAW 9's network
+    /// black or garbled, 49 of 120 at the sheet's size two at once, and none alone, through tasks or with RAW 8; through a
+    /// task a decode's pixels are the same to the bit (measured 2026-10-29, docs/decoder.md section 18).
+    private func render(_ prepared: Prepared, _ rect: CGRect, with context: CIContext, to output: MTLTexture, at place: CGPoint) throws {
+        func start(_ image: CIImage, _ rect: CGRect, to texture: MTLTexture, at place: CGPoint) throws -> CIRenderTask {
+            let destination = CIRenderDestination(mtlTexture: texture, commandBuffer: nil)
+            destination.colorSpace = gpu.workingColorSpace
+            return try context.startTask(toRender: image, from: rect, to: destination, at: place)
+        }
+        guard let plain = prepared.plain else {
+            _ = try start(prepared.image, rect, to: output, at: place).waitUntilCompleted()
+            return
+        }
+        let pins = prepared.pins
+        // Core Image's own noise reduction of a scaled decode depends on the tile: up to 1 value in 40 of the samples'
+        // moved (measured 2026-12-22). At full size it does not, and there the textures are worth cutting.
+        let largest = pins.tileSize ?? Int(max(prepared.extent.width, prepared.extent.height))
+        let side = pins.scale < 1 ? largest : min(largest, NoiseCeilingRepair.longestTile)
+        let edge = CGFloat(NoiseCeilingRepair.Radii(scale: pins.scale).near)
+        let repair = try NoiseCeilingRepair(gpu: gpu)
+        // As large for a frame's last tile as for its first, so that the pool keeps one set for them all.
+        let workspace = try NoiseCeilingRepair.Workspace(width: Int(min(CGFloat(side) + 2 * edge, prepared.extent.width)),
+                                                         height: Int(min(CGFloat(side) + 2 * edge, prepared.extent.height)), pool: gpu.texturePool)
+        for tile in Self.tiles(of: rect, side: side) {
+            let seen = tile.insetBy(dx: -edge, dy: -edge).intersection(prepared.extent)
+            // Both started before either is waited for: Core Image decompresses the raw once for the two. If one fails the other
+            // still ends before its texture goes back to the pool.
+            let tasks = [(prepared.image, workspace.reduced), (plain, workspace.plain)].map { image, output in
+                Result { try start(image, seen, to: output.texture, at: .zero) }
+            }
+            let ended = tasks.map { task in Result { _ = try task.get().waitUntilCompleted() } }
+            for result in ended { try result.get() }
+            try repair.apply(workspace, seen: (Int(seen.width), Int(seen.height)),
+                             origin: (Int(tile.minX - seen.minX), Int(tile.minY - seen.minY)), size: (Int(tile.width), Int(tile.height)),
+                             scale: pins.scale, gain: exp2(pins.exposureGainStops + pins.modeExposureStops), to: output,
+                             at: (Int(place.x + tile.minX - rect.minX), Int(place.y + tile.minY - rect.minY)))
+        }
     }
 
     private func context(for pins: DecodePins) -> CIContext {
@@ -195,31 +229,44 @@ public final class AppleRawDecoder: RawDecoder {
         let configured = Self.configure(filter, options: request, iso: iso, layout: layout, sensorSize: native)
         var pins = configured.pins
 
-        guard let output = filter.outputImage else { throw DecodeError.noOutput(url) }
-        let sensorImage = Self.repeatingWholeEdges(of: output, native: native, scale: pins.scale)
-        let sensorPicture: CIImage
-        if let filled {
-            sensorPicture = Self.cut(filled, from: sensorImage)
-            pins.trimColumns = Int(sensorImage.extent.integral.width) - filled.width
-            pins.trimRows = filled.bottom
-        } else {
-            var extent = sensorImage.extent.integral
-            if pins.trimColumns > 0 || pins.trimRows > 0 {
-                // Core Image puts y = 0 at the bottom of the frame, so dropping the bottom rows
-                // raises the origin.
-                extent = CGRect(x: extent.minX, y: extent.minY + CGFloat(pins.trimRows),
-                                width: extent.width - CGFloat(pins.trimColumns),
-                                height: extent.height - CGFloat(pins.trimRows))
+        func picture(of output: CIImage) -> CIImage {
+            let sensorImage = Self.repeatingWholeEdges(of: output, native: native, scale: pins.scale)
+            let sensorPicture: CIImage
+            if let filled {
+                sensorPicture = Self.cut(filled, from: sensorImage)
+                pins.trimColumns = Int(sensorImage.extent.integral.width) - filled.width
+                pins.trimRows = filled.bottom
+            } else {
+                var extent = sensorImage.extent.integral
+                if pins.trimColumns > 0 || pins.trimRows > 0 {
+                    // Core Image puts y = 0 at the bottom of the frame, so dropping the bottom rows
+                    // raises the origin.
+                    extent = CGRect(x: extent.minX, y: extent.minY + CGFloat(pins.trimRows),
+                                    width: extent.width - CGFloat(pins.trimColumns),
+                                    height: extent.height - CGFloat(pins.trimRows))
+                }
+                sensorPicture = sensorImage.cropped(to: extent)
             }
-            sensorPicture = sensorImage.cropped(to: extent)
+            return sensorPicture.oriented(orientation)
         }
-        let image = sensorPicture.oriented(orientation)
+        guard let output = filter.outputImage else { throw DecodeError.noOutput(url) }
+        let image = picture(of: output)
         let extent = image.extent.integral
         // A zero extent means the decoder opened the file but could not decode it:
         // a corrupt or unsupported raw, not a bug in the render graph.
         guard Self.hasPixels(extent) else { throw DecodeError.emptyImage(url, nativeSize: filter.nativeSize) }
-        let picture = try Self.fullSizePicture(native: native, orientation: orientation, layout: layout)
-        return Prepared(filter: filter, image: image, extent: extent, pins: pins, readback: configured.readback, picture: picture)
+        var plain: CIImage?
+        if pins.repairsNoiseCeiling == true {
+            // The one filter gives both pictures: a second would decompress the raw again, 320 ms against 9.
+            filter.moireReductionAmount = 0
+            filter.luminanceNoiseReductionAmount = 0
+            filter.colorNoiseReductionAmount = 0
+            guard let output = filter.outputImage else { throw DecodeError.noOutput(url) }
+            plain = picture(of: output)
+        }
+        let fullSize = try Self.fullSizePicture(native: native, orientation: orientation, layout: layout)
+        return Prepared(filter: filter, image: image, plain: plain, extent: extent, pins: pins, readback: configured.readback,
+                        picture: fullSize)
     }
 
     static func fullSizePicture(native: CGSize, orientation: CGImagePropertyOrientation, layout: ARWLayout?) throws -> MaskSpace {
@@ -271,23 +318,16 @@ public final class AppleRawDecoder: RawDecoder {
 
     private func decodeNow(_ url: URL, options: DecodeOptions, stopped: () -> Bool) throws -> LinearFrame {
         let prepared = try prepare(url, options: options, stopped: stopped)
-        let image = prepared.image, extent = prepared.extent, pins = prepared.pins
+        let extent = prepared.extent, pins = prepared.pins
         let frameTexture = try gpu.texturePool.acquire(width: Int(extent.width), height: Int(extent.height))
         let context = self.context(for: pins)
 
         // Tile by tile into the one texture, so the decoder's working surfaces are tile-sized; without a tile
-        // size the whole frame is the one tile. Each goes through a Core Image task, on the context's own
-        // command queue. Rendered into command buffers of the GPU's one queue, RAW 9 decodes made at once in
-        // contexts of their own came back with a tile of RAW 9's network black or garbled, 49 of 120 at the
-        // sheet's size two at once, and none alone, through tasks or with RAW 8; through a task a decode's
-        // pixels are the same to the bit (measured 2026-10-29, docs/decoder.md section 18).
-        let destination = CIRenderDestination(mtlTexture: frameTexture.texture, commandBuffer: nil)
-        destination.colorSpace = gpu.workingColorSpace
+        // size the whole frame is the one tile.
         for rect in renderTiles(of: extent, options: options, pins: pins) {
             guard !stopped() else { throw DecodeError.stopped(url) }
-            let task = try context.startTask(toRender: image, from: rect, to: destination,
-                                             at: CGPoint(x: rect.minX - extent.minX, y: rect.minY - extent.minY))
-            _ = try task.waitUntilCompleted()
+            try render(prepared, rect, with: context, to: frameTexture.texture,
+                       at: CGPoint(x: rect.minX - extent.minX, y: rect.minY - extent.minY))
         }
 
         return LinearFrame(image: frameTexture, decoderVersion: pins.decoderVersion, scale: pins.scale,
@@ -470,7 +510,9 @@ public final class AppleRawDecoder: RawDecoder {
             modeExposureStops: modeStops,
             trimColumns: trim.columns,
             trimRows: trim.rows,
-            tileSize: learned ? options.learnedTileSize ?? options.tileSize : options.tileSize)
+            tileSize: learned ? options.learnedTileSize ?? options.tileSize : options.tileSize,
+            repairsNoiseCeiling: mode?.encoding == .losslessYCbCr
+                && ((moireReduction ?? 0) > 0 || luminance > 0 || (colour ?? 0) > 0) ? true : nil)
         let readback = DecodeReadback(
             asShotTemperature: asShotTemperature, asShotTint: asShotTint,
             neutralTemperature: filter.neutralTemperature, neutralTint: filter.neutralTint)

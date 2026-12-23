@@ -34,7 +34,7 @@ extension AgentCatalogue {
     ]
 
     private static let pasteSource = ToolSchema(alternatives: ["oneOf": [
-        PasteResetSchema.object(["frame": PasteResetSchema.reference]),
+        PasteResetSchema.object(["frame": PasteResetSchema.reference.listed(like: "#/properties/references/items")]),
         PasteResetSchema.object(["preset": PasteResetSchema.object([
             "id": PasteResetSchema.uuid, "revision": PasteResetSchema.revision,
         ])]),

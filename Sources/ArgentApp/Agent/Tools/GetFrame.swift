@@ -42,11 +42,12 @@ extension AgentToolHandler {
                 "aim": frameReadAim(edit?.baseline.aim ?? auto),
             ]),
             "light": .object(AgentObject(uniqueKeysWithValues: ManualAdjustments.Control.allCases.map {
-                ($0.rawValue, .number(Double(adjustments.value(for: $0))))
+                ($0.rawValue, AgentResultBuilder.decimal(adjustments.value(for: $0)))
             })),
             "presence": .object(AgentObject(uniqueKeysWithValues: Presence.Control.allCases.map {
-                ($0.rawValue, .number(Double(adjustments.presence.value(for: $0))))
+                ($0.rawValue, AgentResultBuilder.decimal(adjustments.presence.value(for: $0)))
             })),
+            "balance": AgentResultBuilder.balance(adjustments.balance),
             "curves": .object(AgentObject(uniqueKeysWithValues: ToneCurves.Channel.allCases.map { channel in
                 let curve = adjustments.curves.curve(for: channel)
                 return (channel.rawValue, .object([
@@ -54,7 +55,7 @@ extension AgentToolHandler {
                         .object(["input": .integer(Int64($0.input)), "output": .integer(Int64($0.output))])
                     }),
                     "regions": .object(AgentObject(uniqueKeysWithValues: CurveRegion.allCases.map {
-                        ($0.rawValue, .number(Double(curve.regions.value(for: $0))))
+                        ($0.rawValue, AgentResultBuilder.decimal(curve.regions.value(for: $0)))
                     })),
                 ]))
             })),
@@ -120,17 +121,17 @@ private func frameReadControl(_ value: AgentValue, own: Bool) -> AgentValue {
 private func frameReadAim(_ aim: PrintAim?) -> AgentValue {
     guard let aim else { return .null }
     return .object([
-        "level_stops": .number(Double(aim.level)),
-        "cast_stops": .object(["red": .number(Double(aim.cast.x)), "green": .number(Double(aim.cast.y)),
-                               "blue": .number(Double(aim.cast.z))]),
-        "burn_stops": .number(Double(aim.burn)),
-        "dodge_stops": .number(Double(aim.dodge)),
+        "level_stops": AgentResultBuilder.decimal(aim.level),
+        "cast_stops": .object(["red": AgentResultBuilder.decimal(aim.cast.x), "green": AgentResultBuilder.decimal(aim.cast.y),
+                               "blue": AgentResultBuilder.decimal(aim.cast.z)]),
+        "burn_stops": AgentResultBuilder.decimal(aim.burn),
+        "dodge_stops": AgentResultBuilder.decimal(aim.dodge),
     ])
 }
 
 private func frameReadLens(_ lens: LensSettings) -> AgentValue {
     var fields = AgentObject(uniqueKeysWithValues: LensSettings.Control.allCases.map {
-        ($0.rawValue, AgentValue.number(Double(lens.value(for: $0))))
+        ($0.rawValue, AgentResultBuilder.decimal(lens.value(for: $0)))
     })
     fields["distortion_enabled"] = .bool(lens.distortion.isOn)
     fields["has_removals"] = .bool(!lens.removals.isEmpty)

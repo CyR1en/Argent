@@ -40,6 +40,7 @@ enum AgentFrameView {
                 var fields = AgentResultBuilder.error(refusal.code, busy: refusal.code == .developing ? .developing : nil).fields
                 fields["field"] = refusal.field.map(AgentValue.string)
                 fields["limit"] = refusal.limit.map { .integer(Int64($0)) }
+                if let next = refusal.next { fields["next"] = next }
                 fields["reference"] = refusal.reference?.value
                 if refusal.rawSettling { fields["reason"] = .string("raw_settling") }
                 return AgentToolResult(fields: fields, code: refusal.code)
@@ -53,6 +54,23 @@ enum AgentFrameView {
         var limit: Int?
         var reference: AgentFrameReference?
         var rawSettling = false
+        var next: AgentValue?
+
+        init(code: AgentCode, field: String? = nil, limit: Int? = nil, reference: AgentFrameReference? = nil, rawSettling: Bool = false) {
+            self.code = code
+            self.field = field
+            self.limit = limit
+            self.reference = reference
+            self.rawSettling = rawSettling
+        }
+
+        /// A refusal of tried settings, which are adjust_frames' own under another name.
+        init(trial refusal: AgentFrameEditRefusal) {
+            self.init(code: refusal.code, field: refusal.fields["field"]?.string.map {
+                $0.replacing("arguments.", with: "try_settings.", maxReplacements: 1)
+            })
+            next = refusal.fields["next"]
+        }
     }
 
     private struct Options: Sendable {
@@ -63,7 +81,7 @@ enum AgentFrameView {
         let channelPercentiles: Bool
         let crop: CGRect?
         let stock: StockReference?
-        let exposure: Float?
+        let trial: AgentFrameValues?
         let overlay: UUID?
 
         struct StockReference: Sendable {
@@ -85,7 +103,7 @@ enum AgentFrameView {
                 guard let id = stock["id"]?.string, let revision = stock["revision"]?.string else { return nil }
                 return StockReference(id: id, revision: revision)
             }
-            exposure = trial?["exposure"]?.number.map(Float.init)
+            self.trial = try trial.map { try Self.values(in: $0, stage: stage) }
             overlay = fields["overlay_mask_id"]?.string.flatMap(UUID.init(uuidString:))
             if let box = fields["crop"]?.object {
                 guard reference != nil else { throw Refusal(code: .invalidArguments, field: "reference") }
@@ -100,6 +118,22 @@ enum AgentFrameView {
             if picture == .neutral, trial != nil { throw Refusal(code: .invalidArguments, field: "try_settings") }
             if overlay != nil, picture != .edited || measurementsOnly {
                 throw Refusal(code: .invalidArguments, field: "overlay_mask_id")
+            }
+        }
+
+        private static func values(in trial: AgentObject, stage: AgentStage) throws -> AgentFrameValues {
+            var fields = trial
+            fields["stock"] = nil
+            if let exposure = fields.removeValue(forKey: "exposure") {
+                var light = fields["light"]?.object ?? [:]
+                guard light["exposure"] == nil else { throw Refusal(code: .invalidArguments, field: "try_settings.exposure") }
+                light["exposure"] = exposure
+                fields["light"] = .object(light)
+            }
+            do {
+                return try AgentFrameValues(fields, stage: stage)
+            } catch let refusal as AgentFrameEditRefusal {
+                throw Refusal(trial: refusal)
             }
         }
 
@@ -139,7 +173,10 @@ enum AgentFrameView {
         guard let films = model.films else { throw Refusal(code: .notReady, reference: reference) }
         let picture = try picture(for: frame, options: options, in: model)
         let starting = options.picture == .startingPoint ? model.startingPoint(for: frame).rawValue : nil
-        let cover = options.overlay.map { OffWindowPreviews.Cover(maskID: $0, fractions: options.crop ?? AgentFrameLook.Crop.full) }
+        let geometry = try overlayGeometry(for: frame, picture: picture, options: options)
+        let shown = options.crop ?? AgentFrameLook.Crop.full
+        let covered = geometry.flatMap { GeometryCoverageWarp.sourceFractions(for: shown, resolved: $0) } ?? shown
+        let cover = options.overlay.map { OffWindowPreviews.Cover(maskID: $0, fractions: covered) }
         let request = OffWindowPreviews.Request(frame: frame, picture: picture, space: .sRGB, pixels: options.renderSide,
                                                 printLimits: options.picture != .neutral, cover: cover)
         let rendered: AgentFrameLook.Rendered
@@ -152,7 +189,7 @@ enum AgentFrameView {
         guard rendered.source == source, SourceStamp.of(frame.url) == source
         else { throw Refusal(code: .sourceUnavailable, reference: reference) }
         let result = try await makeResult(rendered, reference: reference, picture: picture, starting: starting,
-                                          options: options, limits: limits)
+                                          options: options, limits: limits, geometry: geometry)
         try check(context, access: access)
         guard SourceStamp.of(frame.url) == source else { throw Refusal(code: .sourceUnavailable, reference: reference) }
         let currentRevision = references.revision(of: frame, in: model)
@@ -224,7 +261,9 @@ enum AgentFrameView {
         let look: OffWindowPreviews.Picture
         do {
             look = try AgentFrameLook.film(for: frame, stock: stock, startingPoint: options.picture == .startingPoint,
-                                           exposure: options.exposure, usePinnedStock: options.stock == nil, in: model)
+                                           trial: options.trial, usePinnedStock: options.stock == nil, in: model)
+        } catch let refusal as AgentFrameEditRefusal {
+            throw Refusal(trial: refusal)
         } catch {
             throw AgentCode.previewUnavailable
         }
@@ -239,6 +278,15 @@ enum AgentFrameView {
         return look
     }
 
+    /// The geometry between the frame, which a mask covers, and the picture it is drawn on. Nil where the two are the same.
+    private static func overlayGeometry(for frame: Frame, picture: OffWindowPreviews.Picture, options: Options) throws -> ResolvedGeometry? {
+        guard options.overlay != nil, case .film(_, let settings, _) = picture, !settings.geometry.isIdentity else { return nil }
+        let source = AgentGeometryCodec.validationSourceDimensions(for: frame)
+        guard let resolved = try? ResolvedGeometry(settings.geometry, sourceWidth: source.width, sourceHeight: source.height)
+        else { throw Refusal(code: .previewUnavailable, field: "overlay_mask_id") }
+        return resolved
+    }
+
     private static func samePicture(_ first: OffWindowPreviews.Picture, _ second: OffWindowPreviews.Picture) -> Bool {
         switch (first, second) {
         case (.film(let a, let settingsA, let pinA), .film(let b, let settingsB, let pinB)):
@@ -250,7 +298,8 @@ enum AgentFrameView {
 
     @concurrent private nonisolated static func makeResult(_ rendered: AgentFrameLook.Rendered, reference: AgentFrameReference,
                                                picture: OffWindowPreviews.Picture, starting: String?,
-                                               options: Options, limits: Limits) async throws -> AgentToolResult {
+                                               options: Options, limits: Limits,
+                                               geometry: ResolvedGeometry?) async throws -> AgentToolResult {
         defer { withExtendedLifetime(rendered.retained) {} }
         let image = rendered.image
         let fullSize = AgentFrameLook.size(image.width, image.height)
@@ -259,6 +308,9 @@ enum AgentFrameView {
         var fields: AgentObject = ["reference": reference.value, "picture": .string(options.picture.rawValue),
                                    "frame_changed": .bool(false)]
         if let starting { fields["starting_point"] = .string(starting) }
+        if options.trial?.geometry != nil, case .film(_, let settings, _) = picture {
+            fields["geometry"] = AgentGeometryCodec.encode(settings.geometry)
+        }
         if let overlay = options.overlay { fields["overlay_mask_id"] = .string(overlay.uuidString) }
         var side = options.crop == nil ? max(image.width, image.height) : options.cropSide
         while true {
@@ -292,7 +344,10 @@ enum AgentFrameView {
                 if options.measurementsOnly { return AgentToolResult(fields: fields) }
                 let output: CGImage
                 if options.overlay != nil {
-                    guard let cover = rendered.cover, let overlaid = AgentFrameLook.overlay(cover, on: sampled, region: region)
+                    let cover = rendered.cover.map { cover in
+                        geometry.map { AgentFrameLook.placed(cover, on: sampled, region: region, geometry: $0) } ?? cover
+                    }
+                    guard let cover, let overlaid = AgentFrameLook.overlay(cover, on: sampled, region: region)
                     else { throw Refusal(code: .previewUnavailable, field: "overlay_mask_id", reference: reference) }
                     output = overlaid
                 } else {

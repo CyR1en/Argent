@@ -31,6 +31,7 @@ required = {
     "missingModelsDoNotPlaceAMaskOrOpenSettingsAndStatusNamesVision",
     "updateAndDeleteEachHaveOneUndoAndKeepCompareToAuto",
     "seventeenthMaskIsRefusedAndRenamingACompoundMaskKeepsItsComponents",
+    "theMaskLiesOnTheSamePartOfACroppedPicture",
 }
 if missing := required - passed:
     raise SystemExit(f"Missing passing mask edit cases: {', '.join(sorted(missing))}")

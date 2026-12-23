@@ -146,7 +146,8 @@ extension RollModel {
 
     var developFolder: DevelopFolder {
         get {
-            chosenDevelopFolder ?? DevelopFolder(base: Self.argentDeveloped, usesSubfolder: true, rollName: developRollName)
+            chosenDevelopFolder ?? DevelopFolder(base: Self.argentDeveloped, usesSubfolder: true, rollName: developRollName,
+                                                 trashedName: trashedDevelopFolder)
         }
         set {
             if developPhase == .done, newValue.destination != developDestination { developPhase = .idle }
@@ -251,7 +252,10 @@ extension RollModel {
         }
         message = nil
         let jobOutput = approved?.resume.draft.output
-        if jobOutput == nil { chosenDevelopFolder = folder }
+        if jobOutput == nil {
+            chosenDevelopFolder = folder
+            chosenDevelopFolder?.trashedName = nil
+        }
         let memoryTarget = developMemory.resolvedTarget()
         if developer == nil {
             do {

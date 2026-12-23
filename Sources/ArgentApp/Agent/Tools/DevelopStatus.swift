@@ -31,12 +31,22 @@ extension AgentToolHandler {
             }
             return .object(fields)
         }
-        return AgentToolResult(fields: [
+        var fields: AgentObject = [
             "job_id": .string(job.id.uuidString),
             "state": .string(job.phase.rawValue),
             "completed": .integer(Int64(job.completed)),
             "total": .integer(Int64(job.total)),
             "outcomes": .array(outcomes),
-        ])
+        ]
+        if job.outcomes.contains(where: { $0.fileName != nil }) { fields["folder_name"] = folderName(job.destination) }
+        return AgentToolResult(fields: fields)
     }
+}
+
+/// The folder's own name, never the folders above it. The home folder's name is the person's account, so it is left out.
+@MainActor
+private func folderName(_ folder: URL?) -> AgentValue? {
+    guard let folder, folder.standardizedFileURL.path != RollModel.userHome.standardizedFileURL.path,
+          folder.lastPathComponent != "/" else { return nil }
+    return AgentResultBuilder.label(folder.lastPathComponent)
 }

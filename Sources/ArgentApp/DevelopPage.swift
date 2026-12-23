@@ -259,15 +259,18 @@ struct DevelopFolderField: View {
                     .fixedSize()
                     .help("Choose another folder for this roll's developed files")
             }
+            if let trashed = choice.trashedName {
+                Text(verbatim: "The last folder, “\(trashed)”, is in the Trash. New files go here instead.")
+                    .font(Graphite.Typeface.small)
+                    .foregroundStyle(Graphite.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Toggle("Save in a subfolder", isOn: $choice.usesSubfolder)
                 .toggleStyle(.checkbox)
                 .font(Graphite.Typeface.label)
             if choice.usesSubfolder {
-                TextField("Subfolder name", text: $choice.subfolderName)
-                    .textFieldStyle(.roundedBorder)
-                    .focusEffectDisabled()
+                EntryField("Subfolder name", text: $choice.subfolderName, isBordered: true)
                     .font(Graphite.Typeface.body)
-                    .accessibilityLabel("Subfolder name")
                 if choice.destination == nil {
                     Text("Enter a single folder name.")
                         .font(Graphite.Typeface.small)
@@ -306,20 +309,11 @@ struct DevelopOutputRows: View {
     var frame: Frame? = nil
     var ownGrain: QuickDevelopGrain? = nil
 
-    private static let labelWidth: CGFloat = 84
+    static let labelWidth: CGFloat = 84
 
     var body: some View {
         VStack(spacing: Graphite.Metric.m) {
-            row("Preset") {
-                HStack(spacing: Graphite.Metric.xs) {
-                    Button("Instagram") { output = output.applyingInstagramPreset(.instagramFeed) }
-                        .buttonStyle(.graphite(output.size == .instagramFeed && output.isInstagramPreset ? .primary : .secondary, size: .small))
-                        .help("One-click sRGB JPEG at 1080 px long edge (quality 90) for Instagram")
-                    Button("1350 px") { output = output.applyingInstagramPreset(.instagramPortrait) }
-                        .buttonStyle(.graphite(output.size == .instagramPortrait && output.isInstagramPreset ? .primary : .secondary, size: .small))
-                        .help("One-click sRGB JPEG at 1350 px long edge (quality 90) for vertical Instagram posts. Keeps the crop’s aspect ratio.")
-                }
-            }
+            row("Instagram") { InstagramPresets(output: $output) }
             row("Format") { OutputPicker.format($output) }
             row("Quality") { QualityControl(output: $output) }
             row("Size") { OutputPicker.size($output, frame: frame) }
@@ -355,6 +349,28 @@ struct DevelopOutputRows: View {
                 .frame(maxWidth: .infinity)
         }
         .frame(minHeight: Graphite.Metric.controlHeight)
+    }
+}
+
+struct InstagramPresets: View {
+    @Binding var output: OutputSettings
+
+    static let shapes: [(size: OutputSettings.Size, name: String, posts: String)] = [
+        (.instagramFeed, "1:1", "square and landscape"), (.instagramPortrait, "4:5", "4:5"), (.instagramThreeFour, "3:4", "3:4"),
+    ]
+
+    var body: some View {
+        HStack(spacing: Graphite.Metric.xs) {
+            ForEach(Self.shapes, id: \.size) { shape in
+                let isOn = output.isInstagramPreset && output.size == shape.size
+                let edge = shape.size.longEdge ?? 0
+                Button(shape.name) { output = output.applyingInstagramPreset(shape.size) }
+                    .buttonStyle(.graphite(isOn ? .primary : .secondary, size: .small))
+                    .help("One-click sRGB JPEG at \(edge) px long edge (quality 90) for \(shape.posts) Instagram posts. Keeps the crop’s aspect ratio.")
+                    .accessibilityLabel("Instagram \(shape.name), \(edge) pixels")
+                    .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
     }
 }
 

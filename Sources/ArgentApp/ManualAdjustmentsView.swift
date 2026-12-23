@@ -60,7 +60,8 @@ struct ManualAdjustmentsView: View {
         .foregroundStyle(Graphite.text)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Adjustments for this frame")
-        .task(id: FrameSourceRequest(frame: frame.url, source: model.sourceStamp(for: frame))) {
+        .task(id: Preparation(source: FrameSourceRequest(frame: frame.url, source: model.sourceStamp(for: frame)),
+                              opening: model.manualGeneration)) {
             await model.prepareManualAdjustments(for: frame)
         }
         .task(id: FrameSourceRequest(frame: frame.url, source: model.sourceStamp(for: frame))) {
@@ -77,6 +78,12 @@ struct ManualAdjustmentsView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { model.isComparingAuto = false; model.lightClipping = nil }
         }
+    }
+
+    /// The same roll opened again has the same frames, and this view can still be leaving when one is shown.
+    private struct Preparation: Hashable {
+        var source: FrameSourceRequest
+        var opening: UUID
     }
 
     static func showsHistogram(_ page: AdjustInspectorPage) -> Bool {

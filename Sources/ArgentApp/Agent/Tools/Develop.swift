@@ -16,8 +16,18 @@ extension AgentToolHandler {
             return AgentToolResult(fields: id.map { ["job_id": .string($0.uuidString)] } ?? [:], code: .busy)
         }
 
-        guard call.arguments.count == 1, case .object(let target)? = call.arguments["target"],
+        guard call.arguments.keys.allSatisfy(["target", "output"].contains),
+              case .object(let target)? = call.arguments["target"],
               case .string(let scope)? = target["scope"] else { throw AgentCode.invalidArguments }
+        let proposal: AgentDevelopProposal?
+        do {
+            proposal = try call.arguments["output"].map { value in
+                guard case .object(let fields) = value else { throw AgentCode.invalidArguments }
+                return try AgentDevelopProposal(fields)
+            }
+        } catch let refusal as AgentFrameEditRefusal {
+            return refusal.result
+        }
         let frames: [Frame]
         switch scope {
         case "shown" where target.count == 1:
@@ -52,7 +62,7 @@ extension AgentToolHandler {
         let checkAccess = context.checkAccess
         do {
             let job = try model.askForDevelop(frames, in: state, connectionID: connection, openingID: opening,
-                                              requester: requester) { [weak state] () throws(AgentCode) in
+                                              requester: requester, proposal: proposal) { [weak state] () throws(AgentCode) in
                 try checkAccess(.details)
                 guard let state else { throw .notAllowed }
                 try state.checkGrant(connection, opening: opening, access: .edits)

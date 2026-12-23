@@ -114,8 +114,8 @@ struct AgentGeometryTests {
         let rect = geometry.crop
         #expect(fields["straighten"] == .number(12))
         #expect(fields["constrain_to_image"] == .bool(constrain))
-        #expect(fields["crop"] == crop(x: Double(rect.x), y: Double(rect.y),
-                                      width: Double(rect.width), height: Double(rect.height)))
+        #expect(fields["crop"] == .object(["x": AgentResultBuilder.decimal(rect.x), "y": AgentResultBuilder.decimal(rect.y),
+                                           "width": AgentResultBuilder.decimal(rect.width), "height": AgentResultBuilder.decimal(rect.height)]))
         if constrain {
             #expect(rect.width < 1 || rect.height < 1)
             #expect(rect.x > 0 && rect.y > 0 && rect.x + rect.width < 1 && rect.y + rect.height < 1)
@@ -169,6 +169,44 @@ struct AgentGeometryTests {
         #expect(geometry.crop == .full)
         #expect(geometry.straighten == 15)
         #expect(!geometry.constrainToImage)
+    }
+
+    @Test func cropToGivesEachFrameTheLargestCropOfTheShapeNearThePoint() async throws {
+        let fixture = try await openRollWithRawLayout()
+        defer { fixture.remove() }
+        let frame = try #require(fixture.frames.first { $0.name == "DSC00008" })
+        func send(_ patch: AgentObject) async throws -> AgentObject {
+            try fixture.outcomes(await fixture.adjust([fixture.reference(frame)], ["geometry": .object(patch)]))[0]
+        }
+        func cropTo(_ aspect: String, _ x: Double, _ y: Double = 0.5) -> AgentValue {
+            .object(["aspect": .string(aspect), "center": .object(["x": .number(x), "y": .number(y)])])
+        }
+        #expect(try await send(["crop_to": cropTo("3:4", 0.3)])["outcome"] == .string("applied"))
+        var geometry = fixture.model.manualAdjustments(for: frame).geometry
+        #expect(geometry.aspectLock == .threeByFour)
+        #expect(abs(geometry.crop.x - 0.05) < 1e-6 && geometry.crop.width == 0.5 && geometry.crop.height == 1)
+        let size = try agentTestObject(await readFrame(frame, in: fixture)["output_dimensions"])
+        #expect(size == ["width": .integer(3000), "height": .integer(4000)])
+        #expect(try await send(["crop_to": cropTo("3:4", 0.3)])["outcome"] == .string("unchanged"))
+
+        #expect(try await send(["straighten": .number(-1.31), "crop_to": cropTo("3:4", 0.95)])["outcome"] == .string("applied"))
+        geometry = fixture.model.manualAdjustments(for: frame).geometry
+        let resolved = try ResolvedGeometry(geometry, sourceWidth: 6000, sourceHeight: 4000)
+        #expect(resolved.containsCrop(geometry.crop) && geometry.crop.x + geometry.crop.width > 0.97)
+        #expect(abs(Double(resolved.outputWidth) / Double(resolved.outputHeight) - 0.75) < 1e-3)
+
+        let held = geometry
+        let thin = try await send(["crop_to": cropTo("90:1", 0.5)])
+        #expect(thin["code"] == .string("invalid_arguments") && thin["field"] == .string("arguments.geometry.crop_to"))
+        #expect(thin["next"] == .string(AgentResultBuilder.RefusalAdvice.cropShapeDoesNotFit.rawValue))
+        for other in ["crop": crop(x: 0, y: 0, width: 1, height: 1), "aspect_lock": .string("3:4")] {
+            let both = try await fixture.adjust([fixture.reference(frame)],
+                                                ["geometry": .object(["crop_to": cropTo("3:4", 0.5), other.key: other.value])])
+            #expect(both.code == .invalidArguments && both.fields["field"] == .string("arguments.geometry"))
+        }
+        let free = try await fixture.adjust([fixture.reference(frame)], ["geometry": .object(["crop_to": cropTo("free", 0.5)])])
+        #expect(free.fields["field"] == .string("arguments.geometry.crop_to.aspect"))
+        #expect(fixture.model.manualAdjustments(for: frame).geometry == held)
     }
 
     @Test func cropOnlyEditCannotExtendPastCommittedStraighten() async throws {
@@ -665,7 +703,7 @@ struct AgentGeometryTests {
     }
 
     private func point(_ x: Float, _ y: Float) -> AgentValue {
-        .object(["x": .number(Double(x)), "y": .number(Double(y))])
+        .object(["x": AgentResultBuilder.decimal(x), "y": AgentResultBuilder.decimal(y)])
     }
 
     private func quad(topLeft: AgentValue, topRight: AgentValue, bottomRight: AgentValue, bottomLeft: AgentValue) -> AgentValue {

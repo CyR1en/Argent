@@ -11,7 +11,7 @@ extension AgentToolHandler {
         guard let roll = model.roll, references.synchronize(with: model) == context.openingID else {
             throw AgentCode.rollChanged
         }
-        guard call.arguments.keys.allSatisfy({ $0 == "page_size" || $0 == "cursor" }) else {
+        guard call.arguments.keys.allSatisfy({ ["page_size", "cursor", "only"].contains($0) }) else {
             throw AgentCode.invalidArguments
         }
         let limit: Int
@@ -34,12 +34,18 @@ extension AgentToolHandler {
         } else {
             start = 0
         }
-        let end = start + min(limit, roll.frames.count - start)
-        let page = roll.frames[start..<end]
+        let only: AgentFrameFilter?
+        do throws(AgentCode) {
+            only = try AgentFilteredFrames.filter(call.arguments["only"])
+        } catch {
+            return AgentToolResult(fields: ["field": .string("only")], code: error)
+        }
+        let page = AgentFilteredFrames(only, in: model).page(from: start, limit: limit, opening: context.openingID)
+        let raws = page.places.map { roll.frames[$0] }
         let folder = roll.folder
         let deadline = context.deadline
         let headers = try await withThrowingTaskGroup(of: [FrameReadHeader].self) { group in
-            group.addTask { try frameReadHeaders(page, inside: folder, deadline: deadline) }
+            group.addTask { try frameReadHeaders(raws, inside: folder, deadline: deadline) }
             guard let headers = try await group.next() else { throw AgentCode.internalError }
             return headers
         }
@@ -48,7 +54,7 @@ extension AgentToolHandler {
         guard references.synchronize(with: model) == context.openingID else { throw AgentCode.rollChanged }
         guard ContinuousClock.now < deadline else { throw AgentCode.timedOut }
 
-        let frames = try zip(page.indices, headers).map { index, header -> AgentValue in
+        let frames = try zip(page.places, headers).map { index, header -> AgentValue in
             let frame = roll.frames[index]
             guard let reference = references.reference(for: frame, in: model) else { throw AgentCode.internalError }
             let previous = index > 0 ? roll.frames[index - 1].info.captureDate : nil
@@ -56,7 +62,7 @@ extension AgentToolHandler {
         }
         return AgentToolResult(fields: [
             "frames": .array(frames),
-            "next_cursor": end < roll.frames.count ? AgentRollCursor.value(opening: context.openingID, start: end) : .null,
+            "next_cursor": page.next,
         ])
     }
 }
@@ -84,7 +90,7 @@ private struct FrameReadHeader: Sendable {
     let size: ARWLayout.Size?
 }
 
-private func frameReadHeaders(_ frames: ArraySlice<Frame>, inside folder: URL,
+private func frameReadHeaders(_ frames: [Frame], inside folder: URL,
                               deadline: ContinuousClock.Instant) throws -> [FrameReadHeader] {
     let root = folder.canonicalPath
     let prefix = root == "/" ? root : root + "/"
@@ -124,7 +130,8 @@ private func frameListItem(_ frame: Frame, reference: AgentFrameReference, previ
             .object(["width": .integer(Int64($0.width)), "height": .integer(Int64($0.height))])
         } ?? .null,
         "flagged": .bool(model.isFlagged(frame)),
-        "edited": .bool(!own.isEmpty || edit != nil),
+        "edited": .bool(AgentReferences.isEdited(frame, in: model)),
+        "edited_parts": AgentResultBuilder.editedParts(of: frame, in: model),
         "has_own_stock": .bool(own.stock != nil),
         "has_develop_receipt": .bool(model.manualRecipes[frame.url]?.develops.isEmpty == false),
         "has_issue": .bool(hasIssue),

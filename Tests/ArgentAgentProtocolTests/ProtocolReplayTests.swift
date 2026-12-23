@@ -170,7 +170,7 @@ extension ProtocolReplayTests {
                 let result = try #require(response["result"]?.object)
                 let expected = AgentCatalogue.tools(at: stage).map { tool in
                     AgentValue.object(["name": .string(tool.name), "description": .string(tool.description),
-                                       "inputSchema": .object(tool.inputSchema.json(at: stage)),
+                                       "inputSchema": .object(tool.inputSchema.listedJSON(at: stage)),
                                        "annotations": .object(tool.annotations)])
                 }
                 #expect(result["tools"] == .array(expected))

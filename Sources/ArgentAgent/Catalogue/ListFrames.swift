@@ -1,14 +1,24 @@
+/// The frames of the open roll that a tool's `only` keeps. `shown` is what the person's own sheet filter shows.
+public enum AgentFrameFilter: String, CaseIterable, Sendable {
+    case flagged, unflagged, shown, edited, unedited
+}
+
 extension AgentCatalogue {
+    static let frameFilterField = ToolField(ToolSchema([
+        "enum": .array(AgentFrameFilter.allCases.map { .string($0.rawValue) }),
+    ]), stage: .two)
+
     public static let listFramesDefaultPageSize = 24
     public static let listFramesMaximumPageSize = 100
 
     static let listFrames = ToolDescriptor(
         "list_frames", stage: .two,
-        description: "List the open roll in capture order, including frames hidden by the sheet filter. Pages default to \(listFramesDefaultPageSize) frames and allow up to \(listFramesMaximumPageSize). Pass next_cursor for the next page. A null exposure field means unknown. Pixel dimensions are the raw crop before rotation. Use frame references, since names can repeat.",
+        description: "List the open roll in capture order, including frames hidden by the sheet filter unless only is shown. Pages default to \(listFramesDefaultPageSize) frames and allow up to \(listFramesMaximumPageSize). Pass next_cursor with the same only for the next page. A null exposure field means unknown. Pixel dimensions are the raw crop before rotation. Use frame references, since names can repeat.",
         readOnly: true,
         inputSchema: .object([
             "page_size": ToolField(readInteger(1, Int64(listFramesMaximumPageSize)), stage: .two),
             "cursor": ToolField(readCursor, stage: .two),
+            "only": frameFilterField,
         ]),
         outputSchema: .object([
             "frames": readRequired(readArray(.object([
@@ -25,6 +35,7 @@ extension AgentCatalogue {
                 ]))),
                 "flagged": readRequired(readBoolean),
                 "edited": readRequired(readBoolean),
+                "edited_parts": readRequired(editedPartsSchema),
                 "has_own_stock": readRequired(readBoolean),
                 "has_develop_receipt": readRequired(readBoolean),
                 "has_issue": readRequired(readBoolean),
@@ -43,6 +54,7 @@ extension AgentCatalogue {
                 "pixel_size": .null,
                 "flagged": .bool(true),
                 "edited": .bool(false),
+                "edited_parts": .array([]),
                 "has_own_stock": .bool(false),
                 "has_develop_receipt": .bool(false),
                 "has_issue": .bool(false),
@@ -51,7 +63,7 @@ extension AgentCatalogue {
         ])
     )
 
-    private static let readCursor = ToolSchema([
+    static let readCursor = ToolSchema([
         "type": .string("string"),
         "pattern": .string("^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}:[1-9][0-9]{0,18}$"),
     ])

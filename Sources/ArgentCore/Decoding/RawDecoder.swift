@@ -114,6 +114,17 @@ public struct DecodePins: Sendable, Codable, Equatable {
     public var trimColumns: Int
     public var trimRows: Int
     public var tileSize: Int?
+    /// `NoiseCeilingRepair` ran: true on every lossless M and S decode since 2026-12-22, absent on the rest.
+    public var repairsNoiseCeiling: Bool?
+
+    /// Whether a decode made now would have the same pixels. Before the repair, bright flat areas of a lossless M or S
+    /// raw came out as one gray and dark edges beside blown ones black.
+    public var isCurrent: Bool {
+        version == Self.currentVersion
+            && (repairsNoiseCeiling == true || !BodyProfile.all.contains { body in
+                body.modes.contains { $0.name == rawMode && $0.encoding == .losslessYCbCr }
+            })
+    }
 
     public init(version: String, decoderVersion: String, baselineExposure: Float, shadowBias: Float, sharpness: Float,
                 boost: Float, boostShadow: Float, gamutMapping: Bool, highlightRecovery: Bool,
@@ -121,7 +132,8 @@ public struct DecodePins: Sendable, Codable, Equatable {
                 contrast: Float, detail: Float?, anchorDecodedMidTone: Float, anchorVersion: String,
                 exposureGainStops: Float, luminanceNoiseReduction: Float, colorNoiseReduction: Float?,
                 lensCorrection: Bool, scale: Float, draftMode: Bool, rawMode: String? = nil,
-                modeExposureStops: Float = 0, trimColumns: Int = 0, trimRows: Int = 0, tileSize: Int? = nil) {
+                modeExposureStops: Float = 0, trimColumns: Int = 0, trimRows: Int = 0, tileSize: Int? = nil,
+                repairsNoiseCeiling: Bool? = nil) {
         self.version = version
         self.decoderVersion = decoderVersion
         self.baselineExposure = baselineExposure
@@ -149,6 +161,7 @@ public struct DecodePins: Sendable, Codable, Equatable {
         self.trimColumns = trimColumns
         self.trimRows = trimRows
         self.tileSize = tileSize
+        self.repairsNoiseCeiling = repairsNoiseCeiling
     }
 }
 

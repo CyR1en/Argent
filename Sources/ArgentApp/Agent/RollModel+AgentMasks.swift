@@ -340,11 +340,11 @@ extension RollModel {
         ]
         guard stage >= .three else { return .object(summary) }
         return .object(summary.merging([
-            "amount": .number(Double(min(mask.amount * 100, 200))),
+            "amount": .number(min((AgentResultBuilder.double(mask.amount) * 1e6).rounded() / 1e4, 200)),
             "light": .object(AgentObject(uniqueKeysWithValues: ManualAdjustments.Control.allCases.map {
-                ($0.rawValue, .number(Double(mask.adjustments.value(for: $0))))
+                ($0.rawValue, AgentResultBuilder.decimal(mask.adjustments.value(for: $0)))
             })),
-            "balance": .object(["warmth": .number(Double(mask.balance.warmth)), "magenta": .number(Double(mask.balance.magenta))]),
+            "balance": AgentResultBuilder.balance(PrintBalance(warmth: mask.balance.warmth, magenta: mask.balance.magenta)),
             "components": .array(components),
         ]) { _, detail in detail })
     }

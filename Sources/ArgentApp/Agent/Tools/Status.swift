@@ -24,13 +24,14 @@ extension AgentToolHandler {
         let openFrame: AgentValue
         if let (frame, reference) = shown {
             let adjustments = AgentReferences.committedEdit(for: frame, in: model)?.adjustments ?? .identity
-            let light = ManualAdjustments.Control.allCases.map { ($0.rawValue, AgentValue.number(Double(adjustments.value(for: $0)))) }
-            let presence = Presence.Control.allCases.map { ($0.rawValue, AgentValue.number(Double(adjustments.presence.value(for: $0)))) }
+            let light = ManualAdjustments.Control.allCases.map { ($0.rawValue, AgentResultBuilder.decimal(adjustments.value(for: $0))) }
+            let presence = Presence.Control.allCases.map { ($0.rawValue, AgentResultBuilder.decimal(adjustments.presence.value(for: $0))) }
             openFrame = .object([
                 "reference": reference.value,
                 "name": AgentResultBuilder.label(frame.name),
                 "light": .object(AgentObject(uniqueKeysWithValues: light)),
                 "presence": .object(AgentObject(uniqueKeysWithValues: presence)),
+                "edited_parts": AgentResultBuilder.editedParts(of: frame, in: model),
                 "can_adjust": .bool(busy == nil && !model.agentFrameHasGesture(frame) && model.canAdjust(frame)),
             ])
         } else {

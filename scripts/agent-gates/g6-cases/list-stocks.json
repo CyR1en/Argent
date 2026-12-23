@@ -17,8 +17,23 @@
             "origin": {"enum": ["bundled", "user_built", "user_imported"]},
             "monochrome": {"type": "boolean"},
             "box_speed": {"type": "number", "minimum": 0},
-            "has_halation": {"type": "boolean"}
-          }
+            "has_halation": {"type": "boolean"},
+            "process_variants": {"type": "array", "items": {"type": "object", "properties": {
+              "id": {"type": "string", "minLength": 1}, "name": {"type": "string", "maxLength": 120},
+              "provenance": {"type": "string", "maxLength": 120}
+            }}},
+            "print_variants": {"type": "array", "items": {"type": "object", "properties": {
+              "id": {"type": "string", "minLength": 1}, "name": {"type": "string", "maxLength": 120},
+              "medium": {"enum": ["reflection", "projection", "silver"]}
+            }}},
+            "capture_illuminants": {"type": "array", "items": {"type": "object", "properties": {
+              "id": {"type": "string", "minLength": 1}, "name": {"type": "string", "maxLength": 120},
+              "native": {"type": "boolean"}
+            }}},
+            "has_optics": {"type": "boolean"},
+            "supported_film_formats": {"type": "array", "items": {"enum": ["35mm", "120"]}}
+          },
+          "required": ["id", "revision", "name", "origin", "monochrome", "box_speed", "has_halation"]
         }
       }
     }

@@ -246,7 +246,7 @@ final class RollModel {
     @ObservationIgnored var manualSaveTasks: [URL: Task<Void, Never>] = [:]
     @ObservationIgnored let agentEdits = AgentEditState()
     @ObservationIgnored var manualRestoreTask: Task<Void, Never>?
-    @ObservationIgnored var manualGeneration = UUID()
+    var manualGeneration = UUID()
     @ObservationIgnored private(set) var frameArrivals = 0
     @ObservationIgnored var queuedLightSliderWrite: (frame: URL, generation: Int, write: () -> Void)?
     @ObservationIgnored var baselineReplacementTasks: [URL: Task<Void, Never>] = [:]
@@ -264,6 +264,7 @@ final class RollModel {
     var dismissedUnreadable: [URL]?
     var isIssueDetailsShown = false
     var chosenDevelopFolder: DevelopFolder?
+    var trashedDevelopFolder: String?
     var quickDevelop: QuickDevelop? {
         didSet {
             let isUp = quickDevelop != nil
@@ -1677,6 +1678,16 @@ final class RollModel {
     /// sized the whole window again: most of the main thread during a handle drag (measured, T9).
     private(set) var menus = MenuState()
 
+    /// A file panel has the keyboard (`MenuState.isFilePanelKey`).
+    private(set) var isFilePanelKey = false
+
+    func followKeyWindow(_ window: NSWindow?) {
+        // A panel's own sheet, such as New Folder, is still the panel's.
+        var panel = window
+        while let current = panel, !(current is NSSavePanel) { panel = current.sheetParent }
+        if (panel != nil) != isFilePanelKey { isFilePanelKey = panel != nil }
+    }
+
     /// Keeps `menus` equal to `menuState`: read once with observation, and again a turn after anything
     /// it read changes, since observation tells of a change before it is made.
     func followMenuState() {
@@ -1729,6 +1740,7 @@ final class RollModel {
                          moveTargets: moveTargets, isAskingToDevelop: isAskingToDevelop || isAgentQuestionShown || merging.session != nil,
                          isShowingMaskModels: isShowingModelPack,
                          isShowingOnboarding: onboarding.isPresented,
+                         isFilePanelKey: isFilePanelKey,
                          isShowingStockImport: stockImportSource != nil,
                          isShowingStockBuilder: activeStockBuilder != nil,
                          isShowingPresetSheet: presetPresentation != nil,

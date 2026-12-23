@@ -103,8 +103,8 @@ META = "io.modelcontextprotocol/"
 TOOL_TIMEOUT = 25
 TOOLS_AT_STAGE = [
     {"status", "view_frame", "adjust_frames"},
-    {"list_frames", "get_frame", "view_roll", "compare_frames", "list_stocks", "list_presets",
-     "set_roll_look", "paste_adjustments", "reset_frames", "set_flags", "undo"},
+    {"list_frames", "get_frame", "view_roll", "compare_frames", "review_frames", "list_stocks",
+     "list_presets", "set_roll_look", "paste_adjustments", "reset_frames", "set_flags", "undo"},
     {"add_mask", "update_mask", "delete_mask", "develop", "develop_status"},
 ]
 
@@ -340,13 +340,16 @@ FORBIDDEN_KEYS = {"gps", "exif", "iptc", "xmp", "path", "folder", "source_path",
                   "capture_date", "camera_serial", "lens_serial", "camera_name", "lens_name", "recipe"}
 ABSOLUTE_PATH = re.compile(r"""file://|(?<![\w./:-])/+[^\s/'"\\]""", re.IGNORECASE)
 COLON_PATH = re.compile(r"""(?<=:)/[^\s/'"\\]""")
+SCHEMA_REFERENCE = re.compile(r"#/(?:properties|\$defs)(?:/\w+)+")
 HTTP_URL = re.compile(r"""(?<![\w+.-])https?://[^\s<>'"\\]+""", re.IGNORECASE)
 
 
 def scan_result(value, forbidden):
     if isinstance(value, dict):
         require(not (set(value) & FORBIDDEN_KEYS), "private field in reply")
-        for item in value.values():
+        for key, item in value.items():
+            if key == "$ref" and isinstance(item, str) and SCHEMA_REFERENCE.fullmatch(item):
+                continue
             scan_result(item, forbidden)
     elif isinstance(value, list):
         for item in value:
@@ -382,7 +385,8 @@ def fixture_driver(args, action, *values):
 
 
 def prepare_case(args, case_directory, tool, case, call_tool):
-    script = case_directory / f"{tool}.py"
+    script = case_directory / case.get("prepare", f"{tool}.py")
+    require("prepare" not in case or script.is_file(), f"{tool}/{case['name']} names a missing preparation script")
     if not script.is_file():
         prepared = fixture_driver(args, "g6-case", tool, case["name"])
         return prepared.get("arguments", case.get("arguments", {}))

@@ -211,3 +211,27 @@ private func writeARW(to url: URL, captured: String, subseconds: String, orienta
         }
     }
 }
+
+struct TrashPathTests {
+    @Test(arguments: [
+        ("/Users/someone/.Trash", true),
+        ("/Users/someone/.Trash/2026-12-01", true),
+        ("/Users/someone/Library/Mobile Documents/.Trash/Exports/2026-12-01", true),
+        ("/Volumes/Archive/.Trashes/501/2026-12-01", true),
+        ("/Users/someone/Trash/2026-12-01", false),
+        ("/Users/someone/Argent/Developed/.Trash prints", false),
+        ("/Volumes/Archive/Developed", false),
+    ])
+    func aFolderInAnyTrashIsKnown(path: String, inTrash: Bool) {
+        #expect(URL(fileURLWithPath: path, isDirectory: true).isInTrash == inTrash)
+    }
+
+    @Test func aLinkIntoTheTrashIsInTheTrash() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("trash-link-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let moved = root.appendingPathComponent(".Trash/Exports", isDirectory: true), link = root.appendingPathComponent("Exports")
+        try FileManager.default.createDirectory(at: moved, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: moved)
+        #expect(link.isInTrash && !root.isInTrash)
+    }
+}

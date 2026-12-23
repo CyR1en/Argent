@@ -1,4 +1,6 @@
 import ArgentAgent
+import ArgentCore
+import ArgentRoll
 import Foundation
 import os
 
@@ -24,6 +26,33 @@ enum AgentResultBuilder {
         return line
     }
 
+    /// A setting as the decimal it was set to: 0.1, where its Float widens to 0.10000000149011612.
+    static func decimal(_ value: Float) -> AgentValue { .number(double(value)) }
+
+    static func double(_ value: Float) -> Double { Double(value.description) ?? Double(value) }
+
+    static func balance(_ balance: PrintBalance) -> AgentValue {
+        .object(AgentObject(uniqueKeysWithValues: PrintBalance.Control.allCases.map { ($0.rawValue, decimal(balance.value(for: $0))) }))
+    }
+
+    /// The parts of a frame's committed edit and its own look, named without their values.
+    @MainActor
+    static func editedParts(of frame: Frame, in model: RollModel) -> AgentValue {
+        var parts: Set<AgentEditedPart> = []
+        if let edit = AgentReferences.committedEdit(for: frame, in: model) {
+            if edit.baseline.origin == .original { parts.insert(.startingPoint) }
+            let held = edit.adjustments.heldParts
+            let named: [(ManualAdjustments.Parts, AgentEditedPart)] = [
+                (.light, .light), (.presence, .presence), (.balance, .balance), (.curves, .curves), (.lens, .lens), (.geometry, .geometry),
+            ]
+            for (part, name) in named where held.contains(part) { parts.insert(name) }
+            if !edit.adjustments.lens.removals.isEmpty { parts.insert(.removals) }
+            if !edit.adjustments.masks.masks.isEmpty { parts.insert(.masks) }
+        }
+        if !model.frameControls(frame).isEmpty { parts.insert(.look) }
+        return .array(AgentEditedPart.allCases.filter(parts.contains).map { .string($0.rawValue) })
+    }
+
     static func optionalLabel(_ value: String?) -> AgentValue { value.map { label($0) } ?? .null }
 
     enum RefusalAdvice: String {
@@ -34,11 +63,23 @@ enum AgentResultBuilder {
         case renderingPreviews = "Argent is preparing other previews. Wait for them to finish, then try again."
         case preparingDevelop = "Argent is preparing the roll for develop. Wait a moment, then try again."
         case retryAdjustmentPreparation = "Ask the person to use Retry in this frame’s Adjust inspector. Read the frame again if preparation succeeds."
+        case balanceOnMonochrome = "This frame's stock is black-and-white, where Warmth and Magenta have no effect. Leave balance out for this frame."
+        case cropShapeDoesNotFit = "No crop of that shape fits this frame. Use a shape nearer the frame's own, or less straighten or warp."
+        case groupGivenTwice = "Give this group beside edits for every frame, or in each entry that needs it."
+        case valueAndOffset = "Send a value or an offset for this control, not both."
+        case entryWithoutEdit = "Give this entry an edit group, or send one beside edits for every frame."
+        case frameGivenTwice = "Give each frame one entry."
+        case subfolderName = "Use one folder name, without slashes, colons or a leading period."
+        case formatHasNoQuality = "TIFF has no quality setting. Leave quality out."
+        case cropLeavesPicture = "Keep crop inside the transformed image, omit crop to auto-constrain, or set constrain_to_image to false."
 
         var code: AgentCode {
             switch self {
             case .restoringRoll: .notReady
             case .retryAdjustmentPreparation: .sourceUnavailable
+            case .balanceOnMonochrome, .cropShapeDoesNotFit, .groupGivenTwice, .valueAndOffset, .entryWithoutEdit, .frameGivenTwice,
+                 .subfolderName, .formatHasNoQuality: .invalidArguments
+            case .cropLeavesPicture: .outOfRange
             default: .appBusy
             }
         }
@@ -92,6 +133,9 @@ enum AgentResultBuilder {
             }
             if code == .editChanged, tool.name == "view_frame" {
                 fields["next"] = .string("View the frame again, then repeat the closer look.")
+            }
+            if stage >= .two, tool.name == "view_frame", code == .noFrameOpen || code == .frameNotOpen {
+                fields["next"] = .string("Pass a reference from list_frames.")
             }
             if case .string(let field)? = result.fields["field"],
                let schema = inputField(field, tool: tool, stage: stage) {
@@ -162,8 +206,13 @@ enum AgentResultBuilder {
         if names.count > 1, names.first == "arguments" { names.removeFirst() }
         var schema = tool.inputSchema
         for name in names {
-            guard let field = schema.properties?[String(name)], field.stage <= stage else { return nil }
+            let parts = name.split(separator: "[", omittingEmptySubsequences: false)
+            guard let field = schema.properties?[String(parts[0])], field.stage <= stage else { return nil }
             schema = field.schema
+            for index in parts.dropFirst() {
+                guard index.last == "]", Int(index.dropLast()) != nil, let item = schema.subschemas["items"] else { return nil }
+                schema = item
+            }
         }
         return schema
     }
