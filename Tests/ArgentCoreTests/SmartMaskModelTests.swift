@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import ImageIO
 import Metal
+import Synchronization
 import Testing
 @testable import ArgentCore
 
@@ -495,11 +496,12 @@ enum SmartMaskFixtures {
         let ledgerFile = folder.appendingPathComponent("Support/Mask models.json")
         let models = MaskModels(directory: folder, ledgerFile: ledgerFile)
         #expect(models.needsPreparation)
-        func write(build: String, skyFile: String) throws {
+        func write(build: String, skyFile: String, unfinished: BundledMaskModel? = nil) throws {
             var ledger = MaskModels.Ledger()
             for model in BundledMaskModel.allCases {
                 ledger.models[model.rawValue] = .init(fileSHA256: model == .sky ? skyFile : try models.identity(of: model).fileSHA256,
-                                                      osBuild: build, options: "default", bookmark: Data(), prepared: Date())
+                                                      osBuild: build, options: "default", bookmark: Data(), prepared: Date(),
+                                                      isUnfinished: model == unfinished ? true : nil)
             }
             try FileManager.default.createDirectory(at: ledgerFile.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(ledger).write(to: ledgerFile)
@@ -507,11 +509,25 @@ enum SmartMaskFixtures {
         let skyFile = try models.identity(of: .sky).fileSHA256
         try write(build: MaskModels.osBuild, skyFile: skyFile)
         #expect(!models.needsPreparation)
+        #expect(try !String(contentsOf: ledgerFile, encoding: .utf8).contains("isUnfinished"), "written as an earlier Argent reads it")
+        try write(build: MaskModels.osBuild, skyFile: skyFile, unfinished: .matte)
+        #expect(models.needsPreparation, "its first call failed")
         try write(build: "1A1", skyFile: skyFile)
         #expect(models.needsPreparation)
         try write(build: MaskModels.osBuild, skyFile: String(repeating: "0", count: 64))
         #expect(models.needsPreparation)
         #expect(MaskModels.osBuild.count >= 5 && MaskModels.osBuild != "unknown")
+    }
+
+    @Test func anAskerHearsNothingOlderThanWhatItHasHeard() {
+        let heard = Mutex<[Double]>([])
+        let asker = MaskModels.Asker(progress: { progress in heard.withLock { $0.append(progress.fraction) } }, stopped: { false })
+        func told(_ place: Int) -> MaskModels.Told { .init(progress: .init(step: .done, fraction: Double(place)), place: place) }
+        for place in [2, 1, 2, 3, 0, 5] { asker.tell(told(place)) }
+        #expect(heard.withLock { $0 } == [2, 3, 5])
+        DispatchQueue.concurrentPerform(iterations: 200) { asker.tell(told(6 + $0)) }
+        let all = heard.withLock { $0 }
+        #expect(all == all.sorted() && all.last == 205)
     }
 
     @Test func aPreparationNobodyWantsEndsBeforeItsNextModel() async throws {

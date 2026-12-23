@@ -146,8 +146,35 @@ extension MatteRunner: MaskModelRunner {}
 public final class MaskModels: @unchecked Sendable {
     private final class Preparation: @unchecked Sendable {
         var task: Task<MaskPreparationReport, any Error>?
-        var askers: [(progress: @Sendable (MaskPreparationProgress) -> Void, stopped: @Sendable () -> Bool)] = []
-        var last: MaskPreparationProgress?
+        var askers: [Asker] = []
+        var last: Told?
+    }
+
+    struct Told: Sendable {
+        let progress: MaskPreparationProgress
+        let place: Int
+    }
+
+    /// Joining, an asker is told what was said last while the preparation may be saying the next thing. It hears each in its place,
+    /// one at a time, and nothing older than what it has heard.
+    final class Asker: @unchecked Sendable {
+        let stopped: @Sendable () -> Bool
+        private let progress: @Sendable (MaskPreparationProgress) -> Void
+        private let telling = NSLock()
+        private var heard = -1
+
+        init(progress: @escaping @Sendable (MaskPreparationProgress) -> Void, stopped: @escaping @Sendable () -> Bool) {
+            self.progress = progress
+            self.stopped = stopped
+        }
+
+        func tell(_ told: Told) {
+            telling.withLock {
+                guard told.place > heard else { return }
+                heard = told.place
+                progress(told.progress)
+            }
+        }
     }
 
     public static let specializationOptions = SpecializationOptions.default
@@ -274,6 +301,8 @@ public final class MaskModels: @unchecked Sendable {
             var options: String
             var bookmark: Data
             var prepared: Date
+            /// Its first call failed, so it is compiled and not ready. Kept, since only the bookmark finds the compiled copy again.
+            var isUnfinished: Bool?
         }
         var models: [String: Entry] = [:]
     }
@@ -307,6 +336,7 @@ public final class MaskModels: @unchecked Sendable {
             guard let identity = try? identity(of: model) else { return false }
             guard let entry = ledger.models[model.rawValue] else { return true }
             return entry.fileSHA256 != identity.fileSHA256 || entry.osBuild != build || entry.options != Self.optionsName
+                || entry.isUnfinished == true
         }
     }
 
@@ -318,13 +348,14 @@ public final class MaskModels: @unchecked Sendable {
     @discardableResult
     public func prepare(progress: @escaping @Sendable (MaskPreparationProgress) -> Void = { _ in },
                         stopped: @escaping @Sendable () -> Bool = { false }) async throws -> MaskPreparationReport {
-        let (task, last) = lock.withLock { () -> (Task<MaskPreparationReport, any Error>, MaskPreparationProgress?) in
+        let asker = Asker(progress: progress, stopped: stopped)
+        let (task, last) = lock.withLock { () -> (Task<MaskPreparationReport, any Error>, Told?) in
             if let preparing, let task = preparing.task {
-                preparing.askers.append((progress, stopped))
+                preparing.askers.append(asker)
                 return (task, preparing.last)
             }
             let made = Preparation()
-            made.askers = [(progress, stopped)]
+            made.askers = [asker]
             let task = Task {
                 defer { lock.withLock { if preparing === made { preparing = nil } } }
                 return try await runPreparation(made)
@@ -333,7 +364,7 @@ public final class MaskModels: @unchecked Sendable {
             preparing = made
             return (task, nil)
         }
-        if let last { progress(last) }
+        if let last { asker.tell(last) }
         return try await task.value
     }
 
@@ -354,11 +385,12 @@ public final class MaskModels: @unchecked Sendable {
         var done = 0.0
         func tell(_ step: MaskPreparationProgress.Step) {
             let progress = MaskPreparationProgress(step: step, fraction: total > 0 ? min(done / total, 1) : 1)
-            let askers = lock.withLock {
-                preparation.last = progress
-                return preparation.askers
+            let (told, askers) = lock.withLock {
+                let told = Told(progress: progress, place: (preparation.last?.place ?? -1) + 1)
+                preparation.last = told
+                return (told, preparation.askers)
             }
-            for asker in askers { asker.progress(progress) }
+            for asker in askers { asker.tell(told) }
         }
         var ledger = readLedger()
         var report = MaskPreparationReport(osBuild: Self.osBuild)
@@ -387,8 +419,15 @@ public final class MaskModels: @unchecked Sendable {
             tell(.warming(model))
             let warmed = ContinuousClock.now
             let wasLoaded = await isLoaded(model)
-            if !wasLoaded { try await load(model) }
-            try await callBlank(model)
+            do {
+                if !wasLoaded { try await load(model) }
+                try await callBlank(model)
+            } catch {
+                if !wasLoaded { await unload(model) }
+                ledger.models[model.rawValue]?.isUnfinished = true
+                try? writeLedger(ledger)
+                throw error
+            }
             if !wasLoaded { await unload(model) }
             report.warmSeconds[model] = (ContinuousClock.now - warmed).seconds
             done += model.preparationSeconds.warm
@@ -459,18 +498,18 @@ public final class MaskModels: @unchecked Sendable {
 
     public func water(for picture: MaskInputPicture, keepLoaded: Bool = false) async throws -> EomtMaps {
         try await using(.water, keepLoaded: keepLoaded) {
-            try await waterRunner.run(ModelSquare(picture, side: EomtModelRunner.side, padding: EomtModelRunner.padding))
-        }
+            ModelSquare(picture, side: EomtModelRunner.side, padding: EomtModelRunner.padding)
+        } run: { try await waterRunner.run($0) }
     }
 
     public func subject(for picture: MaskInputPicture, keepLoaded: Bool = false) async throws -> S3odOutputs {
-        async let _ = load(.subject)
-        let square = ModelSquare(picture, side: S3odModelRunner.side, padding: S3odModelRunner.padding)
-        return try await using(.subject, keepLoaded: keepLoaded) { try await subjectRunner.run(square) }
+        try await using(.subject, keepLoaded: keepLoaded) {
+            ModelSquare(picture, side: S3odModelRunner.side, padding: S3odModelRunner.padding)
+        } run: { try await subjectRunner.run($0) }
     }
 
     public func matte(seed: MaskRaster, on picture: MaskInputPicture, keepLoaded: Bool = false) async throws -> SubjectMatte.Result {
-        try await using(.matte, keepLoaded: keepLoaded) {
+        try await using(.matte, keepLoaded: keepLoaded) { } run: {
             let runner = matteRunner
             return try await picture.withPixelsAsync { bytes, rowBytes in
                 try await SubjectMatte.alpha(seed: seed, picturePixels: bytes, width: picture.width, height: picture.height, rowBytes: rowBytes,
@@ -479,10 +518,14 @@ public final class MaskModels: @unchecked Sendable {
         }
     }
 
-    private func using<T>(_ model: BundledMaskModel, keepLoaded: Bool, _ run: () async throws -> T) async throws -> T {
+    /// The input is made while the model loads. Both are done before the model goes again: a load begun late would bring it back.
+    private func using<Input, T>(_ model: BundledMaskModel, keepLoaded: Bool, _ input: () -> Input,
+                                 run: (Input) async throws -> T) async throws -> T {
         do {
-            try await load(model)
-            let made = try await run()
+            async let loaded: Void = load(model)
+            let input = input()
+            try await loaded
+            let made = try await run(input)
             if !keepLoaded { await unload(model) }
             return made
         } catch {

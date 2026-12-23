@@ -317,6 +317,21 @@ struct SnapScene: Sendable {
         #expect(await warming.value < .milliseconds(50))
     }
 
+    /// Vision answers a cancelled request at once and works on. So a caller that gives up is not heard until the work has ended.
+    @Test func aRequestThatHasBegunIsWaitedForByACallerThatGivesUp() async throws {
+        let begun = AsyncStream<Void>.makeStream()
+        let caller = Task {
+            try await ObjectSelector.uncancelled { () -> Bool in
+                begun.continuation.yield()
+                try? await Task.sleep(for: .milliseconds(50))
+                return !Task.isCancelled
+            }
+        }
+        for await _ in begun.stream { break }
+        caller.cancel()
+        #expect(try await caller.value)
+    }
+
     @Test func availabilityAnswersAndASelectionIsRefusedWhereTheModelIsNotReady() async throws {
         let selector = ObjectSelector()
         let availability = await selector.availability()

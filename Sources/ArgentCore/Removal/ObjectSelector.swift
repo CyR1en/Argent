@@ -163,20 +163,26 @@ public struct ObjectSelector: Sendable {
 
     /// Pays the process's first request, so that the first click answers as later ones do. Any picture does. It never asks for the
     /// model to be downloaded, and says nothing where it fails: the click that wants the model says why it cannot be had. It gives
-    /// way to a selection, and one made while it runs waits only for what it would have had to pay for itself.
-    public func warm(in picture: CGImage) async {
-        guard !Task.isCancelled, Self.mayWarm(await Self.keeper.assetStatus) else { return }
-        try? await Turns.shared.takeFirst {
+    /// way to a selection, and one made while it runs waits only for what it would have had to pay for itself. True once a request
+    /// of this process has succeeded, whoever made it.
+    @discardableResult
+    public func warm(in picture: CGImage) async -> Bool {
+        guard !Task.isCancelled, Self.mayWarm(await Self.keeper.assetStatus) else { return false }
+        return (try? await Turns.shared.takeFirst {
             _ = try await Self.perform(GenerateIterativeSegmentationRequest(seedPoint: NormalizedPoint(x: 0.5, y: 0.5)), on: picture)
-        }
+        }) ?? false
     }
 
     /// Not begun for a caller that has given up, and once begun, waited for to its end. A cancelled request returns at once while its
     /// work goes on, and leaves the process refining the wrong picture: of six selections made as one was cancelled, four came
-    /// back as 25,860 pixels where 173,068 were right (2026-12-22).
+    /// back as 25,860 pixels where 173,068 were right (2026-12-22). So it runs in a task of its own, which no caller cancels.
     private static func perform(_ request: GenerateIterativeSegmentationRequest, on picture: CGImage) async throws -> PixelBufferObservation? {
         try Task.checkCancellation()
-        return try await request.perform(on: picture, orientation: .up)
+        return try await uncancelled { try await request.perform(on: picture, orientation: .up) }
+    }
+
+    static func uncancelled<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await Task { try await work() }.value
     }
 
     static func mayWarm(_ status: DownloadableAssetsRequestStatus) -> Bool {
@@ -507,13 +513,14 @@ private actor Turns {
         return made
     }
 
-    /// Only while no request of this process has run and none is running.
-    func takeFirst(_ work: @Sendable () async throws -> Void) async rethrows {
-        guard !taken, !hasRun else { return }
+    /// Only while no request of this process has run and none is running. Says whether one has.
+    func takeFirst(_ work: @Sendable () async throws -> Void) async rethrows -> Bool {
+        guard !taken, !hasRun else { return hasRun }
         taken = true
         defer { end() }
         try await work()
         hasRun = true
+        return true
     }
 
     private func end() {
