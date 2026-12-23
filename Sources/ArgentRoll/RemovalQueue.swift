@@ -59,9 +59,11 @@ public final class RemovalQueue: @unchecked Sendable {
     private var idleGeneration = 0
     private var isWarm = false
     private var goesWhenDone = false
-    /// The size the next job will likely have: the newest one said, or the newest job's. The engine hears of it only while no
-    /// job runs or waits.
+    /// The size the next job will likely have: the newest one said, or that of the newest job to have begun. A job given up before
+    /// that says nothing of the next one. The engine hears of it only while no job runs or waits.
     private var size: (width: Int, height: Int)?
+    private var sizeSaid = 0
+    private var sayings = 0
     private var keeper: Task<Void, Never>?
     private var keeperGeneration = 0
     private var revivals = 0
@@ -95,7 +97,7 @@ public final class RemovalQueue: @unchecked Sendable {
 
     public func prepare(width: Int, height: Int) {
         lock.withLock {
-            size = (width, height)
+            say((width, height))
             restartIdleTimer()
             wake()
         }
@@ -105,11 +107,17 @@ public final class RemovalQueue: @unchecked Sendable {
     public func warm(size: (width: Int, height: Int)?) {
         lock.withLock {
             isWarm = true
-            self.size = size
+            say(size)
             restartIdleTimer()
             wake()
             keepWarm()
         }
+    }
+
+    private func say(_ size: (width: Int, height: Int)?) {
+        sayings += 1
+        sizeSaid = sayings
+        self.size = size
     }
 
     /// Lets the engine go after the idle time, as any other use does.
@@ -182,10 +190,11 @@ public final class RemovalQueue: @unchecked Sendable {
             switch engine.state {
             case .idle, .absent:
                 guard revivals < Self.warmTries else { return nil }
+                if revivals > 0, now < revived + Self.warmCheck * pow(4, Double(revivals)) { return soon }
                 revivals += 1
                 revived = now
                 wake()
-                return now + Self.warmCheck * pow(4, Double(revivals))
+                return soon
             case .preparing, .loading, .ready, .running:
                 if now - revived >= Self.warmProven { revivals = 0 }
                 engine.load()
@@ -246,6 +255,8 @@ public final class RemovalQueue: @unchecked Sendable {
         private var told: Progress?
         var continuation: CheckedContinuation<RemovalOutput, any Error>?
         var isCancelled = false
+        /// Among the sizes said, so that one said after it was asked for outlives it.
+        var place = 0
 
         init(job: RemovalJob, progress: @escaping @Sendable (Progress) -> Void) {
             self.job = job
@@ -269,7 +280,8 @@ public final class RemovalQueue: @unchecked Sendable {
             let behind = current != nil || !waiting.isEmpty
             entry.continuation = continuation
             waiting.append(entry)
-            size = (entry.job.width, entry.job.height)
+            sayings += 1
+            entry.place = sayings
             startServer()
             return (false, behind, isHeld)
         }
@@ -359,6 +371,10 @@ public final class RemovalQueue: @unchecked Sendable {
                 guard !waiting.isEmpty else { server = nil; return nil }
                 let entry = waiting.removeFirst()
                 current = entry
+                if entry.place > sizeSaid {
+                    size = (entry.job.width, entry.job.height)
+                    sizeSaid = entry.place
+                }
                 engine.load()
                 // Said before the wait for the engine, so that a compile for a size this job does not have gives way to it.
                 engine.prepare(width: entry.job.width, height: entry.job.height)

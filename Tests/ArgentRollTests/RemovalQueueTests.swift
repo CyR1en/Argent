@@ -4,8 +4,7 @@ import Testing
 @testable import ArgentRoll
 
 @Suite struct RemovalQueueTests {
-    private static func job(steps: Int = 4, seed: UInt64 = 7) throws -> RemovalJob {
-        let side = 16
+    private static func job(side: Int = 16, steps: Int = 4, seed: UInt64 = 7) throws -> RemovalJob {
         var image = [UInt8](repeating: 90, count: side * side * 3), mask = [UInt8](repeating: 0, count: side * side)
         for p in 0..<(side * 4) {
             mask[p] = 255
@@ -459,10 +458,15 @@ import Testing
         for revival in 1...RemovalQueue.warmTries {
             await RemovalProof.until("the engine is ready") { engine.state == .ready }
             await engine.die()
-            await clock.waitForSleepers(1)
-            waits.append(clock.deadlines[0] - clock.now)
-            clock.advance(by: waits.last!)
-            await RemovalProof.until("it is started again") { engine.fake.counts.loads == 1 + revival }
+            let died = clock.now
+            while engine.fake.counts.loads == revival, clock.now - died < 100 {
+                await clock.waitForSleepers(1)
+                #expect(clock.deadlines == [clock.now + RemovalQueue.warmCheck], "it is looked at as often as ever")
+                clock.advance(by: RemovalQueue.warmCheck)
+                await clock.waitForSleepers(1)
+            }
+            #expect(engine.fake.counts.loads == 1 + revival, "it is started again")
+            waits.append(clock.now - died)
         }
         #expect(waits == [2, 8, 32], "each time later: \(waits)")
         #expect(engine.sizes == Array(repeating: "512x640", count: 1 + RemovalQueue.warmTries), "and for the same size")
@@ -474,6 +478,50 @@ import Testing
         #expect(engine.fake.counts.loads == 1 + RemovalQueue.warmTries, "an engine that keeps dying is left alone")
         _ = try await queue.run(try Self.job()) { _ in }
         #expect(engine.fake.counts.loads == 2 + RemovalQueue.warmTries, "until something is asked of it")
+    }
+
+    /// A helper that has stopped answering is found by `load`, so a try just made may not put that off.
+    @Test func anEngineJustStartedAgainIsStillLookedAt() async throws {
+        let engine = SizedRemovalEngine(), clock = RemovalHandClock()
+        let queue = RemovalQueue(engine: engine, clock: clock.clock, statePoll: .milliseconds(1))
+        queue.warm(size: nil)
+        for _ in 1...2 {
+            await RemovalProof.until("the engine is ready") { engine.state == .ready }
+            await engine.die()
+            for _ in 0..<5 {
+                await clock.waitForSleepers(1)
+                clock.advance(by: RemovalQueue.warmCheck)
+            }
+        }
+        await RemovalProof.until("the engine is ready") { engine.fake.counts.loads == 3 && engine.state == .ready }
+        await clock.waitForSleepers(1)
+        let asked = engine.asked
+        for look in 1...3 {
+            clock.advance(by: RemovalQueue.warmCheck)
+            await clock.waitForSleepers(1)
+            await RemovalProof.until("it is looked at") { engine.asked == asked + look }
+        }
+        queue.cool()
+    }
+
+    @Test func aJobGivenUpBeforeItBeganSaysNothingOfTheNextSize() async throws {
+        let engine = SizedRemovalEngine(), clock = RemovalHandClock()
+        let queue = RemovalQueue(engine: engine, clock: clock.clock, statePoll: .milliseconds(1))
+        queue.warm(size: (512, 640))
+        let gate = RemovalGate()
+        let first = Task { try await queue.run(try Self.job()) { if $0 == .step(1, of: 4) { gate.hold() } } }
+        await RemovalProof.until("the run is at its first step") { gate.isReached }
+        let heard = RemovalProgressLog()
+        let second = Task { try await queue.run(try Self.job(side: 32)) { heard.add($0) } }
+        await RemovalProof.until("the second is queued") { heard.all == [.queued] }
+        second.cancel()
+        await #expect(throws: CancellationError.self) { try await second.value }
+        gate.open()
+        _ = try await first.value
+        await queue.waitUntilIdle()
+        #expect(engine.sizes == ["512x640", "16x16", "16x16"], "\(engine.sizes)")
+        _ = try await queue.run(try Self.job(side: 32)) { _ in }
+        #expect(engine.sizes.last == "32x32", "one that ran does: \(engine.sizes)")
     }
 
     @Test func aWarmEngineThatStayedUpHasItsTriesBack() async throws {
@@ -634,10 +682,15 @@ private final class SizedRemovalEngine: RemovalEngine, @unchecked Sendable {
     let fake = FakeRemovalEngine()
     private let lock = NSLock()
     private var said: [String] = []
+    private var loads = 0
 
     var state: RemovalEngineState { fake.state }
     var sizes: [String] { lock.withLock { said } }
-    func load() { fake.load() }
+    var asked: Int { lock.withLock { loads } }
+    func load() {
+        lock.withLock { loads += 1 }
+        fake.load()
+    }
     func unload() async { await fake.unload() }
     func die() async { await fake.unload() }
     func prepare(width: Int, height: Int) { lock.withLock { said.append("\(width)x\(height)") } }
