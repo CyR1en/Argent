@@ -81,6 +81,32 @@ import Testing
         #expect(fixture.removals.count == 1 && steps.runs.count == 1 && !model.removeModel.isShown)
     }
 
+    @Test func warmingBegunBeforeTheEngineWasForgottenStartsNoEngine() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-warm-pass-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let suite = "argent-warm-pass-\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let made = MadeEngines()
+        let steps = LiveRemovalSteps(films: try FilmPreviews(stocks: []), library: folder, defaults: defaults, makeEngine: { made.make() })
+        let before = steps.warmPass
+        await steps.warmModels(compiles: false, pass: before)
+        try await waitFor { made.engines.first?.counts.loads == 1 }
+
+        await steps.forgetEngine()
+        #expect(made.engines.count == 1 && made.engines[0].state == .idle)
+        await steps.warmModels(compiles: true, pass: before)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(made.engines.count == 1 && made.engines[0].state == .idle && made.engines[0].counts.loads == 1)
+
+        await steps.warmModels(compiles: false, pass: steps.warmPass)
+        try await waitFor { made.engines.count == 2 && made.engines[1].counts.loads == 1 }
+        #expect(made.engines[0].counts.loads == 1)
+        await steps.forgetEngine()
+    }
+
     @Test func settingsDeletesTheModelOnlyOnceTheHelperHasGone() async throws {
         let gate = RunGate()
         let fixture = try await RemoveFixture(gate: gate)
@@ -247,5 +273,16 @@ private final class HeldInstall: @unchecked Sendable {
     func wait() async throws {
         lock.withLock { waiting = true }
         while true { try await Task.sleep(for: .milliseconds(5)) }
+    }
+}
+
+private final class MadeEngines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [FakeRemovalEngine] = []
+    var engines: [FakeRemovalEngine] { lock.withLock { all } }
+    func make() -> FakeRemovalEngine {
+        let engine = FakeRemovalEngine()
+        lock.withLock { all.append(engine) }
+        return engine
     }
 }

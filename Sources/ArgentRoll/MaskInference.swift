@@ -125,6 +125,10 @@ public protocol SmartMaskEngine: AnyObject, Sendable {
     /// Unloads every model still loaded, not only Sky's, and says whether there was one.
     func unloadSky() async -> Bool
     func releasePictures()
+    /// Makes a frame's picture before anyone asks for it. What a click finds may not depend on whether this ran.
+    func readyPicture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async
+    /// The tab closed while the pictures are kept for the next one: each is from now on as one made ahead.
+    func setPicturesAside()
     func takeReleasedModels() -> Bool
     /// Loads what the clicks use, a step at a time. It asks `stopped` and waits for `giveWay` before each, since a click may be running.
     func warm(stopped: @escaping @Sendable () -> Bool, giveWay: @escaping @Sendable () async -> Void) async
@@ -134,6 +138,12 @@ extension SmartMaskEngine {
     public func pictureKey(of frame: Frame, lens: LensSettings) -> String? { nil }
 
     public func takeReleasedModels() -> Bool { false }
+
+    public func readyPicture(of frame: Frame, lens: LensSettings, stopped: @escaping @Sendable () -> Bool) async {
+        _ = await picture(of: frame, lens: lens, stopped: stopped)
+    }
+
+    public func setPicturesAside() {}
 
     public func warm(stopped: @escaping @Sendable () -> Bool, giveWay: @escaping @Sendable () async -> Void) async {}
 }
@@ -208,13 +218,15 @@ public final class MaskInference: @unchecked Sendable {
     private var kept: [(key: SceneKey, outcome: SmartOutcome)] = []
     /// Counted, not a flag, since SwiftUI may show the next frame's tab before the last one's has gone.
     private var openTabs = 0
+    private var isHeldAhead = false
     private var isHeldWarm = false
     private var isWarm = false
     private var warmAskers: Set<UUID> = []
     private var warming: Warming?
-    private var keepsModels: Bool { openTabs > 0 || isHeldWarm }
+    private var keepsModels: Bool { openTabs > 0 || isHeldAhead || isHeldWarm }
     private var ahead: Task<Void, Never>?
     private var aheadFrame: URL?
+    private var aheadIsAsked = false
     private var aheadGeneration = 0
     private var counts = (runs: 0, joined: 0, kept: 0, unloads: 0)
 
@@ -411,16 +423,45 @@ public final class MaskInference: @unchecked Sendable {
 
     public func tabOpened() { lock.withLock { openTabs += 1 } }
 
-    public func tabShows(_ frame: Frame, lens: LensSettings) {
+    public func tabShows(_ frame: Frame, lens: LensSettings) { makePicture(of: frame, lens: lens, isAsked: true) }
+
+    /// Holds the models as an open tab does, for a panel that may open one, until `releaseAhead`.
+    public func holdAhead() { lock.withLock { isHeldAhead = true } }
+
+    public func releaseAhead() {
+        cool()
+        let (none, left) = lock.withLock { () -> (Bool, Task<Void, Never>?) in
+            guard isHeldAhead else { return (false, nil) }
+            isHeldAhead = false
+            return openTabs == 0 ? (true, leaveAhead()) : (false, nil)
+        }
+        left?.cancel()
+        if none { unload(ifHeld: false, releasingPictures: true) }
+    }
+
+    public var isHolding: Bool { lock.withLock { isHeldAhead } }
+
+    /// The frame a tab would show next, its picture made before the tab is there.
+    public func readyPicture(_ frame: Frame, lens: LensSettings) { makePicture(of: frame, lens: lens, isAsked: false) }
+
+    /// The memory is wanted now: every model goes, under an open tab too, once the click in flight has ended. The next click loads
+    /// what it uses.
+    public func unloadForMemory() { unload(ifHeld: true, releasingPictures: false) }
+
+    private func makePicture(of frame: Frame, lens: LensSettings, isAsked: Bool) {
         let engine = engine
         let left = lock.withLock { () -> Task<Void, Never>? in
-            if ahead != nil, aheadFrame == frame.url { return nil }
-            let left = ahead
+            if ahead != nil, aheadFrame == frame.url, aheadIsAsked || !isAsked { return nil }
+            // The same frame's, made ahead, runs on: the one asked for shares its work where it is the same picture.
+            let left = aheadFrame == frame.url ? nil : ahead
             aheadGeneration += 1
             let generation = aheadGeneration
             aheadFrame = frame.url
+            aheadIsAsked = isAsked
             ahead = Task.detached(priority: .utility) { [self] in
-                _ = await engine.picture(of: frame, lens: lens, stopped: { [self] in lock.withLock { aheadGeneration != generation } })
+                let stopped: @Sendable () -> Bool = { [self] in lock.withLock { aheadGeneration != generation } }
+                if isAsked { _ = await engine.picture(of: frame, lens: lens, stopped: stopped) }
+                else { await engine.readyPicture(of: frame, lens: lens, stopped: stopped) }
                 lock.withLock {
                     guard aheadGeneration == generation else { return }
                     ahead = nil
@@ -442,12 +483,13 @@ public final class MaskInference: @unchecked Sendable {
     }
 
     public func tabClosed() {
-        let (none, left) = lock.withLock { () -> (Bool, Task<Void, Never>?) in
+        let (none, isHeld, left) = lock.withLock { () -> (Bool, Bool, Task<Void, Never>?) in
             openTabs = max(0, openTabs - 1)
-            return openTabs == 0 ? (true, leaveAhead()) : (false, nil)
+            return openTabs == 0 ? (true, isHeldAhead, leaveAhead()) : (false, isHeldAhead, nil)
         }
         left?.cancel()
-        if none { unload(ifHeld: false, releasingPictures: true) }
+        guard none else { return }
+        if isHeld { queue.addOperation { [engine] in engine.setPicturesAside() } } else { unload(ifHeld: false, releasingPictures: true) }
     }
 
     public var isTabOpen: Bool { lock.withLock { openTabs > 0 } }

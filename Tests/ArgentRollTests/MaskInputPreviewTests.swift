@@ -87,4 +87,52 @@ import Testing
         #expect(await leaving.value == nil)
         #expect(await staying?.digest == picture.digest)
     }
+
+    @Test(.enabled(if: MaskInputPreviewTests.hasSamples))
+    func aPictureMadeAheadAnswersOnlyTheAskThatWouldHaveMadeIt() async throws {
+        let directory = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try writeToyStock(id: "kodak-portra-400", in: directory)
+        let stocks = StockLibrary.load(from: directory).stocks
+        let frame = try #require(await RollScanner.scan(Self.samples).frames.first { $0.name.contains("DSC06673") })
+        func films() throws -> FilmPreviews { try FilmPreviews(stocks: stocks, decoderChoices: DecoderChoices(route: .raw9)) }
+        func masks(_ films: FilmPreviews) -> BundledSmartMasks {
+            BundledSmartMasks(films: films, models: MaskModels(directory: nil, ledgerFile: directory.appendingPathComponent("ledger.json")), app: "tests")
+        }
+        func asked(_ masks: BundledSmartMasks) async throws -> MaskInputPicture {
+            let handle = try #require(await masks.picture(of: frame, lens: .default, stopped: { false }))
+            return try #require(handle.content as? BundledSmartMasks.Picture).input
+        }
+
+        let cold = try films()
+        _ = try #require(await cold.frameFilm(frame, stock: 0, settings: DevelopSettings(), pixels: 1504))
+        _ = try #require(await cold.frameFilm(frame, stock: 0, settings: DevelopSettings(), pixels: 4912))
+        let control = try #require(await cold.maskInputPicture(frame, lens: .default))
+        cold.removeAll()
+
+        let warmed = try films(), engine = masks(warmed)
+        _ = try #require(await warmed.frameFilm(frame, stock: 0, settings: DevelopSettings(), pixels: 1504))
+        await engine.readyPicture(of: frame, lens: .default, stopped: { false })
+        let ahead = try #require(await warmed.maskInputPicture(frame, lens: .default, ahead: true))
+        #expect(ahead.digest != control.digest, "the decodes differ, or the test proves nothing")
+        _ = try #require(await warmed.frameFilm(frame, stock: 0, settings: DevelopSettings(), pixels: 4912))
+        let picture = try await asked(engine)
+        #expect(picture.digest == control.digest && picture.source == control.source)
+        #expect(try await asked(engine).image === picture.image)
+        #expect(await warmed.maskInputPicture(frame, lens: .default)?.image === picture.image)
+
+        // Once asked for it stays the frame's, and what is made ahead afterwards does not take its place.
+        warmed.removeAll()
+        engine.releasePictures()
+        _ = try #require(await warmed.frameFilm(frame, stock: 0, settings: DevelopSettings(), pixels: 1504))
+        await engine.readyPicture(of: frame, lens: .default, stopped: { false })
+        let ready = try #require(await warmed.maskInputPicture(frame, lens: .default, ahead: true))
+        #expect(try await asked(engine).image === ready.image, "the frame view's decode is the same, so nothing is made again")
+        _ = try #require(await warmed.frameFilm(frame, stock: 0, settings: DevelopSettings(), pixels: 4912))
+        await engine.readyPicture(of: frame, lens: .default, stopped: { false })
+        #expect(try await asked(engine).image === ready.image)
+        #expect(await warmed.maskInputPicture(frame, lens: .default)?.image === ready.image)
+        warmed.removeAll()
+        #expect(warmed.heldBytes == 0)
+    }
 }

@@ -36,23 +36,27 @@ protocol RemovalSteps: Sendable {
     func prepareSize(width: Int, height: Int)
     func developWillStart() async
     func developDidEnd()
+    /// Taken when warming is decided on and handed to it. Once the engine has been forgotten an older pass warms nothing: work begun
+    /// before the model was deleted may not start its engine again.
+    var warmPass: Int { get }
     /// Everything a removal on this frame waits for, made ready before it is asked for.
-    func warm(for frame: Frame, lens: LensSettings) async
+    func warm(for frame: Frame, lens: LensSettings, pass: Int) async
     /// What no one frame needs: the engine loaded, and compiled for the likeliest size if asked, and Snap's own model.
-    func warmModels(compiles: Bool) async
-    /// Lets go what `warm(for:lens:)` holds of its frame alone.
-    func coolFrame()
+    func warmModels(compiles: Bool, pass: Int) async
     func cool()
+    /// The memory is wanted now, and not after the idle time.
+    func unloadForMemory()
 }
 
 extension RemovalSteps {
     var needsModel: Bool { false }
     func forgetEngine() async {}
     func prepareSize(width: Int, height: Int) {}
-    func warm(for frame: Frame, lens: LensSettings) async {}
-    func warmModels(compiles: Bool) async {}
-    func coolFrame() {}
+    var warmPass: Int { 0 }
+    func warm(for frame: Frame, lens: LensSettings, pass: Int) async {}
+    func warmModels(compiles: Bool, pass: Int) async {}
     func cool() {}
+    func unloadForMemory() {}
     func heal(_ prepared: RemovalPipeline.Prepared, faces: [FaceMeasure]) throws -> RemovalPatch? { nil }
 }
 
@@ -113,6 +117,7 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
     private let lock = NSLock()
     private var made: RemovalQueue?
     private var madeWithoutModel = false
+    private var pass = 0
     private var lastSize: (width: Int, height: Int)?
     nonisolated(unsafe) private let defaults: UserDefaults
 
@@ -253,7 +258,7 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
 
     /// Asking is what has macOS download Snap's model, and only an ask tells that it is here. So it is asked for ahead of a
     /// person's own use only where this macOS has answered before.
-    private var hasSnapAnswered: Bool { defaults.string(forKey: Self.snapReadyKey) == MaskModels.osBuild }
+    var hasSnapAnswered: Bool { defaults.string(forKey: Self.snapReadyKey) == MaskModels.osBuild }
 
     func snapAvailability() async -> ObjectSelector.Availability {
         let availability = await selector.availability()
@@ -282,7 +287,11 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
     }
 
     func forgetEngine() async {
-        guard let queue = lock.withLock({ made }) else { return }
+        let forgotten = lock.withLock { () -> RemovalQueue? in
+            pass += 1
+            return made
+        }
+        guard let queue = forgotten else { return }
         await queue.developWillStart()
         lock.withLock {
             guard made === queue else { return }
@@ -307,40 +316,39 @@ final class LiveRemovalSteps: RemovalSteps, @unchecked Sendable {
         last ?? (RemovalPatch.shortSide, RemovalPatch.shortSide)
     }
 
-    private func warmQueue(compiles: Bool) {
+    var warmPass: Int { lock.withLock { pass } }
+
+    private func warmQueue(compiles: Bool, pass mine: Int) {
+        guard warmPass == mine else { return }
         let queue = queue
-        if case .absent = queue.state { return }
-        queue.warm(size: compiles ? Self.likeliestSize(after: lock.withLock { lastSize }) : nil)
+        // Asked and warmed under the lock `forgetEngine` begins with, so that it comes wholly before or not at all.
+        lock.withLock {
+            guard pass == mine, made === queue else { return }
+            if case .absent = queue.state { return }
+            queue.warm(size: compiles ? Self.likeliestSize(after: lastSize) : nil)
+        }
     }
 
-    func warmModels(compiles: Bool) async {
-        warmQueue(compiles: compiles)
+    func warmModels(compiles: Bool, pass: Int) async {
+        warmQueue(compiles: compiles, pass: pass)
         guard hasSnapAnswered, let blank = Self.blank else { return }
         await selector.warm(in: blank)
     }
 
-    func warm(for frame: Frame, lens: LensSettings) async {
-        warmQueue(compiles: true)
-        guard let picture = await films.maskInputPicture(frame, lens: lens, priority: .veryLow), !Task.isCancelled else { return }
+    func warm(for frame: Frame, lens: LensSettings, pass: Int) async {
+        warmQueue(compiles: true, pass: pass)
+        guard let picture = await films.maskInputPicture(frame, lens: lens, priority: .veryLow, ahead: true), !Task.isCancelled else { return }
         if hasSnapAnswered {
             await selector.warm(in: picture.image)
             #if DEBUG
             ReadyProbe.note(.snap, on: frame.url)
             #endif
         }
-        guard !Task.isCancelled else { return }
-        await films.warmRemovalInput(frame, lens: lens)
-        #if DEBUG
-        if !Task.isCancelled { ReadyProbe.note(.crop, on: frame.url) }
-        #endif
     }
 
-    func coolFrame() { films.coolRemovalInput() }
+    func cool() { lock.withLock { made }?.cool() }
 
-    func cool() {
-        lock.withLock { made }?.cool()
-        films.coolRemovalInput()
-    }
+    func unloadForMemory() { lock.withLock { made }?.unloadForMemory() }
 
     private static let blank: CGImage? = {
         let side = 512

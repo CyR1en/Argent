@@ -58,6 +58,7 @@ public final class RemovalQueue: @unchecked Sendable {
     private var idleTimer: Task<Void, Never>?
     private var idleGeneration = 0
     private var isWarm = false
+    private var goesWhenDone = false
     /// The size the next job will likely have: the newest one said, or the newest job's. The engine hears of it only while no
     /// job runs or waits.
     private var size: (width: Int, height: Int)?
@@ -123,6 +124,28 @@ public final class RemovalQueue: @unchecked Sendable {
         }
     }
 
+    /// The memory is wanted now: the engine goes at once, or as soon as the jobs in hand are done.
+    public func unloadForMemory() {
+        lock.withLock {
+            guard !isHeld, !isUnloading else { return }
+            switch engine.state {
+            case .idle, .absent: return
+            case .preparing, .loading, .ready, .running: goesWhenDone = true
+            }
+            goIfDone()
+        }
+    }
+
+    private func goIfDone() {
+        guard goesWhenDone, current == nil, waiting.isEmpty else { return }
+        goesWhenDone = false
+        idleGeneration += 1
+        idleTimer?.cancel()
+        idleTimer = nil
+        wantsUnload = true
+        startServer()
+    }
+
     private func wake() {
         if isUnloading {
             reloads = true
@@ -184,6 +207,7 @@ public final class RemovalQueue: @unchecked Sendable {
         let (serving, flying, watching) = lock.withLock {
             () -> (Task<Void, Never>?, Task<RemovalOutput, any Error>?, RemovalSilenceWatch?) in
             isHeld = true
+            goesWhenDone = false
             if !isWarm { size = nil }
             return (server, flight, watch)
         }
@@ -279,7 +303,7 @@ public final class RemovalQueue: @unchecked Sendable {
     private func emptied() -> [CheckedContinuation<Void, Never>] {
         guard current == nil, waiting.isEmpty else { return [] }
         restartIdleTimer()
-        announce()
+        if goesWhenDone { goIfDone() } else { announce() }
         defer { idlers = [] }
         return idlers
     }

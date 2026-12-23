@@ -370,6 +370,29 @@ import Testing
         await RemovalProof.until("the engine is unloaded") { engine.fake.counts.unloads == 1 }
     }
 
+    @Test func memoryThatIsWantedTakesTheEngineAtOnceOrWhenTheJobInHandIsDone() async throws {
+        let engine = SizedRemovalEngine(), clock = RemovalHandClock()
+        let queue = RemovalQueue(engine: engine, clock: clock.clock, statePoll: .milliseconds(1))
+        queue.unloadForMemory()
+        #expect(engine.fake.counts == .init(), "nothing was loaded")
+        queue.warm(size: (512, 640))
+        await RemovalProof.until("the engine is ready") { engine.state == .ready }
+        queue.cool()
+        queue.unloadForMemory()
+        await RemovalProof.until("the engine is unloaded, no time having passed") { engine.fake.counts.unloads == 1 && engine.state == .idle }
+
+        let gate = RemovalGate()
+        let run = Task { try await queue.run(try Self.job()) { if $0 == .step(1, of: 4) { gate.hold() } } }
+        await RemovalProof.until("the run is at its first step") { gate.isReached }
+        queue.unloadForMemory()
+        gate.open()
+        _ = try await run.value
+        await RemovalProof.until("the engine is unloaded after the run") { engine.fake.counts.unloads == 2 && engine.state == .idle }
+        #expect(engine.fake.counts.runs == 1 && engine.fake.counts.cancelled == 0, "the job in hand was finished")
+        _ = try await queue.run(try Self.job()) { _ in }
+        #expect(engine.fake.counts.runs == 2, "and the next loads it again")
+    }
+
     @Test func aLaterSizeReplacesTheEarlierAndNoneIsSaidWhileAJobRunsOrWaits() async throws {
         let engine = SizedRemovalEngine(), clock = RemovalHandClock()
         let queue = RemovalQueue(engine: engine, clock: clock.clock, statePoll: .milliseconds(1))

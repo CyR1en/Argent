@@ -86,6 +86,31 @@ struct SubjectClickTests {
         }
         await models.unloadAll()
     }
+
+    @Test(.enabled(if: MaskCanary.enabled)) func aMacWithLessMemoryRunsTheModelsInTurnAndFindsTheSame() async throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent("argent-subject-turns-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let models = MaskModels(directory: MaskCanary.models, ledgerFile: support.appendingPathComponent("ledger.json"))
+        defer { for model in BundledMaskModel.allCases { try? AIModelCache.default.deleteEntries(for: try models.url(of: model)) } }
+        let films = try Self.film(in: support), frame = try await Self.frame()
+        var found: [[String]] = []
+        for gigabytes in [8, 32] as [UInt64] {
+            let inference = MaskInference(engine: BundledSmartMasks(films: films, models: models, app: "tests", memory: gigabytes << 30), turns: DecodeTurns())
+            var words: [String] = []
+            for kind in [SmartKind.subject, .sky] {
+                switch await inference.ask(kind, on: frame, sourceSHA256: String(repeating: "0", count: 64), lens: .default).outcome.value {
+                case .found(let seed, _): words.append("\(kind) \(seed.raster.identity.hex) \(seed.edge) \(seed.provenance.parameters.sorted { $0.key < $1.key })")
+                case .nothingFound(_, let provenance, _): words.append("\(kind) none \(provenance.parameters.sorted { $0.key < $1.key })")
+                case .failed(let why): Issue.record("\(kind) with \(gigabytes) GB: \(why)")
+                case .cancelled: Issue.record("\(kind) with \(gigabytes) GB: cancelled")
+                }
+            }
+            found.append(words)
+        }
+        #expect(found.count == 2 && found[0].count == 2 && found[0] == found[1])
+        await models.unloadAll()
+    }
 }
 
 private final class StageLog: @unchecked Sendable {

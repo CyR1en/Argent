@@ -209,8 +209,19 @@ public final class FilmPreviews: @unchecked Sendable {
     private var cropSessionHits = 0
     private var cropSessionMisses = 0
     private var cropSessionGeneration: UInt64 = 0
+    private struct KeptMaskInput {
+        let key: String
+        let picture: MaskInputPicture
+        /// The frame view's decode it was made from; nil for one made from a decode of its own.
+        let decode: UUID?
+        /// The last picture anyone asked for stays its frame's, whatever the frame view decodes next. One made ahead, or stepped
+        /// from, answers an ask only while the ask would have it made from the same decode: another decode has other pixels, and a
+        /// mask may not depend on what was made before it was asked for.
+        var isAsked = false
+    }
+
     /// Least recently used first, at most `maskInputsKept`: this frame's and the one stepped from.
-    private var maskInputs: [(key: String, picture: MaskInputPicture)] = []
+    private var maskInputs: [KeptMaskInput] = []
     private static let maskInputsKept = 2
     private let maskInputWork = SharedWork<String, MaskInputPicture>()
     private var refinedOverlays: [(key: RefinedOverlayKey, values: [UInt8])] = []
@@ -1983,11 +1994,6 @@ extension FilmPreviews {
 }
 
 extension FilmPreviews {
-    /// Has what `removalInput` reads of a frame at hand, so a removal's crop does not wait for a full-size decode.
-    public func warmRemovalInput(_ frame: Frame, lens: LensSettings) async {}
-
-    public func coolRemovalInput() {}
-
     public func removalInput(_ frame: Frame, lens: LensSettings, box: RemovalPatch.Box,
                              matching stamp: SourceStamp? = nil) async throws -> RemovalPipeline.Crop {
         try await withFullDecode(frame, for: .removal, matching: stamp, alone: (box, { [self] decoded in
@@ -2112,40 +2118,57 @@ extension FilmPreviews {
 
     func isCurrent(_ request: MaskInputRequest) -> Bool { isCurrentDecode(request.generation) }
 
-    public func maskInputPicture(_ frame: Frame, lens: LensSettings, priority: Operation.QueuePriority = .high) async -> MaskInputPicture? {
+    /// `ahead` is for a picture made before anyone needs it: the ask that comes later uses it if it is what the ask would make.
+    public func maskInputPicture(_ frame: Frame, lens: LensSettings, priority: Operation.QueuePriority = .high,
+                                 ahead: Bool = false) async -> MaskInputPicture? {
         guard let request = maskInputRequest(frame) else { return nil }
-        return await maskInputPicture(request, lens: lens, priority: priority)
+        return await maskInputPicture(request, lens: lens, priority: priority, ahead: ahead)
     }
 
-    func maskInputPicture(_ request: MaskInputRequest, lens: LensSettings,
-                          priority: Operation.QueuePriority = .high) async -> MaskInputPicture? {
+    func maskInputPicture(_ request: MaskInputRequest, lens: LensSettings, priority: Operation.QueuePriority = .high,
+                          ahead: Bool = false) async -> MaskInputPicture? {
         guard !Task.isCancelled, isCurrent(request) else { return nil }
-        if let kept = keptMaskInput(request, lens: lens) { return kept }
-        let made = await maskInputWork.value(for: "\(request.generation)|\(key(request.snapshot, lens: lens))") { [self] in
-            await makeMaskInputPicture(request, lens: lens, priority: priority)
+        let key = cachedKey(request.snapshot.frame, lens: lens, source: request.snapshot.source)
+        let held = peekFrameEntry(key).flatMap { entry in
+            MaskInputPicture.canBeMade(fromDecodeLongSide: entry.longSide, scale: entry.frame.scale) && entry.source != nil ? entry : nil
         }
-        return Task.isCancelled ? nil : made
+        if let kept = keptMaskInput(key, generation: request.generation, decode: held?.id, ahead: ahead) { return kept }
+        let work = "\(request.generation)|\(held?.id.uuidString ?? "own")|\(self.key(request.snapshot, lens: lens))"
+        let made = await maskInputWork.value(for: work) { [self] in
+            await makeMaskInputPicture(request, lens: lens, from: held, priority: priority)
+        }
+        guard !Task.isCancelled, let made else { return nil }
+        if !ahead { maskInputAsked(made) }
+        return made
     }
 
-    private func keptMaskInput(_ request: MaskInputRequest, lens: LensSettings) -> MaskInputPicture? {
-        let key = cachedKey(request.snapshot.frame, lens: lens, source: request.snapshot.source)
-        return lock.withLock {
-            guard decodeGeneration == request.generation, let index = maskInputs.firstIndex(where: { $0.key == key }) else { return nil }
+    private func keptMaskInput(_ key: String, generation: UInt64, decode: UUID?, ahead: Bool) -> MaskInputPicture? {
+        lock.withLock {
+            guard decodeGeneration == generation,
+                  let index = maskInputs.firstIndex(where: { $0.key == key && ($0.isAsked || $0.decode == decode) }) else { return nil }
             let found = maskInputs.remove(at: index)
             maskInputs.append(found)
+            if !ahead { askedLast() }
             return found.picture
         }
     }
 
-    private func makeMaskInputPicture(_ request: MaskInputRequest, lens: LensSettings,
+    private func maskInputAsked(_ picture: MaskInputPicture) {
+        lock.withLock {
+            guard let index = maskInputs.firstIndex(where: { $0.picture.image === picture.image }) else { return }
+            maskInputs.append(maskInputs.remove(at: index))
+            askedLast()
+        }
+    }
+
+    private func askedLast() {
+        for index in maskInputs.indices { maskInputs[index].isAsked = index == maskInputs.count - 1 }
+    }
+
+    private func makeMaskInputPicture(_ request: MaskInputRequest, lens: LensSettings, from held: LinearEntry?,
                                       priority: Operation.QueuePriority) async -> MaskInputPicture? {
-        if let kept = keptMaskInput(request, lens: lens) { return kept }
         let snapshot = request.snapshot, generation = request.generation
         let frame = snapshot.frame
-        let decodeKey = cachedKey(frame, lens: lens, source: snapshot.source)
-        let held = peekFrameEntry(decodeKey).flatMap { entry in
-            MaskInputPicture.canBeMade(fromDecodeLongSide: entry.longSide, scale: entry.frame.scale) && entry.source != nil ? entry : nil
-        }
         return await QueuedWork.runStoppable(on: held == nil ? decodeQueue : renderQueue, priority: priority) { [self] stopped in
             func halted() -> Bool { stopped() || !isCurrentDecode(generation) }
             guard !halted() else { return nil }
@@ -2182,9 +2205,10 @@ extension FilmPreviews {
             return lock.withLock {
                 guard !stopped(), decodeGeneration == generation else { return nil }
                 let key = keepKey(frame, madeFrom: entry)
+                guard !maskInputs.contains(where: { $0.key == key && $0.isAsked }) else { return picture }
                 maskInputs.removeAll { $0.key == key }
-                maskInputs.append((key, picture))
-                if maskInputs.count > Self.maskInputsKept { maskInputs.removeFirst() }
+                maskInputs.append(KeptMaskInput(key: key, picture: picture, decode: held?.id))
+                if maskInputs.count > Self.maskInputsKept, let first = maskInputs.firstIndex(where: { !$0.isAsked }) { maskInputs.remove(at: first) }
                 return picture
             }
         }

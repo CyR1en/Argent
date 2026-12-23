@@ -143,7 +143,7 @@ struct EditReadinessPlanTests {
     @Test func anOpenRollLoadsTheModelsAndAFrameReadiesItself() async throws {
         try await withOpened { opened, _ in
             try await waitFor("the models") { opened.steps.warmth == [.models(compiles: false)] }
-            #expect(opened.inference.isTabOpen, "the mask models are held as a tab holds them")
+            #expect(opened.inference.isHolding, "the mask models are held as a tab holds them")
             opened.showFrame(0)
             try await waitFor("the frame") { opened.steps.warmth.contains(opened.warmed(0)) }
             #expect(opened.steps.warmth.contains(.models(compiles: true)))
@@ -161,7 +161,7 @@ struct EditReadinessPlanTests {
         try await withOpened(settles: false) { opened, _ in
             opened.showFrame(0)
             try await rest()
-            #expect(opened.steps.warmth.isEmpty && !opened.inference.isTabOpen)
+            #expect(opened.steps.warmth.isEmpty && !opened.inference.isHolding)
             opened.measurements.openAll(opened.frames)
             try await waitFor("the frame, once Auto has measured") { opened.steps.warmth.contains(opened.warmed(0)) }
         }
@@ -186,8 +186,8 @@ struct EditReadinessPlanTests {
             try await waitFor("the last frame") { opened.steps.warmth.contains(opened.warmed(4)) }
             #expect(!opened.steps.warmth.contains { if case .frame(let url, _) = $0 { url != opened.frames[4].url } else { false } })
             opened.showFrame(5)
-            try await waitFor("the frame left is let go") { opened.steps.warmth.contains(.coolFrame) }
-            #expect(!opened.steps.warmth.contains(.cool) && opened.inference.isTabOpen, "the models stay for the next frame")
+            try await waitFor("the next frame") { opened.steps.warmth.contains(opened.warmed(5)) }
+            #expect(!opened.steps.warmth.contains(.cool) && opened.inference.isHolding, "the models stay for the next frame")
         }
     }
 
@@ -204,7 +204,6 @@ struct EditReadinessPlanTests {
             try #require(opened.warmed(0) != before)
             opened.showPicture(0)
             try await waitFor("the frame again") { opened.steps.warmth.contains(opened.warmed(0)) }
-            #expect(!opened.steps.warmth.contains(.coolFrame))
             try await model.flushManualSaves()
         }
     }
@@ -216,7 +215,7 @@ struct EditReadinessPlanTests {
             try await waitFor("the frame") { opened.steps.warmth.contains(opened.warmed(0)) }
             var atTheJobs: (warmth: [FakeRemovalSteps.Warmth], events: [FakeRemovalSteps.Event], masks: Bool)?
             model.observeDevelopJobs = { _ in
-                atTheJobs = (opened.steps.warmth, opened.steps.events, opened.inference.isTabOpen)
+                atTheJobs = (opened.steps.warmth, opened.steps.events, opened.inference.isHolding)
                 model.stopDevelop()
             }
             model.startDevelop(to: fixture.folder.appendingPathComponent("Export"))
@@ -226,10 +225,10 @@ struct EditReadinessPlanTests {
             let gone = jobs.warmth.count
             if panel {
                 try await waitFor("the frame again") { opened.steps.warmth.dropFirst(gone).contains(opened.warmed(0)) }
-                #expect(opened.inference.isTabOpen)
+                #expect(opened.inference.isHolding)
             } else {
                 try await rest()
-                #expect(opened.steps.warmth.count == gone && !opened.inference.isTabOpen)
+                #expect(opened.steps.warmth.count == gone && !opened.inference.isHolding)
                 opened.showFrame(1)
                 try await waitFor("the next frame opened") { opened.steps.warmth.contains(opened.warmed(1)) }
             }
@@ -240,8 +239,16 @@ struct EditReadinessPlanTests {
         try await withOpened(panel: true, times: .init(frameSettle: 0.02, quiet: 0.02, pressureRest: 0.3)) { opened, _ in
             opened.showFrame(0)
             try await waitFor("the frame") { opened.steps.warmth.contains(opened.warmed(0)) }
+            opened.inference.tabOpened()
+            let engine = try #require(opened.inference.engine as? SessionSmartEngine)
+            await opened.inference.waitUntilIdle()
+            let unloads = engine.lock.withLock { engine.unloads }
             opened.readiness.pressureChanged(isHigh: true)
-            #expect(opened.steps.warmth.last == .cool && !opened.inference.isTabOpen && opened.readiness.held == .nothing)
+            #expect(opened.steps.warmth.suffix(2) == [.cool, .unloadForMemory], "not after the idle time")
+            #expect(!opened.inference.isHolding && opened.readiness.held == .nothing)
+            await opened.inference.waitUntilIdle()
+            #expect(engine.lock.withLock { engine.unloads } > unloads && opened.inference.isTabOpen, "under an open tab too")
+            opened.inference.tabClosed()
             let count = opened.steps.warmth.count
             opened.readiness.pressureChanged(isHigh: false)
             #expect(opened.steps.warmth.count == count)
@@ -254,22 +261,38 @@ struct EditReadinessPlanTests {
             opened.showFrame(0)
             try await waitFor("the frame") { opened.steps.warmth.contains(opened.warmed(0)) }
             try await Task.sleep(for: .milliseconds(500))
-            #expect(!opened.steps.warmth.contains(.cool) && opened.inference.isTabOpen, "shown, it stays")
+            #expect(!opened.steps.warmth.contains(.cool) && opened.inference.isHolding, "shown, it stays")
             opened.model.isAdjustmentsShown = false
             try await waitFor("the end of the stay") { opened.steps.warmth.last == .cool }
-            #expect(!opened.inference.isTabOpen)
+            #expect(!opened.inference.isHolding)
         }
     }
 
     @Test func aTabOpenedByHandKeepsTheMaskModelsWhenTheRestIsLetGo() async throws {
         try await withOpened { opened, _ in
             opened.showFrame(0)
-            try await waitFor("the models") { opened.inference.isTabOpen }
+            try await waitFor("the models") { opened.inference.isHolding }
             opened.inference.tabOpened()
             opened.readiness.letGo()
-            #expect(opened.inference.isTabOpen)
+            #expect(opened.inference.isTabOpen && !opened.inference.isHolding)
             opened.inference.tabClosed()
             #expect(!opened.inference.isTabOpen)
+        }
+    }
+
+    @Test func aModelBeingDeletedStopsTheFramesWorkAndMasksAreReadiedWithoutIt() async throws {
+        try await withOpened(panel: true) { opened, _ in
+            opened.showFrame(0)
+            try await waitFor("the frame") { opened.steps.warmth.contains(opened.warmed(0)) }
+            opened.model.isRemovingRemoveModel = true
+            opened.readiness.refresh()
+            #expect(opened.steps.warmth.last == .cool && opened.readiness.held.remove == .off && opened.inference.isHolding)
+            let count = opened.steps.warmth.count
+            try await rest()
+            #expect(opened.steps.warmth.count == count, "nothing warms an engine whose model is going")
+            opened.model.isRemovingRemoveModel = false
+            opened.readiness.refresh()
+            try await waitFor("the frame again") { opened.steps.warmth.dropFirst(count).contains(opened.warmed(0)) }
         }
     }
 
@@ -292,7 +315,7 @@ struct EditReadinessPlanTests {
         try await withOpened(panel: true, installed: isSmall, memory: isSmall ? (16 << 30) - 1 : 64 << 30) { opened, _ in
             opened.showFrame(0)
             try await rest()
-            #expect(opened.steps.warmth.isEmpty && opened.steps.events.isEmpty && !opened.inference.isTabOpen)
+            #expect(opened.steps.warmth.isEmpty && opened.steps.events.isEmpty && !opened.inference.isHolding)
             #expect(!opened.model.maskModels.isShown && !opened.model.removeModel.isShown, "no sheet is shown and no download begins")
         }
     }

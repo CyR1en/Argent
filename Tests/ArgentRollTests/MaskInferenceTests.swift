@@ -424,6 +424,25 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
         #expect(!engine.skyLoaded && engine.unloads == 2 && queue.statistics.unloads == 2)
     }
 
+    @Test func memoryThatIsWantedTakesTheModelsUnderAnOpenTab() async throws {
+        let (frame, folder) = try frame()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let engine = FakeSmartEngine(), queue = MaskInference(engine: engine, turns: DecodeTurns())
+        queue.holdAhead()
+        queue.tabOpened()
+        await queue.warm()
+        #expect(engine.skyLoaded)
+        queue.releaseAhead()
+        await queue.waitUntilIdle()
+        #expect(engine.skyLoaded, "the tab still needs it")
+        queue.unloadForMemory()
+        await queue.waitUntilIdle()
+        #expect(!engine.skyLoaded && queue.isTabOpen)
+        _ = await queue.ask(.sky, on: frame, sourceSHA256: "abc", lens: .default).outcome.value
+        #expect(engine.skyLoaded, "a click loads it again")
+        queue.tabClosed()
+    }
+
     @Test func callsToWarmShareOneRunAndOnlyTheLastToLeaveStopsIt() async throws {
         let engine = FakeSmartEngine(), queue = MaskInference(engine: engine, turns: DecodeTurns())
         engine.holdsWarmSteps = true

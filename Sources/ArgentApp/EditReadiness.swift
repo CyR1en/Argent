@@ -211,6 +211,10 @@ final class EditReadiness {
         if isPressed, !isHigh { pressureEnded = now }
         isPressed = isHigh
         refresh()
+        // What a tab or an idle time still holds goes too: it was not held here, and it is the same memory.
+        guard isHigh, let model else { return }
+        model.smartMasks.inference?.unloadForMemory()
+        model.removalRuns.steps?.unloadForMemory()
     }
 
     /// Everything held goes now, and comes back only when the panel is shown or a frame opens. What had begun is cancelled, and
@@ -279,18 +283,17 @@ final class EditReadiness {
     private func frameChanged(to next: Target?) {
         frameWork?.cancel()
         #if DEBUG
-        ReadyProbe.drop([.picture, .snap, .crop])
+        ReadyProbe.drop([.picture, .snap])
         if let next { ReadyProbe.note(.frame, on: next.frame.url) }
         #endif
-        guard let readied else { return }
-        self.readied = nil
-        // The full-size decode a removal reads is hundreds of megabytes, and holds for a change of lens or removals.
-        if next?.isSameRaw(as: readied) != true { model?.removalRuns.steps?.coolFrame() }
+        readied = nil
     }
 
     private func apply(_ plan: Plan) {
         if plan.masks != held.masks { if plan.masks { holdMasks() } else { releaseMasks() } }
         if plan.remove != held.remove { if plan.remove > .off { holdRemove(plan.remove) } else { releaseRemove() } }
+        // Readied while there was no Remove, the frame has nothing of it ready.
+        if plan.remove > .off, held.remove == .off { readied = nil }
         if plan == .nothing {
             frameWork?.cancel()
             readied = nil
@@ -300,11 +303,11 @@ final class EditReadiness {
         held = plan
     }
 
-    /// The hold is a Masks tab as `MaskInference` counts them: closing the real one then unloads nothing.
+    /// Held, the closing of a Masks tab unloads nothing.
     private func holdMasks() {
         guard let model, let films = model.films, let inference = model.smartMasks.queue else { return }
         maskHold = inference
-        inference.tabOpened()
+        inference.holdAhead()
         let previous = maskWork
         maskWork = Task.detached(priority: .utility) {
             await previous?.value
@@ -327,18 +330,17 @@ final class EditReadiness {
         ReadyProbe.drop([.masks])
         #endif
         maskWork?.cancel()
-        maskHold?.cool()
-        maskHold?.tabClosed()
+        maskHold?.releaseAhead()
         maskHold = nil
     }
 
     private func holdRemove(_ level: Remove) {
         guard let steps = model?.removalRuns.work else { return }
-        let previous = engineWork
+        let previous = engineWork, pass = steps.warmPass
         engineWork = Task.detached(priority: .utility) {
             await previous?.value
             guard !Task.isCancelled else { return }
-            await steps.warmModels(compiles: level == .compiled)
+            await steps.warmModels(compiles: level == .compiled, pass: pass)
             if Task.isCancelled { steps.cool() }
         }
         #if DEBUG
@@ -351,6 +353,9 @@ final class EditReadiness {
         ReadyProbe.unwatch()
         #endif
         engineWork?.cancel()
+        // The frame's work warms the engine too. What is left of the plan readies the frame again without it.
+        frameWork?.cancel()
+        readied = nil
         model?.removalRuns.steps?.cool()
     }
 
@@ -359,15 +364,15 @@ final class EditReadiness {
         readied = target
         frameWork?.cancel()
         let inference = plan.masks ? model.smartMasks.queue : nil, steps = plan.remove > .off ? model.removalRuns.work : nil
-        let previous = frameWork
+        let previous = frameWork, pass = steps?.warmPass ?? 0
         frameWork = Task.detached(priority: .utility) {
-            // A tab opened by hand finds the refined decode, and a mask picture made from the one before it has other pixels.
+            // A tab opened by hand finds the refined decode, and has no use for a mask picture made from the one before it.
             guard await films.refinementsSettled() else { return }
             // Last in the previews' queues, behind the sheet, the filmstrip and Auto. The ask that follows finds it made.
-            let picture = await films.maskInputPicture(target.frame, lens: target.lens, priority: .veryLow)
+            let picture = await films.maskInputPicture(target.frame, lens: target.lens, priority: .veryLow, ahead: true)
             guard !Task.isCancelled else { return }
             if picture != nil {
-                inference?.tabShows(target.frame, lens: target.lens)
+                inference?.readyPicture(target.frame, lens: target.lens)
                 #if DEBUG
                 ReadyProbe.note(.picture, on: target.frame.url)
                 #endif
@@ -375,9 +380,7 @@ final class EditReadiness {
             guard let steps else { return }
             await previous?.value
             guard !Task.isCancelled else { return }
-            await steps.warm(for: target.frame, lens: target.lens)
-            // Cancelled, the frame was left while its decode was made, and nothing asks for that any more.
-            if Task.isCancelled { steps.coolFrame() }
+            await steps.warm(for: target.frame, lens: target.lens, pass: pass)
         }
     }
 
@@ -442,7 +445,7 @@ private extension FilmPreviews {
 /// Since when each part has been ready, for `ready-measure`.
 enum ReadyProbe {
     enum Part: String, CaseIterable, Sendable {
-        case frame, panel, picture, masks, kernels, snap, crop, engine, size
+        case frame, panel, picture, masks, kernels, snap, engine, size
     }
 
     /// What a look on the main actor was for.
@@ -509,7 +512,8 @@ extension EditReadiness {
             let held = model.readiness.held
             var parts: [ReadyProbe.Part] = held.readiesFrame ? [.picture] : []
             if held.masks { parts += [.masks, .kernels] }
-            if held.remove > .off { parts += held.readiesFrame ? [.engine, .crop] : [.engine] }
+            if held.remove > .off { parts.append(.engine) }
+            if held.remove > .off, held.readiesFrame, (model.removalRuns.steps as? LiveRemovalSteps)?.hasSnapAnswered == true { parts.append(.snap) }
             if held.remove == .compiled { parts.append(.size) }
             return parts
         }
@@ -528,9 +532,10 @@ extension EditReadiness {
         }
         let films = at(.frame).map { opened in FrameShowProbe.shown.filter { $0.frame == frame.url && $0.time >= opened - 1 } } ?? []
         let parts = ReadyProbe.Part.allCases.filter { $0 != .panel && $0 != .frame }.map { "\($0.rawValue) \(ms(at($0)))" }
-        let last = wanted().compactMap(at).max()
+        let missing = wanted().filter { at($0) == nil }.map(\.rawValue), last = wanted().compactMap(at).max()
         var line = "\(frame.name): ms from \(panel == nil ? "the frame's opening, the panel is not shown" : "the panel's showing"): "
-            + "frame \(ms(at(.frame))), film \(ms(films.first?.time)), refined \(ms(films.first { $0.refined }?.time)), " + parts.joined(separator: ", ") + " | all ready \(ms(last))"
+            + "frame \(ms(at(.frame))), film \(ms(films.first?.time)), refined \(ms(films.first { $0.refined }?.time)), " + parts.joined(separator: ", ")
+            + (missing.isEmpty ? " | all ready \(ms(last))" : " | NOT READY: \(missing.joined(separator: ", "))")
             + " | holding masks \(held.masks), remove \(held.remove), frame \(held.readiesFrame)"
             + " | main actor, longest look for " + ReadyProbe.Look.allCases.compactMap { look in
                 marks.looks[look].map { String(format: "%@ %.3f ms of %d", look.rawValue, $0.longest.milliseconds, $0.count) }
