@@ -136,6 +136,9 @@ final class EditReadiness {
     var times = Times()
     var memory = ProcessInfo.processInfo.physicalMemory
     private(set) var held = Plan.nothing
+    #if DEBUG
+    private(set) var seenLast = Inputs()
+    #endif
 
     private weak var model: RollModel?
     private let clock = ContinuousClock()
@@ -270,6 +273,9 @@ final class EditReadiness {
                             isFrameOpen: seen.target != nil, isPictureUp: seen.isPictureUp, frameAge: now - targetSince,
                             isPanelShown: seen.isPanelShown, remembersPanel: seen.remembersPanel, isStopped: seen.isStopped,
                             isPressed: isPressed, sincePressure: pressureEnded.map { now - $0 }, sinceWanted: wantedAt.map { now - $0 })
+        #if DEBUG
+        seenLast = inputs
+        #endif
         apply(Self.plan(inputs, holding: held, times: times))
         timer?.cancel()
         timer = Self.nextLook(inputs, times: times).map { wait in
@@ -522,8 +528,10 @@ extension EditReadiness {
             if !parts.isEmpty, model.readiness.held.readiesFrame, parts.allSatisfy({ times[$0] != nil }) { break }
             try? await Task.sleep(for: .milliseconds(50))
         }
-        guard model.shownFrame?.url == frame.url else { return "another frame was opened" }
-        let marks = ReadyProbe.marks, held = model.readiness.held
+        let marks = ReadyProbe.marks, held = model.readiness.held, seen = model.readiness.seenLast
+        guard model.shownFrame?.url == frame.url else {
+            return "\(frame.name) was closed after \(Int((CACurrentMediaTime() - asked) * 1000)) ms, noted \(marks.times.keys.map(\.rawValue).sorted()), held \(held), seen \(seen)"
+        }
         let panel = marks.times[.panel].flatMap { $0.frame == frame.url ? $0.time : nil }
         guard let zero = panel ?? marks.times[.frame]?.time else { return "nothing noted: is the Mac under 16 GB?" }
         func ms(_ time: CFTimeInterval?) -> String { time.map { String(format: "%+.0f", ($0 - zero) * 1000) } ?? "not ready" }
@@ -535,7 +543,8 @@ extension EditReadiness {
         let missing = wanted().filter { at($0) == nil }.map(\.rawValue), last = wanted().compactMap(at).max()
         var line = "\(frame.name): ms from \(panel == nil ? "the frame's opening, the panel is not shown" : "the panel's showing"): "
             + "frame \(ms(at(.frame))), film \(ms(films.first?.time)), refined \(ms(films.first { $0.refined }?.time)), " + parts.joined(separator: ", ")
-            + (missing.isEmpty ? " | all ready \(ms(last))" : " | NOT READY: \(missing.joined(separator: ", "))")
+            + (held == .nothing ? " | NOTHING HELD: \(seen)" : missing.isEmpty && held.readiesFrame ? " | all ready \(ms(last))"
+                : " | NOT READY: \(missing.joined(separator: ", ")), \(seen)")
             + " | holding masks \(held.masks), remove \(held.remove), frame \(held.readiesFrame)"
             + " | main actor, longest look for " + ReadyProbe.Look.allCases.compactMap { look in
                 marks.looks[look].map { String(format: "%@ %.3f ms of %d", look.rawValue, $0.longest.milliseconds, $0.count) }
