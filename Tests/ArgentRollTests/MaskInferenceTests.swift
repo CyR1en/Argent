@@ -22,6 +22,8 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
     var warmSteps = 3, stepsTaken = 0, stepsRunning = 0
     var holdsWarmSteps = false
     private var heldSteps: [CheckedContinuation<Void, Never>] = []
+    private var warmStopped: (@Sendable () -> Bool)?
+    var isWarmingStopped: Bool { lock.withLock { warmStopped }?() == true }
 
     func availability(of kind: SmartKind) -> SmartAvailability { .available }
     var pins: SmartModelPins { SmartModelPins() }
@@ -67,6 +69,7 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
     func takeReleasedModels() -> Bool { lock.withLock { releasesModels } }
 
     func warm(stopped: @escaping @Sendable () -> Bool, giveWay: @escaping @Sendable () async -> Void) async {
+        lock.withLock { warmStopped = stopped }
         for _ in 0..<lock.withLock({ skyLoaded ? 0 : warmSteps }) {
             await giveWay()
             guard !stopped() else { return }
@@ -591,7 +594,11 @@ final class FakeSmartEngine: SmartMaskEngine, @unchecked Sendable {
         let warming = Task { await queue.warm() }
         try await until { engine.heldStepCount == 1 }
         async let placed = queue.serialized { engine.steps.running == 0 && !engine.lock.withLock { engine.skyLoaded } }
-        try await Task.sleep(for: .milliseconds(20))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !engine.isWarmingStopped, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(engine.isWarmingStopped, "it asks the warming to stop, and waits for the step in flight")
+        // Nothing is held after this one, so that a warming nobody stopped ends too and does not keep the test.
+        engine.lock.withLock { engine.holdsWarmSteps = false }
         engine.releaseStep()
         #expect(try await placed, "no model is loaded or loading as its files are replaced")
         await warming.value
