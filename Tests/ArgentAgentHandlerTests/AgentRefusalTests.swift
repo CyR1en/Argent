@@ -7,8 +7,9 @@ import Testing
 struct AgentRefusalTests {
     @Test(arguments: [
         (AgentCode.noRoll, "Ask the person to open the roll in Argent, then call status."),
-        (.rollChanged, "Call status for the new opening. Reconnect and call status again if access ended. If status shows no roll, ask the person to open it. Read again because earlier references are no longer valid."),
-        (.bridgeOutdated, "Reconnect Argent in the host, then read again before repeating a write."),
+        (.rollChanged, "Call status for the new opening. If access ended, it asks the person again. If status shows no roll, ask them to open it. Read again because earlier references are no longer valid."),
+        (.bridgeOutdated, "Reconnect Argent in the host, or restart the host, then read again before repeating a write."),
+        (.notAllowed, "Ask the person to reconnect Argent in the host, or restart the host, and grant the access needed."),
         (.frameNotOpen, "Ask the person to open the frame, or call status for the frame that is open."),
         (.busy, "Wait for the develop already under way to finish, then call status."),
         (.jobUnknown, "Call status to see whether this connection has a develop job."),

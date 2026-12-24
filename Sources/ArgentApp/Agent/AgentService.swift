@@ -240,7 +240,9 @@ final class AgentService {
         acceptTask?.cancel()
         acceptTask = nil
         for connection in Set(peers.keys).union(state.connections.keys) {
-            disconnect(connection, because: reason, deadline: deadline)
+            // Not Now stands for as long as the host keeps its bridge.
+            let isDeclined = state.connections[connection]?.grant == .declined
+            disconnect(connection, because: isDeclined ? .notAllowed : reason, deadline: deadline)
         }
         #if DEBUG
         releaseDebugHold()

@@ -20,7 +20,9 @@ actor AgentBridge: AgentBackend {
     private var startup: Task<Void, Never>?
     private var connection: ChannelConnection?
     private var reader: Task<Void, Never>?
+    /// Why access ended, when no later call may ask for it again. After a change of roll `status` may, once the host has been told.
     private var ended: AgentCode?
+    private var hostKnowsRollChanged = false
     private var pending: [UUID: Pending] = [:]
 
     init(switchFile: AgentSwitchFile, socketPath: String, stamp: BuildStamp = .current,
@@ -40,10 +42,17 @@ actor AgentBridge: AgentBackend {
         guard !Task.isCancelled else { return AgentResultBuilder.error(.notAllowed) }
         guard switchFile.isEnabled else {
             knock()
-            endConnection(because: .agentsOff, terminal: connection != nil)
+            // The app ends an open connection itself, and its reason may be the person's Not Now.
+            if connection == nil { endConnection(because: .agentsOff) }
             return AgentResultBuilder.error(.agentsOff)
         }
-        if let ended { return AgentResultBuilder.error(ended == .agentsOff ? .notAllowed : ended) }
+        if let ended {
+            guard hostKnowsRollChanged, call.tool == "status" else {
+                hostKnowsRollChanged = ended == .rollChanged
+                return AgentResultBuilder.error(ended)
+            }
+            self.ended = nil
+        }
 
         return await withTaskCancellationHandler {
             await withCheckedContinuation { result in
@@ -124,7 +133,7 @@ actor AgentBridge: AgentBackend {
             } catch ChannelSocketError.releaseRefused {
                 if connection === channel {
                     knock()
-                    endConnection(because: .agentsOff, terminal: true)
+                    endConnection(because: .agentsOff)
                 }
             } catch {
                 if connection === channel { endConnection(because: .appUnreachable) }
@@ -173,11 +182,14 @@ actor AgentBridge: AgentBackend {
         } catch {
             reason = .appUnreachable
         }
-        if connection === channel { endConnection(because: reason, terminal: reason != .appUnreachable) }
+        if connection === channel { endConnection(because: reason, terminal: reason != .appUnreachable && reason != .agentsOff) }
     }
 
     private func endConnection(because code: AgentCode, terminal: Bool = false, report: Bool = true) {
-        if terminal { ended = code }
+        if terminal {
+            ended = code
+            hostKnowsRollChanged = code == .rollChanged && !pending.isEmpty
+        }
         if report { log(code.rawValue) }
         startup?.cancel()
         startup = nil

@@ -237,6 +237,42 @@ struct BridgeLifecycleTests {
     }
 
     @MainActor
+    @Test(arguments: [false, true])
+    func notNowStandsWhenAgentsAreTurnedOnAgainOrArgentIsReopened(reopened: Bool) async throws {
+        let area = try Area()
+        defer { area.remove() }
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let model = agentFixtureModel(fixture)
+        await model.open(fixture.roll)
+        var service = AgentService(container: area.directory)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let bridge = AgentBridge(switchFile: area.switchFile, socketPath: area.path, launch: { false })
+        func status() async -> AgentCode? {
+            await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in }).code
+        }
+        #expect(await status() == .waitingForPerson)
+        let asked = try #require(service.state.connections.values.first)
+        #expect(service.decline(asked.id, opening: try #require(service.state.openingID)))
+        #expect(await status() == .notAllowed)
+
+        if reopened {
+            await service.stop()
+            service = AgentService(container: area.directory)
+            service.start(for: model)
+        } else {
+            try service.setEnabled(false)
+            #expect(await status() == .agentsOff)
+            try service.setEnabled(true)
+        }
+        #expect(await status() == .notAllowed)
+        #expect(service.state.connections.values.allSatisfy { $0.grant.openingID == nil })
+        await bridge.close()
+        await service.stop()
+    }
+
+    @MainActor
     @Test func aFullAppAdmitsAReplacementBridgeAfterSocketEOF() async throws {
         let area = try Area()
         defer { area.remove() }
@@ -299,21 +335,73 @@ struct BridgeLifecycleTests {
         }
     }
 
-    @Test func revocationEndsTheConnectionAndDropsItsCalls() async throws {
+    @Test func aRefusalDropsItsCallsAndStandsUntilTheHostStartsAnotherBridge() async throws {
         let area = try Area(enabled: true)
         defer { area.remove() }
         let app = try ChannelListener(path: area.path)
         defer { app.close() }
         let bridge = area.bridge()
-        let call = AgentCall(tool: "status")
-        let held = Task { await bridge.call(call, clientName: nil, progress: { _, _ in }) }
-        let peer = try await area.accept(on: app)
+        let (peer, held) = try await area.hold("status", in: bridge, on: app)
         defer { peer.close() }
-        #expect(try await peer.receive()?.message == .call(call))
-        try await peer.endAccess(.rollChanged)
-        #expect(await held.value.code == .rollChanged)
-        let later = await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
-        #expect(later.code == .rollChanged)
+        try await peer.endAccess(.notAllowed)
+        #expect(await held.value.code == .notAllowed)
+        for _ in 0..<2 {
+            let later = await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
+            #expect(later.code == .notAllowed)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func aChangedRollIsToldOnceAndThenStatusAsksAgain(whileHeld: Bool) async throws {
+        let area = try Area(enabled: true)
+        defer { area.remove() }
+        let app = try ChannelListener(path: area.path)
+        defer { app.close() }
+        let bridge = area.bridge()
+        let (peer, held) = try await area.hold("status", in: bridge, on: app)
+        defer { peer.close() }
+        if whileHeld {
+            try await peer.endAccess(.rollChanged)
+            #expect(await held.value.code == .rollChanged)
+        } else {
+            try await peer.send(ChannelPacket(replyTo: held.call.id, result: AgentToolResult()))
+            #expect(await held.value.code == nil)
+            try await peer.endAccess(.rollChanged)
+            #expect(try await peer.receive() == nil)
+            let told = await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
+            #expect(told.code == .rollChanged)
+        }
+        // A call that names a frame of the old opening does not ask for the new one.
+        let old = await bridge.call(AgentCall(tool: "view_frame"), clientName: nil, progress: { _, _ in })
+        #expect(old.code == .rollChanged)
+
+        let (next, asking) = try await area.hold("status", in: bridge, on: app)
+        defer { next.close() }
+        try await next.send(ChannelPacket(replyTo: asking.call.id, result: AgentToolResult(code: .waitingForPerson)))
+        #expect(await asking.value.code == .waitingForPerson)
+        await bridge.close()
+    }
+
+    @Test func turningAgentsOnAgainLetsTheNextCallAskAgain() async throws {
+        let area = try Area(enabled: true)
+        defer { area.remove() }
+        let app = try ChannelListener(path: area.path)
+        defer { app.close() }
+        let bridge = area.bridge()
+        let (peer, held) = try await area.hold("status", in: bridge, on: app)
+        defer { peer.close() }
+        try area.switchFile.setEnabled(false)
+        try await peer.endAccess(.agentsOff)
+        #expect(await held.value.code == .agentsOff)
+        let off = await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
+        #expect(off.code == .agentsOff)
+
+        try area.switchFile.setEnabled(true)
+        let (next, asking) = try await area.hold("status", in: bridge, on: app)
+        defer { next.close() }
+        try await next.send(ChannelPacket(replyTo: asking.call.id, result: AgentToolResult(code: .waitingForPerson)))
+        #expect(await asking.value.code == .waitingForPerson)
+        await bridge.close()
     }
 
     @Test func activeAgentCallsBlockAnUpdateRelaunch() {
@@ -349,7 +437,22 @@ struct BridgeLifecycleTests {
             return peer
         }
 
+        /// A call that has reached the app and waits there for its reply.
+        func hold(_ tool: String, in bridge: AgentBridge, on app: ChannelListener) async throws -> (ChannelConnection, Held) {
+            let call = AgentCall(tool: tool)
+            let task = Task { await bridge.call(call, clientName: nil, progress: { _, _ in }) }
+            let peer = try await accept(on: app)
+            #expect(try await peer.receive()?.message == .call(call))
+            return (peer, Held(call: call, task: task))
+        }
+
         func remove() { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    private struct Held {
+        let call: AgentCall
+        let task: Task<AgentToolResult, Never>
+        var value: AgentToolResult { get async { await task.value } }
     }
 
     private final class Host: Sendable {

@@ -482,6 +482,13 @@ def g2(args, executable):
                 require(fixture_driver(args, "process") == {"running": True}, "the call did not restart Argent")
                 require(socket.is_socket(), "restarted Argent has no socket")
                 require(fixture_driver(args, "questions") == {"count": 0}, "empty restart asked for consent")
+            # Another opening, or agents turned on again, asks once more on the same bridge. A refusal stands.
+            fixture_driver(args, "on-fixture")
+            if event == "disconnect":
+                status_code(bridge, "not_allowed")
+            else:
+                status_code(bridge, "waiting_for_person")
+                require(fixture_driver(args, "questions") == {"count": 1}, "a later opening was not asked for")
         fixture_driver(args, "on-fixture")
         with Bridge(executable, LEGACY, args.evidence, f"reconnect-{event}") as bridge:
             renewed = allowed(bridge, args, LEGACY)
