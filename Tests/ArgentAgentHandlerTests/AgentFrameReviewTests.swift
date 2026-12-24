@@ -35,7 +35,8 @@ struct AgentFrameReviewTests {
             cursor = pages.last!.cursor
         } while cursor != .null
         #expect(pages.map(\.frames.count) == [2, 5, 4, 1])
-        #expect(pages.flatMap(\.frames) == whole.frames && pages.flatMap(\.groups) == whole.groups)
+        #expect(withoutRevisions(pages.flatMap(\.frames)) == withoutRevisions(whole.frames))
+        #expect(withoutRevisions(pages.flatMap(\.groups)) == withoutRevisions(whole.groups))
         let reads = await fixture.reads.frames
         #expect(Set(reads).count == 12 && reads.count == 12)
     }
@@ -52,7 +53,7 @@ struct AgentFrameReviewTests {
         #expect(await fixture.reads.frames.count == 6)
 
         let first = try await fixture.review(["only": .string("flagged"), "page_size": .integer(3)])
-        #expect(first.frames == Array(whole.frames.prefix(2)))
+        #expect(withoutRevisions(first.frames) == withoutRevisions(Array(whole.frames.prefix(2))))
         // A frame unflagged between the pages is gone from the next, and nothing after it is missed.
         fixture.model.setFlag(false, for: fixture.frames[2])
         let rest = try await fixture.review(["only": .string("flagged"), "cursor": first.cursor])

@@ -102,7 +102,7 @@ struct AgentReadTests {
             let connection = try await allow(service)
             @MainActor func list(_ arguments: AgentObject = [:]) async throws -> (rows: [AgentObject], next: AgentValue?) {
                 let fields = try await read("list_frames", arguments, service: service, connection: connection)
-                return (try objects(fields["frames"]), fields["next_cursor"])
+                return (withoutRevisions(try objects(fields["frames"])), fields["next_cursor"])
             }
 
             let whole = try await list().rows
@@ -196,7 +196,7 @@ struct AgentReadTests {
             #expect(references[0].frameID != references[1].frameID)
             for reference in references {
                 let get = try await read("get_frame", ["frame": reference.value], service: service, connection: connection)
-                #expect(get["reference"] == reference.value)
+                #expect(withoutRevisions(try #require(get["reference"])) == withoutRevisions(reference.value))
                 #expect(get["name"] == .string("DSC00001"))
             }
             print("list_frames duplicate names", try wireJSON(fields))
@@ -406,6 +406,87 @@ struct AgentReadTests {
         }
     }
 
+    /// Argent keeps no digest of a raw it reads within two seconds of the raw's last change, as in a roll opened right after an import.
+    @Test(arguments: ["list_frames", "get_frame", "review_frames"])
+    func aReadGivesTheRevisionOfARawArgentHasNoDigestOf(_ tool: String) async throws {
+        try await withSession { fixture, model, service in
+            model.measureFrame = { _ in .stopped }
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            let frames = try #require(model.roll?.frames)
+            try await settleWithoutDigests(frames)
+            let outside = fixture.root.appendingPathComponent("outside.ARW")
+            try FileManager.default.moveItem(at: frames[0].url, to: outside)
+            try FileManager.default.createSymbolicLink(at: frames[0].url, withDestinationURL: outside)
+            let connection = try await allow(service)
+            let before = try frames.map { try #require(service.state.references.reference(for: $0, in: model)) }
+            try #require(before.allSatisfy { $0.revision == nil })
+
+            var rows: [AgentObject] = []
+            if tool == "get_frame" {
+                for reference in before.dropFirst() {
+                    rows.append(try await read(tool, ["frame": reference.value], service: service, connection: connection))
+                }
+            } else {
+                let fields = try await read(tool, service: service, connection: connection)
+                rows = try objects(fields["frames"])
+                try #require(rows.count == frames.count)
+                #expect(try AgentFrameReference(#require(rows.removeFirst()["reference"])) == before[0])
+            }
+            for (row, frame) in zip(rows, frames.dropFirst()) {
+                let reference = try AgentFrameReference(#require(row["reference"]))
+                #expect(reference.revision != nil && reference == service.state.references.reference(for: frame, in: model))
+                #expect(try service.state.references.resolve(reference, in: model, forWrite: true) == frame)
+            }
+            #expect(rows.count == frames.count - 1 && SourceDigests.shared.known(outside) == nil, "a raw outside the roll is not read")
+        }
+    }
+
+    @Test func rawsAreReadTwoAtATimeAndNoneAfterTheDeadline() async throws {
+        actor Reads {
+            private(set) var raws: [URL] = []
+            private(set) var mostAtOnce = 0
+            private var running = 0
+            func begin(_ raw: URL) { raws.append(raw); running += 1; mostAtOnce = max(mostAtOnce, running) }
+            func end() { running -= 1 }
+        }
+        try await withSession { fixture, model, service in
+            model.measureFrame = { _ in .stopped }
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            let frames = try #require(model.roll?.frames), references = service.state.references, reads = Reads()
+            try await settleWithoutDigests(frames)
+            let context = AgentToolContext(model: model, state: service.state, connectionID: UUID(),
+                                           openingID: try #require(references.synchronize(with: model)), stage: .two,
+                                           deadline: .now + .seconds(20), checkAccess: { _ throws(AgentCode) in }, reportProgress: { _, _ in })
+            // The first three raws are read at once, and any other takes longer than the call may.
+            let quick = frames.prefix(3).map(\.url)
+            try await AgentFrameLook.fillRevisions(of: frames, until: .now + .seconds(1), in: context) { raw, deadline in
+                await reads.begin(raw)
+                do {
+                    if !quick.contains(raw) { try await Task.sleep(until: deadline, clock: .continuous); throw AgentCode.timedOut }
+                    let verified = try await AgentFrameLook.verify(raw, deadline: deadline)
+                    await reads.end()
+                    return verified
+                } catch {
+                    await reads.end()
+                    throw error
+                }
+            }
+            // Two that start together may begin in either order.
+            #expect(await Set(reads.raws) == Set(frames.prefix(5).map(\.url)))
+            #expect(await reads.mostAtOnce == 2)
+            #expect(frames.map { references.revision(of: $0, in: model) != nil } == frames.indices.map { $0 < 3 })
+
+            try await AgentFrameLook.fillRevisions(of: frames, until: .now + .seconds(5), in: context) { raw, deadline in
+                await reads.begin(raw)
+                return try await AgentFrameLook.verify(raw, deadline: deadline)
+            }
+            #expect(await reads.raws.count == 5 + frames.count - 3, "a raw already read is not read again")
+            #expect(frames.allSatisfy { references.revision(of: $0, in: model) != nil })
+        }
+    }
+
     @Test func readsSavedFrameStateOnlyAfterRestore() async throws {
         try await withSession { fixture, model, service in
             model.measureFrame = { _ in .stopped }
@@ -565,6 +646,18 @@ struct AgentReadTests {
             throw error
         }
         await service.stop()
+    }
+
+    /// Leaves raws as Argent has them after a roll was opened right after an import: two seconds without a change, and no digest kept.
+    private func settleWithoutDigests(_ frames: [Frame]) async throws {
+        for _ in 0..<5 {
+            // On a busy Mac the roll may open more than two seconds after its raws were written, and Argent keeps what it reads of them then.
+            for frame in frames where SourceDigests.shared.known(frame.url) != nil {
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: frame.url.path)
+            }
+            try await Task.sleep(for: .milliseconds(2_100))
+            if frames.allSatisfy({ SourceDigests.shared.known($0.url) == nil }) { return }
+        }
     }
 
     private func allow(_ service: AgentService) async throws -> UUID {

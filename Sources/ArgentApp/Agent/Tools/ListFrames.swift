@@ -53,6 +53,7 @@ extension AgentToolHandler {
         try context.checkAccess(.details)
         guard references.synchronize(with: model) == context.openingID else { throw AgentCode.rollChanged }
         guard ContinuousClock.now < deadline else { throw AgentCode.timedOut }
+        try await AgentFrameLook.fillRevisions(of: raws, until: min(deadline, .now + .seconds(5)), in: context)
 
         let frames = try zip(page.places, headers).map { index, header -> AgentValue in
             let frame = roll.frames[index]

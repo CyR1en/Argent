@@ -18,6 +18,60 @@ struct RefusalSchemaTests {
         #expect(Set(fields) == ["arguments.alpha"])
     }
 
+    @Test func aWriteWithoutAFramesRevisionSaysToReadTheFrameAgain() throws {
+        let advice = AgentValue.string("This reference has no revision. Read the frame again, then send the reference that read returns.")
+        var checked: Set<String> = []
+        for tool in AgentCatalogue.tools(at: .three) where !tool.readOnly {
+            let schema = tool.inputSchema.json(at: .three)
+            let example = try MCPValidation.fixtureExample(for: tool, at: .three).arguments
+            var calls = [example]
+            if tool.name == "adjust_frames", let references = example["references"]?.array {
+                let light = AgentValue.object(["contrast": .integer(5)])
+                calls.append(["reference": references[0], "light": light])
+                calls.append(["edits": .array(references.map { .object(["reference": $0, "light": light]) })])
+            }
+            for arguments in calls {
+                try #require(MCPValidation.validate(.object(arguments), against: schema) == nil, "\(tool.name)")
+                for (field, bare) in Self.withoutARevision(.object(arguments), at: "arguments") {
+                    let refusal = MCPValidation.validate(bare, against: schema)
+                    #expect(refusal?.code == .invalidArguments && refusal?.field == field, "\(tool.name) \(refusal?.field ?? "accepted")")
+                    #expect(refusal?.result.fields["next"] == advice, "\(tool.name) \(field)")
+                    checked.insert(tool.name)
+                }
+            }
+        }
+        #expect(checked == ["adjust_frames", "paste_adjustments", "reset_frames", "set_flags", "add_mask", "update_mask", "delete_mask"])
+
+        // The roll's look and a stock have revisions of their own, which come from other reads.
+        let look = try #require(AgentCatalogue.setRollLook.example?.arguments)
+        for bare in [look.filter { $0.key != "revision" }, look.merging(["stock": .object(["id": .string("toy")])]) { $1 }] {
+            let refusal = MCPValidation.validate(.object(bare), against: AgentCatalogue.setRollLook.inputSchema.json(at: .three))
+            #expect(refusal?.code == .invalidArguments && refusal?.result.fields["next"] != advice, "\(refusal?.field ?? "accepted")")
+        }
+    }
+
+    /// The value once for each frame reference in it, with that reference's revision left out, and the field then missing.
+    private static func withoutARevision(_ value: AgentValue, at path: String) -> [(field: String, value: AgentValue)] {
+        switch value {
+        case .object(let fields):
+            let own = fields["frame_id"] != nil && fields["revision"] != nil
+                ? [(field: path + ".revision", value: AgentValue.object(fields.filter { $0.key != "revision" }))] : []
+            return own + fields.flatMap { name, child in
+                withoutARevision(child, at: path + "." + name).map { ($0.field, .object(fields.merging([name: $0.value]) { $1 })) }
+            }
+        case .array(let items):
+            return items.indices.flatMap { index in
+                withoutARevision(items[index], at: "\(path)[\(index)]").map { bare in
+                    var changed = items
+                    changed[index] = bare.value
+                    return (bare.field, .array(changed))
+                }
+            }
+        default:
+            return []
+        }
+    }
+
     @Test func rollLookOutputRequiresFailureAdviceOnlyWithFailedSave() throws {
         let descriptor = AgentCatalogue.setRollLook
         let schema = descriptor.outputSchema.json(at: .two)

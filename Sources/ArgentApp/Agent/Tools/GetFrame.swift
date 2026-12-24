@@ -16,6 +16,7 @@ extension AgentToolHandler {
         } catch {
             return AgentToolResult(fields: ["reference": supplied.value], code: error)
         }
+        try await AgentFrameLook.fillRevisions(of: [frame], until: context.deadline.advanced(by: .seconds(-1)), in: context)
         guard let roll = model.roll, let reference = references.reference(for: frame, in: model) else {
             throw AgentCode.internalError
         }

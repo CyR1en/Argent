@@ -75,6 +75,8 @@ enum AgentFrameReview {
                     end = min(frames.count, end + max(limit, 8))
                     continue
                 }
+                try await AgentFrameLook.fillRevisions(of: seen[..<last].map(\.frame), until: deadline, in: context)
+                try check(context)
                 var shown: [AgentValue] = [], groups: [AgentValue] = []
                 for group in page {
                     let members = seen[group.members]
@@ -82,6 +84,7 @@ enum AgentFrameReview {
                     shown += try members.map { try $0.fields(readings, unreadable: unreadable, group: id, context: context) }
                     guard let id else { continue }
                     let sharpest = sharpest(of: members, readings: readings, model: model)
+                        .flatMap { context.state.references.reference(for: $0, in: model) }
                     groups.append(.object(["id": id, "sharpest": sharpest?.value ?? .null, "continues": .bool(group.isCut)]))
                 }
                 return AgentToolResult(fields: [
@@ -109,7 +112,7 @@ enum AgentFrameReview {
         guard !context.model.isDeveloping else { throw AgentCode.developing }
     }
 
-    private static func sharpest(of members: ArraySlice<Subject>, readings: Readings, model: RollModel) -> AgentFrameReference? {
+    private static func sharpest(of members: ArraySlice<Subject>, readings: Readings, model: RollModel) -> Frame? {
         guard members.allSatisfy({ $0.bracket == nil }) else { return nil }
         var measured: [(member: Subject, blur: Double, side: Double)] = []
         for member in members {
@@ -117,7 +120,7 @@ enum AgentFrameReview {
             guard let sharpest = member.shown(reading, in: model).flatMap({ focus.sharpest(in: $0) }) else { continue }
             measured.append((member, sharpest.blur, Double(max(reading.raw.width, reading.raw.height))))
         }
-        return FocusMeasure.sharpest(of: measured.map { ($0.blur, $0.side) }).map { measured[$0].member.reference }
+        return FocusMeasure.sharpest(of: measured.map { ($0.blur, $0.side) }).map { measured[$0].member.frame }
     }
 }
 
@@ -126,7 +129,6 @@ extension AgentFrameReview {
     @MainActor
     private struct Subject {
         let frame: Frame
-        let reference: AgentFrameReference
         let bracket: Int?
         /// Nil where the raw cannot be found in the roll.
         let job: Readings.Job?
@@ -135,7 +137,6 @@ extension AgentFrameReview {
             let references = context.state.references
             guard let reference = references.reference(for: frame, in: context.model) else { throw AgentCode.internalError }
             self.frame = frame
-            self.reference = reference
             self.bracket = bracket
             let isThere = (try? references.resolve(reference, in: context.model)) != nil && SourceStamp.of(frame.url) != nil
             job = (isThere ? SourceStamp.of(frame.baseURL) : nil).map { .init(key: .init(raw: frame.baseURL, source: $0), frame: frame) }
