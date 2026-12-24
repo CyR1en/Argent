@@ -41,9 +41,8 @@ extension AgentCatalogue {
         fields["references"] = batchField(adjustmentReferences)
         fields["edits"] = batchField(ToolSchema([
             "type": .string("array"), "minItems": .integer(1), "maxItems": .integer(Int64(adjustmentBatchLimit)),
-        ], subschemas: ["items": entry.listed(as: ToolSchema([
-            "type": .string("object"), "description": .string("Takes this tool's edit groups."),
-        ], properties: ["reference": adjustmentField(adjustmentReference.listed(like: "#/properties/reference"))]))]))
+            "description": .string("Each entry takes this tool's edit groups beside its reference."),
+        ], subschemas: ["items": entry.listed(as: ToolSchema(["type": .string("object")], properties: ["reference": adjustmentField(adjustmentReference.listed(like: "#/properties/reference"))]))]))
         // The list leaves out oneOf, since Codex 0.180.0 shows its model what a oneOf holds and none of the fields beside it. The description
         // says the rule in words.
         let closed: AgentObject = ["type": .string("object"), "additionalProperties": .bool(false)]
@@ -271,10 +270,8 @@ extension AgentCatalogue {
                 as: "vertical, horizontal, aspect, offset_x and offset_y from -100 to 100, and scale from 50 to 200.")),
             "guided_lines": batchField(geometryNullable(geometryGuidedLinesArraySchema).listed(as: ToolSchema([
                 "type": .array([.string("array"), .string("null")]), "minItems": .integer(2), "maxItems": .integer(4),
-            ], subschemas: ["items": ToolSchema([
-                "type": .string("object"),
-                "description": .string("axis, vertical or horizontal, with start and end, each {x, y} in fractions of the upright frame."),
-            ])]))),
+                "description": .string("Each has axis, vertical or horizontal, with start and end, each {x, y} in fractions of the upright frame."),
+            ], subschemas: ["items": ToolSchema(["type": .string("object")])]))),
             "quad": batchField(geometryNullable(geometryQuadSchema).listed(as: ToolSchema([
                 "type": .array([.string("object"), .string("null")]),
                 "description": .string("top_left, top_right, bottom_right and bottom_left, each {x, y} in fractions of the upright frame."),

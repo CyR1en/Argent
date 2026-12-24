@@ -26,6 +26,18 @@ struct GuideBudgetTests {
         #expect(bytes <= limit)
     }
 
+    @Test func theLongestListPageReachesTheModelWhole() throws {
+        let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "list_frames" })
+        var row = try #require(tool.example?.result["frames"]?.array?.first?.object)
+        row.merge([
+            "name": .string("DSC00001-HDR"), "gap_seconds": .number(3_600.5), "focal_length_mm": .number(70.5), "shutter_seconds": .number(0.0166666),
+            "pixel_size": .object(["width": .integer(7_008), "height": .integer(4_672)]),
+            "edited_parts": .array(AgentEditedPart.allCases.map { .string($0.rawValue) }),
+        ]) { $1 }
+        let rows = Array(repeating: AgentValue.object(row), count: AgentCatalogue.listFramesMaximumPageSize)
+        #expect(try JSONEncoder().encode(AgentValue.array(rows)).count < 40_000)
+    }
+
     private func discover(stage: AgentStage, era: MCPEra) async throws -> [AgentObject] {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

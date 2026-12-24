@@ -65,7 +65,7 @@ struct AgentReadTests {
                                                  from: connection, stage: .two)
             #expect(invalid?.code == .invalidArguments)
             #expect(invalid?.fields["field"] == .string("cursor"))
-            let oversized = await service.dispatch(AgentCall(tool: "list_frames", arguments: ["page_size": .integer(101)]),
+            let oversized = await service.dispatch(AgentCall(tool: "list_frames", arguments: ["page_size": .integer(65)]),
                                                    from: connection, stage: .two)
             #expect(oversized?.code == .outOfRange)
             #expect(oversized?.fields["field"] == .string("page_size"))

@@ -81,10 +81,16 @@ struct CatalogueOrderTests {
             }
             return .object(fields)
         }
+        /// Codex's newer models read the schema as TypeScript, which has a comment for a property and none for an array's items.
+        func describesItems(_ schema: AgentValue) -> Bool {
+            if let fields = schema.object { return fields["items"]?.object?["description"]?.string != nil || fields.values.contains(where: describesItems) }
+            return schema.array?.contains(where: describesItems) ?? false
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         for tool in AgentCatalogue.tools(at: .three) {
             let listed = tool.inputSchema.listedJSON(at: .three), whole = tool.inputSchema.json(at: .three)
+            #expect(!describesItems(.object(listed)), "\(tool.name)")
             #expect(listed["type"] == .string("object") && ["oneOf", "anyOf", "allOf"].allSatisfy { listed[$0] == nil }, "\(tool.name)")
             let bytes = try encoder.encode(kept(.object(listed))).count
             #expect(bytes <= 5_000, "\(tool.name) \(bytes)")
@@ -219,8 +225,8 @@ struct CatalogueOrderTests {
         let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" })
         let schema = tool.inputSchema.json(at: .two), listed = tool.inputSchema.listedJSON(at: .two)
         #expect(listed["properties"]?.object?["edits"] == (try JSONDecoder().decode(AgentValue.self, from: Data("""
-        {"type":"array","minItems":1,"maxItems":36,"items":{"type":"object","description":"Takes this tool's edit groups.",
-         "required":["reference"],"properties":{"reference":{"$ref":"#/properties/reference"}}}}
+        {"type":"array","minItems":1,"maxItems":36,"description":"Each entry takes this tool's edit groups beside its reference.",
+         "items":{"type":"object","required":["reference"],"properties":{"reference":{"$ref":"#/properties/reference"}}}}
         """.utf8))))
         let whole = try #require(schema["properties"]?.object)
         let entry = try #require(whole["edits"]?.object?["items"]?.object)
