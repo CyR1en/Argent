@@ -8,7 +8,7 @@ struct GuideBudgetTests {
         let replies = try await discover(stage: stage, era: era)
         let guide = try #require(replies[0]["instructions"]?.string)
         #expect(guide == AgentCatalogue.instructions(for: stage))
-        #expect(!guide.isEmpty && guide.utf8.count <= 2_500)
+        #expect(guide.hasPrefix("Argent edits and develops photos") && guide.utf8.count <= 2_500)
         #expect(guide.contains("internal_error"))
         #expect(guide.contains("view_roll") == (stage >= .two))
         #expect(guide.contains("develop_status") == (stage >= .three))
