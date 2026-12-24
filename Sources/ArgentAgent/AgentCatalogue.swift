@@ -61,6 +61,16 @@ public struct ToolSchema: Sendable {
         return copy
     }
 
+    /// What tools/list shows of this schema, without the 29 bytes it takes each object to say that other fields are refused. A host can
+    /// cut a long schema short: Codex 0.180.0 drops the descriptions of one over 5,000 bytes, then empties what lies three deep.
+    var listedOpen: Self {
+        if let short = listing.first { return short.listedOpen }
+        var keywords = keywords
+        keywords["additionalProperties"] = nil
+        return Self(keywords, properties: properties?.mapValues { ToolField($0.schema.listedOpen, stage: $0.stage, required: $0.required) },
+                    subschemas: subschemas.mapValues(\.listedOpen), alternatives: alternatives.mapValues { $0.map(\.listedOpen) })
+    }
+
     public func json(at stage: AgentStage) -> AgentObject { json(at: stage, listed: false) }
 
     /// The schema as tools/list shows it.

@@ -5,7 +5,7 @@ import ArgentRoll
 extension AgentToolHandler {
     static let getFrame = AgentToolHandler("get_frame") { call, context in
         try context.checkAccess(.details)
-        guard call.arguments.count == 1, let value = call.arguments["frame"] else { throw AgentCode.invalidArguments }
+        guard call.arguments.count == 1, let value = call.arguments["reference"] else { throw AgentCode.invalidArguments }
         let supplied = try AgentFrameReference(value)
         let model = context.model
         let references = context.state.references

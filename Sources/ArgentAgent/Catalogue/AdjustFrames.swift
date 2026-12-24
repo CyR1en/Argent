@@ -44,12 +44,15 @@ extension AgentCatalogue {
         ], subschemas: ["items": entry.listed(as: ToolSchema([
             "type": .string("object"), "description": .string("Takes this tool's edit groups."),
         ], properties: ["reference": adjustmentField(adjustmentReference.listed(like: "#/properties/reference"))]))]))
+        // The list leaves out oneOf, since Codex 0.180.0 shows its model what a oneOf holds and none of the fields beside it. The description
+        // says the rule in words.
+        let closed: AgentObject = ["type": .string("object"), "additionalProperties": .bool(false)]
+        let listed = ToolSchema(closed, properties: fields.mapValues { ToolField($0.schema.listedOpen, stage: $0.stage, required: $0.required) })
         return ToolDescriptor(
             "adjust_frames", stage: .two,
-            description: "Set Light, Presence, Balance, Curve, Lens, Geometry, or frame look on up to \(adjustmentBatchLimit) frames in one Undo step. Send references with revisions from list_frames or get_frame, edits when frames need different values, such as a crop each, or reference for Light, Presence, Balance or Geometry on one frame. Groups beside edits apply to every entry. Offsets add to each frame's own values. Exposure is in EV.",
+            description: "Set Light, Presence, Balance, Curve, Lens, Geometry, or frame look on up to \(adjustmentBatchLimit) frames in one Undo step. Name the frames in one way, with revisions from list_frames or get_frame: references for one edit to all of them, edits when frames need different values, such as a crop each, or reference for Light, Presence, Balance or Geometry on one frame. Groups beside edits apply to every entry. Offsets go with references or edits and add to each frame's own values. Exposure is in EV.",
             readOnly: false,
-            inputSchema: ToolSchema(["type": .string("object"), "additionalProperties": .bool(false)], properties: fields,
-                                    alternatives: ["oneOf": targets]),
+            inputSchema: ToolSchema(closed, properties: fields, alternatives: ["oneOf": targets]).listed(as: listed),
             outputSchema: ToolSchema(alternatives: ["oneOf": [adjustmentResult(applied: false), adjustmentResult(applied: true), batchAdjustmentResult]]),
             example: batchAdjustmentExample
         )
@@ -139,7 +142,7 @@ extension AgentCatalogue {
     static let balanceInputSchema: ToolSchema = {
         let controls = adjustmentControls(balanceLimits, required: false)
         return ToolSchema(controls.keywords.merging([
-            "description": .string("The print's color, on color stocks. Positive warmth is warmer, negative is cooler. Positive magenta is more magenta, negative is greener."),
+            "description": .string("The print's color, on color stocks. Above 0 is warmer or more magenta, below 0 cooler or greener."),
         ]) { _, new in new }, properties: controls.properties)
     }()
 
@@ -158,7 +161,7 @@ extension AgentCatalogue {
 
     private static let adjustmentReferences = ToolSchema([
         "type": .string("array"), "minItems": .integer(1), "maxItems": .integer(Int64(adjustmentBatchLimit)),
-        "description": .string("Use up to \(adjustmentBatchLimit) distinct frames from this roll in place of reference. One edit applies to all. Offsets are read from each frame at the write."),
+        "description": .string("Up to \(adjustmentBatchLimit) different frames of this roll. Offsets are read from each frame at the write."),
     ], subschemas: ["items": adjustmentReference.listed(like: "#/properties/reference")])
 
     private static let adjustmentCurves: ToolSchema = {
@@ -181,7 +184,7 @@ extension AgentCatalogue {
         return adjustmentPatch([
             "distortion": adjustmentPatch(["on": ToolSchema(["type": .string("boolean")]), "amount": adjustmentNumber(0, 200)]),
             "defringe": adjustmentPatch(["purple_amount": adjustmentNumber(0, 20), "purple_hue": hue,
-                                         "green_amount": adjustmentNumber(0, 20), "green_hue": hue.listed(like: "#/properties/lens/properties/defringe/properties/purple_hue")]),
+                                         "green_amount": adjustmentNumber(0, 20), "green_hue": hue.listed(as: "As purple_hue.")]),
             "vignetting": adjustmentPatch(["amount": adjustmentNumber(-100, 100), "midpoint": adjustmentNumber(0, 100)]),
         ])
     }()
@@ -190,9 +193,6 @@ extension AgentCatalogue {
         "x": ToolField(adjustmentNumber(-16, 16), stage: .two, required: true),
         "y": ToolField(adjustmentNumber(-16, 16), stage: .two, required: true),
     ])
-
-    private static let geometryRepeatedPointSchema =
-        geometryPointSchema.listed(like: "#/properties/geometry/properties/quad/anyOf/0/properties/top_left")
 
     static let geometryCropSchema: ToolSchema = .object([
         "x": ToolField(ToolSchema(["type": .string("number"), "minimum": .integer(0), "maximum": .number(0.95)]),
@@ -222,8 +222,8 @@ extension AgentCatalogue {
 
     static let geometryGuideLineSchema: ToolSchema = .object([
         "axis": ToolField(adjustmentChoice(["vertical", "horizontal"]), stage: .two, required: true),
-        "start": ToolField(geometryRepeatedPointSchema, stage: .two, required: true),
-        "end": ToolField(geometryRepeatedPointSchema, stage: .two, required: true),
+        "start": ToolField(geometryPointSchema, stage: .two, required: true),
+        "end": ToolField(geometryPointSchema, stage: .two, required: true),
     ])
 
     static let geometryGuidedLinesArraySchema: ToolSchema = ToolSchema([
@@ -232,9 +232,9 @@ extension AgentCatalogue {
 
     static let geometryQuadSchema: ToolSchema = .object([
         "top_left": ToolField(geometryPointSchema, stage: .two, required: true),
-        "top_right": ToolField(geometryRepeatedPointSchema, stage: .two, required: true),
-        "bottom_right": ToolField(geometryRepeatedPointSchema, stage: .two, required: true),
-        "bottom_left": ToolField(geometryRepeatedPointSchema, stage: .two, required: true),
+        "top_right": ToolField(geometryPointSchema, stage: .two, required: true),
+        "bottom_right": ToolField(geometryPointSchema, stage: .two, required: true),
+        "bottom_left": ToolField(geometryPointSchema, stage: .two, required: true),
     ])
 
     static func geometryNullable(_ schema: ToolSchema) -> ToolSchema {
@@ -266,9 +266,18 @@ extension AgentCatalogue {
             "flip_vertical": batchField(ToolSchema(["type": .string("boolean")])),
             "straighten": batchField(adjustmentNumber(-45, 45)),
             "constrain_to_image": batchField(ToolSchema(["type": .string("boolean")])),
-            "perspective": batchField(geometryPerspectiveSchema(required: false)),
-            "guided_lines": batchField(geometryNullable(geometryGuidedLinesArraySchema)),
-            "quad": batchField(geometryNullable(geometryQuadSchema)),
+            "perspective": batchField(geometryPerspectiveSchema(required: false).listed(
+                as: "vertical, horizontal, aspect, offset_x and offset_y from -100 to 100, and scale from 50 to 200.")),
+            "guided_lines": batchField(geometryNullable(geometryGuidedLinesArraySchema).listed(as: ToolSchema([
+                "type": .array([.string("array"), .string("null")]), "minItems": .integer(2), "maxItems": .integer(4),
+            ], subschemas: ["items": ToolSchema([
+                "type": .string("object"),
+                "description": .string("axis, vertical or horizontal, with start and end, each {x, y} in fractions of the upright frame."),
+            ])]))),
+            "quad": batchField(geometryNullable(geometryQuadSchema).listed(as: ToolSchema([
+                "type": .array([.string("object"), .string("null")]),
+                "description": .string("top_left, top_right, bottom_right and bottom_left, each {x, y} in fractions of the upright frame."),
+            ]))),
         ],
         subschemas: ["not": ToolSchema(alternatives: ["anyOf": [["guided_lines", "quad"], ["crop", "crop_to"], ["aspect_lock", "crop_to"]]
             .map { ToolSchema(["required": .array($0.map(AgentValue.string))]) }])]
@@ -307,7 +316,11 @@ extension AgentCatalogue {
 
     private static let adjustmentLook: ToolSchema = {
         func inherited(_ value: ToolSchema) -> ToolSchema {
-            ToolSchema(alternatives: ["anyOf": [value, ToolSchema(["type": .string("null")])]])
+            var short = value.keywords
+            if let type = short["type"] { short["type"] = .array([type, .string("null")]) }
+            if case .array(let choices)? = short["enum"] { short["enum"] = .array(choices + [.null]) }
+            return ToolSchema(alternatives: ["anyOf": [value, ToolSchema(["type": .string("null")])]])
+                .listed(as: ToolSchema(short, properties: value.properties))
         }
         let stock = ToolSchema.object([
             "id": adjustmentField(ToolSchema(["type": .string("string"), "minLength": .integer(1)])),

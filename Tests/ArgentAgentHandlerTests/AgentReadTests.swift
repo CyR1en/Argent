@@ -162,7 +162,7 @@ struct AgentReadTests {
             #expect(frames.map { $0["name"] }.suffix(2) == [.string("DSC00004"), .string("DSC00003-merged")])
             #expect(frames.count == 6)
             for frame in frames {
-                let get = try await read("get_frame", ["frame": try #require(frame["reference"])], service: service, connection: connection)
+                let get = try await read("get_frame", ["reference": try #require(frame["reference"])], service: service, connection: connection)
                 let merged = frame["name"] == .string("DSC00003-merged")
                 #expect(get["merged_from"] == .array(merged ? [.string("DSC00003"), .string("DSC00002")] : []))
             }
@@ -171,7 +171,7 @@ struct AgentReadTests {
             let before = try #require(frames.last?["reference"])
             let arrived = await model.replaceFrames([merged.url], with: [merged], selecting: nil)
             #expect(arrived.map(\.name) == ["DSC00003-merged"] && model.roll?.frames.count == 6)
-            let stale = await service.dispatch(AgentCall(tool: "get_frame", arguments: ["frame": before]), from: connection, stage: .two)
+            let stale = await service.dispatch(AgentCall(tool: "get_frame", arguments: ["reference": before]), from: connection, stage: .two)
             #expect(stale?.code == .rollChanged)
         }
     }
@@ -195,7 +195,7 @@ struct AgentReadTests {
             #expect(references[0].openingID == references[1].openingID)
             #expect(references[0].frameID != references[1].frameID)
             for reference in references {
-                let get = try await read("get_frame", ["frame": reference.value], service: service, connection: connection)
+                let get = try await read("get_frame", ["reference": reference.value], service: service, connection: connection)
                 #expect(withoutRevisions(try #require(get["reference"])) == withoutRevisions(reference.value))
                 #expect(get["name"] == .string("DSC00001"))
             }
@@ -209,7 +209,7 @@ struct AgentReadTests {
             let outsideRow = try #require(objects(page["frames"]).last)
             #expect(outsideRow["pixel_size"] == .null)
             #expect(outsideRow["has_issue"] == .bool(true))
-            let outside = await service.dispatch(AgentCall(tool: "get_frame", arguments: ["frame": references[1].value]),
+            let outside = await service.dispatch(AgentCall(tool: "get_frame", arguments: ["reference": references[1].value]),
                                                  from: connection, stage: .two)
             #expect(outside?.code == .sourceUnavailable)
             #expect(outside?.fields["reference"] == references[1].value)
@@ -289,7 +289,7 @@ struct AgentReadTests {
             var reference = try AgentFrameReference(#require(item["reference"]))
             #expect(reference.revision != nil)
             reference.revision = String(repeating: "0", count: 64)
-            let fields = try await read("get_frame", ["frame": reference.value], service: service, connection: connection)
+            let fields = try await read("get_frame", ["reference": reference.value], service: service, connection: connection)
             print("get_frame edited monochrome", try wireJSON(fields))
             #expect(Set(fields.keys) == [
                 "reference", "name", "look", "auto", "starting_point", "light", "presence", "balance", "curves", "lens", "geometry",
@@ -425,7 +425,7 @@ struct AgentReadTests {
             var rows: [AgentObject] = []
             if tool == "get_frame" {
                 for reference in before.dropFirst() {
-                    rows.append(try await read(tool, ["frame": reference.value], service: service, connection: connection))
+                    rows.append(try await read(tool, ["reference": reference.value], service: service, connection: connection))
                 }
             } else {
                 let fields = try await read(tool, service: service, connection: connection)
@@ -525,7 +525,7 @@ struct AgentReadTests {
             #expect(status?.fields["busy"] == .string("restoring"))
             let earlyList = try #require(await service.dispatch(AgentCall(tool: "list_frames"), from: connection, stage: .two))
             #expect(earlyList.code == .notReady)
-            let get = AgentCall(tool: "get_frame", arguments: ["frame": reference.value])
+            let get = AgentCall(tool: "get_frame", arguments: ["reference": reference.value])
             let earlyGet = try #require(await service.dispatch(get, from: connection, stage: .two))
             #expect(earlyGet.code == .notReady)
             let stocks = try await read("list_stocks", service: service, connection: connection)
@@ -579,7 +579,7 @@ struct AgentReadTests {
             for (row, (_, expectedID)) in zip(rows, entries) {
                 #expect(row["has_own_stock"] == .bool(true))
                 let reference = try #require(row["reference"])
-                let fields = try await read("get_frame", ["frame": reference], service: service, connection: connection)
+                let fields = try await read("get_frame", ["reference": reference], service: service, connection: connection)
                 let look = try agentTestObject(agentTestObject(fields["look"])["stock"])
                 #expect(look["source"] == .string("frame"))
                 #expect(look["installed"] == .bool(false))

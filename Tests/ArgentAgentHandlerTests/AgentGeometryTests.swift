@@ -659,7 +659,7 @@ struct AgentGeometryTests {
 
     private func readFrame(_ frame: Frame, in fixture: BatchEditFixture) async throws -> AgentObject {
         let reference = try #require(fixture.state.references.reference(for: frame, in: fixture.model))
-        let result = try await run(.getFrame, ["frame": reference.value], in: fixture)
+        let result = try await run(.getFrame, ["reference": reference.value], in: fixture)
         try #require(result.code == nil)
         return result.fields
     }

@@ -5,7 +5,7 @@
     {
       "name": "old_reference",
       "stage": 2,
-      "arguments": {"frame": {"opening_id": "00000000-0000-4000-8000-000000000001", "frame_id": "00000000-0000-4000-8000-000000000002"}},
+      "arguments": {"reference": {"opening_id": "00000000-0000-4000-8000-000000000001", "frame_id": "00000000-0000-4000-8000-000000000002"}},
       "pictures": 0,
       "error": "roll_changed"
     }

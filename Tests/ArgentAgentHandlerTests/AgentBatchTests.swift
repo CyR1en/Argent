@@ -1395,7 +1395,7 @@ final class BatchEditFixture {
         let context = try AgentToolContext(model: model, state: state, connectionID: connection,
             openingID: #require(state.references.synchronize(with: model)), stage: .two, deadline: .now + .seconds(4),
             checkAccess: { _ in }, reportProgress: { _, _ in })
-        let result = try await AgentToolHandler.getFrame.run(AgentCall(tool: "get_frame", arguments: ["frame": reference(frame).value]), context)
+        let result = try await AgentToolHandler.getFrame.run(AgentCall(tool: "get_frame", arguments: ["reference": reference(frame).value]), context)
         let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "get_frame" })
         let projected = AgentResultBuilder.build(result, for: descriptor, stage: .two)
         try #require(projected.code == nil)

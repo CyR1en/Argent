@@ -1,7 +1,7 @@
 extension AgentCatalogue {
     static let addMask = ToolDescriptor(
         "add_mask", stage: .three,
-        description: "Add one mask to a frame using the current reference from get_frame. Points are fractions of the upright picture after Lens, measured from the top left. Smart masks return pending; read get_frame for the fill. For model availability, call status. The limit is 16 masks per frame.",
+        description: "Add one mask to a frame using the current reference from get_frame. A linear mask takes full and zero, the points it fades between, and a radial one center, semi_axis_a and semi_axis_b. Points are fractions of the upright picture after Lens, measured from the top left. Smart masks (sky, subject, person or background) take no points and return pending; read get_frame for the fill. For model availability, call status. The limit is 16 masks per frame.",
         readOnly: false,
         inputSchema: maskAddInput,
         outputSchema: maskEditResult(includesMask: true, changed: true, pendingAdvice: true),
@@ -23,10 +23,12 @@ extension AgentCatalogue {
         for group in [linear, radial, radialOptions] {
             for (name, schema) in group { fields[name] = maskField(schema, required: false) }
         }
-        return ToolSchema(["type": .string("object"), "additionalProperties": .bool(false)], properties: fields,
+        // Listed without oneOf, as adjust_frames is. The description says what each kind takes.
+        let listed = ToolSchema(["type": .string("object"), "additionalProperties": .bool(false)], properties: fields)
+        return ToolSchema(listed.keywords, properties: fields,
             alternatives: ["oneOf": [maskAddSchema(["linear"], fields: Array(linear.keys)),
                                      maskAddSchema(["radial"], fields: Array(radial.keys), optional: Array(radialOptions.keys)),
-                                     maskAddSchema(smartKinds)]])
+                                     maskAddSchema(smartKinds)]]).listed(as: listed)
     }()
 
     package static func maskInputError(_ arguments: AgentObject, tool: String) -> AgentToolResult? {

@@ -3,7 +3,7 @@ extension AgentCatalogue {
         "get_frame", stage: .two,
         description: "Read a frame using a reference from status or list_frames. Readings include the current revision when known. Film controls say whether they follow the roll or belong to the frame. The look names both the chosen stock and any stock used in its place. merged_from names the frames a merged frame was made from, in the order they were taken; it is empty for any other frame.",
         readOnly: true,
-        inputSchema: .object(["frame": readRequired(frameReferenceSchema)]),
+        inputSchema: .object(["reference": readRequired(frameReferenceSchema)]),
         outputSchema: .object([
             "reference": readRequired(frameReferenceSchema),
             "name": readRequired(resultLabelSchema),
@@ -64,7 +64,7 @@ extension AgentCatalogue {
             "can_adjust": readRequired(readBoolean),
             "merged_from": readRequired(readArray(resultLabelSchema, maximum: 9)),
         ]),
-        example: ToolExample(arguments: ["frame": .object(readExampleReference)], result: [
+        example: ToolExample(arguments: ["reference": .object(readExampleReference)], result: [
             "reference": .object(readExampleReference),
             "name": .string("DSC00001"),
             "look": .object([
