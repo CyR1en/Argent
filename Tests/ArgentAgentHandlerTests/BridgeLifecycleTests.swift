@@ -236,6 +236,36 @@ struct BridgeLifecycleTests {
         Issue.record("Cancelling a held call did not free an app slot.")
     }
 
+    /// The app ends a connection a moment after agents go off, and only it knows why. What comes in between neither knocks nor ends it.
+    @Test(arguments: [AgentCode.agentsOff, .notAllowed])
+    func agentsGoingOffUnderACallLeavesTheReasonToTheApp(reason: AgentCode) async throws {
+        let area = try Area(enabled: true)
+        defer { area.remove() }
+        let app = try ChannelListener(path: area.path)
+        defer { app.close() }
+        let knocks = Mutex(0)
+        let bridge = area.bridge(knock: { knocks.withLock { $0 += 1 } })
+        func status() async -> AgentCode? {
+            await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in }).code
+        }
+
+        let (peer, held) = try await area.hold("status", in: bridge, on: app)
+        defer { peer.close() }
+        try area.switchFile.setEnabled(false)
+        #expect(await status() == .agentsOff)
+        try await peer.send(ChannelPacket(replyTo: held.call.id, result: AgentToolResult()))
+        try await peer.endAccess(reason)
+        #expect(await held.task.value.code == reason)
+        #expect(knocks.withLock { $0 } == 0)
+
+        #expect(await status() == .agentsOff)
+        #expect(knocks.withLock { $0 } == 1)
+        if reason == .notAllowed {
+            try area.switchFile.setEnabled(true)
+            #expect(await status() == .notAllowed)
+        }
+    }
+
     @MainActor
     @Test(arguments: [false, true])
     func notNowStandsWhenAgentsAreTurnedOnAgainOrArgentIsReopened(reopened: Bool) async throws {

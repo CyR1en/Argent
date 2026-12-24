@@ -9,6 +9,7 @@ public enum ChannelSocketError: Error, Equatable {
     case pathInUse
     case wrongPeer
     case closed
+    case peerClosed
     case releaseRefused
     case writeQueueFull
     case system(operation: String, code: Int32)
@@ -195,7 +196,8 @@ public final class ChannelConnection: Sendable {
                 do {
                     for part in parts { try writeAll(part, to: fd) }
                 } catch {
-                    self.close()
+                    // What a closed peer said last, such as why access ended, can still be read.
+                    if error as? ChannelSocketError != .peerClosed { self.close() }
                     throw error
                 }
             }
@@ -420,7 +422,7 @@ private func writeAll(_ data: Data, to fd: Int32) throws {
         while offset < buffer.count {
             let amount = Darwin.write(fd, buffer.baseAddress! + offset, buffer.count - offset)
             if amount < 0 && errno == EINTR { continue }
-            guard amount > 0 else { throw systemError("write") }
+            guard amount > 0 else { throw errno == EPIPE ? ChannelSocketError.peerClosed : systemError("write") }
             offset += amount
         }
     }

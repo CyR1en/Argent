@@ -41,9 +41,11 @@ actor AgentBridge: AgentBackend {
               progress: @escaping @Sendable (Double, Double?) async -> Void) async -> AgentToolResult {
         guard !Task.isCancelled else { return AgentResultBuilder.error(.notAllowed) }
         guard switchFile.isEnabled else {
-            knock()
             // The app ends an open connection itself, and its reason may be the person's Not Now.
-            if connection == nil { endConnection(because: .agentsOff) }
+            if connection == nil {
+                knock()
+                endConnection(because: .agentsOff)
+            }
             return AgentResultBuilder.error(.agentsOff)
         }
         if let ended {
@@ -130,11 +132,9 @@ actor AgentBridge: AgentBackend {
                 return true
             } catch is CancellationError {
                 return false
-            } catch ChannelSocketError.releaseRefused {
-                if connection === channel {
-                    knock()
-                    endConnection(because: .agentsOff)
-                }
+            } catch ChannelSocketError.peerClosed, ChannelSocketError.releaseRefused {
+                // The app says why it ended the connection, or is about to.
+                return false
             } catch {
                 if connection === channel { endConnection(because: .appUnreachable) }
             }
@@ -148,6 +148,7 @@ actor AgentBridge: AgentBackend {
             send.cancel()
             if await send.value {
                 do { try await connection.send(.cancel(id: id)) }
+                catch ChannelSocketError.peerClosed {}
                 catch { connection.close() }
             }
         } else if pending.isEmpty {
@@ -165,11 +166,8 @@ actor AgentBridge: AgentBackend {
                 case .progress(let id, let completed, let total):
                     await pending[id]?.progress(completed, total)
                 case .reply(let id, let fields, let code, _):
-                    guard switchFile.isEnabled else {
-                        knock()
-                        reason = .agentsOff
-                        break readPackets
-                    }
+                    // Withheld once agents are off. The app's ending, just behind it, answers the call.
+                    guard switchFile.isEnabled else { continue }
                     let reply = AgentToolResult(fields: fields, code: code, pictures: packet.pictures)
                     pending.removeValue(forKey: id)?.result.resume(returning: reply)
                 case .accessEnded(let code):

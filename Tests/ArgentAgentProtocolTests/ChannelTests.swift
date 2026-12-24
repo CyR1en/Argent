@@ -176,6 +176,22 @@ struct ChannelTests {
         }
     }
 
+    @Test func aCallSentAsAccessEndsLeavesTheReasonToBeRead() async throws {
+        let directory = try socketDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let listener = try ChannelListener(path: ChannelSocket.path(in: directory))
+        defer { listener.close() }
+        let client = try ChannelSocket.connect(to: listener.path)
+        let server = try await listener.accept()
+        defer { client.close(); server.close() }
+        try await server.endAccess(.rollChanged)
+        await #expect(throws: ChannelSocketError.peerClosed) {
+            try await client.send(.call(AgentCall(tool: "status")))
+        }
+        #expect(try await client.receive()?.message == .accessEnded(code: .rollChanged))
+        #expect(try await client.receive() == nil)
+    }
+
     @Test(.timeLimit(.minutes(1))) func aRevokedQueuedReplyWritesNoBytes() async throws {
         let directory = try socketDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
