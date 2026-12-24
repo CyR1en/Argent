@@ -5,7 +5,7 @@ extension AgentCatalogue {
 
     static let develop = ToolDescriptor(
         "develop", stage: .three,
-        description: "Ask the person in Argent to develop up to \(developFrameLimit) named, shown, or flagged frames. Argent fixes the frames in capture order. output suggests settings for the question. Send only what the person asked for. They can change it, choose the folder and approve any replacements. Requires Change edits. Use develop_status with the returned job ID.",
+        description: "Ask the person in Argent to develop up to \(developFrameLimit) named, shown, or flagged frames, which writes picture files of them as they are now. Being asked to develop frames is not being asked to edit them. Argent fixes the frames in capture order. output suggests settings for the question. Send only what the person asked for. They can change it, choose the folder and approve any replacements. Requires Change edits. Use develop_status with the returned job ID.",
         readOnly: false,
         inputSchema: .object([
             "target": developField(ToolSchema(alternatives: ["oneOf": [

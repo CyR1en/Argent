@@ -11,11 +11,14 @@ package struct MCPValidation {
         var namesForbiddenProperty = false
         /// A frame's reference without the revision a write needs, as a read gives it while Argent has no digest of the raw.
         var lacksFrameRevision = false
+        /// The tool's own rule, where the call as a whole is at fault.
+        var rule: String? = nil
 
         var result: AgentToolResult {
             let next: String = switch code {
             case .invalidArguments where lacksFrameRevision:
                 "This reference has no revision. Read the frame again, then send the reference that read returns."
+            case .invalidArguments where rule != nil: rule ?? ""
             case .outOfRange: "Use a value within the range in the tool's input schema."
             case .tooLarge: "Send fewer or smaller values."
             default: "Use the fields and types in the tool's input schema."

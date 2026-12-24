@@ -88,6 +88,7 @@ struct CatalogueOrderTests {
             #expect(listed["type"] == .string("object") && ["oneOf", "anyOf", "allOf"].allSatisfy { listed[$0] == nil }, "\(tool.name)")
             let bytes = try encoder.encode(kept(.object(listed))).count
             #expect(bytes <= 5_000, "\(tool.name) \(bytes)")
+            #expect((whole["oneOf"] == nil) == (tool.rule == nil), "\(tool.name)")
             for rule in whole["oneOf"]?.array ?? [] {
                 for case .string(let field) in rule.object?["required"]?.array ?? [] where field != "kind" {
                     #expect(tool.description.contains(field), "\(tool.name) \(field)")

@@ -155,6 +155,47 @@ extension ProtocolReplayTests {
         }
     }
 
+    /// The list leaves both tools' rules out, so a call that breaks one is told it in words.
+    @Test func aCallWhoseFieldsDoNotGoTogetherIsToldWhichDo() async throws {
+        let frame = try #require(AgentCatalogue.addMask.example?.arguments["reference"]), point = AgentValue.object(["x": .number(0.5), "y": .number(0.2)])
+        let light = AgentValue.object(["exposure": .number(0.2)]), look = AgentValue.object(["grain": .string("off")])
+        let calls: [(String, AgentObject)] = [
+            ("adjust_frames", ["light": light]), ("adjust_frames", ["reference": frame]), ("adjust_frames", ["reference": frame, "look": look]),
+            ("adjust_frames", ["references": .array([frame])]), ("adjust_frames", ["reference": frame, "light_offset": light]),
+            ("adjust_frames", ["references": .array([frame]), "edits": .array([.object(["reference": frame, "light": light])])]),
+            ("add_mask", ["reference": frame, "kind": .string("linear"), "full": point]), ("add_mask", ["reference": frame, "kind": .string("linear")]),
+            ("add_mask", ["reference": frame, "kind": .string("radial"), "full": point, "zero": point]), ("add_mask", ["reference": frame]),
+        ]
+        try await withWire(MCPServer(backend: ReplayBackend(), version: "1.0", stage: .three)) { wire in
+            func refusal(_ name: String, _ arguments: AgentObject) async throws -> AgentObject {
+                try await wire.send(["method": .string("tools/call"), "id": .integer(1), "params": .object([
+                    "name": .string(name), "arguments": .object(arguments), "_meta": .string("$modern"),
+                ])], era: .modern)
+                return try #require(await wire.response()["result"]?.object?["structuredContent"]?.object)
+            }
+            for (name, arguments) in calls {
+                let rule = try #require(AgentCatalogue.tools(at: .three).first { $0.name == name }?.rule)
+                let fields = try await refusal(name, arguments)
+                #expect(fields == ["code": .string("invalid_arguments"), "field": .string("arguments"), "next": .string(rule)], "\(arguments.keys.sorted())")
+            }
+            // The listed schema shows a field that this kind of mask does not take, so naming it alone would say nothing.
+            let kinds: [(String, AgentObject)] = [("feather", ["kind": .string("linear"), "full": point, "zero": point, "feather": .integer(20)]),
+                                                  ("full", ["kind": .string("sky"), "full": point])]
+            for (field, arguments) in kinds {
+                let fields = try await refusal("add_mask", arguments.merging(["reference": frame]) { _, new in new })
+                #expect(fields["field"] == .string("arguments.\(field)"))
+                #expect(fields["next"] == AgentCatalogue.addMask.rule.map(AgentValue.string))
+            }
+            let unknown: [(String, AgentObject)] = [("light.brightness", ["reference": frame, "light": .object(["brightness": .integer(1)])]),
+                                                    ("sharpness", ["references": .array([frame]), "light": light, "sharpness": .integer(3)])]
+            for (field, arguments) in unknown {
+                let fields = try await refusal("adjust_frames", arguments)
+                #expect(fields["field"] == .string("arguments.\(field)"))
+                #expect(fields["next"] == .string("Use the fields and types in the tool's input schema."))
+            }
+        }
+    }
+
     @Test(arguments: MCPEra.allCases)
     func cataloguesMatchTheStage(_ era: MCPEra) async throws {
         let schema = try ReleasedMCPSchema(era)

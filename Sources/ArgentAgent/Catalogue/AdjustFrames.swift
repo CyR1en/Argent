@@ -54,7 +54,8 @@ extension AgentCatalogue {
             readOnly: false,
             inputSchema: ToolSchema(closed, properties: fields, alternatives: ["oneOf": targets]).listed(as: listed),
             outputSchema: ToolSchema(alternatives: ["oneOf": [adjustmentResult(applied: false), adjustmentResult(applied: true), batchAdjustmentResult]]),
-            example: batchAdjustmentExample
+            example: batchAdjustmentExample,
+            rule: "Name the frames in one of references, edits or reference, and send at least one group. reference takes light, presence, balance and geometry. For any other group, send that frame in references."
         )
     }()
 

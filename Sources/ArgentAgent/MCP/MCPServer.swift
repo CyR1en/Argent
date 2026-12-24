@@ -262,7 +262,11 @@ private extension MCPServer {
             guard params["arguments"] == nil || arguments != nil else {
                 throw .invalidParams("Expected object arguments")
             }
-            if let violation = MCPValidation.validate(.object(arguments ?? [:]), against: schema) {
+            if var violation = MCPValidation.validate(.object(arguments ?? [:]), against: schema) {
+                let tool = server.tools.first { $0.name == name }
+                // The list shows a field that does not go with the others, so its name alone would say nothing.
+                let isListed = tool?.inputSchema.properties?["\(violation.field.dropFirst("arguments.".count))"] != nil
+                if violation.field == "arguments" || violation.namesForbiddenProperty && isListed { violation.rule = tool?.rule }
                 reply(violation.result, to: id, era: era)
                 return
             }

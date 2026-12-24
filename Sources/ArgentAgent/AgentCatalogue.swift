@@ -110,10 +110,12 @@ public struct ToolDescriptor: Sendable {
     public let outputSchema: ToolSchema
     public let example: ToolExample?
     public let laterForms: [ToolDescriptor]
+    /// Which fields go together, for a call that breaks a rule the list leaves out of the schema.
+    public let rule: String?
 
     public init(_ name: String, stage: AgentStage, description: String, readOnly: Bool,
                 inputSchema: ToolSchema = .object(), outputSchema: ToolSchema = .object(),
-                example: ToolExample? = nil, laterForms: [ToolDescriptor] = []) {
+                example: ToolExample? = nil, laterForms: [ToolDescriptor] = [], rule: String? = nil) {
         self.name = name
         self.stage = stage
         self.description = description
@@ -122,6 +124,7 @@ public struct ToolDescriptor: Sendable {
         self.outputSchema = outputSchema
         self.example = example
         self.laterForms = laterForms
+        self.rule = rule
     }
 
     package func form(at stage: AgentStage) -> ToolDescriptor {
