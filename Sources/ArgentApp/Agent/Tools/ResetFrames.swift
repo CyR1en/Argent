@@ -34,6 +34,7 @@ private enum AgentFrameReset {
         case .string("part")?:
             switch arguments["part"] {
             case .string("light")?: self = .part(.light, title: "Light")
+            case .string("balance")?: self = .part(.balance, title: "Balance")
             case .string("presence")?: self = .part(.presence, title: "Presence")
             case .string("curves")?: self = .part(.curves, title: "Curves")
             case .string("lens")?: self = .part(.lens, title: "Lens")

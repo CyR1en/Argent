@@ -16,7 +16,8 @@ passed = {
 required = {
     "cancellingPasteDuringPreparationLeavesTheTargetUntouched",
     "currentAutoDiscardsTheUnrenderablePinThatOtherBatchEditsRefuse",
-    "pasteOnlyAllEightPartsKeepsTheMatchingPin",
+    "pasteOnlyEveryPartKeepsTheMatchingPin",
+    "lightAndBalanceAreTwoPartsOfAFrameAsInPasteOnlyAndOneOfAPreset",
     "pasteOnlyRefusesToReturnAPinToItsUpdatedStock",
     "presetPasteRefusesToReturnAPinToItsUpdatedStock",
     "pasteAllRepinsToTheUpdatedStock",

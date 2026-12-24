@@ -1,7 +1,7 @@
 extension AgentCatalogue {
     static let listPresets = ToolDescriptor(
         "list_presets", stage: .two,
-        description: "List saved presets with IDs, revisions and the parts they carry. Check base_stock before applying a preset. A missing base stock must be reinstalled. A preset with no base stock uses the frame's stock.",
+        description: "List saved presets with IDs, revisions and the parts they carry. Light includes Warmth and Magenta. Check base_stock before applying a preset. A missing base stock must be reinstalled. A preset with no base stock uses the frame's stock.",
         readOnly: true,
         outputSchema: .object([
             "presets": readRequired(readArray(.object([
