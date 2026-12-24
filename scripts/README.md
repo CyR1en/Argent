@@ -7,7 +7,7 @@ checks. This page covers the optional models, which are built locally and never 
 ## Check the MCP bridge
 
 `scripts/build-app.sh` checks the arm64 executable, hardened runtime, and sandbox entitlements.
-On a timestamped Developer ID build it also runs discovery and lists the stage 1 tools through the
+On a timestamped Developer ID build it also runs discovery and lists the shipped tools through the
 bundle's `Argent --mcp`. The bridge exits when stdin closes and discovery leaves the app stopped.
 An ad-hoc or legacy self-signed build runs the signature checks. Sparkle needs matching Team IDs
 for the runtime check under library validation.

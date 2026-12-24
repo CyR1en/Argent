@@ -11,7 +11,7 @@ if (( $# < 1 )); then
   print -u2 "usage: agent-gates.zsh $gate EVIDENCE [ARG ...]"
   exit 64
 fi
-stage=${ARGENT_AGENT_STAGE:-1}
+stage=${ARGENT_AGENT_STAGE:-3}
 if [[ $stage != [1-3] ]]; then
   print -u2 'ARGENT_AGENT_STAGE must be 1, 2 or 3'
   exit 64

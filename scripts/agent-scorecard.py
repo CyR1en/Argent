@@ -378,7 +378,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
     stage_env = os.environ.get("ARGENT_AGENT_STAGE")
-    stage = int(stage_env) if stage_env in ("2", "3") else 1
+    stage = int(stage_env) if stage_env in ("1", "2") else 3
     for command, action in (("tasks", list_tasks), ("run", run_trial), ("host-template", template),
                             ("owner-template", template), ("g7", gate), ("g8", gate)):
         sub = commands.add_parser(command)

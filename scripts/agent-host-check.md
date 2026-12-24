@@ -4,7 +4,7 @@ Run G7 on the Developer ID release bundle in Claude Desktop, Claude Code, and Co
 
 ## Create one record per host
 
-Use `claude-desktop`, `claude-code`, or `codex` for `HOST`. The commands use stage 1 by default. For a later stage, set `ARGENT_AGENT_STAGE` or pass `--stage 2` or `--stage 3` to the template, scorecard, and gate.
+Use `claude-desktop`, `claude-code`, or `codex` for `HOST`. The commands use stage 3, the shipped one, by default. For a bundle of an earlier stage, set `ARGENT_AGENT_STAGE` or pass `--stage 1` or `--stage 2` to the template, scorecard, and gate.
 
 ```sh
 mkdir -p "$EVIDENCE"
