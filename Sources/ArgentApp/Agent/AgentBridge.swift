@@ -23,6 +23,8 @@ actor AgentBridge: AgentBackend {
     /// Why access ended, when no later call may ask for it again. After a change of roll `status` may, once the host has been told.
     private var ended: AgentCode?
     private var hostKnowsRollChanged = false
+    /// How the last connection ended, or the last try at one, where a later call may start another.
+    private var lost: (code: AgentCode, at: ContinuousClock.Instant)?
     private var pending: [UUID: Pending] = [:]
 
     init(switchFile: AgentSwitchFile, socketPath: String, stamp: BuildStamp = .current,
@@ -40,6 +42,9 @@ actor AgentBridge: AgentBackend {
     func call(_ call: AgentCall, clientName: String?,
               progress: @escaping @Sendable (Double, Double?) async -> Void) async -> AgentToolResult {
         guard !Task.isCancelled else { return AgentResultBuilder.error(.notAllowed) }
+        // The person may have just quit Argent or turned agents off. A call from before that, which waited for a place, neither starts
+        // Argent again nor knocks.
+        if let lost, call.came < lost.at { return AgentResultBuilder.error(lost.code) }
         guard switchFile.isEnabled else {
             // The app ends an open connection itself, and its reason may be the person's Not Now.
             if connection == nil {
@@ -187,6 +192,8 @@ actor AgentBridge: AgentBackend {
         if terminal {
             ended = code
             hostKnowsRollChanged = code == .rollChanged && !pending.isEmpty
+        } else {
+            lost = (code, .now)
         }
         if report { log(code.rawValue) }
         startup?.cancel()

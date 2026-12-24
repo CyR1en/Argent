@@ -187,7 +187,7 @@ struct BridgeLifecycleTests {
         #expect(try await peer.receive() == nil)
     }
 
-    @Test func aFullCallQueueAdmitsAReplacementAfterSendingCancel() async throws {
+    @Test func aWaitingCallReachesTheAppAfterTheCancelThatFreedItsPlace() async throws {
         let area = try Area(enabled: true)
         defer { area.remove() }
         let app = try ChannelListener(path: area.path)
@@ -200,40 +200,57 @@ struct BridgeLifecycleTests {
         let peer = try await area.accept(on: app)
         defer { peer.close() }
         let cancelled = try await receiveCall(on: peer, waitingFor: "held call 1")
-        for id in 2...8 {
+        for id in 2...4 {
             try host.send("tools/call", id: Int64(id), params: status)
             _ = try await receiveCall(on: peer, waitingFor: "held call \(id)")
         }
-        try host.send("tools/call", id: 9, params: status)
-        let full = try await host.receive()
-        #expect(full?["id"] == .integer(9))
-        try #require(full?["result"]?["structuredContent"]?["code"] == .string("app_busy"))
-
-        let serve = Task {
-            let packet = try await receivePacket(on: peer, waitingFor: "cancellation")
-            try #require(packet?.message == .cancel(id: cancelled.id))
-            let newCall = try await receiveCall(on: peer, waitingFor: "replacement call")
-            try await peer.send(ChannelPacket(replyTo: newCall.id, result: AgentToolResult()))
-        }
-        defer { serve.cancel() }
+        try host.send("tools/call", id: 5, params: status)
+        try await Task.sleep(for: .milliseconds(50))
         try host.send("notifications/cancelled", params: ["requestId": .integer(1)])
-        let deadline = ContinuousClock.now + .seconds(5)
-        var id: Int64 = 10
-        while ContinuousClock.now < deadline {
-            try host.send("tools/call", id: id, params: status)
-            let answer = try #require(try await host.receive())
-            try #require(answer["id"] == .integer(id))
-            if answer["result"]?["structuredContent"]?["code"] != .string("app_busy") {
-                try #require(answer["result"]?["isError"] == .bool(false))
-                try await serve.value
-                host.closeInput()
-                try await host.server.value
-                return
-            }
-            id += 1
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        Issue.record("Cancelling a held call did not free an app slot.")
+        let packet = try await receivePacket(on: peer, waitingFor: "cancellation")
+        try #require(packet?.message == .cancel(id: cancelled.id))
+        let fifth = try await receiveCall(on: peer, waitingFor: "waiting call")
+        try await peer.send(ChannelPacket(replyTo: fifth.id, result: AgentToolResult()))
+        let answer = try await host.receive()
+        #expect(answer?["id"] == .integer(5) && answer?["result"]?["isError"] == .bool(false))
+        host.closeInput()
+        try await host.server.value
+    }
+
+    @Test(arguments: [AgentCode.appUnreachable, .agentsOff])
+    func callsThatWaitAsAccessEndsNeitherStartArgentNorKnock(reason: AgentCode) async throws {
+        let area = try Area(enabled: true)
+        defer { area.remove() }
+        let app = try ChannelListener(path: area.path)
+        defer { app.close() }
+        let launches = Mutex(0), knocks = Mutex(0)
+        let host = Host(area.bridge(timeout: .milliseconds(150), launch: {
+            launches.withLock { $0 += 1 }
+            return true
+        }, knock: { knocks.withLock { $0 += 1 } }))
+        defer { host.closeInput() }
+        func code() async throws -> AgentValue? { try await host.receive()?["result"]?["structuredContent"]?["code"] }
+
+        let status: AgentObject = ["name": .string("status")]
+        for id in 1...10 { try host.send("tools/call", id: Int64(id), params: status) }
+        let peer = try await area.accept(on: app)
+        defer { peer.close() }
+        for id in 1...4 { _ = try await receiveCall(on: peer, waitingFor: "call \(id)") }
+        try host.send("tools/list", id: 11)
+        #expect(try await host.receive()?["id"] == .integer(11), "The other six calls came before this answer.")
+
+        app.close()
+        if reason == .agentsOff { try area.switchFile.setEnabled(false) }
+        try await peer.endAccess(reason)
+        for _ in 1...10 { #expect(try await code() == .string(reason.rawValue)) }
+        #expect(launches.withLock { $0 } == 0 && knocks.withLock { $0 } == 0)
+
+        try host.send("tools/call", id: 12, params: status)
+        #expect(try await code() == .string(reason.rawValue))
+        #expect(launches.withLock { $0 } == (reason == .agentsOff ? 0 : 1))
+        #expect(knocks.withLock { $0 } == (reason == .agentsOff ? 1 : 0))
+        host.closeInput()
+        try await host.server.value
     }
 
     /// The app ends a connection a moment after agents go off, and only it knows why. What comes in between neither knocks nor ends it.

@@ -314,6 +314,12 @@ struct AgentRollViewTests {
                 #expect(result.code == nil && result.pictures.count == 1)
             }
             #expect(renders == 4)
+            for call in calls {
+                let late = AgentToolHandler(call.tool) { _, _ in throw AgentCode.appBusy }
+                let result = try #require(await service.dispatch(call, from: connection, stage: .two, handler: late))
+                #expect(result.code == .appBusy)
+                #expect(result.fields["next"] == .string("Argent is preparing other previews. Wait for them to finish, then try again."))
+            }
         } catch {
             await service.stop()
             throw error
@@ -321,7 +327,7 @@ struct AgentRollViewTests {
         await service.stop()
     }
 
-    @Test func aSecondSheetNamesTheCompositionInProgress() async throws {
+    @Test func aComparisonWaitsForTheSheetBeforeIt() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
         let entered = AsyncStream<Void>.makeStream()
@@ -341,11 +347,20 @@ struct AgentRollViewTests {
         }
         var admission = entered.stream.makeAsyncIterator()
         try #require(await admission.next() != nil)
-        let blocked = try await fixture.run("view_roll", ["page_size": .integer(1)])
-        #expect(blocked.code == .appBusy && blocked.pictures.isEmpty)
-        #expect(blocked.fields["next"] == .string("Argent is composing another contact sheet or comparison. Wait for it to finish, then send the call again."))
+        var renders = 0
+        let reference = try fixture.reference(fixture.frames[0]).value
+        let second = Task {
+            try await fixture.run("compare_frames", ["reference": reference, "mode": .string("starting_point")]) { _, request in
+                renders += 1
+                return try fixture.render(request)
+            }
+        }
+        defer { second.cancel() }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(renders == 0)
         release.continuation.finish()
-        #expect(try await first.value.pictures.count == 1)
+        let sheet = try await first.value, comparison = try await second.value
+        #expect(sheet.pictures.count == 1 && comparison.code == nil && comparison.pictures.count == 1 && renders == 2)
     }
 
     @Test func previewConsentAndEveryRawAreCheckedAtRelease() async throws {

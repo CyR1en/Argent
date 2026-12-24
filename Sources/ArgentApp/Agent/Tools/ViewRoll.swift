@@ -40,7 +40,7 @@ enum AgentRollView {
             }
             return try await reply(tiles, kind: .sheet, fields: ["next_cursor": page.next], context: context,
                                    limits: limits, cache: cache, render: render)
-        }
+        }.inLine(\.sheets)
     }
 
     enum Kind {
@@ -228,10 +228,6 @@ enum AgentRollView {
     static func reply(_ targets: [Target], kind: Kind, fields initialFields: AgentObject, context: AgentToolContext,
                       limits: AgentFrameView.Limits, cache: TileCache?,
                       render: @escaping AgentFrameLook.Render) async throws -> AgentToolResult {
-        guard !composing else { return AgentResultBuilder.RefusalAdvice.composingPreviews.result }
-        composing = true
-        defer { composing = false }
-
         let model = context.model
         guard let films = model.films else { return refusal(.notReady) }
         let stockVersion = model.stockVersion
@@ -339,8 +335,6 @@ enum AgentRollView {
         context.setReplyRelease { releaseError(context, sources: sources) }
         return AgentToolResult(fields: fields, pictures: [picture.jpeg])
     }
-
-    private static var composing = false
 
     private static func shortID(_ reference: AgentFrameReference, used: inout Set<String>) -> String {
         let key = reference.frameID.uuidString.replacingOccurrences(of: "-", with: "")

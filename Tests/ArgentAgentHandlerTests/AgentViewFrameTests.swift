@@ -542,6 +542,63 @@ struct AgentViewFrameTests {
         #expect(try #require(covered.min()) > #require(bare.max()) + 40)
     }
 
+    @Test func viewsAskedForTogetherAreDrawnInTurnAndOfTheEditThereByThen() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        var isHeld = true, drawn: [Int] = [], drawing = 0, mostAtOnce = 0
+        let calls = (16...23).map { side in
+            Task {
+                try await fixture.run(["long_side_px": .integer(Int64(side))]) { _, request in
+                    drawn.append(request.pixels)
+                    drawing += 1
+                    mostAtOnce = max(mostAtOnce, drawing)
+                    defer { drawing -= 1 }
+                    while isHeld { try await Task.sleep(for: .milliseconds(5)) }
+                    return try fixture.render(request)
+                }
+            }
+        }
+        defer { for call in calls { call.cancel() } }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(drawn == [16, 17])
+        calls[5].cancel()
+        let model = fixture.model
+        let baseline = try AutomaticBaseline(sourceSHA256: SourceDigests.read(fixture.frame.url).sha256, stockID: #require(model.stock(for: fixture.frame)).id,
+                                             stockDigest: #require(model.stockDigests.first), controls: model.controls(for: fixture.frame), aim: PrintAim(),
+                                             analysisVersion: "fixture", baseRender: Recipe.Render(settings: DevelopSettings(), grain: .off), origin: .original)
+        model.manualEdits[fixture.frame.url] = ManualEdit(adjustments: try ManualAdjustments(exposureEV: 1), baseline: baseline)
+        let edited = try #require(fixture.state.references.reference(for: fixture.frame, in: model))
+        isHeld = false
+        for (index, call) in calls.enumerated() where index != 5 {
+            let result = try await call.value
+            #expect(result.code == nil && result.pictures.count == 1)
+            #expect(result.fields["reference"] == (index < 2 ? fixture.reference : edited).value)
+            #expect(result.fields["frame_changed"] == .bool(index < 2))
+        }
+        await #expect(throws: CancellationError.self) { try await calls[5].value }
+        #expect(drawn == [16, 17, 18, 19, 20, 22, 23] && mostAtOnce == 2)
+    }
+
+    @Test func aTurnThatComesTooLateIsRefused() async throws {
+        let line = AgentPictureLine(places: 1)
+        let first = Task {
+            try await line.wait(until: .now + .seconds(5)) {
+                try await Task.sleep(for: .seconds(5))
+                return AgentToolResult()
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        await #expect(throws: AgentCode.appBusy) {
+            try await line.wait(until: .now + .milliseconds(50)) {
+                Issue.record("A call ran out of its turn")
+                return AgentToolResult()
+            }
+        }
+        first.cancel()
+        _ = await first.result
+        #expect(try await line.wait(until: .now) { AgentToolResult() }.code == nil)
+    }
+
     @Test func reportsAnEditMadeDuringTheRenderAndKeepsTheOriginalReference() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }

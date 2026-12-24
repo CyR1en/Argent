@@ -45,7 +45,7 @@ enum AgentFrameView {
                 if refusal.rawSettling { fields["reason"] = .string("raw_settling") }
                 return AgentToolResult(fields: fields, code: refusal.code)
             }
-        }
+        }.inLine(\.views)
     }
 
     private struct Refusal: Error {

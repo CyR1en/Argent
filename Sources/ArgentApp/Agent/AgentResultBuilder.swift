@@ -59,7 +59,6 @@ enum AgentResultBuilder {
         case restoringRoll = "Argent is restoring the roll's recipes. Call status until busy clears, then try again."
         case nativeEdit = "The person is in the middle of an edit in Argent. Wait a moment, then try again."
         case undoUnavailable = "Argent's edit history is unavailable. Ask the person to return to the roll, then try again."
-        case composingPreviews = "Argent is composing another contact sheet or comparison. Wait for it to finish, then send the call again."
         case renderingPreviews = "Argent is preparing other previews. Wait for them to finish, then try again."
         case preparingDevelop = "Argent is preparing the roll for develop. Wait a moment, then try again."
         case retryAdjustmentPreparation = "Ask the person to use Retry in this frame’s Adjust inspector. Read the frame again if preparation succeeds."
