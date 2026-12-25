@@ -13,7 +13,8 @@ final class AgentLine {
     /// Whether the next call has its turn at once.
     var isFree: Bool { free > 0 }
 
-    /// Runs `work` in its turn. A turn that has not come by `deadline` is refused with `code`.
+    /// Runs `work` in its turn. A call that has to wait is refused with `code` if its turn has not come by `deadline`. One that finds a
+    /// free place is not.
     func wait<Value>(until deadline: ContinuousClock.Instant, orRefuse code: AgentCode,
                      for work: () async throws -> Value) async throws -> Value {
         let waits = !isFree

@@ -17,7 +17,12 @@ final class AgentRawReads {
         defer { if lines[raw]?.isFree == true { lines[raw] = nil } }
         return try await line.wait(until: deadline, orRefuse: .timedOut) {
             if let known = await Self.known(raw) { return known }
-            return try await places.wait(until: deadline, orRefuse: .timedOut) { try await read(raw, deadline) }
+            return try await places.wait(until: deadline, orRefuse: .timedOut) {
+                // The call may have been given up, or its time run out, while the raw was looked up.
+                try Task.checkCancellation()
+                guard ContinuousClock.now < deadline else { throw AgentCode.timedOut }
+                return try await read(raw, deadline)
+            }
         }
     }
 

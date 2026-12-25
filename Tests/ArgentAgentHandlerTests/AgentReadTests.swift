@@ -525,13 +525,26 @@ struct AgentReadTests {
         let raws = AgentRawReads(), reads = Reads(), raw = URL(filePath: "/missing.ARW")
         await withTaskGroup { group in
             for call in 0..<400 {
+                let patience: Duration = call % 20 == 0 ? .seconds(5) : .milliseconds(call % 11)
                 group.addTask {
                     try? await Task.sleep(for: .milliseconds(call % 80))
-                    _ = try? await raws.verify(raw, deadline: .now + .milliseconds(call % 11)) { try await reads.read($0, until: $1, for: .milliseconds(call % 3)) }
+                    _ = try? await raws.verify(raw, deadline: .now + patience) { try await reads.read($0, until: $1, for: .milliseconds(call % 3)) }
                 }
             }
         }
         #expect(await reads.mostAtOnce == 1)
+    }
+
+    @Test func aCallGivenUpWhileItsRawIsLookedUpReadsNothing() async throws {
+        let raws = AgentRawReads(), reads = Reads()
+        func verify(until deadline: ContinuousClock.Instant) async throws {
+            _ = try await raws.verify(URL(filePath: "/missing.ARW"), deadline: deadline) { try await reads.read($0, until: $1) }
+        }
+        await #expect(throws: AgentCode.timedOut) { try await verify(until: .now) }
+        let cancelled = Task { try await verify(until: .now + .seconds(5)) }
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        #expect(await reads.raws.isEmpty)
     }
 
     @Test func readsSavedFrameStateOnlyAfterRestore() async throws {
