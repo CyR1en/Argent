@@ -1,7 +1,7 @@
 extension AgentCatalogue {
     static let undo = ToolDescriptor(
         "undo", stage: .two,
-        description: "Take back the newest closed edit step if this connection made it and its affected revisions are still current. Use the step_id the edit returned or status reported. Undo applies a new edit and returns its own step_id.",
+        description: "Take back the newest closed step, of edits or of flags, if this connection made it and its affected revisions are still current. Use the step_id the call returned or status reported. Undo applies a new edit and returns its own step_id.",
         readOnly: false,
         inputSchema: .object(["step_id": flagField(flagStepID)]),
         outputSchema: .object([

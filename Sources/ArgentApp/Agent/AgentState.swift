@@ -26,6 +26,10 @@ final class AgentState {
     var changes: [AgentChange] = []
 
     @ObservationIgnored let references = AgentReferences()
+    /// Two views and one sheet are the three pieces of work the previews take at once: one being made and two waiting.
+    @ObservationIgnored let views = AgentLine(places: 2)
+    @ObservationIgnored let sheets = AgentLine(places: 1)
+    @ObservationIgnored let raws = AgentRawReads()
     @ObservationIgnored var nextConnectionNumber = 1
     private var jobOrder: [UUID] = []
 

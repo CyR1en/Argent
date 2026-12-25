@@ -85,6 +85,35 @@ enum AgentFrameLook {
         }
     }
 
+    typealias Verify = @Sendable (URL, ContinuousClock.Instant) async throws -> SourceDigests.Verified
+
+    /// Gives `frames` the revisions that a write needs, where they have none. A revision takes a digest of the raw, which Argent makes with
+    /// the frame's preview, but does not keep where the raw had changed moments before. Has two raws read at a time until `deadline`. A raw
+    /// that is not read by then, cannot be read or is still changing leaves its frame without.
+    @MainActor
+    static func fillRevisions(of frames: [Frame], until deadline: ContinuousClock.Instant, in context: AgentToolContext,
+                              verify: @escaping Verify = { try await AgentFrameLook.verify($0, deadline: $1) }) async throws {
+        let model = context.model, references = context.state.references, raws = context.state.raws
+        var unread = frames.filter { frame in
+            guard let reference = references.reference(for: frame, in: model), reference.revision == nil else { return false }
+            return (try? references.resolve(reference, in: model)) != nil
+        }.map(\.url).makeIterator()
+        await withTaskGroup(of: Void.self) { group in
+            var reading = 0
+            while true {
+                while reading < 2, !Task.isCancelled, ContinuousClock.now < deadline, let raw = unread.next() {
+                    group.addTask(priority: .utility) { _ = try? await raws.verify(raw, deadline: deadline, read: verify) }
+                    reading += 1
+                }
+                guard await group.next() != nil else { return }
+                reading -= 1
+            }
+        }
+        try Task.checkCancellation()
+        try context.checkAccess(.details)
+        guard references.synchronize(with: model) == context.openingID else { throw AgentCode.rollChanged }
+    }
+
     struct Crop: Sendable {
         static let full = CGRect(x: 0, y: 0, width: 1, height: 1)
 

@@ -187,7 +187,7 @@ struct BridgeLifecycleTests {
         #expect(try await peer.receive() == nil)
     }
 
-    @Test func aFullCallQueueAdmitsAReplacementAfterSendingCancel() async throws {
+    @Test func aWaitingCallReachesTheAppAfterTheCancelThatFreedItsPlace() async throws {
         let area = try Area(enabled: true)
         defer { area.remove() }
         let app = try ChannelListener(path: area.path)
@@ -200,40 +200,123 @@ struct BridgeLifecycleTests {
         let peer = try await area.accept(on: app)
         defer { peer.close() }
         let cancelled = try await receiveCall(on: peer, waitingFor: "held call 1")
-        for id in 2...8 {
+        for id in 2...4 {
             try host.send("tools/call", id: Int64(id), params: status)
             _ = try await receiveCall(on: peer, waitingFor: "held call \(id)")
         }
-        try host.send("tools/call", id: 9, params: status)
-        let full = try await host.receive()
-        #expect(full?["id"] == .integer(9))
-        try #require(full?["result"]?["structuredContent"]?["code"] == .string("app_busy"))
-
-        let serve = Task {
-            let packet = try await receivePacket(on: peer, waitingFor: "cancellation")
-            try #require(packet?.message == .cancel(id: cancelled.id))
-            let newCall = try await receiveCall(on: peer, waitingFor: "replacement call")
-            try await peer.send(ChannelPacket(replyTo: newCall.id, result: AgentToolResult()))
-        }
-        defer { serve.cancel() }
+        try host.send("tools/call", id: 5, params: status)
+        try await Task.sleep(for: .milliseconds(50))
         try host.send("notifications/cancelled", params: ["requestId": .integer(1)])
-        let deadline = ContinuousClock.now + .seconds(5)
-        var id: Int64 = 10
-        while ContinuousClock.now < deadline {
-            try host.send("tools/call", id: id, params: status)
-            let answer = try #require(try await host.receive())
-            try #require(answer["id"] == .integer(id))
-            if answer["result"]?["structuredContent"]?["code"] != .string("app_busy") {
-                try #require(answer["result"]?["isError"] == .bool(false))
-                try await serve.value
-                host.closeInput()
-                try await host.server.value
-                return
-            }
-            id += 1
-            try await Task.sleep(for: .milliseconds(10))
+        let packet = try await receivePacket(on: peer, waitingFor: "cancellation")
+        try #require(packet?.message == .cancel(id: cancelled.id))
+        let fifth = try await receiveCall(on: peer, waitingFor: "waiting call")
+        try await peer.send(ChannelPacket(replyTo: fifth.id, result: AgentToolResult()))
+        let answer = try await host.receive()
+        #expect(answer?["id"] == .integer(5) && answer?["result"]?["isError"] == .bool(false))
+        host.closeInput()
+        try await host.server.value
+    }
+
+    @Test(arguments: [AgentCode.appUnreachable, .agentsOff, .rollChanged])
+    func callsThatWaitAsAccessEndsNeitherStartArgentNorKnock(reason: AgentCode) async throws {
+        let area = try Area(enabled: true)
+        defer { area.remove() }
+        let app = try ChannelListener(path: area.path)
+        defer { app.close() }
+        let launches = Mutex(0), knocks = Mutex(0)
+        let host = Host(area.bridge(timeout: .milliseconds(150), launch: {
+            launches.withLock { $0 += 1 }
+            return true
+        }, knock: { knocks.withLock { $0 += 1 } }))
+        defer { host.closeInput() }
+        func code() async throws -> AgentValue? { try await host.receive()?["result"]?["structuredContent"]?["code"] }
+
+        let status: AgentObject = ["name": .string("status")]
+        for id in 1...10 { try host.send("tools/call", id: Int64(id), params: status) }
+        let peer = try await area.accept(on: app)
+        defer { peer.close() }
+        for id in 1...4 { _ = try await receiveCall(on: peer, waitingFor: "call \(id)") }
+        try host.send("tools/list", id: 11)
+        #expect(try await host.receive()?["id"] == .integer(11), "The other six calls came before this answer.")
+
+        app.close()
+        if reason == .agentsOff { try area.switchFile.setEnabled(false) }
+        try await peer.endAccess(reason)
+        for _ in 1...10 { #expect(try await code() == .string(reason.rawValue)) }
+        #expect(launches.withLock { $0 } == 0 && knocks.withLock { $0 } == 0)
+
+        try host.send("tools/call", id: 12, params: status)
+        #expect(try await code() == .string((reason == .rollChanged ? .appUnreachable : reason).rawValue))
+        #expect(launches.withLock { $0 } == (reason == .agentsOff ? 0 : 1))
+        #expect(knocks.withLock { $0 } == (reason == .agentsOff ? 1 : 0))
+        host.closeInput()
+        try await host.server.value
+    }
+
+    /// The app ends a connection a moment after agents go off, and only it knows why. What comes in between neither knocks nor ends it.
+    @Test(arguments: [AgentCode.agentsOff, .notAllowed])
+    func agentsGoingOffUnderACallLeavesTheReasonToTheApp(reason: AgentCode) async throws {
+        let area = try Area(enabled: true)
+        defer { area.remove() }
+        let app = try ChannelListener(path: area.path)
+        defer { app.close() }
+        let knocks = Mutex(0)
+        let bridge = area.bridge(knock: { knocks.withLock { $0 += 1 } })
+        func status() async -> AgentCode? {
+            await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in }).code
         }
-        Issue.record("Cancelling a held call did not free an app slot.")
+
+        let (peer, held) = try await area.hold("status", in: bridge, on: app)
+        defer { peer.close() }
+        try area.switchFile.setEnabled(false)
+        #expect(await status() == .agentsOff)
+        try await peer.send(ChannelPacket(replyTo: held.call.id, result: AgentToolResult()))
+        try await peer.endAccess(reason)
+        #expect(await held.task.value.code == reason)
+        #expect(knocks.withLock { $0 } == 0)
+
+        #expect(await status() == .agentsOff)
+        #expect(knocks.withLock { $0 } == 1)
+        if reason == .notAllowed {
+            try area.switchFile.setEnabled(true)
+            #expect(await status() == .notAllowed)
+        }
+    }
+
+    @MainActor
+    @Test(arguments: [false, true])
+    func notNowStandsWhenAgentsAreTurnedOnAgainOrArgentIsReopened(reopened: Bool) async throws {
+        let area = try Area()
+        defer { area.remove() }
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let model = agentFixtureModel(fixture)
+        await model.open(fixture.roll)
+        var service = AgentService(container: area.directory)
+        service.start(for: model)
+        try service.setEnabled(true)
+        let bridge = AgentBridge(switchFile: area.switchFile, socketPath: area.path, launch: { false })
+        func status() async -> AgentCode? {
+            await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in }).code
+        }
+        #expect(await status() == .waitingForPerson)
+        let asked = try #require(service.state.connections.values.first)
+        #expect(service.decline(asked.id, opening: try #require(service.state.openingID)))
+        #expect(await status() == .notAllowed)
+
+        if reopened {
+            await service.stop()
+            service = AgentService(container: area.directory)
+            service.start(for: model)
+        } else {
+            try service.setEnabled(false)
+            #expect(await status() == .agentsOff)
+            try service.setEnabled(true)
+        }
+        #expect(await status() == .notAllowed)
+        #expect(service.state.connections.values.allSatisfy { $0.grant.openingID == nil })
+        await bridge.close()
+        await service.stop()
     }
 
     @MainActor
@@ -299,21 +382,78 @@ struct BridgeLifecycleTests {
         }
     }
 
-    @Test func revocationEndsTheConnectionAndDropsItsCalls() async throws {
+    @Test func aRefusalDropsItsCallsAndStandsUntilTheHostStartsAnotherBridge() async throws {
         let area = try Area(enabled: true)
         defer { area.remove() }
         let app = try ChannelListener(path: area.path)
         defer { app.close() }
         let bridge = area.bridge()
-        let call = AgentCall(tool: "status")
-        let held = Task { await bridge.call(call, clientName: nil, progress: { _, _ in }) }
-        let peer = try await area.accept(on: app)
+        let (peer, held) = try await area.hold("status", in: bridge, on: app)
         defer { peer.close() }
-        #expect(try await peer.receive()?.message == .call(call))
-        try await peer.endAccess(.rollChanged)
-        #expect(await held.value.code == .rollChanged)
-        let later = await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
-        #expect(later.code == .rollChanged)
+        try await peer.endAccess(.notAllowed)
+        #expect(await held.value.code == .notAllowed)
+        for _ in 0..<2 {
+            let later = await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
+            #expect(later.code == .notAllowed)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func aChangedRollIsToldOnceAndThenStatusAsksAgain(whileHeld: Bool) async throws {
+        let area = try Area(enabled: true)
+        defer { area.remove() }
+        let app = try ChannelListener(path: area.path)
+        defer { app.close() }
+        let bridge = area.bridge()
+        let (peer, held) = try await area.hold("status", in: bridge, on: app)
+        let early = [AgentCall(tool: "view_frame"), AgentCall(tool: "status")]
+        defer { peer.close() }
+        if whileHeld {
+            try await peer.endAccess(.rollChanged)
+            #expect(await held.value.code == .rollChanged)
+        } else {
+            try await peer.send(ChannelPacket(replyTo: held.call.id, result: AgentToolResult()))
+            #expect(await held.value.code == nil)
+            try await peer.endAccess(.rollChanged)
+            #expect(try await peer.receive() == nil)
+            let told = await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
+            #expect(told.code == .rollChanged)
+        }
+        // Neither a call that may name a frame of the old roll nor one sent before the host was told asks about the new roll.
+        for call in [AgentCall(tool: "view_frame")] + early {
+            #expect(await bridge.call(call, clientName: nil, progress: { _, _ in }).code == .rollChanged)
+        }
+
+        let (next, asking) = try await area.hold("status", in: bridge, on: app)
+        defer { next.close() }
+        try await next.send(ChannelPacket(replyTo: asking.call.id, result: AgentToolResult(code: .waitingForPerson)))
+        #expect(await asking.value.code == .waitingForPerson)
+        for call in early {
+            #expect(await bridge.call(call, clientName: nil, progress: { _, _ in }).code == .rollChanged, "It does not reach the new roll either.")
+        }
+        await bridge.close()
+    }
+
+    @Test func turningAgentsOnAgainLetsTheNextCallAskAgain() async throws {
+        let area = try Area(enabled: true)
+        defer { area.remove() }
+        let app = try ChannelListener(path: area.path)
+        defer { app.close() }
+        let bridge = area.bridge()
+        let (peer, held) = try await area.hold("status", in: bridge, on: app)
+        defer { peer.close() }
+        try area.switchFile.setEnabled(false)
+        try await peer.endAccess(.agentsOff)
+        #expect(await held.value.code == .agentsOff)
+        let off = await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
+        #expect(off.code == .agentsOff)
+
+        try area.switchFile.setEnabled(true)
+        let (next, asking) = try await area.hold("status", in: bridge, on: app)
+        defer { next.close() }
+        try await next.send(ChannelPacket(replyTo: asking.call.id, result: AgentToolResult(code: .waitingForPerson)))
+        #expect(await asking.value.code == .waitingForPerson)
+        await bridge.close()
     }
 
     @Test func activeAgentCallsBlockAnUpdateRelaunch() {
@@ -349,7 +489,22 @@ struct BridgeLifecycleTests {
             return peer
         }
 
+        /// A call that has reached the app and waits there for its reply.
+        func hold(_ tool: String, in bridge: AgentBridge, on app: ChannelListener) async throws -> (ChannelConnection, Held) {
+            let call = AgentCall(tool: tool)
+            let task = Task { await bridge.call(call, clientName: nil, progress: { _, _ in }) }
+            let peer = try await accept(on: app)
+            #expect(try await peer.receive()?.message == .call(call))
+            return (peer, Held(call: call, task: task))
+        }
+
         func remove() { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    private struct Held {
+        let call: AgentCall
+        let task: Task<AgentToolResult, Never>
+        var value: AgentToolResult { get async { await task.value } }
     }
 
     private final class Host: Sendable {

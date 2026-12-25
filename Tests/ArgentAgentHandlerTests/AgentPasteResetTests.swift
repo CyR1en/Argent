@@ -130,6 +130,37 @@ struct AgentPasteResetTests {
         #expect(own.ratedAt == .oneStopOver && own.grain == .off && own.stock == nil)
     }
 
+    @Test func lightAndBalanceAreTwoPartsOfAFrameAsInPasteOnlyAndOneOfAPreset() async throws {
+        let fixture = try await BatchEditFixture.openForPasteReset()
+        defer { fixture.remove() }
+        let model = fixture.model, source = fixture.frames[0]
+        let targets = Array(fixture.frames[1...3]), byHand = fixture.frames[4]
+        _ = try await fixture.adjust([fixture.pasteResetReference(source)], [
+            "light": .object(["exposure": .number(0.75)]), "balance": .object(["warmth": .integer(12)]),
+        ])
+        _ = try await fixture.adjust((targets + [byHand]).map(fixture.pasteResetReference), [
+            "light": .object(["contrast": .integer(10)]), "balance": .object(["warmth": .integer(-5)]),
+        ])
+        let sourceArgument = try self.source(source, in: fixture)
+        _ = try await fixture.paste(sourceArgument, to: [targets[0]], only: ["light"])
+        let light = model.manualAdjustments(for: targets[0])
+        #expect(light.exposureEV == 0.75 && light.contrast == 0 && light.balance == PrintBalance(warmth: -5))
+        _ = try #require(await model.paste(model.clipboard(of: source), parts: .light, to: [byHand], batch: false)?.value)
+        #expect(model.manualAdjustments(for: byHand) == light)
+
+        _ = try await fixture.paste(sourceArgument, to: [targets[1]], only: ["balance"])
+        let balance = model.manualAdjustments(for: targets[1])
+        #expect(balance.exposureEV == 0 && balance.contrast == 10 && balance.balance == PrintBalance(warmth: 12))
+
+        let preset = UserPreset(name: "Fixture preset", includedParts: [.light],
+                                adjustments: model.manualAdjustments(for: source))
+        model.lookPresets = [preset]
+        _ = try await fixture.paste(presetSource(preset), to: [targets[2]], only: ["light"])
+        #expect(model.manualAdjustments(for: targets[2]) == model.manualAdjustments(for: source))
+        let refused = try await fixture.paste(presetSource(preset), to: [targets[2]], only: ["balance"])
+        #expect(refused.code == .invalidArguments && refused.fields["field"] == .string("parts"))
+    }
+
     @Test func presetOnlyUsesTheStocksItsChosenPartsNeed() async throws {
         let fixture = try await BatchEditFixture.openForPasteReset()
         defer { fixture.remove() }
@@ -146,7 +177,7 @@ struct AgentPasteResetTests {
         #expect(fixture.model.frameControls(target).stock == nil)
     }
 
-    @Test func pasteOnlyAllEightPartsKeepsTheMatchingPin() async throws {
+    @Test func pasteOnlyEveryPartKeepsTheMatchingPin() async throws {
         let fixture = try await BatchEditFixture.openForPasteReset()
         defer { fixture.remove() }
         let source = fixture.frames[0], target = fixture.frames[1], whole = fixture.frames[2]
@@ -158,7 +189,7 @@ struct AgentPasteResetTests {
             "light": .object(["exposure": .number(0.75)]), "presence": .object(["clarity": .integer(15)]),
             "curves": .object(["tone": .object(["regions": .object(["darks": .integer(12)])])]),
             "lens": .object(["vignetting": .object(["amount": .integer(10)])]),
-            "geometry": .object(["straighten": .number(2.5)]),
+            "geometry": .object(["straighten": .number(2.5)]), "balance": .object(["warmth": .integer(8)]),
             "look": .object(["rated_at": .integer(1), "halation": .integer(Int64(halation))]),
         ])
         var edit = try #require(fixture.model.manualEdits[source.url])
@@ -166,16 +197,17 @@ struct AgentPasteResetTests {
         edit.adjustments = edit.adjustments.settingMasks(try MaskSet(masks: [mask]))
         fixture.model.manualEdits[source.url] = edit
         fixture.model.recordAgentFrameChange(for: source)
-        try #require(fixture.model.clipboard(of: source).parts == .all.subtracting(.balance))
+        try #require(fixture.model.clipboard(of: source).parts == .all)
         let pin = try #require(fixture.model.manualEdits[target.url]?.baseline)
         let sourceArgument = try self.source(source, in: fixture)
         let only = try await fixture.paste(sourceArgument, to: [target], only: [
-            "light", "presence", "curves", "masks", "lens", "frame_controls", "film", "geometry",
+            "light", "balance", "presence", "curves", "masks", "lens", "frame_controls", "film", "geometry",
         ])
         #expect(try fixture.pasteResetOutcomes(only, "paste_adjustments").first?["outcome"] == .string("applied"))
         #expect(fixture.model.manualEdits[target.url]?.baseline == pin)
         #expect(fixture.model.frameControls(target).ratedAt == .oneStopOver)
         #expect(fixture.model.manualAdjustments(for: target).geometry.straighten == 2.5)
+        #expect(fixture.model.manualAdjustments(for: target).balance.warmth == 8)
         let all = try await fixture.paste(sourceArgument, to: [whole])
         #expect(try fixture.pasteResetOutcomes(all, "paste_adjustments").first?["outcome"] == .string("applied"))
         #expect(fixture.model.manualEdits[whole.url]?.baseline.controls.ratedAt == .oneStopOver)
@@ -608,6 +640,7 @@ struct AgentPasteResetTests {
             "light": .object(["exposure": .number(0.75)]), "presence": .object(["clarity": .integer(10)]),
             "curves": .object(["tone": .object(["regions": .object(["darks": .integer(12)])])]),
             "lens": .object(["vignetting": .object(["amount": .integer(10)])]),
+            "balance": .object(["warmth": .integer(12)]),
         ])
         var edit = try #require(fixture.model.manualEdits[target.url])
         let mask = Mask(components: [MaskComponent(shape: .linear(.init(full: .init(x: 0, y: 0), zero: .init(x: 1, y: 1))))])
@@ -615,7 +648,8 @@ struct AgentPasteResetTests {
         fixture.model.manualEdits[target.url] = edit
         fixture.model.recordAgentFrameChange(for: target)
         let cases: [(String, ManualAdjustments)] = [
-            ("light", edit.adjustments.clearing(.light)), ("presence", edit.adjustments.clearing(.presence)),
+            ("light", edit.adjustments.clearing(.light)), ("balance", edit.adjustments.clearing(.balance)),
+            ("presence", edit.adjustments.clearing(.presence)),
             ("curves", edit.adjustments.clearing(.curves)), ("lens", edit.adjustments.clearing(.lens)),
             ("masks", edit.adjustments.settingMasks(.empty)),
         ]

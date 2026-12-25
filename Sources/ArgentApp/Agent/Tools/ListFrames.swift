@@ -40,7 +40,8 @@ extension AgentToolHandler {
         } catch {
             return AgentToolResult(fields: ["field": .string("only")], code: error)
         }
-        let page = AgentFilteredFrames(only, in: model).page(from: start, limit: limit, opening: context.openingID)
+        let page = AgentFilteredFrames(only, in: model)
+            .page(from: start, limit: limit, bytesPerFrame: AgentCatalogue.listFramesBytesPerFrame, opening: context.openingID)
         let raws = page.places.map { roll.frames[$0] }
         let folder = roll.folder
         let deadline = context.deadline
@@ -53,6 +54,7 @@ extension AgentToolHandler {
         try context.checkAccess(.details)
         guard references.synchronize(with: model) == context.openingID else { throw AgentCode.rollChanged }
         guard ContinuousClock.now < deadline else { throw AgentCode.timedOut }
+        try await AgentFrameLook.fillRevisions(of: raws, until: min(deadline, .now + .seconds(5)), in: context)
 
         let frames = try zip(page.places, headers).map { index, header -> AgentValue in
             let frame = roll.frames[index]

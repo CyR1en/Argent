@@ -31,7 +31,8 @@ enum AgentRollView {
                 start = 0
             }
             let only = try AgentFilteredFrames.filter(call.arguments["only"])
-            let page = AgentFilteredFrames(only, in: context.model).page(from: start, limit: size, opening: context.openingID)
+            let page = AgentFilteredFrames(only, in: context.model)
+                .page(from: start, limit: size, bytesPerFrame: AgentCatalogue.rollViewBytesPerFrame, opening: context.openingID)
             let tiles = page.places.map { Target(frame: roll.frames[$0], look: .contact, title: "") }
             guard !tiles.isEmpty else {
                 guard only != nil else { throw AgentCode.notReady }
@@ -40,7 +41,7 @@ enum AgentRollView {
             }
             return try await reply(tiles, kind: .sheet, fields: ["next_cursor": page.next], context: context,
                                    limits: limits, cache: cache, render: render)
-        }
+        }.inLine(\.sheets)
     }
 
     enum Kind {
@@ -228,10 +229,6 @@ enum AgentRollView {
     static func reply(_ targets: [Target], kind: Kind, fields initialFields: AgentObject, context: AgentToolContext,
                       limits: AgentFrameView.Limits, cache: TileCache?,
                       render: @escaping AgentFrameLook.Render) async throws -> AgentToolResult {
-        guard !composing else { return AgentResultBuilder.RefusalAdvice.composingPreviews.result }
-        composing = true
-        defer { composing = false }
-
         let model = context.model
         guard let films = model.films else { return refusal(.notReady) }
         let stockVersion = model.stockVersion
@@ -262,7 +259,7 @@ enum AgentRollView {
                 try checkAccess(context)
                 try checkRenderInputs(films, stockVersion: stockVersion, context: context)
                 let frame = try references.resolve(reference, in: model)
-                let raw = try await AgentFrameLook.verify(frame.url, deadline: renderDeadline)
+                let raw = try await context.state.raws.verify(frame.url, deadline: renderDeadline)
                 try checkAccess(context)
                 guard raw.source == stamp, SourceStamp.of(target.frame.url) == stamp
                 else { throw AgentCode.sourceUnavailable }
@@ -339,8 +336,6 @@ enum AgentRollView {
         context.setReplyRelease { releaseError(context, sources: sources) }
         return AgentToolResult(fields: fields, pictures: [picture.jpeg])
     }
-
-    private static var composing = false
 
     private static func shortID(_ reference: AgentFrameReference, used: inout Set<String>) -> String {
         let key = reference.frameID.uuidString.replacingOccurrences(of: "-", with: "")

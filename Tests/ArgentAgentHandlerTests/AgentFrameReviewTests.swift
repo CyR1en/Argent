@@ -35,7 +35,8 @@ struct AgentFrameReviewTests {
             cursor = pages.last!.cursor
         } while cursor != .null
         #expect(pages.map(\.frames.count) == [2, 5, 4, 1])
-        #expect(pages.flatMap(\.frames) == whole.frames && pages.flatMap(\.groups) == whole.groups)
+        #expect(withoutRevisions(pages.flatMap(\.frames)) == withoutRevisions(whole.frames))
+        #expect(withoutRevisions(pages.flatMap(\.groups)) == withoutRevisions(whole.groups))
         let reads = await fixture.reads.frames
         #expect(Set(reads).count == 12 && reads.count == 12)
     }
@@ -52,7 +53,7 @@ struct AgentFrameReviewTests {
         #expect(await fixture.reads.frames.count == 6)
 
         let first = try await fixture.review(["only": .string("flagged"), "page_size": .integer(3)])
-        #expect(first.frames == Array(whole.frames.prefix(2)))
+        #expect(withoutRevisions(first.frames) == withoutRevisions(Array(whole.frames.prefix(2))))
         // A frame unflagged between the pages is gone from the next, and nothing after it is missed.
         fixture.model.setFlag(false, for: fixture.frames[2])
         let rest = try await fixture.review(["only": .string("flagged"), "cursor": first.cursor])
@@ -110,6 +111,16 @@ struct AgentFrameReviewTests {
         #expect(first.frames.count == 48 && first.groups.count == 1 && first.groups[0]["continues"] == .bool(true))
         let rest = try await fixture.review(["page_size": .integer(1), "cursor": first.cursor])
         #expect(rest.frames.count == 2 && rest.groups.map { $0["continues"] } == [.bool(false)] && rest.cursor == .null)
+    }
+
+    @Test func aRunOfLongNamesGoesOnOnTheNextPage() async throws {
+        let fixture = try await Fixture(prints: Array(repeating: 0, count: 50), suffix: String(repeating: "📷", count: 112))
+        defer { fixture.remove() }
+        let first = try await fixture.review(["page_size": .integer(48)])
+        let rest = try await fixture.review(["page_size": .integer(48), "cursor": first.cursor])
+        for page in [first, rest] { #expect(try agentTestTextBytes(page.fields) <= AgentCatalogue.resultTextMaximum) }
+        #expect((first.frames + rest.frames).map { $0["name"] } == fixture.frames.map { AgentResultBuilder.label($0.name) })
+        #expect((first.groups + rest.groups).map { $0["continues"] } == [.bool(true), .bool(false)] && rest.cursor == .null)
     }
 
     @Test func aGroupNamesItsSharpestFrameOnlyWhereItStandsOut() async throws {
@@ -496,7 +507,7 @@ extension AgentFrameReviewTests {
 
         static func name(_ index: Int) -> String { String(format: "DSC%05d", index + 1) }
 
-        init(prints: [Float], shutters: [UInt32]? = nil, seconds: [Int]? = nil) async throws {
+        init(prints: [Float], suffix: String = "", shutters: [UInt32]? = nil, seconds: [Int]? = nil) async throws {
             self.prints = prints
             blurs = Array(repeating: 0.5, count: prints.count)
             files = try AgentFixtureRoll.make()
@@ -512,14 +523,14 @@ extension AgentFrameReviewTests {
                     // The shutter's denominator lies before the aperture's two numbers.
                     let shutter = shutters?[index] ?? 250
                     raw.replaceSubrange((date - 12)..<(date - 8), with: withUnsafeBytes(of: shutter.littleEndian) { Data($0) })
-                    try raw.write(to: folder.appendingPathComponent(Self.name(index) + ".ARW"))
+                    try raw.write(to: folder.appendingPathComponent(Self.name(index) + suffix + ".ARW"))
                 }
                 model = agentFixtureModel(files)
                 model.measureFrame = { _ in .stopped }
                 await model.open(folder)
                 await model.manualRestoreTask?.value
                 frames = try #require(model.roll?.frames)
-                try #require(frames.map(\.name) == prints.indices.map(Self.name))
+                try #require(frames.map(\.name) == prints.indices.map { Self.name($0) + suffix })
             } catch {
                 try? files.remove()
                 throw error

@@ -63,7 +63,7 @@ enum AgentFrameComparison {
             }
             return try await AgentRollView.reply(targets, kind: .comparison, fields: ["mode": .string(mode.rawValue)],
                                                  context: context, limits: limits, cache: cache, render: render)
-        }
+        }.inLine(\.sheets)
     }
 
     private static func stockTargets(_ stocks: [AgentValue], for frame: Frame, exposure: Float?,

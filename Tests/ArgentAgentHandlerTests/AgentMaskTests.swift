@@ -880,8 +880,8 @@ struct AgentMaskTests {
         #expect(invert.code == .invalidArguments)
         #expect(fixture.model.masks(for: fixture.frame) == masks)
         #expect(try fixture.savedRecipe().manual?.adjustments.masks.masks == masks)
-        let stageTwo = try await fixture.call(.getFrame, ["frame": try fixture.reference().value], stage: .two)
-        let stageThree = try await fixture.call(.getFrame, ["frame": try fixture.reference().value])
+        let stageTwo = try await fixture.call(.getFrame, ["reference": try fixture.reference().value], stage: .two)
+        let stageThree = try await fixture.call(.getFrame, ["reference": try fixture.reference().value])
         guard case .array(let two) = stageTwo.fields["masks"], case .array(let three) = stageThree.fields["masks"] else {
             Issue.record("Expected mask lists at both stages"); return
         }
@@ -976,7 +976,7 @@ private final class MaskFixture {
 
     func readState() async throws -> AgentValue? {
         let reference = try #require(state.references.reference(for: frame, in: model))
-        let result = try await call(.getFrame, ["frame": reference.value])
+        let result = try await call(.getFrame, ["reference": reference.value])
         guard case .array(let masks) = result.fields["masks"] else { throw AgentCode.internalError }
         return try agentTestObject(masks.first)["state"]
     }

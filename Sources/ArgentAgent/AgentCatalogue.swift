@@ -61,6 +61,16 @@ public struct ToolSchema: Sendable {
         return copy
     }
 
+    /// What tools/list shows of this schema, without the 29 bytes it takes each object to say that other fields are refused. A host can
+    /// cut a long schema short: Codex 0.180.0 drops the descriptions of one over 5,000 bytes, then empties what lies three deep.
+    var listedOpen: Self {
+        if let short = listing.first { return short.listedOpen }
+        var keywords = keywords
+        keywords["additionalProperties"] = nil
+        return Self(keywords, properties: properties?.mapValues { ToolField($0.schema.listedOpen, stage: $0.stage, required: $0.required) },
+                    subschemas: subschemas.mapValues(\.listedOpen), alternatives: alternatives.mapValues { $0.map(\.listedOpen) })
+    }
+
     public func json(at stage: AgentStage) -> AgentObject { json(at: stage, listed: false) }
 
     /// The schema as tools/list shows it.
@@ -100,10 +110,12 @@ public struct ToolDescriptor: Sendable {
     public let outputSchema: ToolSchema
     public let example: ToolExample?
     public let laterForms: [ToolDescriptor]
+    /// Which fields go together, for a call that breaks a rule the list leaves out of the schema.
+    public let rule: String?
 
     public init(_ name: String, stage: AgentStage, description: String, readOnly: Bool,
                 inputSchema: ToolSchema = .object(), outputSchema: ToolSchema = .object(),
-                example: ToolExample? = nil, laterForms: [ToolDescriptor] = []) {
+                example: ToolExample? = nil, laterForms: [ToolDescriptor] = [], rule: String? = nil) {
         self.name = name
         self.stage = stage
         self.description = description
@@ -112,6 +124,7 @@ public struct ToolDescriptor: Sendable {
         self.outputSchema = outputSchema
         self.example = example
         self.laterForms = laterForms
+        self.rule = rule
     }
 
     package func form(at stage: AgentStage) -> ToolDescriptor {

@@ -45,7 +45,7 @@ enum AgentFrameView {
                 if refusal.rawSettling { fields["reason"] = .string("raw_settling") }
                 return AgentToolResult(fields: fields, code: refusal.code)
             }
-        }
+        }.inLine(\.views)
     }
 
     private struct Refusal: Error {
@@ -157,7 +157,7 @@ enum AgentFrameView {
         guard var reference = references.reference(for: frame, in: model), reference.openingID == context.openingID
         else { throw Refusal(code: .rollChanged, reference: options.reference) }
         if reference.revision == nil {
-            let verified = try await AgentFrameLook.verify(frame.url, deadline: context.deadline)
+            let verified = try await context.state.raws.verify(frame.url, deadline: context.deadline)
             try check(context, access: access)
             guard verified.source == source, SourceStamp.of(frame.url) == source
             else { throw Refusal(code: .sourceUnavailable, reference: reference) }

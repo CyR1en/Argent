@@ -9,9 +9,16 @@ package struct MCPValidation {
         var maximum: AgentValue? = nil
         var limit: AgentValue? = nil
         var namesForbiddenProperty = false
+        /// A frame's reference without the revision a write needs, as a read gives it while Argent has no digest of the raw.
+        var lacksFrameRevision = false
+        /// The tool's own rule, where the call as a whole is at fault.
+        var rule: String? = nil
 
         var result: AgentToolResult {
             let next: String = switch code {
+            case .invalidArguments where lacksFrameRevision:
+                "This reference has no revision. Read the frame again, then send the reference that read returns."
+            case .invalidArguments where rule != nil: rule ?? ""
             case .outOfRange: "Use a value within the range in the tool's input schema."
             case .tooLarge: "Send fewer or smaller values."
             default: "Use the fields and types in the tool's input schema."
@@ -164,6 +171,7 @@ package struct MCPValidation {
                                            one: Bool, field: String, depth: Int) throws {
         var matching = 0
         var argumentFailure: Violation?
+        var revisionFailure: Violation?
         var propertyFailure: Violation?
         for rule in rules {
             do {
@@ -174,6 +182,8 @@ package struct MCPValidation {
             } catch let violation as Violation {
                 if violation.code == .outOfRange || violation.code == .tooLarge {
                     argumentFailure = violation
+                } else if violation.lacksFrameRevision {
+                    revisionFailure = violation
                 } else if violation.namesForbiddenProperty,
                           propertyFailure.map({ violation.field < $0.field }) ?? true {
                     propertyFailure = violation
@@ -181,7 +191,7 @@ package struct MCPValidation {
             }
         }
         if matching != 1 {
-            throw (matching == 0 ? argumentFailure ?? propertyFailure : nil)
+            throw (matching == 0 ? argumentFailure ?? revisionFailure ?? propertyFailure : nil)
                 ?? Violation(code: .invalidArguments, field: field)
         }
     }
@@ -191,7 +201,8 @@ package struct MCPValidation {
         try spend(object.count)
         for name in schema["required"]?.array ?? [] {
             if let name = name.string, object[name] == nil {
-                throw Violation(code: .invalidArguments, field: field + "." + name)
+                throw Violation(code: .invalidArguments, field: field + "." + name,
+                                lacksFrameRevision: name == "revision" && object["frame_id"] != nil)
             }
         }
         try Self.checkCount(object.count, min: schema["minProperties"], max: schema["maxProperties"], field: field)

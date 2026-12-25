@@ -758,7 +758,7 @@ private struct RollLookFixture {
     func frameLabBalance(for frame: Frame) async throws -> AgentValue {
         let reference = try reference(for: frame)
         let result = try await AgentToolHandler.getFrame.run(
-            AgentCall(tool: "get_frame", arguments: ["frame": reference.value]),
+            AgentCall(tool: "get_frame", arguments: ["reference": reference.value]),
             context(checkAccess: { _ in })
         )
         let descriptor = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "get_frame" })

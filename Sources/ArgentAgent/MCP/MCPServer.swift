@@ -79,18 +79,25 @@ public struct MCPServer: Sendable {
 private extension MCPServer {
     actor Session {
         private static let maximumLine = 256 * 1024
-        private static let maximumWorkers = 8
+        /// The calls the app has at once. The rest wait here, where a call's time does not run yet, since the previews are made one
+        /// at a time.
+        private static let maximumWorkers = 4
+        private static let maximumCalls = 64
         private static let maximumPictureBytes = 2 * 1024 * 1024
         private static let maximumStructuredBytes = 256 * 1024
         private static let maximumFrame = 3 * 1024 * 1024
-        private static let maximumOutputBytes = 4 * 1024 * 1024
+        private static let maximumOutputBytes = maximumWorkers * maximumFrame
         private static let maximumOutputFrames = 64
 
         private struct ActiveCall {
-            let callID: UUID
+            let call: AgentCall
+            let clientName: String?
+            let era: MCPEra
             let token: MCPID?
             var lastProgress: Double?
             var lastProgressTime: ContinuousClock.Instant?
+
+            var callID: UUID { call.id }
         }
 
         private struct OutputFrame {
@@ -127,6 +134,8 @@ private extension MCPServer {
         private var inputLine = Data()
         private var discardingLine = false
         private var calls: [MCPID: ActiveCall] = [:]
+        /// The calls not started yet, in the order they came.
+        private var waiting: [MCPID] = []
         private var workers: [UUID: Task<Void, Never>] = [:]
         private var output: [OutputFrame] = []
         private var outputBytes = 0
@@ -246,8 +255,10 @@ private extension MCPServer {
                 let reason = message.params["reason"]
                 guard let id = MCPID(message.params["requestId"]), reason == nil || reason?.string != nil,
                       let call = calls.removeValue(forKey: id) else { return }
+                waiting.removeAll { $0 == id }
                 workers[call.callID]?.cancel()
                 discardOutput(for: call.callID)
+                startWaiting()
             default:
                 break
             }
@@ -262,33 +273,50 @@ private extension MCPServer {
             guard params["arguments"] == nil || arguments != nil else {
                 throw .invalidParams("Expected object arguments")
             }
-            if let violation = MCPValidation.validate(.object(arguments ?? [:]), against: schema) {
+            if var violation = MCPValidation.validate(.object(arguments ?? [:]), against: schema) {
+                let tool = server.tools.first { $0.name == name }
+                // The list shows a field that does not go with the others, so its name alone would say nothing.
+                let isListed = tool?.inputSchema.properties?["\(violation.field.dropFirst("arguments.".count))"] != nil
+                if violation.field == "arguments" || violation.namesForbiddenProperty && isListed { violation.rule = tool?.rule }
                 reply(violation.result, to: id, era: era)
                 return
             }
             if let token, calls.values.contains(where: { $0.token == token }) {
                 throw .invalidParams("Progress token is already in use")
             }
-            guard workers.count < Self.maximumWorkers, calls.count < Self.maximumWorkers else {
+            guard calls.count < Self.maximumCalls else {
                 reply(AgentToolResult(fields: ["next": .string("Wait for an in-flight Argent call to finish, then try again.")],
                                       code: .appBusy), to: id, era: era)
                 return
             }
 
-            let call = AgentCall(tool: name, arguments: arguments ?? [:])
-            calls[id] = ActiveCall(callID: call.id, token: token)
-            workers[call.id] = Task {
-                guard !Task.isCancelled else {
+            calls[id] = ActiveCall(call: AgentCall(tool: name, arguments: arguments ?? [:]), clientName: clientName, era: era, token: token)
+            waiting.append(id)
+            startWaiting()
+        }
+
+        /// Starts the calls there is a place for. A call keeps its place until its reply is written, so a host that reads slowly is
+        /// not owed more replies than the output holds.
+        private func startWaiting() {
+            while isReading, let id = waiting.first, workers.count < Self.maximumWorkers,
+                  calls.count - waiting.count < Self.maximumWorkers {
+                waiting.removeFirst()
+                guard let active = calls[id] else { continue }
+                let call = active.call
+                workers[call.id] = Task {
+                    defer { startWaiting() }
+                    guard !Task.isCancelled else {
+                        workers.removeValue(forKey: call.id)
+                        return
+                    }
+                    let result = await server.backend.call(call, clientName: active.clientName) { completed, total in
+                        await self.progress(id: id, callID: call.id, completed: completed, total: total)
+                    }
                     workers.removeValue(forKey: call.id)
-                    return
+                    guard calls[id]?.callID == call.id else { return }
+                    reply(result, to: id, era: active.era, callID: call.id)
+                    if result.code == .bridgeOutdated { beginDrain(keeping: call.id) }
                 }
-                let result = await server.backend.call(call, clientName: clientName) { completed, total in
-                    await self.progress(id: id, callID: call.id, completed: completed, total: total)
-                }
-                workers.removeValue(forKey: call.id)
-                guard calls[id]?.callID == call.id else { return }
-                reply(result, to: id, era: era, callID: call.id)
-                if result.code == .bridgeOutdated { beginDrain(keeping: call.id) }
             }
         }
 
@@ -405,6 +433,7 @@ private extension MCPServer {
                     outputBytes -= frame.bytes.count
                     if let id = frame.finalID, calls[id]?.callID == frame.callID {
                         calls.removeValue(forKey: id)
+                        startWaiting()
                     }
                 }
             }
@@ -428,6 +457,7 @@ private extension MCPServer {
                 discardOutput(for: call.callID)
                 calls.removeValue(forKey: id)
             }
+            waiting.removeAll()
             flush()
         }
 
@@ -437,6 +467,7 @@ private extension MCPServer {
             retryWrite = nil
             output.removeAll()
             calls.removeAll()
+            waiting.removeAll()
             for worker in workers.values { worker.cancel() }
         }
     }

@@ -209,6 +209,93 @@ struct AgentGeometryTests {
         #expect(fixture.model.manualAdjustments(for: frame).geometry == held)
     }
 
+    /// In the inspector the crop always has the ratio it is locked to, so later edits by hand keep its shape.
+    @Test func aCropOfAnotherShapeFreesTheRatioAndTheNextEditKeepsIt() async throws {
+        let fixture = try await openRollWithRawLayout()
+        defer { fixture.remove() }
+        let frame = try #require(fixture.frames.first { $0.name == "DSC00008" })
+        func send(_ patch: AgentObject) async throws -> GeometrySettings {
+            try requireApplied(await fixture.adjust([fixture.reference(frame)], ["geometry": .object(patch)]))
+            return fixture.model.manualAdjustments(for: frame).geometry
+        }
+        func shape(_ geometry: GeometrySettings) throws -> Double {
+            let size = try ResolvedGeometry(geometry, sourceWidth: 6000, sourceHeight: 4000)
+            return Double(size.outputWidth) / Double(size.outputHeight)
+        }
+
+        #expect(try await send(["crop": crop(x: 0.25, y: 0.25, width: 0.5, height: 0.5)]).aspectLock == .original)
+        #expect(try await send(["crop": crop(x: 0.25, y: 0.25, width: 0.533, height: 0.53)]).aspectLock == .original)
+        let portrait = try await send(["crop": crop(x: 0.3, y: 0, width: 0.4, height: 1)])
+        #expect(portrait.aspectLock == .free)
+        #expect(try shape(portrait) == 0.6)
+        let corrected = try await send(["perspective": .object(["vertical": .number(3)])])
+        #expect(corrected.aspectLock == .free && corrected.crop != portrait.crop)
+        #expect(abs(try shape(corrected) - 0.6) < 1e-3)
+        let whole = try await send(["crop": crop(x: 0, y: 0, width: 1, height: 1), "constrain_to_image": .bool(false),
+                                    "perspective": .object(["vertical": .number(0)])])
+        #expect(whole.settingConstrainToImage(true) == .identity)
+        #expect(try await send(["constrain_to_image": .bool(true)]) == .identity)
+
+        #expect(try await send(["crop": crop(x: 0.3, y: 0.3, width: 0.4, height: 0.4), "aspect_lock": .string("4:5")]).aspectLock == .fourByFive)
+        // 4:5 of this picture, as near as two decimals come to it.
+        #expect(try await send(["crop": crop(x: 0.3, y: 0.3, width: 0.29, height: 0.55)]).aspectLock == .fourByFive)
+        #expect(try await send(["crop": crop(x: 0.3, y: 0.3, width: 0.4, height: 0.6)]).aspectLock == .free)
+    }
+
+    @Test(arguments: [false, true])
+    func aRatioAloneReshapesTheCropAsTheInspectorDoes(turned: Bool) async throws {
+        let agent = try await openRollWithRawLayout(), hand = try await openRollWithRawLayout()
+        defer { agent.remove(); hand.remove() }
+        let frame = try #require(agent.frames.first { $0.name == "DSC00008" })
+        let inspected = try #require(hand.frames.first { $0.name == "DSC00008" })
+        try await hand.openInspector(on: inspected)
+        var start: AgentObject = ["crop": crop(x: 0.1, y: 0.2, width: 0.6, height: 0.6), "straighten": .number(4)]
+        if turned { start["quarter_turns"] = .integer(1) }
+        for (fixture, frame) in [(agent, frame), (hand, inspected)] {
+            try requireApplied(await fixture.adjust([fixture.reference(frame)], ["geometry": .object(start)]))
+        }
+
+        let ratios: [(String, GeometrySettings.AspectRatio)] = [
+            ("4:5", .fourByFive), ("16:9", .custom(width: 16, height: 9)), ("free", .free), ("1:1", .custom(width: 1, height: 1)), ("original", .original),
+        ]
+        for (name, ratio) in ratios {
+            try requireApplied(await agent.adjust([agent.reference(frame)], ["geometry": .object(["aspect_lock": .string(name)])]))
+            hand.model.setCropAspectLock(ratio, for: inspected)
+            #expect(hand.model.cropEditor.validationMessage == nil)
+            let made = agent.model.manualAdjustments(for: frame).geometry
+            #expect(made == hand.model.geometrySettings(for: inspected) && made.aspectLock == ratio, "\(name)")
+        }
+        let held = agent.model.manualAdjustments(for: frame).geometry
+        let thin = try agent.outcomes(await agent.adjust([agent.reference(frame)], ["geometry": .object(["aspect_lock": .string("90:1")])]))[0]
+        #expect(thin["code"] == .string("invalid_arguments") && thin["field"] == .string("arguments.geometry.aspect_lock"))
+        #expect(thin["next"] == .string(AgentResultBuilder.RefusalAdvice.cropShapeDoesNotFit.rawValue))
+        #expect(agent.model.manualAdjustments(for: frame).geometry == held)
+    }
+
+    /// A straightened crop remembers the framing it came from, and by hand both controls go back to that.
+    @Test(arguments: ["1:1", "4:5", "free"])
+    func aRatioSentWithAnAngleIsTheTwoMadeByHand(name: String) async throws {
+        let agent = try await openRollWithRawLayout(), hand = try await openRollWithRawLayout()
+        defer { agent.remove(); hand.remove() }
+        let frame = try #require(agent.frames.first { $0.name == "DSC00008" })
+        let inspected = try #require(hand.frames.first { $0.name == "DSC00008" })
+        try await hand.openInspector(on: inspected)
+        let ratio = try #require(AgentGeometryCodec.parseAspectLock(name))
+        for (fixture, frame) in [(agent, frame), (hand, inspected)] {
+            try requireApplied(await fixture.adjust([fixture.reference(frame)], ["geometry": .object(["straighten": .number(5)])]))
+        }
+
+        for angle in [Float(0), 2] {
+            try requireApplied(await agent.adjust([agent.reference(frame)], ["geometry": .object([
+                "straighten": .number(Double(angle)), "aspect_lock": .string(name),
+            ])]))
+            hand.model.moveGeometrySlider(.straighten, to: angle, for: inspected)
+            hand.model.setCropAspectLock(ratio, for: inspected)
+            #expect(hand.model.cropEditor.validationMessage == nil)
+            #expect(agent.model.manualAdjustments(for: frame).geometry == hand.model.geometrySettings(for: inspected), "\(angle)")
+        }
+    }
+
     @Test func cropOnlyEditCannotExtendPastCommittedStraighten() async throws {
         let fixture = try await openRollWithRawLayout()
         defer { fixture.remove() }
@@ -659,7 +746,7 @@ struct AgentGeometryTests {
 
     private func readFrame(_ frame: Frame, in fixture: BatchEditFixture) async throws -> AgentObject {
         let reference = try #require(fixture.state.references.reference(for: frame, in: fixture.model))
-        let result = try await run(.getFrame, ["frame": reference.value], in: fixture)
+        let result = try await run(.getFrame, ["reference": reference.value], in: fixture)
         try #require(result.code == nil)
         return result.fields
     }

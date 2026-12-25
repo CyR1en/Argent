@@ -21,19 +21,92 @@ struct CatalogueOrderTests {
         }
         let short = [("adjust_frames", ["curves", "blue"], ["curves", "tone"]), ("adjust_frames", ["light_offset"], nil),
                      ("adjust_frames", ["presence_offset"], nil), ("adjust_frames", ["balance_offset"], nil),
+                     ("adjust_frames", ["geometry", "perspective"], nil),
+                     ("adjust_frames", ["lens", "defringe", "green_hue"], ["lens", "defringe", "purple_hue"]),
                      ("view_frame", ["try_settings", "geometry"], nil), ("view_frame", ["try_settings", "light"], nil)]
             as [(String, [String], [String]?)]
         for (name, path, like) in short {
             let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == name })
             let listed = try child(tool.inputSchema.listedJSON(at: .two), path), whole = try child(tool.inputSchema.json(at: .two), path)
             #expect(listed["type"] == .string("object") && listed["properties"] == nil && whole["properties"] != nil)
-            if let like { #expect(try child(tool.inputSchema.listedJSON(at: .two), like) == whole) }
+            if let like {
+                let shape = open(.object(try child(tool.inputSchema.listedJSON(at: .two), like)))
+                #expect(shape.object?.filter { $0.key != "description" } == open(.object(whole)).object?.filter { $0.key != "description" })
+            }
             let unknown = path.reversed().reduce(AgentValue.object(["other": .integer(1)])) { .object([$1: $0]) }
             var arguments = try #require(unknown.object)
             if name == "adjust_frames" { arguments["references"] = tool.example?.arguments["references"] }
             let issue = MCPValidation.validate(.object(arguments), against: tool.inputSchema.json(at: .two))
-            #expect(issue?.field == "arguments.\(path.joined(separator: ".")).other")
+            if path.last != "green_hue" { #expect(issue?.field == "arguments.\(path.joined(separator: ".")).other") }
+            #expect(issue?.field.hasPrefix("arguments.\(path.joined(separator: "."))") == true)
         }
+
+        let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" })
+        let point: AgentValue = .object(["x": .number(0.1), "y": .number(0.1)]), line: AgentObject = ["axis": .string("vertical"), "start": point]
+        for warp in [["quad": .object(["top_left": point])], ["guided_lines": .array([.object(line), .object(line)])]] as [AgentObject] {
+            let arguments: AgentObject = ["references": try #require(tool.example?.arguments["references"]), "geometry": .object(warp)]
+            let issue = MCPValidation.validate(.object(arguments), against: tool.inputSchema.json(at: .two))
+            #expect(issue?.field.hasPrefix("arguments.geometry.\(warp.keys.first ?? "")") == true, "\(issue?.field ?? "accepted")")
+        }
+
+        let looks = try [tool.inputSchema.listedJSON(at: .two), tool.inputSchema.json(at: .two)].map { try child($0, ["look"]) }
+        let values: [(String, [AgentValue], [AgentValue])] = [
+            ("stock", [.object(["id": .string("a"), "revision": .string(String(repeating: "a", count: 64))])], [.string("a"), .object(["id": .string("a")])]),
+            ("rated_at", [.integer(-2), .integer(1)], [.integer(2), .number(0.5)]), ("halation", [.integer(200)], [.integer(201), .bool(true)]),
+            ("lab_balance", [.string("auto"), .string("cool")], [.string("print"), .integer(1)]),
+            ("grain", [.string("natural"), .string("off")], [.string("on")]), ("paper_grade", [.integer(-1), .integer(5)], [.integer(6)]),
+            ("monochrome_filter", [.string("none"), .string("red")], [.string("green")]),
+        ]
+        #expect(Set(values.map(\.0)) == Set(looks[1]["properties"]?.object?.keys.map { $0 } ?? []))
+        for (field, taken, refused) in values {
+            for look in looks {
+                for value in taken + [.null] { #expect(MCPValidation.validate(.object([field: value]), against: look) == nil, "\(field) \(value)") }
+                for value in refused { #expect(MCPValidation.validate(.object([field: value]), against: look) != nil, "\(field) \(value)") }
+            }
+        }
+    }
+
+    /// Codex 0.180.0 shows its model what a oneOf at the top of a schema holds and none of the fields beside it. In a schema of over 5,000
+    /// bytes it drops every description, then empties what lies three deep. It counts the keywords below alone.
+    @Test func aHostPassesOnEveryDescription() throws {
+        func kept(_ schema: AgentValue) -> AgentValue {
+            guard var fields = schema.object else { return schema }
+            fields = fields.filter { ["$ref", "type", "description", "enum", "items", "minItems", "properties", "required",
+                                      "additionalProperties", "anyOf", "oneOf", "allOf"].contains($0.key) }
+            fields["items"] = fields["items"].map(kept)
+            fields["properties"] = fields["properties"]?.object.map { .object($0.mapValues(kept)) }
+            for name in ["anyOf", "oneOf", "allOf"] { fields[name] = fields[name]?.array.map { .array($0.map(kept)) } }
+            if (fields["type"]?.array ?? [fields["type"] ?? .null]).contains(.string("object")), fields["properties"] == nil {
+                fields["properties"] = .object([:])
+            }
+            return .object(fields)
+        }
+        /// Codex's newer models read the schema as TypeScript, which has a comment for a property and none for an array's items.
+        func describesItems(_ schema: AgentValue) -> Bool {
+            if let fields = schema.object { return fields["items"]?.object?["description"]?.string != nil || fields.values.contains(where: describesItems) }
+            return schema.array?.contains(where: describesItems) ?? false
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        for tool in AgentCatalogue.tools(at: .three) {
+            let listed = tool.inputSchema.listedJSON(at: .three), whole = tool.inputSchema.json(at: .three)
+            #expect(!describesItems(.object(listed)), "\(tool.name)")
+            #expect(listed["type"] == .string("object") && ["oneOf", "anyOf", "allOf"].allSatisfy { listed[$0] == nil }, "\(tool.name)")
+            let bytes = try encoder.encode(kept(.object(listed))).count
+            #expect(bytes <= 5_000, "\(tool.name) \(bytes)")
+            #expect((whole["oneOf"] == nil) == (tool.rule == nil), "\(tool.name)")
+            for rule in whole["oneOf"]?.array ?? [] {
+                for case .string(let field) in rule.object?["required"]?.array ?? [] where field != "kind" {
+                    #expect(tool.description.contains(field), "\(tool.name) \(field)")
+                }
+            }
+        }
+    }
+
+    /// The list leaves it to the check to refuse other fields inside a long schema.
+    private func open(_ value: AgentValue) -> AgentValue {
+        if let fields = value.object { return .object(fields.filter { $0.key != "additionalProperties" }.mapValues(open)) }
+        return value.array.map { .array($0.map(open)) } ?? value
     }
 
     @Test func aSchemaTheListPointsElsewhereIsTheSameShapeThere() throws {
@@ -55,7 +128,7 @@ struct CatalogueOrderTests {
             for tool in AgentCatalogue.tools(at: stage) {
                 let listed = tool.inputSchema.listedJSON(at: stage), whole = tool.inputSchema.json(at: stage)
                 for (pointer, shape) in pointers(.object(listed), .object(whole)) {
-                    #expect(try value(listed, at: pointer) == shape, "\(tool.name) \(pointer)")
+                    #expect(try open(value(listed, at: pointer)) == open(shape), "\(tool.name) \(pointer)")
                     tools.insert(tool.name)
                 }
             }
@@ -152,8 +225,8 @@ struct CatalogueOrderTests {
         let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "adjust_frames" })
         let schema = tool.inputSchema.json(at: .two), listed = tool.inputSchema.listedJSON(at: .two)
         #expect(listed["properties"]?.object?["edits"] == (try JSONDecoder().decode(AgentValue.self, from: Data("""
-        {"type":"array","minItems":1,"maxItems":36,"items":{"type":"object","description":"Takes this tool's edit groups.",
-         "required":["reference"],"properties":{"reference":{"$ref":"#/properties/reference"}}}}
+        {"type":"array","minItems":1,"maxItems":36,"description":"Each entry takes this tool's edit groups beside its reference.",
+         "items":{"type":"object","required":["reference"],"properties":{"reference":{"$ref":"#/properties/reference"}}}}
         """.utf8))))
         let whole = try #require(schema["properties"]?.object)
         let entry = try #require(whole["edits"]?.object?["items"]?.object)

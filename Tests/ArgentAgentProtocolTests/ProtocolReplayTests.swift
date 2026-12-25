@@ -142,16 +142,120 @@ extension ProtocolReplayTests {
         }
     }
 
-    @Test func admissionLimitReportsAppBusy() async throws {
-        let server = MCPServer(backend: ReplayBackend(), version: "1.0", stage: .one, tools: [ReplayBackend.tool])
-        try await withWire(server) { wire in
-            let requests = (1...9).map { call(id: Int64($0), mode: "before") }
-            try await wire.sendBatch(requests, era: .modern)
+    /// A host sends the calls of one message together, which can be a look at each frame of a long run.
+    @Test func callsBeyondFourWaitTheirTurn() async throws {
+        let backend = HeldBackend()
+        try await withWire(MCPServer(backend: backend, version: "1.0", stage: .one, tools: [ReplayBackend.tool])) { wire in
+            try await wire.sendBatch((1...14).map { call(id: $0, mode: "read") }, era: .modern)
+            try await backend.waitForStarts(4)
+            #expect(try await wire.read(timeout: .milliseconds(50)) == .timeout)
+            for id in 1...14 as ClosedRange<Int64> {
+                await backend.finish(id)
+                let response = try await wire.response()
+                #expect(response["id"] == .integer(id) && response["result"]?.object?["isError"] == .bool(false))
+                try await backend.waitForStarts(min(14, 4 + Int(id)))
+            }
+            let started = await backend.started
+            #expect(Set(started.prefix(4)) == Set(1...4) && Array(started.dropFirst(4)) == Array(5...14))
+            #expect(await backend.mostAtOnce == 4)
+        }
+    }
+
+    @Test func aWaitingCallGivenUpIsNeverStarted() async throws {
+        let backend = HeldBackend()
+        try await withWire(MCPServer(backend: backend, version: "1.0", stage: .one, tools: [ReplayBackend.tool])) { wire in
+            try await wire.sendBatch((1...7).map { call(id: $0, mode: "read") }, era: .modern)
+            try await backend.waitForStarts(4)
+            try await wire.send(["method": .string("notifications/cancelled"), "params": .object(["requestId": .integer(5)])], era: .modern)
+            // Lines are taken in order, so a reply to the next one shows that the cancellation was.
+            try await wire.send(["method": .string("tools/list"), "id": .integer(100), "params": .object(["_meta": .string("$modern")])], era: .modern)
+            #expect(try await wire.response()["id"] == .integer(100))
+            for id in [1, 2, 3, 4, 6, 7] as [Int64] {
+                await backend.finish(id)
+                #expect(try await wire.response()["id"] == .integer(id))
+            }
+            #expect(await !backend.started.contains(5))
+
+            // A call started before is given up too, and its place goes to the next in line.
+            try await wire.sendBatch((21...26).map { call(id: $0, mode: "read") }, era: .modern)
+            try await backend.waitForStarts(10)
+            try await wire.send(["method": .string("notifications/cancelled"), "params": .object(["requestId": .integer(21)])], era: .modern)
+            try await backend.waitForStarts(11)
+            #expect(await backend.started.last == 25)
+            try await wire.closeInput()
+            #expect(try await wire.read() == .eof)
+            #expect(await backend.started.last == 25, "a call still waiting when the host leaves is not started")
+        }
+    }
+
+    @Test func moreCallsThanCanWaitReportAppBusy() async throws {
+        let backend = HeldBackend()
+        try await withWire(MCPServer(backend: backend, version: "1.0", stage: .one, tools: [ReplayBackend.tool])) { wire in
+            try await wire.sendBatch((1...65).map { call(id: $0, mode: "read") }, era: .modern)
             let response = try await wire.response()
-            #expect(response["id"] == .integer(9))
+            #expect(response["id"] == .integer(65))
             let result = try #require(response["result"]?.object)
             #expect(result["isError"] == .bool(true))
             #expect(result["structuredContent"]?.object?["code"] == .string("app_busy"))
+        }
+    }
+
+    /// The list leaves both tools' rules out, so a call that breaks one is told it in words.
+    @Test func aCallWhoseFieldsDoNotGoTogetherIsToldWhichDo() async throws {
+        let frame = try #require(AgentCatalogue.addMask.example?.arguments["reference"]), point = AgentValue.object(["x": .number(0.5), "y": .number(0.2)])
+        let light = AgentValue.object(["exposure": .number(0.2)]), look = AgentValue.object(["grain": .string("off")])
+        let calls: [(String, AgentObject)] = [
+            ("adjust_frames", ["light": light]), ("adjust_frames", ["reference": frame]), ("adjust_frames", ["reference": frame, "look": look]),
+            ("adjust_frames", ["references": .array([frame])]), ("adjust_frames", ["reference": frame, "light_offset": light]),
+            ("adjust_frames", ["references": .array([frame]), "edits": .array([.object(["reference": frame, "light": light])])]),
+            ("add_mask", ["reference": frame, "kind": .string("linear"), "full": point]), ("add_mask", ["reference": frame, "kind": .string("linear")]),
+            ("add_mask", ["reference": frame, "kind": .string("radial"), "full": point, "zero": point]), ("add_mask", ["reference": frame]),
+        ]
+        try await withWire(MCPServer(backend: ReplayBackend(), version: "1.0", stage: .three)) { wire in
+            func refusal(_ name: String, _ arguments: AgentObject) async throws -> AgentObject {
+                try await wire.send(["method": .string("tools/call"), "id": .integer(1), "params": .object([
+                    "name": .string(name), "arguments": .object(arguments), "_meta": .string("$modern"),
+                ])], era: .modern)
+                return try #require(await wire.response()["result"]?.object?["structuredContent"]?.object)
+            }
+            for (name, arguments) in calls {
+                let rule = try #require(AgentCatalogue.tools(at: .three).first { $0.name == name }?.rule)
+                let fields = try await refusal(name, arguments)
+                #expect(fields == ["code": .string("invalid_arguments"), "field": .string("arguments"), "next": .string(rule)], "\(arguments.keys.sorted())")
+            }
+            // The listed schema shows a field that this kind of mask does not take, so naming it alone would say nothing.
+            let kinds: [(String, AgentObject)] = [("feather", ["kind": .string("linear"), "full": point, "zero": point, "feather": .integer(20)]),
+                                                  ("full", ["kind": .string("sky"), "full": point])]
+            for (field, arguments) in kinds {
+                let fields = try await refusal("add_mask", arguments.merging(["reference": frame]) { _, new in new })
+                #expect(fields["field"] == .string("arguments.\(field)"))
+                #expect(fields["next"] == AgentCatalogue.addMask.rule.map(AgentValue.string))
+            }
+            let unknown: [(String, AgentObject)] = [("light.brightness", ["reference": frame, "light": .object(["brightness": .integer(1)])]),
+                                                    ("sharpness", ["references": .array([frame]), "light": light, "sharpness": .integer(3)])]
+            for (field, arguments) in unknown {
+                let fields = try await refusal("adjust_frames", arguments)
+                #expect(fields["field"] == .string("arguments.\(field)"))
+                #expect(fields["next"] == .string("Use the fields and types in the tool's input schema."))
+            }
+        }
+    }
+
+    /// Four pictures that nobody reads for a while are more than the pipe takes. The bridge holds them all and starts no other call.
+    @Test func aHostThatReadsLateGetsEveryPicture() async throws {
+        let backend = ReplayBackend()
+        try await withWire(MCPServer(backend: backend, version: "1.0", stage: .one, tools: [ReplayBackend.tool])) { wire in
+            try await wire.sendBatch((1...10).map { call(id: $0, mode: "bulk") }, era: .modern)
+            try await backend.waitForAdmissions(4)
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(await backend.admissions == 4)
+            var ids: Set<Int64> = []
+            for _ in 1...10 {
+                let response = try await wire.response()
+                #expect(response["result"]?.object?["isError"] == .bool(false))
+                if case .integer(let id)? = response["id"] { ids.insert(id) }
+            }
+            #expect(ids == Set(1...10))
         }
     }
 
@@ -214,7 +318,7 @@ extension ProtocolReplayTests {
         var meta = modernMeta.object ?? [:]
         meta["progressToken"] = token.map(AgentValue.string)
         return ["method": .string("tools/call"), "id": .integer(id), "params": .object([
-            "name": .string("fixture"), "arguments": .object(["mode": .string(mode)]), "_meta": .object(meta),
+            "name": .string("fixture"), "arguments": .object(["mode": .string(mode), "items": .array([.integer(id)])]), "_meta": .object(meta),
         ])]
     }
 }
@@ -275,6 +379,38 @@ private struct ExampleReplayBackend: AgentBackend {
     }
 }
 
+/// Holds each call until it is let go, and keeps the order the calls started in.
+private actor HeldBackend: AgentBackend {
+    private(set) var started: [Int64] = []
+    private(set) var mostAtOnce = 0
+    private var held: [Int64: CheckedContinuation<Void, Never>] = [:]
+
+    func call(_ call: AgentCall, clientName: String?,
+              progress: @escaping @Sendable (Double, Double?) async -> Void) async -> AgentToolResult {
+        guard case .integer(let id)? = call.arguments["items"]?.array?.first else { return AgentToolResult(code: .internalError) }
+        started.append(id)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation {
+                held[id] = $0
+                mostAtOnce = max(mostAtOnce, held.count)
+            }
+        } onCancel: {
+            Task { await self.finish(id) }
+        }
+        return AgentToolResult()
+    }
+
+    func finish(_ id: Int64) { held.removeValue(forKey: id)?.resume() }
+
+    func waitForStarts(_ count: Int) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while started.count < count {
+            if ContinuousClock.now >= deadline { throw ReplayWire.Failure.io }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+}
+
 private actor ReplayBackend: AgentBackend {
     static let tool: ToolDescriptor = {
         let count = ToolField(ToolSchema(["type": .string("integer")]), stage: .one, required: true)
@@ -296,7 +432,7 @@ private actor ReplayBackend: AgentBackend {
                                      outputSchema: .object(["admissions": count, "client": client, "writes": count]))
     }()
     private var writes: Int64 = 0
-    private var admissions: Int64 = 0
+    private(set) var admissions: Int64 = 0
 
     func waitForAdmissions(_ count: Int64) async throws {
         let deadline = ContinuousClock.now + .seconds(3)

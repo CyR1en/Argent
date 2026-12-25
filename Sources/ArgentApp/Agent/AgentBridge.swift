@@ -20,7 +20,11 @@ actor AgentBridge: AgentBackend {
     private var startup: Task<Void, Never>?
     private var connection: ChannelConnection?
     private var reader: Task<Void, Never>?
+    /// Why access ended, when no later call may ask for it again. After a change of roll `status` may, once the host has been told.
     private var ended: AgentCode?
+    private var toldRollChanged: ContinuousClock.Instant?
+    /// How the last connection ended, or the last try at one, where a later call may start another.
+    private var lost: (code: AgentCode, at: ContinuousClock.Instant)?
     private var pending: [UUID: Pending] = [:]
 
     init(switchFile: AgentSwitchFile, socketPath: String, stamp: BuildStamp = .current,
@@ -38,12 +42,26 @@ actor AgentBridge: AgentBackend {
     func call(_ call: AgentCall, clientName: String?,
               progress: @escaping @Sendable (Double, Double?) async -> Void) async -> AgentToolResult {
         guard !Task.isCancelled else { return AgentResultBuilder.error(.notAllowed) }
+        // The person may have just quit Argent or turned agents off. A call from before that, which waited for a place, neither starts
+        // Argent again nor knocks.
+        if let lost, call.came < lost.at { return AgentResultBuilder.error(lost.code) }
+        // Nor does one from before the host heard of another roll ask about that roll or reach it.
+        if let toldRollChanged, call.came < toldRollChanged { return AgentResultBuilder.error(.rollChanged) }
         guard switchFile.isEnabled else {
-            knock()
-            endConnection(because: .agentsOff, terminal: connection != nil)
+            // The app ends an open connection itself, and its reason may be the person's Not Now.
+            if connection == nil {
+                knock()
+                endConnection(because: .agentsOff)
+            }
             return AgentResultBuilder.error(.agentsOff)
         }
-        if let ended { return AgentResultBuilder.error(ended == .agentsOff ? .notAllowed : ended) }
+        if let ended {
+            guard toldRollChanged != nil, call.tool == "status" else {
+                if ended == .rollChanged, toldRollChanged == nil { toldRollChanged = .now }
+                return AgentResultBuilder.error(ended)
+            }
+            self.ended = nil
+        }
 
         return await withTaskCancellationHandler {
             await withCheckedContinuation { result in
@@ -121,11 +139,9 @@ actor AgentBridge: AgentBackend {
                 return true
             } catch is CancellationError {
                 return false
-            } catch ChannelSocketError.releaseRefused {
-                if connection === channel {
-                    knock()
-                    endConnection(because: .agentsOff, terminal: true)
-                }
+            } catch ChannelSocketError.peerClosed, ChannelSocketError.releaseRefused {
+                // The app says why it ended the connection, or is about to.
+                return false
             } catch {
                 if connection === channel { endConnection(because: .appUnreachable) }
             }
@@ -139,6 +155,7 @@ actor AgentBridge: AgentBackend {
             send.cancel()
             if await send.value {
                 do { try await connection.send(.cancel(id: id)) }
+                catch ChannelSocketError.peerClosed {}
                 catch { connection.close() }
             }
         } else if pending.isEmpty {
@@ -156,11 +173,8 @@ actor AgentBridge: AgentBackend {
                 case .progress(let id, let completed, let total):
                     await pending[id]?.progress(completed, total)
                 case .reply(let id, let fields, let code, _):
-                    guard switchFile.isEnabled else {
-                        knock()
-                        reason = .agentsOff
-                        break readPackets
-                    }
+                    // Withheld once agents are off. The app's ending, just behind it, answers the call.
+                    guard switchFile.isEnabled else { continue }
                     let reply = AgentToolResult(fields: fields, code: code, pictures: packet.pictures)
                     pending.removeValue(forKey: id)?.result.resume(returning: reply)
                 case .accessEnded(let code):
@@ -173,11 +187,16 @@ actor AgentBridge: AgentBackend {
         } catch {
             reason = .appUnreachable
         }
-        if connection === channel { endConnection(because: reason, terminal: reason != .appUnreachable) }
+        if connection === channel { endConnection(because: reason, terminal: reason != .appUnreachable && reason != .agentsOff) }
     }
 
     private func endConnection(because code: AgentCode, terminal: Bool = false, report: Bool = true) {
-        if terminal { ended = code }
+        if terminal {
+            ended = code
+            toldRollChanged = code == .rollChanged && !pending.isEmpty ? .now : nil
+        } else {
+            lost = (code, .now)
+        }
         if report { log(code.rawValue) }
         startup?.cancel()
         startup = nil

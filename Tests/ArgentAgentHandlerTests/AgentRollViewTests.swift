@@ -97,6 +97,16 @@ struct AgentRollViewTests {
         #expect(last.count == 1 && next.fields["next_cursor"] == .null)
     }
 
+    @Test func aSheetOfLongNamesHasFewerTilesAndTheNextGoesOnFromIt() async throws {
+        let fixture = try await Fixture(count: 56, suffix: String(repeating: "📷", count: 112))
+        defer { fixture.remove() }
+        let page = try await fixture.run("view_roll", ["page_size": .integer(48)])
+        let next = try await fixture.run("view_roll", ["page_size": .integer(48), "cursor": #require(page.fields["next_cursor"])])
+        for reply in [page, next] { #expect(try agentTestTextBytes(reply.fields) <= AgentCatalogue.resultTextMaximum) }
+        let tiles = try photoMap(page, key: "tiles") + photoMap(next, key: "tiles")
+        #expect(tiles.map { $0["name"] } == fixture.frames.map { AgentResultBuilder.label($0.name) } && next.fields["next_cursor"] == .null)
+    }
+
     @Test func measuresTheUnlabelledTileAndMarksNeutralWithOneReferencePerName() async throws {
         let fixture = try await Fixture(duplicates: true, measured: false)
         defer { fixture.remove() }
@@ -314,6 +324,12 @@ struct AgentRollViewTests {
                 #expect(result.code == nil && result.pictures.count == 1)
             }
             #expect(renders == 4)
+            for call in calls {
+                let late = AgentToolHandler(call.tool) { _, _ in throw AgentCode.appBusy }
+                let result = try #require(await service.dispatch(call, from: connection, stage: .two, handler: late))
+                #expect(result.code == .appBusy)
+                #expect(result.fields["next"] == .string("Argent is preparing other previews. Wait for them to finish, then try again."))
+            }
         } catch {
             await service.stop()
             throw error
@@ -321,7 +337,7 @@ struct AgentRollViewTests {
         await service.stop()
     }
 
-    @Test func aSecondSheetNamesTheCompositionInProgress() async throws {
+    @Test func aComparisonWaitsForTheSheetBeforeIt() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
         let entered = AsyncStream<Void>.makeStream()
@@ -341,11 +357,20 @@ struct AgentRollViewTests {
         }
         var admission = entered.stream.makeAsyncIterator()
         try #require(await admission.next() != nil)
-        let blocked = try await fixture.run("view_roll", ["page_size": .integer(1)])
-        #expect(blocked.code == .appBusy && blocked.pictures.isEmpty)
-        #expect(blocked.fields["next"] == .string("Argent is composing another contact sheet or comparison. Wait for it to finish, then send the call again."))
+        var renders = 0
+        let reference = try fixture.reference(fixture.frames[0]).value
+        let second = Task {
+            try await fixture.run("compare_frames", ["reference": reference, "mode": .string("starting_point")]) { _, request in
+                renders += 1
+                return try fixture.render(request)
+            }
+        }
+        defer { second.cancel() }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(renders == 0)
         release.continuation.finish()
-        #expect(try await first.value.pictures.count == 1)
+        let sheet = try await first.value, comparison = try await second.value
+        #expect(sheet.pictures.count == 1 && comparison.code == nil && comparison.pictures.count == 1 && renders == 2)
     }
 
     @Test func previewConsentAndEveryRawAreCheckedAtRelease() async throws {
@@ -631,7 +656,7 @@ struct AgentRollViewTests {
         var previews = true
         var release: AgentReplyRelease?
 
-        init(count: Int = 8, duplicates: Bool = false, measured: Bool = true, extraStocks: Bool = false,
+        init(count: Int = 8, suffix: String = "", duplicates: Bool = false, measured: Bool = true, extraStocks: Bool = false,
              raw: URL? = nil) async throws {
             files = try AgentFixtureRoll.make()
             do {
@@ -640,7 +665,7 @@ struct AgentRollViewTests {
                 if raw != nil { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
                 for index in (raw == nil ? 8 : 0)..<count {
                     let source = raw ?? files.roll.appendingPathComponent("DSC00001.ARW")
-                    let name = String(format: "DSC%05d.ARW", index + 1)
+                    let name = String(format: "DSC%05d", index + 1) + suffix + ".ARW"
                     try FileManager.default.copyItem(at: source, to: folder.appendingPathComponent(name))
                 }
                 if raw != nil { try await Task.sleep(for: .milliseconds(2100)) }

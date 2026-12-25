@@ -53,7 +53,7 @@ tests = list(ET.parse(report).iter("testcase"))
 required = {
     "recordedExchanges", "cataloguesMatchTheStage", "wireIDsRetainTheirTypeAndStringBytes",
     "boundedValidationUsesLocalReferencesAndStageFields", "validationAppliesArrayStringAndCombinationRules",
-    "backpressureKeepsFramesWholeAndDropsCancelledReplies", "admissionLimitReportsAppBusy",
+    "backpressureKeepsFramesWholeAndDropsCancelledReplies", "moreCallsThanCanWaitReportAppBusy",
     "clientCapabilitiesMatchTheReleasedShapes", "fixtureExampleRepliesFitToolSchema",
     "fixtureExamplesRejectMissingOrInvalidValues", "catalogueExamplesFitTheWire",
 }

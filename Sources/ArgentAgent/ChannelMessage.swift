@@ -55,12 +55,18 @@ public struct AgentCall: Codable, Equatable, Sendable {
     public let id: UUID
     public let tool: String
     public let arguments: AgentObject
+    /// When this process first had the call. The channel does not carry it.
+    public private(set) var came = ContinuousClock.now
+
+    private enum CodingKeys: CodingKey { case id, tool, arguments }
 
     public init(id: UUID = UUID(), tool: String, arguments: AgentObject = [:]) {
         self.id = id
         self.tool = tool
         self.arguments = arguments
     }
+
+    public static func == (a: Self, b: Self) -> Bool { a.id == b.id && a.tool == b.tool && a.arguments == b.arguments }
 }
 
 public struct AgentToolResult: Sendable {

@@ -36,6 +36,9 @@ public enum AgentLabBalance: String, CaseIterable, Sendable {
 
 extension AgentCatalogue {
     public static let resultLabelMaximum = 120
+    /// A host cuts a longer text before its model reads it: Codex 0.180.0 at 40,000 bytes and Claude Code 2.1.357 at 50,000 characters.
+    /// The pages of a roll end early where the names of its frames are too long for it.
+    public static let resultTextMaximum = 40_000
 
     public static let resultLabelSchema = ToolSchema([
         "type": .string("string"), "maxLength": .integer(Int64(resultLabelMaximum)),

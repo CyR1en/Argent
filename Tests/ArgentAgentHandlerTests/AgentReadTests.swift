@@ -65,7 +65,7 @@ struct AgentReadTests {
                                                  from: connection, stage: .two)
             #expect(invalid?.code == .invalidArguments)
             #expect(invalid?.fields["field"] == .string("cursor"))
-            let oversized = await service.dispatch(AgentCall(tool: "list_frames", arguments: ["page_size": .integer(101)]),
+            let oversized = await service.dispatch(AgentCall(tool: "list_frames", arguments: ["page_size": .integer(65)]),
                                                    from: connection, stage: .two)
             #expect(oversized?.code == .outOfRange)
             #expect(oversized?.fields["field"] == .string("page_size"))
@@ -79,6 +79,31 @@ struct AgentReadTests {
                                                from: newConnection, stage: .two)
             #expect(stale?.code == .rollChanged)
             #expect(stale?.fields["field"] == .string("cursor"))
+        }
+    }
+
+    @Test func aPageOfLongNamesReachesTheModelWholeAndTheNextGoesOnFromIt() async throws {
+        try await withSession { fixture, model, service in
+            model.measureFrame = { _ in .stopped }
+            let raw = try Data(contentsOf: fixture.roll.appendingPathComponent("DSC00001.ARW"))
+            for index in 0..<100 {
+                let name = String(format: "%05d ", index) + String(repeating: "📷", count: 114) + ".ARW"
+                try raw.write(to: fixture.roll.appendingPathComponent(name))
+            }
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            let frames = try #require(model.roll?.frames), connection = try await allow(service)
+            var arguments: AgentObject = ["page_size": .integer(64)], names: [AgentValue] = [], pages: [Int] = []
+            repeat {
+                let reply = try await read("list_frames", arguments, service: service, connection: connection)
+                #expect(try agentTestTextBytes(reply) <= AgentCatalogue.resultTextMaximum)
+                let rows = try objects(reply["frames"])
+                try #require(!rows.isEmpty)
+                names += rows.compactMap { $0["name"] }
+                pages.append(rows.count)
+                arguments["cursor"] = reply["next_cursor"]
+            } while arguments["cursor"] != .null
+            #expect(names == frames.map { AgentResultBuilder.label($0.name) }, "\(pages)")
         }
     }
 
@@ -102,7 +127,7 @@ struct AgentReadTests {
             let connection = try await allow(service)
             @MainActor func list(_ arguments: AgentObject = [:]) async throws -> (rows: [AgentObject], next: AgentValue?) {
                 let fields = try await read("list_frames", arguments, service: service, connection: connection)
-                return (try objects(fields["frames"]), fields["next_cursor"])
+                return (withoutRevisions(try objects(fields["frames"])), fields["next_cursor"])
             }
 
             let whole = try await list().rows
@@ -162,7 +187,7 @@ struct AgentReadTests {
             #expect(frames.map { $0["name"] }.suffix(2) == [.string("DSC00004"), .string("DSC00003-merged")])
             #expect(frames.count == 6)
             for frame in frames {
-                let get = try await read("get_frame", ["frame": try #require(frame["reference"])], service: service, connection: connection)
+                let get = try await read("get_frame", ["reference": try #require(frame["reference"])], service: service, connection: connection)
                 let merged = frame["name"] == .string("DSC00003-merged")
                 #expect(get["merged_from"] == .array(merged ? [.string("DSC00003"), .string("DSC00002")] : []))
             }
@@ -171,7 +196,7 @@ struct AgentReadTests {
             let before = try #require(frames.last?["reference"])
             let arrived = await model.replaceFrames([merged.url], with: [merged], selecting: nil)
             #expect(arrived.map(\.name) == ["DSC00003-merged"] && model.roll?.frames.count == 6)
-            let stale = await service.dispatch(AgentCall(tool: "get_frame", arguments: ["frame": before]), from: connection, stage: .two)
+            let stale = await service.dispatch(AgentCall(tool: "get_frame", arguments: ["reference": before]), from: connection, stage: .two)
             #expect(stale?.code == .rollChanged)
         }
     }
@@ -195,8 +220,8 @@ struct AgentReadTests {
             #expect(references[0].openingID == references[1].openingID)
             #expect(references[0].frameID != references[1].frameID)
             for reference in references {
-                let get = try await read("get_frame", ["frame": reference.value], service: service, connection: connection)
-                #expect(get["reference"] == reference.value)
+                let get = try await read("get_frame", ["reference": reference.value], service: service, connection: connection)
+                #expect(withoutRevisions(try #require(get["reference"])) == withoutRevisions(reference.value))
                 #expect(get["name"] == .string("DSC00001"))
             }
             print("list_frames duplicate names", try wireJSON(fields))
@@ -209,7 +234,7 @@ struct AgentReadTests {
             let outsideRow = try #require(objects(page["frames"]).last)
             #expect(outsideRow["pixel_size"] == .null)
             #expect(outsideRow["has_issue"] == .bool(true))
-            let outside = await service.dispatch(AgentCall(tool: "get_frame", arguments: ["frame": references[1].value]),
+            let outside = await service.dispatch(AgentCall(tool: "get_frame", arguments: ["reference": references[1].value]),
                                                  from: connection, stage: .two)
             #expect(outside?.code == .sourceUnavailable)
             #expect(outside?.fields["reference"] == references[1].value)
@@ -289,7 +314,7 @@ struct AgentReadTests {
             var reference = try AgentFrameReference(#require(item["reference"]))
             #expect(reference.revision != nil)
             reference.revision = String(repeating: "0", count: 64)
-            let fields = try await read("get_frame", ["frame": reference.value], service: service, connection: connection)
+            let fields = try await read("get_frame", ["reference": reference.value], service: service, connection: connection)
             print("get_frame edited monochrome", try wireJSON(fields))
             #expect(Set(fields.keys) == [
                 "reference", "name", "look", "auto", "starting_point", "light", "presence", "balance", "curves", "lens", "geometry",
@@ -406,6 +431,122 @@ struct AgentReadTests {
         }
     }
 
+    /// Argent keeps no digest of a raw it reads within two seconds of the raw's last change, as in a roll opened right after an import.
+    @Test(arguments: ["list_frames", "get_frame", "review_frames"])
+    func aReadGivesTheRevisionOfARawArgentHasNoDigestOf(_ tool: String) async throws {
+        try await withSession { fixture, model, service in
+            model.measureFrame = { _ in .stopped }
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            let frames = try #require(model.roll?.frames)
+            try await settleWithoutDigests(frames)
+            let outside = fixture.root.appendingPathComponent("outside.ARW")
+            try FileManager.default.moveItem(at: frames[0].url, to: outside)
+            try FileManager.default.createSymbolicLink(at: frames[0].url, withDestinationURL: outside)
+            let connection = try await allow(service)
+            let before = try frames.map { try #require(service.state.references.reference(for: $0, in: model)) }
+            try #require(before.allSatisfy { $0.revision == nil })
+
+            var rows: [AgentObject] = []
+            if tool == "get_frame" {
+                for reference in before.dropFirst() {
+                    rows.append(try await read(tool, ["reference": reference.value], service: service, connection: connection))
+                }
+            } else {
+                let fields = try await read(tool, service: service, connection: connection)
+                rows = try objects(fields["frames"])
+                try #require(rows.count == frames.count)
+                #expect(try AgentFrameReference(#require(rows.removeFirst()["reference"])) == before[0])
+            }
+            for (row, frame) in zip(rows, frames.dropFirst()) {
+                let reference = try AgentFrameReference(#require(row["reference"]))
+                #expect(reference.revision != nil && reference == service.state.references.reference(for: frame, in: model))
+                #expect(try service.state.references.resolve(reference, in: model, forWrite: true) == frame)
+            }
+            #expect(rows.count == frames.count - 1 && SourceDigests.shared.known(outside) == nil, "a raw outside the roll is not read")
+        }
+    }
+
+    @Test func rawsAreReadTwoAtATimeAndNoneAfterTheDeadline() async throws {
+        try await withSession { fixture, model, service in
+            let (frames, context) = try await rollWithoutDigests(fixture, model, service)
+            let references = service.state.references, reads = Reads()
+            // The first three raws are read at once, and any other takes longer than the call may.
+            let quick = frames.prefix(3).map(\.url)
+            try await AgentFrameLook.fillRevisions(of: frames, until: .now + .seconds(1), in: context) { raw, deadline in
+                try await reads.read(raw, until: deadline, for: quick.contains(raw) ? .zero : .seconds(5))
+            }
+            // Two that start together may begin in either order.
+            #expect(await Set(reads.raws) == Set(frames.prefix(5).map(\.url)))
+            #expect(await reads.mostAtOnce == 2)
+            #expect(frames.map { references.revision(of: $0, in: model) != nil } == frames.indices.map { $0 < 3 })
+
+            try await AgentFrameLook.fillRevisions(of: frames, until: .now + .seconds(5), in: context) { raw, deadline in
+                try await reads.read(raw, until: deadline)
+            }
+            #expect(await reads.raws.count == 5 + frames.count - 3, "a raw already read is not read again")
+            #expect(frames.allSatisfy { references.revision(of: $0, in: model) != nil })
+        }
+    }
+
+    @Test func callsThatOverlapReadARawOnceAndTwoRawsAtATimeBetweenThem() async throws {
+        try await withSession { fixture, model, service in
+            let (frames, context) = try await rollWithoutDigests(fixture, model, service)
+            let references = service.state.references, reads = Reads()
+            func fill(_ frames: some Sequence<Frame>, for time: Duration = .seconds(5), reading: Duration = .milliseconds(30)) -> Task<Void, Error> {
+                let frames = Array(frames), deadline = ContinuousClock.now + time
+                return Task {
+                    try await AgentFrameLook.fillRevisions(of: frames, until: deadline, in: context) { raw, deadline in
+                        try await reads.read(raw, until: deadline, for: reading)
+                    }
+                }
+            }
+            let overlapping = [fill(frames.prefix(5)), fill(frames.prefix(5)), fill(frames[3..<6])]
+            for call in overlapping { try await call.value }
+            #expect(await reads.raws.count == 6)
+            #expect(await reads.mostAtOnce == 2)
+            #expect(frames.map { references.revision(of: $0, in: model) != nil } == frames.indices.map { $0 < 6 })
+
+            // A call waits for another's read no longer than it may, and takes over a read that was given up.
+            let last = frames[7], reading = fill([last], reading: .seconds(5))
+            while await reads.running == 0 { try await Task.sleep(for: .milliseconds(1)) }
+            let short = fill([last], for: .milliseconds(30)), patient = fill([last])
+            try await short.value
+            #expect(await reads.running == 1)
+            #expect(references.revision(of: last, in: model) == nil)
+            reading.cancel()
+            try await patient.value
+            #expect(await Array(reads.raws.dropFirst(6)) == [last.url, last.url])
+            #expect(references.revision(of: last, in: model) != nil)
+        }
+    }
+
+    @Test func oneCallAtATimeReadsARawHoweverCallsComeAndGiveUp() async throws {
+        let raws = AgentRawReads(), reads = Reads(), raw = URL(filePath: "/missing.ARW")
+        await withTaskGroup { group in
+            for call in 0..<400 {
+                let patience: Duration = call % 20 == 0 ? .seconds(5) : .milliseconds(call % 11)
+                group.addTask {
+                    try? await Task.sleep(for: .milliseconds(call % 80))
+                    _ = try? await raws.verify(raw, deadline: .now + patience) { try await reads.read($0, until: $1, for: .milliseconds(call % 3)) }
+                }
+            }
+        }
+        #expect(await reads.mostAtOnce == 1)
+    }
+
+    @Test func aCallGivenUpWhileItsRawIsLookedUpReadsNothing() async throws {
+        let raws = AgentRawReads(), reads = Reads()
+        func verify(until deadline: ContinuousClock.Instant) async throws {
+            _ = try await raws.verify(URL(filePath: "/missing.ARW"), deadline: deadline) { try await reads.read($0, until: $1) }
+        }
+        await #expect(throws: AgentCode.timedOut) { try await verify(until: .now) }
+        let cancelled = Task { try await verify(until: .now + .seconds(5)) }
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        #expect(await reads.raws.isEmpty)
+    }
+
     @Test func readsSavedFrameStateOnlyAfterRestore() async throws {
         try await withSession { fixture, model, service in
             model.measureFrame = { _ in .stopped }
@@ -444,7 +585,7 @@ struct AgentReadTests {
             #expect(status?.fields["busy"] == .string("restoring"))
             let earlyList = try #require(await service.dispatch(AgentCall(tool: "list_frames"), from: connection, stage: .two))
             #expect(earlyList.code == .notReady)
-            let get = AgentCall(tool: "get_frame", arguments: ["frame": reference.value])
+            let get = AgentCall(tool: "get_frame", arguments: ["reference": reference.value])
             let earlyGet = try #require(await service.dispatch(get, from: connection, stage: .two))
             #expect(earlyGet.code == .notReady)
             let stocks = try await read("list_stocks", service: service, connection: connection)
@@ -498,7 +639,7 @@ struct AgentReadTests {
             for (row, (_, expectedID)) in zip(rows, entries) {
                 #expect(row["has_own_stock"] == .bool(true))
                 let reference = try #require(row["reference"])
-                let fields = try await read("get_frame", ["frame": reference], service: service, connection: connection)
+                let fields = try await read("get_frame", ["reference": reference], service: service, connection: connection)
                 let look = try agentTestObject(agentTestObject(fields["look"])["stock"])
                 #expect(look["source"] == .string("frame"))
                 #expect(look["installed"] == .bool(false))
@@ -565,6 +706,47 @@ struct AgentReadTests {
             throw error
         }
         await service.stop()
+    }
+
+    /// Reads raws as `fillRevisions` has them read, and records which.
+    private actor Reads {
+        private(set) var raws: [URL] = []
+        private(set) var mostAtOnce = 0
+        private(set) var running = 0
+
+        func read(_ raw: URL, until deadline: ContinuousClock.Instant, for time: Duration = .zero) async throws -> SourceDigests.Verified {
+            raws.append(raw)
+            running += 1
+            defer { running -= 1 }
+            mostAtOnce = max(mostAtOnce, running)
+            try await Task.sleep(until: min(deadline, .now + time), clock: .continuous)
+            return try await AgentFrameLook.verify(raw, deadline: deadline)
+        }
+    }
+
+    /// The fixture's roll as it is after an import, with a call that may read it.
+    private func rollWithoutDigests(_ fixture: AgentFixtureRoll, _ model: RollModel,
+                                    _ service: AgentService) async throws -> ([Frame], AgentToolContext) {
+        model.measureFrame = { _ in .stopped }
+        await model.open(fixture.roll)
+        await model.manualRestoreTask?.value
+        let frames = try #require(model.roll?.frames)
+        try await settleWithoutDigests(frames)
+        let opening = try #require(service.state.references.synchronize(with: model))
+        return (frames, AgentToolContext(model: model, state: service.state, connectionID: UUID(), openingID: opening, stage: .two,
+                                         deadline: .now + .seconds(20), checkAccess: { _ throws(AgentCode) in }, reportProgress: { _, _ in }))
+    }
+
+    /// Leaves raws as Argent has them after a roll was opened right after an import: two seconds without a change, and no digest kept.
+    private func settleWithoutDigests(_ frames: [Frame]) async throws {
+        for _ in 0..<5 {
+            // On a busy Mac the roll may open more than two seconds after its raws were written, and Argent keeps what it reads of them then.
+            for frame in frames where SourceDigests.shared.known(frame.url) != nil {
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: frame.url.path)
+            }
+            try await Task.sleep(for: .milliseconds(2_100))
+            if frames.allSatisfy({ SourceDigests.shared.known($0.url) == nil }) { return }
+        }
     }
 
     private func allow(_ service: AgentService) async throws -> UUID {

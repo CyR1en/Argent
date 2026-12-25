@@ -1,6 +1,7 @@
 extension AgentCatalogue {
     package static let rollViewDefaultPageSize = 12
     package static let rollViewMaximumPageSize = 48
+    package static let rollViewBytesPerFrame = 700
 
     static let viewRoll = ToolDescriptor(
         "view_roll", stage: .two,

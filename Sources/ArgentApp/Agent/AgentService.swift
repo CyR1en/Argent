@@ -240,7 +240,9 @@ final class AgentService {
         acceptTask?.cancel()
         acceptTask = nil
         for connection in Set(peers.keys).union(state.connections.keys) {
-            disconnect(connection, because: reason, deadline: deadline)
+            // Not Now stands for as long as the host keeps its bridge.
+            let isDeclined = state.connections[connection]?.grant == .declined
+            disconnect(connection, because: isDeclined ? .notAllowed : reason, deadline: deadline)
         }
         #if DEBUG
         releaseDebugHold()
@@ -285,6 +287,7 @@ final class AgentService {
     }
 
     private func begin(_ call: AgentCall, from id: UUID, peer: Peer) {
+        // The bridge has four calls here at most, but sends the next as soon as it reads a reply, before that reply's task has ended.
         guard peer.calls.count < 8 else { disconnect(id, because: .busy); return }
         refreshOpening()
         guard !peer.ending else { return }

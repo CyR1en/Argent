@@ -9,7 +9,9 @@ extension AgentCatalogue {
     ]), stage: .two)
 
     public static let listFramesDefaultPageSize = 24
-    public static let listFramesMaximumPageSize = 100
+    public static let listFramesMaximumPageSize = 64
+    /// The most bytes a frame takes in the reply beside its name.
+    public static let listFramesBytesPerFrame = 600
 
     static let listFrames = ToolDescriptor(
         "list_frames", stage: .two,
