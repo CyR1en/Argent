@@ -15,7 +15,9 @@ META = {
     "io.modelcontextprotocol/clientCapabilities": {},
 }
 VERSIONS = ["2026-07-28", "2025-11-25", "2025-06-18"]
-TOOLS = ["status", "view_frame", "adjust_frames"]
+TOOLS = ["status", "view_frame", "adjust_frames", "list_frames", "get_frame", "view_roll", "compare_frames",
+         "review_frames", "list_stocks", "list_presets", "set_roll_look", "paste_adjustments", "reset_frames",
+         "set_flags", "undo", "add_mask", "update_mask", "delete_mask", "develop", "develop_status"]
 ENTITLEMENTS = Path(__file__).resolve().parents[3] / "App/Argent.entitlements"
 
 

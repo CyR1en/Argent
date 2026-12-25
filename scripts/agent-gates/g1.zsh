@@ -71,7 +71,8 @@ for path in sorted(cases.glob("*.json")):
     for era in exchange.get("eras", versions):
         assert (wire / f"{path.stem}-{era}.log").stat().st_size > 0
 
-stage = int(os.environ.get("ARGENT_AGENT_STAGE", "1")) if os.environ.get("ARGENT_AGENT_STAGE") in {"2", "3"} else 1
+# The tests and the fixture run at the shipped stage, which ARGENT_AGENT_STAGE can't lower.
+stage = 3
 for revision in versions:
     assert (wire / f"examples-stage-{stage}-{revision}.log").stat().st_size > 0
 fixture_env = dict(os.environ, ARGENT_AGENT_STAGE=str(stage))

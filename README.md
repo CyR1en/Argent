@@ -93,12 +93,22 @@ Argent includes a local stdio Model Context Protocol (MCP) server, off by defaul
 Argent is installed in Applications) to copy the `Argent --mcp` command into your MCP host.
 
 Each connection asks for permission in Argent for the open roll, with separate **Change edits** and
-**See previews** checkboxes. Stage 1 exposes `status`, `view_frame` and `adjust_frames` on the open
-frame. Argent develops your photographs on this Mac; when you allow a connection, Argent gives the
-host details of the open roll and its edits, and if you allow **See previews**, the preview pictures
-it asks for. The host or its model provider may keep or send on what it receives. Use **Disconnect**
-in Argent (or turn off **Allow agents**) to end a connection, and Command-Z to undo an agent's
-edits. [Install Argent](#install-argent).
+**See previews** checkboxes. An agent you allow can:
+
+- **Look** through the roll, see any frame or a sheet of them, compare stocks, neighbours or an edit
+  with its starting point, and measure which of several near-identical frames is sharpest.
+- **Edit** any frames: Light, Presence, Balance, Curves, Lens, crop and masks, the roll's or a frame's
+  film, pasted adjustments and presets, and flags.
+- **Ask to develop.** Argent puts each request to you with its frames, settings and folder. Nothing
+  is written until you choose **Develop** there.
+
+Each call that edits is one Undo step, so Command-Z takes it back. Agents work beside you: they don't
+change your selection, the page you're on or the sheet's filter, and they can't remove frames.
+
+Argent develops your photographs on this Mac; when you allow a connection, Argent gives the host
+details of the open roll and its edits, and if you allow **See previews**, the preview pictures it
+asks for. The host or its model provider may keep or send on what it receives. Use **Disconnect** in
+Argent (or turn off **Allow agents**) to end a connection. [Install Argent](#install-argent).
 
 ## Install Argent
 

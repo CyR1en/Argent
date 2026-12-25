@@ -665,7 +665,7 @@ def main():
     parser.add_argument("--container", type=Path, default=os.environ.get("ARGENT_AGENT_GATE_CONTAINER"))
     parser.add_argument("--driver", default=os.environ.get("ARGENT_AGENT_GATE_DRIVER"))
     parser.add_argument("--markers", type=Path, default=os.environ.get("ARGENT_AGENT_GATE_MARKERS"))
-    parser.add_argument("--stage", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--stage", type=int, choices=(1, 2, 3), default=3)
     parser.add_argument("--status-probe", type=Path, help="Validate an isolated status probe as partial G6 evidence")
     parser.add_argument("--allow-unbuilt", action="store_true",
                         help="Allow a partial signed G6 run when tools without cases return not_built in both eras")

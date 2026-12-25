@@ -80,7 +80,7 @@ class WireGateTests(unittest.TestCase):
             markers.write_text(json.dumps({key: f"fixture-{key}" for key in
                                           ("capture_time", "exif", "gps", "xmp", "path")}))
             evidence = root / "evidence"
-            argv = ["wire-gates.py", "g6", str(evidence), "--bundle", str(bundle),
+            argv = ["wire-gates.py", "g6", str(evidence), "--bundle", str(bundle), "--stage", "1",
                     "--driver", "fixture-driver", "--markers", str(markers)]
             if allow_unbuilt:
                 argv.append("--allow-unbuilt")

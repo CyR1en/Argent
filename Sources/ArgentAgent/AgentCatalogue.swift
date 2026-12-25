@@ -138,7 +138,7 @@ public struct ToolDescriptor: Sendable {
 }
 
 public enum AgentCatalogue {
-    public static let shippedStage: AgentStage = .one
+    public static let shippedStage: AgentStage = .three
 
     public static var activeStage: AgentStage { stage(environment: ProcessInfo.processInfo.environment) }
 

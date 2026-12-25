@@ -8,7 +8,7 @@ struct CatalogueOrderTests {
         let stageTwo = ["list_frames", "get_frame", "view_roll", "compare_frames", "review_frames", "list_stocks",
                         "list_presets", "set_roll_look", "paste_adjustments", "reset_frames", "set_flags", "undo"]
         let stageThree = ["add_mask", "update_mask", "delete_mask", "develop", "develop_status"]
-        #expect(AgentCatalogue.shippedStage == .one)
+        #expect(AgentCatalogue.shippedStage == .three)
         #expect(AgentCatalogue.tools(at: .one).map(\.name) == stageOne)
         #expect(AgentCatalogue.tools(at: .two).map(\.name) == stageOne + stageTwo)
         #expect(AgentCatalogue.tools(at: .three).map(\.name) == stageOne + stageTwo + stageThree)
@@ -335,17 +335,11 @@ struct CatalogueOrderTests {
         #expect(third.result == ["third": .string("stage three")])
     }
 
-    @Test func onlyDebugCanRaiseTheShippedStage() {
-        #expect(AgentCatalogue.stage(environment: [:]) == .one)
-        for invalid in ["", "0", "4", "next"] {
-            #expect(AgentCatalogue.stage(environment: ["ARGENT_AGENT_STAGE": invalid]) == .one)
+    @Test func theEnvironmentCannotLowerTheShippedStage() {
+        #expect(AgentCatalogue.stage(environment: [:]) == AgentCatalogue.shippedStage)
+        for value in ["", "0", "1", "2", "3", "4", "next"] {
+            #expect(AgentCatalogue.stage(environment: ["ARGENT_AGENT_STAGE": value]) == AgentCatalogue.shippedStage)
         }
-        #if DEBUG
-        #expect(AgentCatalogue.stage(environment: ["ARGENT_AGENT_STAGE": "2"]) == .two)
-        #expect(AgentCatalogue.stage(environment: ["ARGENT_AGENT_STAGE": "3"]) == .three)
-        #else
-        #expect(AgentCatalogue.stage(environment: ["ARGENT_AGENT_STAGE": "3"]) == .one)
-        #endif
     }
 
     @Test func schemasHideLaterFieldsAndTheirRequiredNames() {
