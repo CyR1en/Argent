@@ -67,6 +67,22 @@ These loopback runs on 2026-12-01 are the first G7 delivery observations. The co
 | Claude Code 2.1.333 | `2026-07-28` | Text block and structured object | Structured JSON as text | No image sent | `claude-text-structured.log` |
 | OpenCode 2.3.2 | `2025-11-25` | Text block and structured object | Text block | No image sent | `opencode-text-structured.log` |
 
+These runs on 2026-12-24 used the real hosts with a scripted model and Argent's own replies at stage 3. Claude Code ran as in an ordinary session, with its tool search on. Don't measure it with `--bare` or `--tools ""`: both load every definition at the start, and `--bare` also leaves out the guide and lets the rule in the second row take the description's place. Codex ran in code mode, its default, where the model calls tools from code it writes.
+
+| | Claude Code 2.1.357 | Codex 0.180.0 |
+| --- | --- | --- |
+| What the model starts with | Every tool's name and the whole guide. The model loads a tool's description and schema when it needs them. | The server's name and about the first 250 characters of the guide. The model looks up each tool's description and schema when it needs them. |
+| A `oneOf` at the top of a schema | Leaves the schema and stands in words before the description | Hides the fields beside it. The model sees only what the `oneOf` holds. |
+| Text without a picture | `structuredContent` | Both copies |
+| Longest text passed on whole | 50,000 characters. A longer one goes to a file, with a preview of 2 KB. | 40,000 bytes. A longer one loses its middle, with a warning. |
+| Pictures | The same pixel size, compressed again above about half a megabyte | Unchanged up to 1536 × 1024, the largest tried |
+| Several calls in one message | Those that only read all at once, edits one after another | Those that only read all at once, edits one after another |
+| A reply later than the host's time limit | Cancels the call and does not repeat it | Cancels the call and does not repeat it |
+| After the bridge exits, as in an update | Starts another by itself for a later call | Answers "Transport closed" for the rest of that session. A new session works. |
+| Starting another bridge, as after Not Now | `/mcp`, then Reconnect | Restart Codex, whose sessions share one bridge |
+
+In code mode the model usually keeps a reply in a variable and prints the parts it needs, so the limit applies to what it prints. A develop of more than about 220 frames can have a `develop_status` over that limit. Printed whole, it still shows the job's state and counts, without some of the outcomes in between.
+
 Repeat both probes when changing a host version. G7 logs the host version and revision and flags changes from the observed Codex and Claude Code text sources. A picture-free result needs to deliver its data in at least one copy. A picture result needs to deliver the picture and its JSON text.
 
 ## Run the fixture tasks
