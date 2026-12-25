@@ -258,7 +258,7 @@ enum AgentRollView {
                 try checkAccess(context)
                 try checkRenderInputs(films, stockVersion: stockVersion, context: context)
                 let frame = try references.resolve(reference, in: model)
-                let raw = try await AgentFrameLook.verify(frame.url, deadline: renderDeadline)
+                let raw = try await context.state.raws.verify(frame.url, deadline: renderDeadline)
                 try checkAccess(context)
                 guard raw.source == stamp, SourceStamp.of(target.frame.url) == stamp
                 else { throw AgentCode.sourceUnavailable }

@@ -580,43 +580,43 @@ struct AgentViewFrameTests {
     }
 
     @Test func aTurnThatComesTooLateIsRefused() async throws {
-        let line = AgentPictureLine(places: 1)
+        let line = AgentLine(places: 1)
         let first = Task {
-            try await line.wait(until: .now + .seconds(5)) {
+            try await line.wait(until: .now + .seconds(5), orRefuse: .appBusy) {
                 try await Task.sleep(for: .seconds(5))
                 return AgentToolResult()
             }
         }
         try await Task.sleep(for: .milliseconds(20))
         await #expect(throws: AgentCode.appBusy) {
-            try await line.wait(until: .now + .milliseconds(50)) {
+            try await line.wait(until: .now + .milliseconds(50), orRefuse: .appBusy) {
                 Issue.record("A call ran out of its turn")
                 return AgentToolResult()
             }
         }
         first.cancel()
         _ = await first.result
-        #expect(try await line.wait(until: .now) { AgentToolResult() }.code == nil)
+        #expect(line.isFree)
     }
 
     /// A place can come free while the main actor is too busy for the timer of the call behind it.
     @Test func aPlaceThatComesFreePastTheDeadlineGoesToTheNextInLine() async throws {
-        let line = AgentPictureLine(places: 1), deadline = ContinuousClock.now + .milliseconds(60)
+        let line = AgentLine(places: 1), deadline = ContinuousClock.now + .milliseconds(60)
         var isHeld = true
         let first = Task {
-            try await line.wait(until: .now + .seconds(5)) {
+            try await line.wait(until: .now + .seconds(5), orRefuse: .appBusy) {
                 while isHeld { try await Task.sleep(for: .milliseconds(5)) }
                 while ContinuousClock.now < deadline {}
                 return AgentToolResult()
             }
         }
         let late = Task {
-            try await line.wait(until: deadline) {
+            try await line.wait(until: deadline, orRefuse: .appBusy) {
                 Issue.record("A call ran out of its turn")
                 return AgentToolResult()
             }
         }
-        let next = Task { try await line.wait(until: .now + .seconds(5)) { AgentToolResult() } }
+        let next = Task { try await line.wait(until: .now + .seconds(5), orRefuse: .appBusy) { AgentToolResult() } }
         try await Task.sleep(for: .milliseconds(20))
         isHeld = false
         await #expect(throws: AgentCode.appBusy) { try await late.value }

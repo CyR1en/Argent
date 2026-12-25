@@ -1,18 +1,22 @@
 import ArgentAgent
 import Foundation
 
-/// Picture calls take turns here, first come first served. A host sends the calls of one message together, so a look at a dozen frames
+/// Calls take turns here, first come first served. A host sends the calls of one message together, so a look at a dozen frames
 /// arrives as a dozen calls, while the previews are made one at a time and only a few are held.
 @MainActor
-final class AgentPictureLine {
+final class AgentLine {
     private var free: Int
     private var line: [(place: UUID, turn: CheckedContinuation<Bool, Never>)] = []
 
     init(places: Int) { free = places }
 
-    /// Runs `work` in its turn. A turn that has not come by `deadline`, too late to make a picture, is refused.
-    func wait(until deadline: ContinuousClock.Instant, for work: () async throws -> AgentToolResult) async throws -> AgentToolResult {
-        let waits = free == 0
+    /// Whether the next call has its turn at once.
+    var isFree: Bool { free > 0 }
+
+    /// Runs `work` in its turn. A turn that has not come by `deadline` is refused with `code`.
+    func wait<Value>(until deadline: ContinuousClock.Instant, orRefuse code: AgentCode,
+                     for work: () async throws -> Value) async throws -> Value {
+        let waits = !isFree
         if waits {
             let place = UUID()
             let timer = Task {
@@ -27,7 +31,7 @@ final class AgentPictureLine {
             }
             guard hasTurn else {
                 try Task.checkCancellation()
-                throw AgentCode.appBusy
+                throw code
             }
         } else {
             free -= 1
@@ -36,7 +40,7 @@ final class AgentPictureLine {
         if waits {
             // On a busy main actor the turn can come before the timer or the cancellation is heard.
             try Task.checkCancellation()
-            guard ContinuousClock.now < deadline else { throw AgentCode.appBusy }
+            guard ContinuousClock.now < deadline else { throw code }
         }
         return try await work()
     }
@@ -48,10 +52,13 @@ final class AgentPictureLine {
 }
 
 extension AgentToolHandler {
-    /// This handler, whose whole work waits for its turn, so that a picture is of the frame and the edit there are by then.
-    func inLine(_ line: KeyPath<AgentState, AgentPictureLine>) -> Self {
+    /// This handler, whose whole work waits for its turn, so that a picture is of the frame and the edit there are by then. A turn too
+    /// late to make a picture is refused.
+    func inLine(_ line: KeyPath<AgentState, AgentLine>) -> Self {
         Self(name, requiresRestoredRoll: requiresRestoredRoll) { call, context in
-            try await context.state[keyPath: line].wait(until: context.deadline.advanced(by: .seconds(-3))) { try await run(call, context) }
+            try await context.state[keyPath: line].wait(until: context.deadline.advanced(by: .seconds(-3)), orRefuse: .appBusy) {
+                try await run(call, context)
+            }
         }
     }
 }

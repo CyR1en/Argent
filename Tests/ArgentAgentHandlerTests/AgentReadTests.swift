@@ -443,35 +443,13 @@ struct AgentReadTests {
     }
 
     @Test func rawsAreReadTwoAtATimeAndNoneAfterTheDeadline() async throws {
-        actor Reads {
-            private(set) var raws: [URL] = []
-            private(set) var mostAtOnce = 0
-            private var running = 0
-            func begin(_ raw: URL) { raws.append(raw); running += 1; mostAtOnce = max(mostAtOnce, running) }
-            func end() { running -= 1 }
-        }
         try await withSession { fixture, model, service in
-            model.measureFrame = { _ in .stopped }
-            await model.open(fixture.roll)
-            await model.manualRestoreTask?.value
-            let frames = try #require(model.roll?.frames), references = service.state.references, reads = Reads()
-            try await settleWithoutDigests(frames)
-            let context = AgentToolContext(model: model, state: service.state, connectionID: UUID(),
-                                           openingID: try #require(references.synchronize(with: model)), stage: .two,
-                                           deadline: .now + .seconds(20), checkAccess: { _ throws(AgentCode) in }, reportProgress: { _, _ in })
+            let (frames, context) = try await rollWithoutDigests(fixture, model, service)
+            let references = service.state.references, reads = Reads()
             // The first three raws are read at once, and any other takes longer than the call may.
             let quick = frames.prefix(3).map(\.url)
             try await AgentFrameLook.fillRevisions(of: frames, until: .now + .seconds(1), in: context) { raw, deadline in
-                await reads.begin(raw)
-                do {
-                    if !quick.contains(raw) { try await Task.sleep(until: deadline, clock: .continuous); throw AgentCode.timedOut }
-                    let verified = try await AgentFrameLook.verify(raw, deadline: deadline)
-                    await reads.end()
-                    return verified
-                } catch {
-                    await reads.end()
-                    throw error
-                }
+                try await reads.read(raw, until: deadline, for: quick.contains(raw) ? .zero : .seconds(5))
             }
             // Two that start together may begin in either order.
             #expect(await Set(reads.raws) == Set(frames.prefix(5).map(\.url)))
@@ -479,12 +457,63 @@ struct AgentReadTests {
             #expect(frames.map { references.revision(of: $0, in: model) != nil } == frames.indices.map { $0 < 3 })
 
             try await AgentFrameLook.fillRevisions(of: frames, until: .now + .seconds(5), in: context) { raw, deadline in
-                await reads.begin(raw)
-                return try await AgentFrameLook.verify(raw, deadline: deadline)
+                try await reads.read(raw, until: deadline)
             }
             #expect(await reads.raws.count == 5 + frames.count - 3, "a raw already read is not read again")
             #expect(frames.allSatisfy { references.revision(of: $0, in: model) != nil })
         }
+    }
+
+    @Test func callsThatOverlapReadARawOnceAndTwoRawsAtATimeBetweenThem() async throws {
+        try await withSession { fixture, model, service in
+            let (frames, context) = try await rollWithoutDigests(fixture, model, service)
+            let references = service.state.references, reads = Reads()
+            func fill(_ frames: some Sequence<Frame>, for time: Duration = .seconds(5), reading: Duration = .milliseconds(30)) -> Task<Void, Error> {
+                let frames = Array(frames), deadline = ContinuousClock.now + time
+                return Task {
+                    try await AgentFrameLook.fillRevisions(of: frames, until: deadline, in: context) { raw, deadline in
+                        try await reads.read(raw, until: deadline, for: reading)
+                    }
+                }
+            }
+            let overlapping = [fill(frames.prefix(5)), fill(frames.prefix(5)), fill(frames[3..<6])]
+            for call in overlapping { try await call.value }
+            #expect(await reads.raws.count == 6)
+            #expect(await reads.mostAtOnce == 2)
+            #expect(frames.map { references.revision(of: $0, in: model) != nil } == frames.indices.map { $0 < 6 })
+
+            // A call waits for another's read no longer than it may, and takes over a read that was given up.
+            let last = frames[7], reading = fill([last], reading: .seconds(5))
+            while await reads.running == 0 { try await Task.sleep(for: .milliseconds(1)) }
+            let short = fill([last], for: .milliseconds(30)), patient = fill([last])
+            try await short.value
+            #expect(await reads.running == 1)
+            #expect(references.revision(of: last, in: model) == nil)
+            reading.cancel()
+            try await patient.value
+            #expect(await Array(reads.raws.dropFirst(6)) == [last.url, last.url])
+            #expect(references.revision(of: last, in: model) != nil)
+        }
+    }
+
+    /// The main actor can be busy as a waiting call's time ends and then the read it waited for. The call hears of it after another has the raw.
+    @Test func aCallThatGaveUpLeavesTheRawToTheOneThatHasItByThen() async throws {
+        let raws = AgentRawReads(), reads = Reads(), raw = URL(filePath: "/missing.ARW"), deadline = ContinuousClock.now + .milliseconds(50)
+        func read(until deadline: ContinuousClock.Instant, for time: Duration) async {
+            _ = try? await raws.verify(raw, deadline: deadline) { try await reads.read($0, until: $1, for: time) }
+        }
+        let first = Task {
+            await read(until: .now + .seconds(5), for: .milliseconds(70))
+            await read(until: .now + .seconds(5), for: .milliseconds(100))
+        }
+        let short = Task { await read(until: deadline, for: .zero) }
+        try await Task.sleep(for: .milliseconds(30))
+        while ContinuousClock.now < deadline + .milliseconds(60) {}
+        await short.value
+        await read(until: .now + .seconds(5), for: .zero)
+        await first.value
+        #expect(await reads.mostAtOnce == 1)
+        #expect(await reads.raws.count == 3)
     }
 
     @Test func readsSavedFrameStateOnlyAfterRestore() async throws {
@@ -646,6 +675,35 @@ struct AgentReadTests {
             throw error
         }
         await service.stop()
+    }
+
+    /// Reads raws as `fillRevisions` has them read, and records which.
+    private actor Reads {
+        private(set) var raws: [URL] = []
+        private(set) var mostAtOnce = 0
+        private(set) var running = 0
+
+        func read(_ raw: URL, until deadline: ContinuousClock.Instant, for time: Duration = .zero) async throws -> SourceDigests.Verified {
+            raws.append(raw)
+            running += 1
+            defer { running -= 1 }
+            mostAtOnce = max(mostAtOnce, running)
+            try await Task.sleep(until: min(deadline, .now + time), clock: .continuous)
+            return try await AgentFrameLook.verify(raw, deadline: deadline)
+        }
+    }
+
+    /// The fixture's roll as it is after an import, with a call that may read it.
+    private func rollWithoutDigests(_ fixture: AgentFixtureRoll, _ model: RollModel,
+                                    _ service: AgentService) async throws -> ([Frame], AgentToolContext) {
+        model.measureFrame = { _ in .stopped }
+        await model.open(fixture.roll)
+        await model.manualRestoreTask?.value
+        let frames = try #require(model.roll?.frames)
+        try await settleWithoutDigests(frames)
+        let opening = try #require(service.state.references.synchronize(with: model))
+        return (frames, AgentToolContext(model: model, state: service.state, connectionID: UUID(), openingID: opening, stage: .two,
+                                         deadline: .now + .seconds(20), checkAccess: { _ throws(AgentCode) in }, reportProgress: { _, _ in }))
     }
 
     /// Leaves raws as Argent has them after a roll was opened right after an import: two seconds without a change, and no digest kept.
