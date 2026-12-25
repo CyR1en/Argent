@@ -166,7 +166,7 @@ struct AgentGeometryPatch: Sendable {
         }
         if let constrainToImage { next = next.settingConstrainToImage(constrainToImage) }
         if let aspectLock { next = try next.settingAspectLock(aspectLock) }
-        let turnsOnly = crop == nil && cropTo == nil && aspectLock == nil && perspective.isEmpty && warp == nil && straighten != nil
+        let turnsOnly = crop == nil && cropTo == nil && perspective.isEmpty && warp == nil && straighten != nil
         if let straighten {
             if turnsOnly {
                 do {
@@ -197,6 +197,12 @@ struct AgentGeometryPatch: Sendable {
             }
         } else if let crop {
             next = next.settingCrop(crop)
+            // By hand, a crop only takes another shape once its ratio is free. The whole picture is no crop, whatever the ratio was.
+            if aspectLock == nil, crop == .full {
+                next = try next.settingAspectLock(.original)
+            } else if aspectLock == nil, !Self.hasLockedRatio(next, sourceWidth: width, sourceHeight: height) {
+                next = try next.settingAspectLock(.free)
+            }
             if next.constrainToImage {
                 let resolved: ResolvedGeometry
                 do {
@@ -207,6 +213,12 @@ struct AgentGeometryPatch: Sendable {
                 guard resolved.containsCrop(crop) else {
                     throw AgentFrameEditRefusal(.cropLeavesPicture, field: "arguments.geometry.crop")
                 }
+            }
+        } else if let aspectLock, aspectLock != .free {
+            do {
+                next = try CropSizing(source: .init(width: width, height: height), settings: next).selecting(aspectLock)
+            } catch {
+                throw AgentFrameEditRefusal(.cropShapeDoesNotFit, field: "arguments.geometry.aspect_lock")
             }
         } else if !turnsOnly && next.constrainToImage && (transformChanged || orientationChanged) {
             let resolved: ResolvedGeometry
@@ -221,6 +233,14 @@ struct AgentGeometryPatch: Sendable {
         }
         if !next.isIdentity { try validate(next, applyCrop: true) }
         return next
+    }
+
+    /// Whether the crop has the ratio it is locked to, as near as a host that sends two decimals can come.
+    private static func hasLockedRatio(_ geometry: GeometrySettings, sourceWidth: Int, sourceHeight: Int) -> Bool {
+        let canvas = CropSizing(source: .init(width: sourceWidth, height: sourceHeight), settings: geometry).canvas
+        guard let ratio = geometry.aspectLock.ratio(canvasWidth: canvas.width, canvasHeight: canvas.height) else { return true }
+        let shape = ratio * Double(canvas.height) / Double(canvas.width)
+        return abs(Double(geometry.crop.width) - Double(geometry.crop.height) * shape) < 0.01 * max(1, shape)
     }
 
     private func invalidGeometryRefusal() -> AgentFrameEditRefusal {

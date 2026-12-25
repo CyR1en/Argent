@@ -260,7 +260,9 @@ extension AgentCatalogue {
         properties: [
             "crop": batchField(geometryCropSchema),
             "crop_to": batchField(geometryCropToSchema),
-            "aspect_lock": batchField(geometryAspectLockSchema),
+            "aspect_lock": batchField(ToolSchema(geometryAspectLockSchema.keywords.merging([
+                "description": .string("Alone, it reshapes the crop. A crop of another shape sets it to free."),
+            ]) { _, new in new })),
             "quarter_turns": batchField(adjustmentNumber(0, 3, integer: true)),
             "flip_horizontal": batchField(ToolSchema(["type": .string("boolean")])),
             "flip_vertical": batchField(ToolSchema(["type": .string("boolean")])),

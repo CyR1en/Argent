@@ -42,6 +42,9 @@ required = {
     "cropToGivesEachFrameTheLargestCropOfTheShapeNearThePoint",
     "aFrameNamesTheEditedPartsAStageOneReaderCannotSee",
     "theEditEqualsTheOpenFramesAndTheOneMadeByHand",
+    "aCropOfAnotherShapeFreesTheRatioAndTheNextEditKeepsIt",
+    "aRatioAloneReshapesTheCropAsTheInspectorDoes",
+    "aRatioSentWithAnAngleIsTheTwoMadeByHand",
     "numbersComeBackAsTheyWereSet",
     "aTriedEditIsThePictureTheSameEditGives",
 }
