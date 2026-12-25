@@ -26,16 +26,36 @@ struct GuideBudgetTests {
         #expect(bytes <= limit)
     }
 
-    @Test func theLongestListPageReachesTheModelWhole() throws {
-        let tool = try #require(AgentCatalogue.tools(at: .two).first { $0.name == "list_frames" })
-        var row = try #require(tool.example?.result["frames"]?.array?.first?.object)
-        row.merge([
-            "name": .string("DSC00001-HDR"), "gap_seconds": .number(3_600.5), "focal_length_mm": .number(70.5), "shutter_seconds": .number(0.0166666),
-            "pixel_size": .object(["width": .integer(7_008), "height": .integer(4_672)]),
-            "edited_parts": .array(AgentEditedPart.allCases.map { .string($0.rawValue) }),
-        ]) { $1 }
-        let rows = Array(repeating: AgentValue.object(row), count: AgentCatalogue.listFramesMaximumPageSize)
-        #expect(try JSONEncoder().encode(AgentValue.array(rows)).count < 40_000)
+    /// The names of a page's frames and what else it takes for each decide how many it has room for. A camera's own names leave room for all.
+    @Test func aFrameTakesNoMoreBesideItsNameThanItsPageAllowsFor() throws {
+        let third = AgentValue.number(1 / 3.0), faint = AgentValue.number(2.2843567251461987e-05), mean = AgentValue.number(128.35608552631578)
+        let longest: [(tool: String, list: String, fields: AgentObject, bytesPerFrame: Int, most: Int)] = [
+            ("list_frames", "frames", [
+                "gap_seconds": .number(86_399.33333333333), "iso": .integer(102_400), "shutter_seconds": .number(1 / 60.0),
+                "focal_length_mm": .number(70.5), "pixel_size": .object(["width": .integer(9_504), "height": .integer(6_336)]), "flagged": .bool(false),
+                "edited_parts": .array(AgentEditedPart.allCases.map { .string($0.rawValue) }),
+            ], AgentCatalogue.listFramesBytesPerFrame, AgentCatalogue.listFramesMaximumPageSize),
+            ("view_roll", "tiles", [
+                "id": .string("8B0B6A29"), "picture": .string("starting_point"),
+                "measurements": .object([
+                    "luminance": .object(["p05": third, "p50": third, "p95": third]), "shadows_clipped": faint, "highlights_clipped": faint,
+                    "channel_means": .object(["red": mean, "green": mean, "blue": mean]), "sample_count": .integer(65_536),
+                    "ends": .string("display"), "region": .object(["x": .integer(0), "y": .integer(0), "width": .integer(1), "height": .integer(1)]),
+                ]),
+            ], AgentCatalogue.rollViewBytesPerFrame, AgentCatalogue.rollViewMaximumPageSize),
+            ("review_frames", "frames", ["group": .string("g12345")],
+             AgentCatalogue.reviewFramesBytesPerFrame, AgentCatalogue.reviewFramesMaximumPageSize),
+        ]
+        for (name, list, fields, bytesPerFrame, most) in longest {
+            let example = try #require(AgentCatalogue.tools(at: .two).first { $0.name == name }?.example?.result)
+            var row = try #require(example[list]?.array?.first?.object).merging(fields) { $1 }
+            row["name"] = .string("")
+            var bytes = try JSONEncoder().encode(row).count + 1
+            // Two frames at least share a group.
+            if let group = example["groups"]?.array?.first { bytes += try JSONEncoder().encode(group).count / 2 + 1 }
+            #expect(bytes <= bytesPerFrame, "\(name)")
+            #expect(most * (bytesPerFrame + "DSC00001-HDR".utf8.count) + 500 <= AgentCatalogue.resultTextMaximum, "\(name)")
+        }
     }
 
     private func discover(stage: AgentStage, era: MCPEra) async throws -> [AgentObject] {

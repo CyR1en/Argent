@@ -31,7 +31,8 @@ enum AgentRollView {
                 start = 0
             }
             let only = try AgentFilteredFrames.filter(call.arguments["only"])
-            let page = AgentFilteredFrames(only, in: context.model).page(from: start, limit: size, opening: context.openingID)
+            let page = AgentFilteredFrames(only, in: context.model)
+                .page(from: start, limit: size, bytesPerFrame: AgentCatalogue.rollViewBytesPerFrame, opening: context.openingID)
             let tiles = page.places.map { Target(frame: roll.frames[$0], look: .contact, title: "") }
             guard !tiles.isEmpty else {
                 guard only != nil else { throw AgentCode.notReady }

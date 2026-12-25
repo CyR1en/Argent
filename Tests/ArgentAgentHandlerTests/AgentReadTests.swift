@@ -82,6 +82,31 @@ struct AgentReadTests {
         }
     }
 
+    @Test func aPageOfLongNamesReachesTheModelWholeAndTheNextGoesOnFromIt() async throws {
+        try await withSession { fixture, model, service in
+            model.measureFrame = { _ in .stopped }
+            let raw = try Data(contentsOf: fixture.roll.appendingPathComponent("DSC00001.ARW"))
+            for index in 0..<100 {
+                let name = String(format: "%05d ", index) + String(repeating: "📷", count: 114) + ".ARW"
+                try raw.write(to: fixture.roll.appendingPathComponent(name))
+            }
+            await model.open(fixture.roll)
+            await model.manualRestoreTask?.value
+            let frames = try #require(model.roll?.frames), connection = try await allow(service)
+            var arguments: AgentObject = ["page_size": .integer(64)], names: [AgentValue] = [], pages: [Int] = []
+            repeat {
+                let reply = try await read("list_frames", arguments, service: service, connection: connection)
+                #expect(try agentTestTextBytes(reply) <= AgentCatalogue.resultTextMaximum)
+                let rows = try objects(reply["frames"])
+                try #require(!rows.isEmpty)
+                names += rows.compactMap { $0["name"] }
+                pages.append(rows.count)
+                arguments["cursor"] = reply["next_cursor"]
+            } while arguments["cursor"] != .null
+            #expect(names == frames.map { AgentResultBuilder.label($0.name) }, "\(pages)")
+        }
+    }
+
     @Test func aFilterListsTheSameRowsAndItsCursorStaysAPlaceInTheRoll() async throws {
         try await withSession { fixture, model, service in
             model.measureFrame = { _ in .stopped }

@@ -97,6 +97,16 @@ struct AgentRollViewTests {
         #expect(last.count == 1 && next.fields["next_cursor"] == .null)
     }
 
+    @Test func aSheetOfLongNamesHasFewerTilesAndTheNextGoesOnFromIt() async throws {
+        let fixture = try await Fixture(count: 56, suffix: String(repeating: "📷", count: 112))
+        defer { fixture.remove() }
+        let page = try await fixture.run("view_roll", ["page_size": .integer(48)])
+        let next = try await fixture.run("view_roll", ["page_size": .integer(48), "cursor": #require(page.fields["next_cursor"])])
+        for reply in [page, next] { #expect(try agentTestTextBytes(reply.fields) <= AgentCatalogue.resultTextMaximum) }
+        let tiles = try photoMap(page, key: "tiles") + photoMap(next, key: "tiles")
+        #expect(tiles.map { $0["name"] } == fixture.frames.map { AgentResultBuilder.label($0.name) } && next.fields["next_cursor"] == .null)
+    }
+
     @Test func measuresTheUnlabelledTileAndMarksNeutralWithOneReferencePerName() async throws {
         let fixture = try await Fixture(duplicates: true, measured: false)
         defer { fixture.remove() }
@@ -646,7 +656,7 @@ struct AgentRollViewTests {
         var previews = true
         var release: AgentReplyRelease?
 
-        init(count: Int = 8, duplicates: Bool = false, measured: Bool = true, extraStocks: Bool = false,
+        init(count: Int = 8, suffix: String = "", duplicates: Bool = false, measured: Bool = true, extraStocks: Bool = false,
              raw: URL? = nil) async throws {
             files = try AgentFixtureRoll.make()
             do {
@@ -655,7 +665,7 @@ struct AgentRollViewTests {
                 if raw != nil { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
                 for index in (raw == nil ? 8 : 0)..<count {
                     let source = raw ?? files.roll.appendingPathComponent("DSC00001.ARW")
-                    let name = String(format: "DSC%05d.ARW", index + 1)
+                    let name = String(format: "DSC%05d", index + 1) + suffix + ".ARW"
                     try FileManager.default.copyItem(at: source, to: folder.appendingPathComponent(name))
                 }
                 if raw != nil { try await Task.sleep(for: .milliseconds(2100)) }

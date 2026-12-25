@@ -1,6 +1,8 @@
 extension AgentCatalogue {
     package static let reviewFramesDefaultPageSize = 24
     package static let reviewFramesMaximumPageSize = 48
+    /// With a frame's share of the groups.
+    package static let reviewFramesBytesPerFrame = 500
 
     static let reviewFrames = ToolDescriptor(
         "review_frames", stage: .two,

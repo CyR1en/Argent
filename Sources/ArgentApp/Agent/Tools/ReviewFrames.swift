@@ -20,7 +20,7 @@ enum AgentFrameReview {
             let model = context.model
             guard let roll = model.roll else { throw AgentCode.rollChanged }
             guard call.arguments.keys.allSatisfy({ ["page_size", "cursor", "only"].contains($0) }) else { throw AgentCode.invalidArguments }
-            let limit: Int
+            var limit: Int
             switch call.arguments["page_size"] {
             case nil: limit = AgentCatalogue.reviewFramesDefaultPageSize
             case .integer(let value): limit = Int(clamping: value)
@@ -46,10 +46,13 @@ enum AgentFrameReview {
             }
 
             // Groups run along the frames kept; ids and cursors count along the whole roll, as in the other tools.
-            let places = AgentFilteredFrames(only, in: model).places.filter { $0 >= start }
+            let kept = AgentFilteredFrames(only, in: model), places = kept.places.filter { $0 >= start }
+            let room = kept.room(from: start, limit: AgentCatalogue.reviewFramesMaximumPageSize,
+                                 bytesPerFrame: AgentCatalogue.reviewFramesBytesPerFrame)
             let frames = places.map { roll.frames[$0] }
             let brackets = brackets(in: roll)
             let deadline = context.deadline.advanced(by: .seconds(-1))
+            limit = min(limit, room)
             var end = min(frames.count, limit + NearDuplicates.lookAhead)
             while true {
                 let seen = try frames[..<end].map { try Subject($0, bracket: brackets[$0.url], context: context) }
@@ -66,7 +69,7 @@ enum AgentFrameReview {
                     ])
                 }
 
-                let found = NearDuplicates.groups(seen.map { $0.likeness(readings) }, atMost: AgentCatalogue.reviewFramesMaximumPageSize)
+                let found = NearDuplicates.groups(seen.map { $0.likeness(readings) }, atMost: room)
                 let page = found.prefix { group in
                     let isWhole = end == frames.count || group.members.upperBound + NearDuplicates.lookAhead <= seen.count
                     return isWhole && (group.members.lowerBound == 0 || group.members.upperBound <= limit)

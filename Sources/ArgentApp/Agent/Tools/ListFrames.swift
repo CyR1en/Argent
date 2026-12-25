@@ -40,7 +40,8 @@ extension AgentToolHandler {
         } catch {
             return AgentToolResult(fields: ["field": .string("only")], code: error)
         }
-        let page = AgentFilteredFrames(only, in: model).page(from: start, limit: limit, opening: context.openingID)
+        let page = AgentFilteredFrames(only, in: model)
+            .page(from: start, limit: limit, bytesPerFrame: AgentCatalogue.listFramesBytesPerFrame, opening: context.openingID)
         let raws = page.places.map { roll.frames[$0] }
         let folder = roll.folder
         let deadline = context.deadline

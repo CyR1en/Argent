@@ -289,6 +289,13 @@ func agentTestObject(_ value: AgentValue?) throws -> AgentObject {
     throw AgentCode.invalidArguments
 }
 
+/// The bytes of a reply's text, as the bridge writes it.
+func agentTestTextBytes(_ fields: AgentObject) throws -> Int {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    return try encoder.encode(fields).count
+}
+
 /// Without the revisions of the frame references in it. A read gives a frame its revision once the raw has gone two seconds without a
 /// change, and a fixture's new raws may get there between two reads.
 func withoutRevisions(_ value: AgentValue) -> AgentValue {

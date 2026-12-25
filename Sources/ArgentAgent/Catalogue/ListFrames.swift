@@ -9,8 +9,9 @@ extension AgentCatalogue {
     ]), stage: .two)
 
     public static let listFramesDefaultPageSize = 24
-    /// A host cuts a longer text before its model reads it: Codex 0.180.0 at 40,000 bytes and Claude Code 2.1.357 at 50,000.
     public static let listFramesMaximumPageSize = 64
+    /// The most bytes a frame takes in the reply beside its name.
+    public static let listFramesBytesPerFrame = 600
 
     static let listFrames = ToolDescriptor(
         "list_frames", stage: .two,
