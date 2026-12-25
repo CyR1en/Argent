@@ -599,6 +599,31 @@ struct AgentViewFrameTests {
         #expect(try await line.wait(until: .now) { AgentToolResult() }.code == nil)
     }
 
+    /// A place can come free while the main actor is too busy for the timer of the call behind it.
+    @Test func aPlaceThatComesFreePastTheDeadlineGoesToTheNextInLine() async throws {
+        let line = AgentPictureLine(places: 1), deadline = ContinuousClock.now + .milliseconds(60)
+        var isHeld = true
+        let first = Task {
+            try await line.wait(until: .now + .seconds(5)) {
+                while isHeld { try await Task.sleep(for: .milliseconds(5)) }
+                while ContinuousClock.now < deadline {}
+                return AgentToolResult()
+            }
+        }
+        let late = Task {
+            try await line.wait(until: deadline) {
+                Issue.record("A call ran out of its turn")
+                return AgentToolResult()
+            }
+        }
+        let next = Task { try await line.wait(until: .now + .seconds(5)) { AgentToolResult() } }
+        try await Task.sleep(for: .milliseconds(20))
+        isHeld = false
+        await #expect(throws: AgentCode.appBusy) { try await late.value }
+        #expect(try await first.value.code == nil)
+        #expect(try await next.value.code == nil)
+    }
+
     @Test func reportsAnEditMadeDuringTheRenderAndKeepsTheOriginalReference() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }

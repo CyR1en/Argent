@@ -12,9 +12,8 @@ final class AgentPictureLine {
 
     /// Runs `work` in its turn. A turn that has not come by `deadline`, too late to make a picture, is refused.
     func wait(until deadline: ContinuousClock.Instant, for work: () async throws -> AgentToolResult) async throws -> AgentToolResult {
-        if free > 0 {
-            free -= 1
-        } else {
+        let waits = free == 0
+        if waits {
             let place = UUID()
             let timer = Task {
                 try await ContinuousClock().sleep(until: deadline)
@@ -30,8 +29,15 @@ final class AgentPictureLine {
                 try Task.checkCancellation()
                 throw AgentCode.appBusy
             }
+        } else {
+            free -= 1
         }
         defer { if line.isEmpty { free += 1 } else { line.removeFirst().turn.resume(returning: true) } }
+        if waits {
+            // On a busy main actor the turn can come before the timer or the cancellation is heard.
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw AgentCode.appBusy }
+        }
         return try await work()
     }
 
