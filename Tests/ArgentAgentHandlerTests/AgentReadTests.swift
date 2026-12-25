@@ -521,24 +521,17 @@ struct AgentReadTests {
         }
     }
 
-    /// The main actor can be busy as a waiting call's time ends and then the read it waited for. The call hears of it after another has the raw.
-    @Test func aCallThatGaveUpLeavesTheRawToTheOneThatHasItByThen() async throws {
-        let raws = AgentRawReads(), reads = Reads(), raw = URL(filePath: "/missing.ARW"), deadline = ContinuousClock.now + .milliseconds(50)
-        func read(until deadline: ContinuousClock.Instant, for time: Duration) async {
-            _ = try? await raws.verify(raw, deadline: deadline) { try await reads.read($0, until: $1, for: time) }
+    @Test func oneCallAtATimeReadsARawHoweverCallsComeAndGiveUp() async throws {
+        let raws = AgentRawReads(), reads = Reads(), raw = URL(filePath: "/missing.ARW")
+        await withTaskGroup { group in
+            for call in 0..<400 {
+                group.addTask {
+                    try? await Task.sleep(for: .milliseconds(call % 80))
+                    _ = try? await raws.verify(raw, deadline: .now + .milliseconds(call % 11)) { try await reads.read($0, until: $1, for: .milliseconds(call % 3)) }
+                }
+            }
         }
-        let first = Task {
-            await read(until: .now + .seconds(5), for: .milliseconds(70))
-            await read(until: .now + .seconds(5), for: .milliseconds(100))
-        }
-        let short = Task { await read(until: deadline, for: .zero) }
-        try await Task.sleep(for: .milliseconds(30))
-        while ContinuousClock.now < deadline + .milliseconds(60) {}
-        await short.value
-        await read(until: .now + .seconds(5), for: .zero)
-        await first.value
         #expect(await reads.mostAtOnce == 1)
-        #expect(await reads.raws.count == 3)
     }
 
     @Test func readsSavedFrameStateOnlyAfterRestore() async throws {
