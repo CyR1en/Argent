@@ -22,7 +22,7 @@ actor AgentBridge: AgentBackend {
     private var reader: Task<Void, Never>?
     /// Why access ended, when no later call may ask for it again. After a change of roll `status` may, once the host has been told.
     private var ended: AgentCode?
-    private var hostKnowsRollChanged = false
+    private var toldRollChanged: ContinuousClock.Instant?
     /// How the last connection ended, or the last try at one, where a later call may start another.
     private var lost: (code: AgentCode, at: ContinuousClock.Instant)?
     private var pending: [UUID: Pending] = [:]
@@ -45,6 +45,8 @@ actor AgentBridge: AgentBackend {
         // The person may have just quit Argent or turned agents off. A call from before that, which waited for a place, neither starts
         // Argent again nor knocks.
         if let lost, call.came < lost.at { return AgentResultBuilder.error(lost.code) }
+        // Nor does one from before the host heard of another roll ask about that roll or reach it.
+        if let toldRollChanged, call.came < toldRollChanged { return AgentResultBuilder.error(.rollChanged) }
         guard switchFile.isEnabled else {
             // The app ends an open connection itself, and its reason may be the person's Not Now.
             if connection == nil {
@@ -54,8 +56,8 @@ actor AgentBridge: AgentBackend {
             return AgentResultBuilder.error(.agentsOff)
         }
         if let ended {
-            guard hostKnowsRollChanged, call.tool == "status" else {
-                hostKnowsRollChanged = ended == .rollChanged
+            guard toldRollChanged != nil, call.tool == "status" else {
+                if ended == .rollChanged, toldRollChanged == nil { toldRollChanged = .now }
                 return AgentResultBuilder.error(ended)
             }
             self.ended = nil
@@ -191,7 +193,7 @@ actor AgentBridge: AgentBackend {
     private func endConnection(because code: AgentCode, terminal: Bool = false, report: Bool = true) {
         if terminal {
             ended = code
-            hostKnowsRollChanged = code == .rollChanged && !pending.isEmpty
+            toldRollChanged = code == .rollChanged && !pending.isEmpty ? .now : nil
         } else {
             lost = (code, .now)
         }

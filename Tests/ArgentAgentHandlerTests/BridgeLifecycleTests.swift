@@ -217,7 +217,7 @@ struct BridgeLifecycleTests {
         try await host.server.value
     }
 
-    @Test(arguments: [AgentCode.appUnreachable, .agentsOff])
+    @Test(arguments: [AgentCode.appUnreachable, .agentsOff, .rollChanged])
     func callsThatWaitAsAccessEndsNeitherStartArgentNorKnock(reason: AgentCode) async throws {
         let area = try Area(enabled: true)
         defer { area.remove() }
@@ -246,7 +246,7 @@ struct BridgeLifecycleTests {
         #expect(launches.withLock { $0 } == 0 && knocks.withLock { $0 } == 0)
 
         try host.send("tools/call", id: 12, params: status)
-        #expect(try await code() == .string(reason.rawValue))
+        #expect(try await code() == .string((reason == .rollChanged ? .appUnreachable : reason).rawValue))
         #expect(launches.withLock { $0 } == (reason == .agentsOff ? 0 : 1))
         #expect(knocks.withLock { $0 } == (reason == .agentsOff ? 1 : 0))
         host.closeInput()
@@ -406,6 +406,7 @@ struct BridgeLifecycleTests {
         defer { app.close() }
         let bridge = area.bridge()
         let (peer, held) = try await area.hold("status", in: bridge, on: app)
+        let early = [AgentCall(tool: "view_frame"), AgentCall(tool: "status")]
         defer { peer.close() }
         if whileHeld {
             try await peer.endAccess(.rollChanged)
@@ -418,14 +419,18 @@ struct BridgeLifecycleTests {
             let told = await bridge.call(AgentCall(tool: "status"), clientName: nil, progress: { _, _ in })
             #expect(told.code == .rollChanged)
         }
-        // A call that names a frame of the old opening does not ask for the new one.
-        let old = await bridge.call(AgentCall(tool: "view_frame"), clientName: nil, progress: { _, _ in })
-        #expect(old.code == .rollChanged)
+        // Neither a call that may name a frame of the old roll nor one sent before the host was told asks about the new roll.
+        for call in [AgentCall(tool: "view_frame")] + early {
+            #expect(await bridge.call(call, clientName: nil, progress: { _, _ in }).code == .rollChanged)
+        }
 
         let (next, asking) = try await area.hold("status", in: bridge, on: app)
         defer { next.close() }
         try await next.send(ChannelPacket(replyTo: asking.call.id, result: AgentToolResult(code: .waitingForPerson)))
         #expect(await asking.value.code == .waitingForPerson)
+        for call in early {
+            #expect(await bridge.call(call, clientName: nil, progress: { _, _ in }).code == .rollChanged, "It does not reach the new roll either.")
+        }
         await bridge.close()
     }
 
