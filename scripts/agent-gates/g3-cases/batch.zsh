@@ -41,7 +41,7 @@ required = {
     "balanceIsRefusedOnABlackAndWhiteStockTheFrameHasOrIsGiven",
     "cropToGivesEachFrameTheLargestCropOfTheShapeNearThePoint",
     "aFrameNamesTheEditedPartsAStageOneReaderCannotSee",
-    "aClosedFrameSentAsTheOpenOneIsPointedToReferences",
+    "theEditEqualsTheOpenFramesAndTheOneMadeByHand",
     "numbersComeBackAsTheyWereSet",
     "aTriedEditIsThePictureTheSameEditGives",
 }
