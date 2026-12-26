@@ -348,7 +348,7 @@ private struct MaskPanelBar: View, Equatable {
     var body: some View {
         let editor = model.maskEditor
         HStack(spacing: Graphite.Metric.s) {
-            GraphiteSegmented(selection: Binding(get: { editor.face }, set: { editor.face = $0 }), segments: [
+            GraphiteSegmented(role: .tabs, selection: Binding(get: { editor.face }, set: { editor.face = $0 }), segments: [
                 .init(value: MaskFace.adjust, title: "Adjust", accessibilityLabel: "What this mask does",
                       help: "What this mask does: its Amount, Light and balance."),
                 .init(value: MaskFace.area, title: "Area", accessibilityLabel: "Where this mask reaches",

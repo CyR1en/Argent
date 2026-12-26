@@ -226,6 +226,7 @@ struct RollsToolbar: View {
 
     private var layoutPicker: some View {
         GraphiteSegmented(
+            role: .tabs,
             selection: Binding(
                 get: { AppearanceSettings.shared.rollsLayout },
                 set: { browser.switchLayout(to: $0, settings: .shared, model: model) }

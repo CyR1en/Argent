@@ -158,7 +158,7 @@ struct StockBuilderPanel: View {
             InspectorGroup(title: "Split tone", summary: splitSummary, isOpen: session.isSplitToneShown,
                            toggle: { session.isSplitToneShown.toggle() }) {
                 VStack(spacing: 10) {
-                    GraphiteSegmented(selection: $session.splitZone, segments: StockBuilderControl.Zone.allCases.map { zone in
+                    GraphiteSegmented(role: .tabs, selection: $session.splitZone, segments: StockBuilderControl.Zone.allCases.map { zone in
                         .init(value: zone, title: zone.title, help: "Colour the \(zone.rawValue).")
                     }, fillsWidth: true)
                     rows([.splitHue(session.splitZone), .splitStrength(session.splitZone)])
@@ -167,15 +167,7 @@ struct StockBuilderPanel: View {
             InspectorGroup(title: "Color mixer", summary: mixerSummary, isOpen: session.isMixerShown,
                            toggle: { session.isMixerShown.toggle() }) {
                 VStack(spacing: 10) {
-                    HStack(spacing: 0) {
-                        ForEach(CustomStockSpec.Hue.allCases, id: \.self) { hue in
-                            StockBuilderHueDot(hue: hue, isChosen: session.mixerHue == hue,
-                                               isMoved: session.recipe.colorShift[hue] != nil) { session.mixerHue = hue }
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Hue to mix")
+                    StockBuilderHuePicker(session: session)
                     rows([.mixerHue(session.mixerHue), .mixerSaturation(session.mixerHue)])
                 }
             }
@@ -489,12 +481,9 @@ private struct StockBuilderCurve: View {
         let curves = session.curves
         VStack(alignment: .leading, spacing: Graphite.Metric.s) {
             HStack(spacing: 2) {
-                ForEach(ToneCurves.Channel.allCases, id: \.self) { channel in
-                    CurveChannelDot(channel: channel, isChosen: channel == session.curveChannel,
-                                    isShaped: !curves.curve(for: channel).isIdentity) {
-                        session.curveChannel = channel
-                        session.curvePoint = -1
-                    }
+                CurveChannelPicker(curves: curves, selection: session.curveChannel) { channel in
+                    session.curveChannel = channel
+                    session.curvePoint = -1
                 }
                 Spacer(minLength: Graphite.Metric.s)
                 Button {
@@ -532,39 +521,31 @@ private struct StockBuilderCurve: View {
     }
 }
 
-private struct StockBuilderHueDot: View {
-    let hue: CustomStockSpec.Hue
-    let isChosen: Bool
-    let isMoved: Bool
-    let action: () -> Void
-    @State private var isHovered = false
+private struct StockBuilderHuePicker: View {
+    let session: StockBuilderSession
+    @Namespace private var lens
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius, style: .continuous)
-        Button(action: action) {
-            Circle()
-                .fill(OklabHue.color(hue.center))
-                .frame(width: 12, height: 12)
-                .frame(width: 30, height: 26)
-                .background(shape.fill(Graphite.ink(isChosen ? 0.13 : isHovered ? 0.06 : 0)))
-                .overlay(alignment: .topTrailing) {
-                    Circle()
-                        .fill(Graphite.selection)
-                        .frame(width: 4, height: 4)
-                        .padding(3)
-                        .opacity(isMoved ? 1 : 0)
+        GlassEffectContainer(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(CustomStockSpec.Hue.allCases, id: \.self) { hue in
+                    let changed = session.recipe.colorShift[hue] != nil
+                    GlassSwatch(isSelected: session.mixerHue == hue, isEdited: changed, lens: lens,
+                                action: { session.mixerHue = hue }) {
+                        Circle().fill(OklabHue.color(hue.center)).frame(width: 12, height: 12)
+                    }
+                    .help("\(hue.rawValue.capitalized)s: turn their hue or change their saturation.")
+                    .accessibilityLabel("\(hue.rawValue.capitalized)s")
+                    .accessibilityValue(changed ? "Changed" : "")
                 }
-                .contentShape(shape)
+            }
         }
-        .buttonStyle(MaskPressStyle())
-        .onHover { isHovered = $0 }
-        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
-        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isChosen)
-        .help("\(hue.rawValue.capitalized)s: turn their hue or change their saturation.")
-        .accessibilityLabel("\(hue.rawValue.capitalized)s")
-        .accessibilityValue(isMoved ? "Changed" : "")
-        .accessibilityAddTraits(isChosen ? .isSelected : [])
+        .padding(2)
+        .glassPickerBackground()
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: session.mixerHue)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Hue to mix")
     }
 }
 

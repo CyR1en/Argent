@@ -272,7 +272,7 @@ private struct ImportReviewSheet: View {
 
     private var filterRow: some View {
         HStack(spacing: Graphite.Metric.m) {
-            GraphiteSegmented(selection: Binding(get: { review.filter }, set: { filter in model.reviewImport { $0.show(filter) } }),
+            GraphiteSegmented(role: .tabs, selection: Binding(get: { review.filter }, set: { filter in model.reviewImport { $0.show(filter) } }),
                               segments: review.filters.map { filter in
                                   let count = review.count(filter)
                                   let title = filter.title(isFolder: review.isFolder)

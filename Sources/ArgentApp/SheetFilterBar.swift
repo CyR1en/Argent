@@ -14,7 +14,7 @@ struct SheetFilterBar: View {
 
     private func row(total: Int, flagged: Int, showsSize: Bool) -> some View {
         HStack(spacing: Graphite.Metric.m) {
-            GraphiteSegmented(selection: Binding(get: { model.flagFilter }, set: { model.showFrames($0) }),
+            GraphiteSegmented(role: .tabs, selection: Binding(get: { model.flagFilter }, set: { model.showFrames($0) }),
                               segments: FlagFilter.allCases.map { filter in
                                   .init(value: filter, title: Self.title(filter, total: total, flagged: flagged),
                                         accessibilityLabel: Self.accessibilityLabel(filter, total: total, flagged: flagged),

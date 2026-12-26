@@ -110,7 +110,7 @@ struct DevelopProof: View {
     private var workspace: some View {
         let shape = RoundedRectangle(cornerRadius: Graphite.Metric.workspaceRadius, style: .continuous)
         return VStack(alignment: .leading, spacing: 14) {
-            segments(["All 24", "Flagged 3", "Unflagged 21"])
+            segments(["All 24", "Flagged 3", "Unflagged 21"], role: .tabs)
             VStack(spacing: 14) {
                 ForEach(0..<3, id: \.self) { row in
                     HStack(spacing: Graphite.Metric.m) {
@@ -205,7 +205,7 @@ struct DevelopProof: View {
                         }
                     }
                 }
-                panelRow("Grain") { segments(["Natural", "Off"], fillsWidth: true) }
+                panelRow("Grain") { segments(["Natural", "Off"], role: .valueSelection, fillsWidth: true) }
             }
             Spacer(minLength: 0)
             Text("Develop 24")
@@ -249,26 +249,13 @@ struct DevelopProof: View {
         }
     }
 
-    private func segments(_ titles: [String], fillsWidth: Bool = false) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius)
-        return HStack(spacing: 0) {
-            ForEach(titles.indices, id: \.self) { index in
-                Text(verbatim: titles[index])
-                    .foregroundStyle(index == 0 ? colors.text : colors.secondaryText)
-                    .padding(.horizontal, fillsWidth ? 0 : 14)
-                    .frame(maxWidth: fillsWidth ? .infinity : nil)
-                    .frame(height: 24)
-                    .background {
-                        if index == 0 {
-                            RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius)
-                                .fill(colors.segmentThumb)
-                        }
-                    }
-            }
-        }
-        .padding(2)
-        .background(shape.fill(colors.ink.opacity(0.05)))
-        .overlay { shape.strokeBorder(colors.ink.opacity(0.12), lineWidth: 1) }
+    private func segments(_ titles: [String], role: NSSegmentedControl.Role, fillsWidth: Bool = false) -> some View {
+        GraphiteSegmented(role: role, selection: .constant(0),
+                          segments: titles.enumerated().map { .init(value: $0.offset, title: $0.element) },
+                          fillsWidth: fillsWidth)
+            .environment(\.colorScheme, colors.isDark ? .dark : .light)
+            .allowsHitTesting(false)
+            .focusable(false)
     }
 
     private func field<Content: View>(height: CGFloat = Graphite.Metric.controlHeight,

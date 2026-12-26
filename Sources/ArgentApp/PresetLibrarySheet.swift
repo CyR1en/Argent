@@ -42,8 +42,11 @@ struct PresetLibrarySheet: View {
                     Text("Custom Stocks").tag(true)
                     Text("Presets").tag(false)
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.tabs)
                 .labelsHidden()
+                .controlSize(.large)
+                .buttonBorderShape(.capsule)
+                .glassPickerBackground()
             }
             if showsStocks { stockLibrary } else { presetLibrary }
             if let failure = model.presetDocumentImportError { Text(failure).foregroundStyle(.red) }

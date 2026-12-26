@@ -261,7 +261,7 @@ private struct WorkspaceViewPicker: View {
     @Environment(RollModel.self) private var model
 
     var body: some View {
-        GraphiteSegmented(selection: Binding(get: { model.isFrameOpen }, set: { opens in
+        GraphiteSegmented(role: .tabs, selection: Binding(get: { model.isFrameOpen }, set: { opens in
             if opens { model.showFrame() } else { model.showRoll() }
         }), segments: [
             .init(value: false, title: "Contact sheet", help: "Show the contact sheet. Command-Up Arrow.", symbol: "square.grid.2x2"),

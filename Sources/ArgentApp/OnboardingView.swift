@@ -89,13 +89,18 @@ struct OnboardingView: View {
 
     private func stepBar(_ onboarding: OnboardingController) -> some View {
         HStack(spacing: Graphite.Metric.s) {
-            HStack(spacing: 6) {
-                ForEach(OnboardingStep.allCases) { item in
-                    StepChip(step: item, current: onboarding.step) {
-                        onboarding.goTo(item)
-                    }
-                }
-            }
+            GraphiteSegmented(
+                role: .tabs,
+                selection: Binding(get: { onboarding.step }, set: onboarding.goTo),
+                segments: OnboardingStep.allCases.map { step in
+                    let number = step.rawValue + 1
+                    let symbol = step.rawValue < onboarding.step.rawValue ? "checkmark.circle" : "\(number).circle"
+                    return .init(value: step, title: step.title, accessibilityLabel: "Step \(number): \(step.title)",
+                                 symbol: symbol, showsTitleWithSymbol: true)
+                },
+                size: .regular
+            )
+            .accessibilityLabel("Setup steps")
             Spacer(minLength: Graphite.Metric.s)
             if onboarding.step != .maskModels {
                 Button("Skip setup") { onboarding.complete() }
@@ -483,61 +488,6 @@ struct OnboardingView: View {
                 .foregroundStyle(Graphite.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
-    }
-}
-
-private struct StepChip: View {
-    let step: OnboardingStep
-    let current: OnboardingStep
-    let action: () -> Void
-    @State private var isHovered = false
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    private var isActive: Bool { step == current }
-    private var isDone: Bool { step.rawValue < current.rawValue }
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius, style: .continuous)
-        Button(action: action) {
-            HStack(spacing: 6) {
-                ZStack {
-                    if isActive {
-                        Circle()
-                            .fill(Graphite.primaryBottom)
-                            .frame(width: 18, height: 18)
-                    } else {
-                        Circle()
-                            .strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
-                            .frame(width: 18, height: 18)
-                    }
-                    if isDone {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Graphite.secondaryText)
-                    } else {
-                        Text(verbatim: "\(step.rawValue + 1)")
-                            .font(Graphite.Typeface.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(isActive ? Graphite.onPrimary : Graphite.secondaryText)
-                    }
-                }
-                .accessibilityHidden(true)
-
-                Text(verbatim: step.title)
-                    .font(isActive ? Graphite.Typeface.chipTitle : Graphite.Typeface.small)
-                    .lineLimit(1)
-            }
-            .foregroundStyle(isActive ? Graphite.text : isHovered ? Graphite.text : Graphite.secondaryText)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background {
-                shape.fill(Graphite.ink(isActive ? SettingsAppearance.tileRestInk : isHovered ? SettingsAppearance.tileHoverInk : 0))
-            }
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .accessibilityLabel("Step \(step.rawValue + 1): \(step.title)")
-        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }
 

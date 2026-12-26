@@ -89,12 +89,10 @@ extension SettingsPane {
     }
 }
 
-private let settingsIndexSpace = "settingsIndex"
-
 struct SettingsIndex: View {
     static let width: CGFloat = 216
     static let rowHeight: CGFloat = 46
-    static let rowRadius: CGFloat = 11
+    static let rowRadius = rowHeight / 2
     static func groundShade(isDark: Bool) -> Double { isDark ? 0.11 : 0.03 }
     static func lensLight(isDark: Bool) -> Double { isDark ? 0.09 : 0.62 }
     static let hoverInk = 0.055
@@ -105,7 +103,8 @@ struct SettingsIndex: View {
 
     @Environment(RollModel.self) private var model
     @Environment(\.colorSchemeContrast) private var contrast
-    @State private var frames: [SettingsPane: CGRect] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var lens
     @FocusState private var hasKeyboard: Bool
 
     var body: some View {
@@ -140,18 +139,18 @@ struct SettingsIndex: View {
     }
 
     private var panes: some View {
-        VStack(spacing: 0) {
-            ForEach(SettingsPane.allCases, id: \.self) { pane in
-                SettingsIndexRow(pane: pane, summary: summary(pane), isSelected: pane == selection) {
-                    hasKeyboard = true
-                    select(pane)
+        GlassEffectContainer(spacing: 0) {
+            VStack(spacing: 0) {
+                ForEach(SettingsPane.allCases, id: \.self) { pane in
+                    SettingsIndexRow(pane: pane, summary: summary(pane), isSelected: pane == selection, lens: lens) {
+                        hasKeyboard = true
+                        select(pane)
+                    }
+                    .padding(.top, pane.startsGroup ? 10 : 0)
                 }
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(settingsIndexSpace)) } action: { frames[pane] = $0 }
-                .padding(.top, pane.startsGroup ? 10 : 0)
             }
         }
-        .background(alignment: .topLeading) { lens }
-        .coordinateSpace(.named(settingsIndexSpace))
+        .animation(reduceMotion ? nil : Graphite.Motion.surface, value: selection)
         .hoverGlide(axis: .vertical, ink: Self.hoverInk, depth: 0.97)
         .focusable()
         .focused($hasKeyboard)
@@ -164,18 +163,6 @@ struct SettingsIndex: View {
         .accessibilityLabel("Settings panes")
     }
 
-    @ViewBuilder private var lens: some View {
-        if let frame = frames[selection] {
-            Drop(id: selection, span: Span(start: frame.minY, end: frame.maxY)) { span in
-                SettingsIndexLens()
-                    .frame(width: frame.width, height: max(0, span.length))
-                    .offset(x: frame.minX, y: span.start)
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-    }
-
     private func step(_ offset: Int) -> KeyPress.Result {
         guard !model.isSheetShown else { return .ignored }
         let all = SettingsPane.allCases
@@ -185,21 +172,13 @@ struct SettingsIndex: View {
     }
 }
 
-private struct SettingsIndexLens: View {
-    var body: some View {
-        let isDark = Graphite.isDark
-        let shape = RoundedRectangle(cornerRadius: SettingsIndex.rowRadius, style: .continuous)
-        shape
-            .fill(Color.white.opacity(SettingsIndex.lensLight(isDark: isDark)))
-            .shadow(color: Color.black.opacity(isDark ? 0.22 : 0.10), radius: 2, y: 1)
-    }
-}
-
 private struct SettingsIndexRow: View {
     let pane: SettingsPane
     let summary: String
     let isSelected: Bool
+    let lens: Namespace.ID
     let action: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         Button(action: action) {
@@ -222,7 +201,13 @@ private struct SettingsIndexRow: View {
             }
             .padding(.horizontal, 10)
             .frame(height: SettingsIndex.rowHeight)
-            .contentShape(RoundedRectangle(cornerRadius: SettingsIndex.rowRadius, style: .continuous))
+            .contentShape(Capsule())
+            .background {
+                if isSelected && reduceTransparency {
+                    Capsule().fill(Color.white.opacity(SettingsIndex.lensLight(isDark: Graphite.isDark)))
+                }
+            }
+            .glassSelection(isSelected && !reduceTransparency, in: lens)
         }
         .buttonStyle(SettingsIndexRowStyle(isSelected: isSelected))
         .help(pane.note)

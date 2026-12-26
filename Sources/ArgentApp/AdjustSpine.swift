@@ -2,49 +2,44 @@ import ArgentCore
 import ArgentRoll
 import SwiftUI
 
-private let adjustSpineSpace = "adjustSpine"
-
 struct AdjustSpine: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var places: [AdjustInspectorPage: CGRect] = [:]
-    @State private var pressed: AdjustInspectorPage?
+    @Namespace private var selection
 
     static let itemHeight: CGFloat = 50
     static let lens = CGSize(width: 32, height: 28)
-    static let lensRadius: CGFloat = 10
-    static let lensInset: CGFloat = Graphite.Metric.workspaceRadius - lensRadius
+    static let lensInset: CGFloat = 6
 
     var body: some View {
         let here = model.inspectorNavigation.page
         let held = model.inspectorEdits(of: model.manualAdjustments(for: frame), for: frame)
-        VStack(spacing: 0) {
-            ForEach(Array(AdjustInspectorTab.groups.enumerated()), id: \.offset) { index, group in
-                if index > 0 { separator }
-                ForEach(group, id: \.self) { tab in
-                    item(.focus(tab), title: tab.title, symbol: tab.symbol, label: tab.accessibilityLabel, value: held.summary(for: tab),
-                         help: tab.help, isSelected: here == .focus(tab)) {
-                        model.openInspectorSection(tab, for: frame)
+        GlassEffectContainer(spacing: 0) {
+            VStack(spacing: 0) {
+                ForEach(Array(AdjustInspectorTab.groups.enumerated()), id: \.offset) { index, group in
+                    if index > 0 { separator }
+                    ForEach(group, id: \.self) { tab in
+                        item(.focus(tab), title: tab.title, symbol: tab.symbol, label: tab.accessibilityLabel, value: held.summary(for: tab),
+                             help: tab.help, isSelected: here == .focus(tab)) {
+                            model.openInspectorSection(tab, for: frame)
+                        }
                     }
                 }
+                Spacer(minLength: 0)
+                item(.edits, title: AdjustInspectorPage.edits.title, symbol: AdjustInspectorPage.editsSymbol, label: "Edits on this frame",
+                     value: held.count == 0 ? "No edits" : InspectorEdits.editCount(held.count), help: AdjustInspectorPage.editsHelp,
+                     isSelected: here == .edits) {
+                    model.openInspectorEdits(for: frame)
+                }
+                .frame(height: Graphite.Metric.adjustFoot, alignment: .bottom)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .top) { Graphite.ink(0.08).frame(height: 1).accessibilityHidden(true) }
             }
-            Spacer(minLength: 0)
-            item(.edits, title: AdjustInspectorPage.edits.title, symbol: AdjustInspectorPage.editsSymbol, label: "Edits on this frame",
-                 value: held.count == 0 ? "No edits" : InspectorEdits.editCount(held.count), help: AdjustInspectorPage.editsHelp,
-                 isSelected: here == .edits) {
-                model.openInspectorEdits(for: frame)
-            }
-            .frame(height: Graphite.Metric.adjustFoot, alignment: .bottom)
-            .frame(maxWidth: .infinity)
-            .overlay(alignment: .top) { Graphite.ink(0.08).frame(height: 1).accessibilityHidden(true) }
         }
+        .animation(reduceMotion ? nil : Graphite.Motion.surface, value: here)
         .padding(.top, Self.lensInset)
-        .background(alignment: .topLeading) {
-            if let place = places[here] { lens(on: here, at: place) }
-        }
         .hoverGlide(axis: .vertical, ink: 0.055, depth: 0.9)
-        .coordinateSpace(.named(adjustSpineSpace))
         .frame(width: Graphite.Metric.adjustSpine)
         .frame(maxHeight: .infinity)
         .background(Color.black.opacity(Graphite.isDark ? 0.15 : 0.05))
@@ -62,36 +57,11 @@ struct AdjustSpine: View {
 
     private func item(_ page: AdjustInspectorPage, title: String, symbol: String, label: String, value: String, help: String,
                       isSelected: Bool, action: @escaping () -> Void) -> some View {
-        SpineItem(frame: frame, page: page, title: title, symbol: symbol, isSelected: isSelected, pressed: { isDown in
-            if isDown { pressed = page } else if pressed == page { pressed = nil }
-        }, place: { places[page] = $0 }, action: action)
+        SpineItem(frame: frame, page: page, title: title, symbol: symbol, isSelected: isSelected, selection: selection, action: action)
             .help(help)
             .accessibilityLabel(label)
             .accessibilityValue(value)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private func lens(on page: AdjustInspectorPage, at place: CGRect) -> some View {
-        let isPressed = pressed == page && !reduceMotion
-        return Drop(id: page, span: Span(start: place.minY, end: place.maxY)) { span in
-            SpineLens()
-                .frame(width: place.width * (1 - 0.14 * span.stretch(from: place.height)), height: max(0, span.length))
-                .scaleEffect(isPressed ? 0.9 : 1)
-                .animation(reduceMotion ? nil : (isPressed ? Graphite.Motion.press : Graphite.Motion.release), value: isPressed)
-                .frame(width: place.width)
-                .offset(x: place.minX, y: span.start)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
-private struct SpineLens: View {
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: AdjustSpine.lensRadius, style: .continuous)
-        let isDark = Graphite.isDark
-        shape.fill(Color.white.opacity(isDark ? 0.11 : 0.62))
-            .shadow(color: Color.black.opacity(0.16), radius: 2, y: 1)
     }
 }
 
@@ -101,8 +71,7 @@ private struct SpineItem: View {
     let title: String
     let symbol: String
     let isSelected: Bool
-    let pressed: (Bool) -> Void
-    let place: (CGRect) -> Void
+    let selection: Namespace.ID
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
@@ -114,7 +83,7 @@ private struct SpineItem: View {
                     .font(.system(size: 15, weight: isSelected ? .medium : .regular))
                     .foregroundStyle(isSelected ? Graphite.selection : isHovered ? Graphite.text : Graphite.secondaryText)
                     .frame(width: AdjustSpine.lens.width, height: AdjustSpine.lens.height)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(adjustSpineSpace)) } action: { place($0) }
+                    .glassSelection(isSelected, in: selection)
                     .overlay(alignment: .topTrailing) {
                         if case .focus(let tab) = page { SpineDot(frame: frame, tab: tab) }
                     }
@@ -129,7 +98,7 @@ private struct SpineItem: View {
             .frame(width: Graphite.Metric.adjustSpine, height: AdjustSpine.itemHeight, alignment: .top)
             .contentShape(Rectangle())
         }
-        .buttonStyle(SpineItemStyle(isJoined: !isSelected, pressed: pressed))
+        .buttonStyle(SpineItemStyle(isJoined: !isSelected))
         .onHover { isHovered = $0 }
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isSelected)
@@ -163,23 +132,11 @@ private struct SpineDot: View {
 
 private struct SpineItemStyle: ButtonStyle {
     let isJoined: Bool
-    let pressed: (Bool) -> Void
 
     func makeBody(configuration: Configuration) -> some View {
-        Pressable(configuration: configuration, style: self)
-    }
-
-    private struct Pressable: View {
-        let configuration: ButtonStyle.Configuration
-        let style: SpineItemStyle
-
-        var body: some View {
-            let side = (Graphite.Metric.adjustSpine - AdjustSpine.lens.width) / 2
-            configuration.label
-                .pressSpring(configuration.isPressed, depth: 0.94)
-                .joinsHoverGlide(radius: AdjustSpine.lensRadius, isPressed: configuration.isPressed, isJoined: style.isJoined,
-                                 inset: EdgeInsets(top: 0, leading: side, bottom: AdjustSpine.itemHeight - AdjustSpine.lens.height, trailing: side))
-                .onChange(of: configuration.isPressed) { _, isDown in style.pressed(isDown) }
-        }
+        let side = (Graphite.Metric.adjustSpine - AdjustSpine.lens.width) / 2
+        configuration.label
+            .joinsHoverGlide(radius: AdjustSpine.lens.height / 2, isPressed: configuration.isPressed, isJoined: isJoined,
+                             inset: EdgeInsets(top: 0, leading: side, bottom: AdjustSpine.itemHeight - AdjustSpine.lens.height, trailing: side))
     }
 }

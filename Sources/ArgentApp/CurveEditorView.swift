@@ -72,7 +72,7 @@ struct CurveEditorView: View {
     }
 
     private var modes: some View {
-        GraphiteSegmented(selection: Binding(get: { pointMode }, set: { point in
+        GraphiteSegmented(role: .tabs, selection: Binding(get: { pointMode }, set: { point in
             commitNumber(); numberFocus = nil; pointMode = point
         }), segments: [
             .init(value: true, title: "Point", accessibilityLabel: "Point curve mode",
@@ -86,15 +86,9 @@ struct CurveEditorView: View {
     private static let modesWidth: CGFloat = 138
 
     private var channels: some View {
-        HStack(spacing: 2) {
-            ForEach(ToneCurves.Channel.allCases, id: \.self) { candidate in
-                CurveChannelDot(channel: candidate, isChosen: candidate == channel, isShaped: !curves.curve(for: candidate).isIdentity) {
-                    commitNumber(); numberFocus = nil; channel = candidate
-                }
-            }
+        CurveChannelPicker(curves: curves, selection: channel) { candidate in
+            commitNumber(); numberFocus = nil; channel = candidate
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Curve channel")
     }
 
     private var graphPanel: some View {
@@ -383,46 +377,37 @@ private struct CurveRegionRow: View {
     }
 }
 
-struct CurveChannelDot: View {
-    let channel: ToneCurves.Channel
-    let isChosen: Bool
-    let isShaped: Bool
-    let action: () -> Void
-    @State private var isHovered = false
-    @Environment(\.isEnabled) private var isEnabled
+struct CurveChannelPicker: View {
+    let curves: ToneCurves
+    let selection: ToneCurves.Channel
+    let choose: (ToneCurves.Channel) -> Void
+    @Namespace private var lens
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let size = CGSize(width: 24, height: 24)
-
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius, style: .continuous)
-        Button(action: action) {
-            dot
-                .frame(width: 11, height: 11)
-                .frame(width: Self.size.width, height: Self.size.height)
-                .background(shape.fill(Graphite.ink(isChosen ? 0.13 : isHovered ? 0.06 : 0)))
-                .overlay(alignment: .topTrailing) {
-                    Circle()
-                        .fill(Graphite.selection)
-                        .frame(width: 4, height: 4)
-                        .padding(3)
-                        .opacity(isShaped ? 1 : 0)
+        GlassEffectContainer(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(ToneCurves.Channel.allCases, id: \.self) { channel in
+                    let shaped = !curves.curve(for: channel).isIdentity
+                    GlassSwatch(isSelected: selection == channel, isEdited: shaped, lens: lens, action: { choose(channel) }) {
+                        dot(channel).frame(width: 11, height: 11)
+                    }
+                    .help(channel == .tone ? "Tone: shape overall light while preserving color away from black."
+                          : "\(channel.title): shape the \(channel.title.lowercased()) channel to tune color.")
+                    .accessibilityLabel("\(channel.title) curve channel")
+                    .accessibilityValue(shaped ? "Shaped" : "")
                 }
-                .opacity(isEnabled ? 1 : 0.42)
-                .contentShape(shape)
+            }
         }
-        .buttonStyle(MaskPressStyle())
-        .onHover { isHovered = $0 }
-        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
-        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isChosen)
-        .help(channel == .tone ? "Tone: shape overall light while preserving color away from black."
-              : "\(channel.title): shape the \(channel.title.lowercased()) channel to tune color.")
-        .accessibilityLabel("\(channel.title) curve channel")
-        .accessibilityValue(isShaped ? "Shaped" : "")
-        .accessibilityAddTraits(isChosen ? .isSelected : [])
+        .fixedSize()
+        .padding(2)
+        .glassPickerBackground()
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: selection)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Curve channel")
     }
 
-    @ViewBuilder private var dot: some View {
+    @ViewBuilder private func dot(_ channel: ToneCurves.Channel) -> some View {
         if channel == .tone {
             Circle()
                 .fill(Graphite.text.opacity(0.3))
@@ -438,9 +423,8 @@ private struct CurveShapePicker: View, Equatable {
     let channel: ToneCurves.Channel
     let choose: (ToneCurves.Preset) -> Void
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var width: CGFloat = 0
+    @Namespace private var lens
     @State private var hovered: ToneCurves.Preset?
 
     nonisolated static func == (a: Self, b: Self) -> Bool { a.chosen == b.chosen && a.channel == b.channel }
@@ -450,65 +434,33 @@ private struct CurveShapePicker: View, Equatable {
         return (preset, stride(from: 0, to: all.count, by: max(1, all.count / 48)).map { all[$0] } + [all.last ?? 1])
     })
 
-    static let inset: CGFloat = 2
     static let cellHeight: CGFloat = 54
+    static let radius: CGFloat = 16
 
     var body: some View {
-        let presets = ToneCurves.Preset.allCases
-        let cell = max(0, (width - 2 * Self.inset) / CGFloat(presets.count))
-        let track = RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius + Self.inset, style: .continuous)
-        HStack(spacing: 0) {
-            ForEach(presets, id: \.self) { preset in
-                shape(preset)
+        GlassEffectContainer(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(ToneCurves.Preset.allCases, id: \.self) { preset in
+                    shape(preset)
+                }
             }
         }
-        .padding(Self.inset)
-        .background(alignment: .topLeading) {
-            if let chosen, let index = presets.firstIndex(of: chosen), cell > 0 {
-                thumb(index: index, cell: cell)
-                    .transition(.opacity)
-            }
-        }
-        .background(track.fill(Graphite.ink(0.05)))
-        .overlay { track.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.hairline, lineWidth: 1) }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: chosen == nil)
+        .padding(2)
+        .background { Color.clear.glassEffect(.regular, in: .rect(cornerRadius: Self.radius + 2)) }
+        .animation(reduceMotion ? nil : Graphite.Motion.quick, value: chosen)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Starting shape")
     }
 
-    private func thumb(index: Int, cell: CGFloat) -> some View {
-        Drop(id: index, span: Span(start: Self.inset + CGFloat(index) * cell, end: Self.inset + CGFloat(index + 1) * cell)) { span in
-            RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius, style: .continuous)
-                .fill(Graphite.segmentThumb)
-                .shadow(color: Color.black.opacity(0.22), radius: 1.5, y: 0.5)
-                .frame(width: max(0, span.length), height: Self.cellHeight)
-                .scaleEffect(y: 1 - 0.12 * span.stretch(from: cell))
-                .offset(x: span.start, y: Self.inset)
-        }
-        .opacity(isEnabled ? 1 : 0.42)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
     private func shape(_ preset: ToneCurves.Preset) -> some View {
         let isChosen = preset == chosen, isHovered = hovered == preset && isEnabled
-        let samples = Self.samples[preset] ?? []
         let ink = !isEnabled ? Graphite.tertiaryText : isChosen || isHovered ? Graphite.text : Graphite.secondaryText
         return Button { choose(preset) } label: {
             VStack(spacing: 4) {
-                ZStack {
-                    if isChosen {
-                        CurveShapeArea(samples: samples)
-                            .fill(LinearGradient(colors: [Graphite.text.opacity(0.18), Graphite.text.opacity(0.02)],
-                                                 startPoint: .top, endPoint: .bottom))
-                            .transition(.opacity)
-                    }
-                    CurveShapeGlyph(samples: samples)
-                        .stroke(ink, style: StrokeStyle(lineWidth: isChosen ? 1.6 : 1.2, lineCap: .round, lineJoin: .round))
-                }
-                .padding(.horizontal, 11)
-                .frame(height: 26)
+                CurveShapeGlyph(samples: Self.samples[preset] ?? [])
+                    .stroke(ink, style: StrokeStyle(lineWidth: isChosen ? 1.6 : 1.2, lineCap: .round, lineJoin: .round))
+                    .padding(.horizontal, 11)
+                    .frame(height: 26)
                 Text(verbatim: preset.title.split(separator: " ").first.map(String.init) ?? preset.title)
                     .font(Graphite.Typeface.caption.weight(isChosen ? .medium : .regular))
                     .foregroundStyle(ink)
@@ -518,12 +470,12 @@ private struct CurveShapePicker: View, Equatable {
             .frame(maxWidth: .infinity)
             .frame(height: Self.cellHeight)
             .background {
-                RoundedRectangle(cornerRadius: Graphite.Metric.segmentRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: Self.radius)
                     .fill(Graphite.hoverFill)
                     .opacity(isHovered && !isChosen ? 1 : 0)
             }
+            .glassSelection(isChosen, in: lens, shape: .rect(cornerRadius: Self.radius))
             .contentShape(Rectangle())
-            .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isChosen)
             .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
         }
         .buttonStyle(MaskPressStyle())
@@ -548,18 +500,5 @@ private struct CurveShapeGlyph: Shape {
                 if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
             }
         }
-    }
-}
-
-private struct CurveShapeArea: Shape {
-    let samples: [Float]
-
-    func path(in rect: CGRect) -> Path {
-        var path = CurveShapeGlyph(samples: samples).path(in: rect)
-        guard samples.count > 1 else { return path }
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.closeSubpath()
-        return path
     }
 }
