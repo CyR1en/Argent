@@ -3,6 +3,25 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var settingsIsCompact = false
+    @Entry var settingsPaneRise: CGFloat = 0
+}
+
+/// Fades a pane in while its words rise into place. The scroll view holding them stays still: one moved as it comes in
+/// takes its distance from the title strip on the way, and rests that much too high.
+struct SettingsPaneArrival: Transition {
+    let rise: CGFloat
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content
+            .environment(\.settingsPaneRise, phase == .willAppear ? rise : 0)
+            .opacity(phase == .willAppear ? 0 : 1)
+    }
+
+    struct Words: ViewModifier {
+        @Environment(\.settingsPaneRise) private var rise
+
+        func body(content: Content) -> some View { content.offset(y: rise) }
+    }
 }
 
 struct SettingsPage: View {
@@ -25,8 +44,7 @@ struct SettingsPage: View {
             ZStack {
                 paneScroll(pane)
                     .id(pane)
-                    .transition(.asymmetric(insertion: reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)),
-                                            removal: .identity))
+                    .transition(AsymmetricTransition(insertion: SettingsPaneArrival(rise: reduceMotion ? 0 : 6), removal: .identity))
             }
             .animation(reduceMotion ? nil : Graphite.Motion.panel, value: pane)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
@@ -81,6 +99,7 @@ struct SettingsPage: View {
                     .padding(.top, 20)
                     .padding(.bottom, 40)
                     .frame(maxWidth: .infinity)
+                    .modifier(SettingsPaneArrival.Words())
                     .id(Self.paneTop)
             }
             .scrollBounceBehavior(.basedOnSize)
