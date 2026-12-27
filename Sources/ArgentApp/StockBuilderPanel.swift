@@ -5,12 +5,10 @@ import SwiftUI
 
 struct StockBuilderPanel: View {
     @Bindable var session: StockBuilderSession
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var saveRequests = 0
 
     var body: some View {
-        let panel = RoundedRectangle(cornerRadius: Graphite.Metric.workspaceRadius, style: .continuous)
         VStack(spacing: 0) {
             StockBuilderIdentity(session: session)
                 .padding(.horizontal, Graphite.Metric.adjustPadding)
@@ -45,22 +43,7 @@ struct StockBuilderPanel: View {
             footer
         }
         .frame(width: Graphite.Metric.inspectorPanelWidth)
-        .background {
-            panel.fill(Graphite.chrome)
-                .overlay { panel.fill(Graphite.ink(Graphite.isDark ? 0.034 : 0.014)) }
-        }
-        .clipShape(panel)
-        .contentShape(panel)
-        .background {
-            WorkspaceShadow(cornerRadius: Graphite.Metric.workspaceRadius, isDark: Graphite.isDark, fill: Graphite.chrome,
-                            sparedLeadingGap: Graphite.Metric.inspectorGutter)
-        }
-        .overlay {
-            if contrast == .increased {
-                panel.strokeBorder(Graphite.strongBorder, lineWidth: 1).allowsHitTesting(false)
-            }
-        }
-        .environment(\.isOnGlass, true)
+        .graphitePanel()
         .environment(\.valueEntryCommit, ValueEntryCommit(requests: saveRequests, rejected: { [session] in session.holdSave() }))
         // The rows take what is typed in them in the update the request comes in; this begins once that update is over.
         .task(id: saveRequests) {
@@ -80,11 +63,11 @@ struct StockBuilderPanel: View {
 
     private var film: some View {
         VStack(alignment: .leading, spacing: Graphite.Metric.s) {
-            row("Base") {
+            ControlRow(title: "Base") {
                 OutputMenu(title: "Base", selection: Binding(get: { session.recipe.base }, set: { session.changeBase($0) }),
                            options: baseOptions, name: baseName,
                            help: session.isBaked ? "A stock baked from a frame keeps that frame’s film."
-                               : "The film this stock starts from: its curves and colour, and its own grain and halation.")
+                               : "The film this stock starts from: its curves and color, and its own grain and halation.")
                     .disabled(session.isBaked)
             }
             StockBuilderBoxSpeed(session: session)
@@ -104,10 +87,6 @@ struct StockBuilderPanel: View {
         case .monochrome: "Monochrome"
         case .derived(let id): session.stocks.first { $0.id == id }?.displayName ?? "Missing"
         }
-    }
-
-    private func row(_ title: String, @ViewBuilder control: () -> some View) -> some View {
-        StockBuilderFilmRow(title: title, control: control)
     }
 
     private func note(_ text: String) -> some View {
@@ -159,7 +138,7 @@ struct StockBuilderPanel: View {
                            toggle: { session.isSplitToneShown.toggle() }) {
                 VStack(spacing: 10) {
                     GraphiteSegmented(role: .tabs, selection: $session.splitZone, segments: StockBuilderControl.Zone.allCases.map { zone in
-                        .init(value: zone, title: zone.title, help: "Colour the \(zone.rawValue).")
+                        .init(value: zone, title: zone.title, help: "Color the \(zone.rawValue).")
                     }, fillsWidth: true)
                     rows([.splitHue(session.splitZone), .splitStrength(session.splitZone)])
                 }
@@ -188,7 +167,7 @@ struct StockBuilderPanel: View {
 
     private var grain: some View {
         VStack(alignment: .leading, spacing: 10) {
-            row("Grain") {
+            ControlRow(title: "Grain") {
                 OutputMenu(title: "Grain", selection: $session.recipe.grain.preset, options: session.grainChoices,
                            name: { session.grainTitle($0) },
                            help: "The grain’s size. Silver is one grain for all three layers, as a monochrome film’s is.")
@@ -201,9 +180,9 @@ struct StockBuilderPanel: View {
 
     private var halation: some View {
         VStack(alignment: .leading, spacing: 10) {
-            InspectorSectionHeader(title: "Glow round highlights") {
+            InspectorSectionHeader(title: "Glow around highlights") {
                 InspectorSwitch(title: "Halation", isOn: session.recipe.halation.enabled,
-                                help: "Light spreading round the brightest parts of the frame, as it does in film without an anti-halation layer.") {
+                                help: "Light spreading around the brightest parts of the frame, as it does in film without an anti-halation layer.") {
                     session.recipe.halation.enabled.toggle()
                 }
             }
@@ -226,15 +205,9 @@ struct StockBuilderPanel: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let failure = session.saveError {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).accessibilityHidden(true)
-                    Text(verbatim: failure).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                }
-                .font(Graphite.Typeface.small)
-                .foregroundStyle(Graphite.text)
-                .padding(.horizontal, Graphite.Metric.adjustPadding)
-                .padding(.top, 10)
-                .accessibilityElement(children: .combine)
+                FailureLine(text: failure)
+                    .padding(.horizontal, Graphite.Metric.adjustPadding)
+                    .padding(.top, 10)
             }
             if session.saveError == nil, session.isChanged, !session.isSaving, let obstacle = session.saveObstacle {
                 Text(verbatim: obstacle)
@@ -320,7 +293,7 @@ private struct StockBuilderIdentity: View {
                                 .allowsHitTesting(false)
                                 .accessibilityHidden(true)
                         }
-                        .padding(.trailing, -6)
+                        .padding(.trailing, -CloseButton.overhang)
                         .disabled(session.isSaving)
                 }
                 .frame(height: 24)
@@ -355,7 +328,7 @@ private struct StockBuilderIdentity: View {
         }
         .buttonStyle(MaskPressStyle())
         .onHover { isOverCanister = $0 }
-        .help("The canister’s colour, which marks the stock on your shelf. Click to change it.")
+        .help("The canister’s color, which marks the stock on your shelf. Click to change it.")
         .accessibilityLabel("Canister color")
         .popover(isPresented: $showsColors, arrowEdge: .leading) { swatches }
     }
@@ -542,30 +515,10 @@ private struct StockBuilderHuePicker: View {
             }
         }
         .padding(2)
-        .glassPickerBackground()
+        .glassPickerTrack()
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: session.mixerHue)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Hue to mix")
-    }
-}
-
-private struct StockBuilderFilmRow<Control: View>: View {
-    static var labelWidth: CGFloat { 84 }
-
-    let title: String
-    @ViewBuilder let control: Control
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Text(title)
-                .font(Graphite.Typeface.label)
-                .foregroundStyle(Graphite.text)
-                .frame(width: Self.labelWidth, alignment: .leading)
-                .accessibilityHidden(true)
-            control
-                .frame(maxWidth: .infinity)
-        }
-        .frame(minHeight: Graphite.Metric.controlHeight)
     }
 }
 
@@ -583,14 +536,14 @@ private struct StockBuilderBoxSpeed: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            StockBuilderFilmRow(title: "Box speed") {
+            ControlRow(title: "Box speed") {
                 if session.isEnteringBoxSpeed { field } else { menu }
             }
             if session.isEnteringBoxSpeed, isRefused {
                 Text(verbatim: StockBuilderSession.boxSpeedLimits)
                     .font(Graphite.Typeface.caption)
                     .foregroundStyle(Graphite.secondaryText)
-                    .padding(.leading, StockBuilderFilmRow<EmptyView>.labelWidth)
+                    .padding(.leading, Graphite.Metric.controlLabel)
             }
         }
         .onChange(of: isTyping) { _, typing in

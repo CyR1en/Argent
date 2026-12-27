@@ -844,8 +844,8 @@ public enum PrintToneError: Error, LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .unsupportedVersion(let version): return "This recipe's tone step needs version \(version), which this build does not have."
-        case .invalidValues: return "This recipe's tone step has invalid values."
+        case .unsupportedVersion(let version): return "This recipe’s tone step needs version \(version), which this build does not have."
+        case .invalidValues: return "This recipe’s tone step has invalid values."
         }
     }
 }

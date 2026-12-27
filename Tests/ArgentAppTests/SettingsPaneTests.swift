@@ -59,6 +59,52 @@ import Testing
         }
     }
 
+    /// A pane's scroll view runs up under the title strip and keeps its distance from it as an inset, set as it is laid out. One
+    /// moved while it came in kept the distance it had on the way, and its pane rested up to 7 points too high.
+    @Test func aPaneComesInWithoutMovingTheScrollViewItIsIn() async throws {
+        try await Self.withModel { model in
+            model.onboarding.complete()
+            _ = NSApplication.shared
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860),
+                                  styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.toolbar = NSToolbar(identifier: "settings-panes")
+            window.toolbarStyle = .unified
+            window.titlebarAppearsTransparent = true
+            let host = NSHostingView(rootView: ContentView().environment(model))
+            window.contentView = host
+            window.makeKeyAndOrderFront(nil)
+            func pane() throws -> (scroll: NSScrollView, place: CGRect) {
+                func scrollers(_ view: NSView) -> [NSScrollView] {
+                    (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollers)
+                }
+                let scroll = try #require(scrollers(host).first { $0.frame.width > 400 })
+                return (scroll, scroll.convert(scroll.bounds, to: nil))
+            }
+            // One turn at a time: the suites beside this one wait for the main actor too, and some have a time limit.
+            @MainActor func turn() async {
+                ContextMenuTests.settle(host, turns: 1)
+                await Task.yield()
+            }
+            model.showSettings(pane: .appearance)
+            for _ in 0..<20 { await turn() }
+            let still = try pane()
+            let inset = still.scroll.contentInsets.top
+            #expect(inset > 0)
+            for next in [SettingsPane.workspace, .about, .workspace, .agents, .workspace] {
+                model.settingsPane = next
+                for _ in 0..<12 {
+                    await turn()
+                    let now = try pane()
+                    #expect(now.place == still.place && now.scroll.contentInsets.top == inset, "\(next)")
+                }
+                let origin = try pane().scroll.contentView.bounds.minY
+                #expect(origin == -inset, "\(next)")
+            }
+        }
+    }
+
     @Test func aboutArgentLeavesASheetAndOnboardingAlone() async throws {
         try await Self.withModel { model in
             model.showOnboarding()
@@ -185,7 +231,7 @@ import Testing
     }
 
     @Test func aboutLinksToTheProjectAndCarriesItsPhotograph() throws {
-        #expect(About.links.map(\.title) == ["Source code", "Release notes", "Report a problem", "Acknowledgements"])
+        #expect(About.links.map(\.title) == ["Source code", "Release notes", "Report a problem", "Acknowledgments"])
         for link in About.links {
             #expect(link.url.scheme == "https" && link.url.host() == "github.com", "\(link.title)")
             #expect(link.url.path().hasPrefix("/CyR1en/Argent"), "\(link.title)")

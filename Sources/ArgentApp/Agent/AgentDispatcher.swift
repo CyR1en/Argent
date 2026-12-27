@@ -139,7 +139,7 @@ extension RollModel {
         if frameMove != nil { return .movingFrames }
         if isDeveloping { return .developing }
         if activeStockBuilder != nil { return .stockBuilder }
-        if isImportSourceShown || isImporting || importSession != .idle || isRecordingImport { return .importing }
+        if isImportActive { return .importing }
         if isSheetShown || renamingRoll != nil || Self.agentNativeDialogIsOpen { return .dialog }
         if workspacePage == .settings { return .settings }
         if isRestoringManual { return .restoring }

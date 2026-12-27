@@ -22,7 +22,7 @@ struct CropTransformView: View {
         let settings = model.geometrySettings(for: frame)
         VStack(alignment: .leading, spacing: compact ? 10 : AdjustRowMetric.sectionSpacing) {
             GraphiteSegmented(role: .tabs, selection: Binding(get: { model.cropFace }, set: { model.cropFace = $0 }), segments: [
-                .init(value: CropFace.crop, title: "Crop", help: "The frame's shape: aspect, rotation, flips and Straighten."),
+                .init(value: CropFace.crop, title: "Crop", help: "The frame’s shape: aspect, rotation, flips and Straighten."),
                 .init(value: CropFace.perspective, title: "Perspective", help: "Guided Upright, 4-Corner and the Transform sliders."),
             ], fillsWidth: true)
             .accessibilityLabel("Crop or Perspective")
@@ -331,7 +331,7 @@ struct CropTransformView: View {
                 }
             }
             .font(.system(size: 15, weight: .light))
-            .padding(.trailing, -5)
+            .padding(.trailing, -7)
         }
         .revealsEdit(.orientation)
     }

@@ -59,22 +59,52 @@ final class AgentKnock: NSObject {
 
 struct AgentKnockNotice: View {
     static let message = "An app wants to connect to Argent."
-    let knock: AgentKnock
+
+    var body: some View {
+        Notice(symbol: "link", text: Self.message) { AgentKnockActions() }
+            .focusEffectDisabled()
+    }
+}
+
+/// The same offer at the foot of Rolls and Settings, whose top is a bar or a heading.
+struct AgentKnockFootNotice: View {
+    private let knock = AgentKnock.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if knock.offer == .shown {
+                HStack(spacing: Graphite.Metric.m) {
+                    Image(systemName: "link")
+                        .font(.system(size: 16, weight: .light))
+                        .accessibilityHidden(true)
+                    Text(verbatim: AgentKnockNotice.message)
+                        .font(Graphite.Typeface.label)
+                        .lineLimit(1)
+                    HStack(spacing: Graphite.Metric.xs) { AgentKnockActions() }
+                }
+                .footNotice()
+                .focusEffectDisabled()
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : Graphite.Motion.panel, value: knock.offer)
+    }
+}
+
+private struct AgentKnockActions: View {
     @Environment(RollModel.self) private var model
 
     var body: some View {
-        Notice(symbol: "link", text: Self.message) {
-            Button("Not now") { knock.dismiss() }
-                .buttonStyle(.graphite(.quiet, size: .small))
-                .help("Dismiss the connection offer")
-            Button("Settings") {
-                knock.dismiss()
-                model.showSettings(section: .agents)
-            }
-            .buttonStyle(.graphite(.secondary, size: .small))
-            .help("Open Agents in Settings")
-            .accessibilityLabel("Open Agents in Settings")
+        Button("Not now") { AgentKnock.shared.dismiss() }
+            .buttonStyle(.graphite(.quiet, size: .small))
+            .help("Dismiss the connection offer")
+        Button("Settings") {
+            AgentKnock.shared.dismiss()
+            model.showSettings(section: .agents)
         }
-        .focusEffectDisabled()
+        .buttonStyle(.graphite(.secondary, size: .small))
+        .help("Open Agents in Settings")
+        .accessibilityLabel("Open Agents in Settings")
     }
 }

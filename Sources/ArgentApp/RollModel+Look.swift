@@ -162,7 +162,7 @@ enum RollLookResult: Equatable {
 
 struct RollLookSaveError: LocalizedError {
     let reason: String
-    var errorDescription: String? { "Could not save the roll's look: \(reason)" }
+    var errorDescription: String? { "Could not save the roll’s look: \(reason)" }
 }
 
 extension RollModel {

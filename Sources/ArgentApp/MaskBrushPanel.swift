@@ -10,18 +10,18 @@ struct MaskBrushOptions: View {
         VStack(alignment: .leading, spacing: Graphite.Metric.s) {
             InspectorSectionHeader(title: "Brush")
             VStack(spacing: AdjustRowMetric.rowSpacing) {
-                row(.brushSize, help: "The brush's width, as a share of the picture's longer side. ] and [ change it.", \.size)
-                row(.brushFeather, help: "How far in from its edge the brush's softness reaches. Shift-] and Shift-[ change it.", \.feather)
+                row(.brushSize, help: "The brush’s width, as a share of the picture’s longer side. ] and [ change it.", \.size)
+                row(.brushFeather, help: "How far in from its edge the brush’s softness reaches. Shift-] and Shift-[ change it.", \.feather)
                 row(.brushFlow, help: "How much one stroke lays down; strokes over it build up. The number keys set it, 1 to 0.", \.flow)
             }
             HStack(spacing: Graphite.Metric.s) {
                 MaskCheck(title: "Erase", isOn: brush.settings.erase,
-                          help: "Strokes take this brush's paint away. Holding Option as you press does the same for one stroke.") {
+                          help: "Strokes take this brush’s paint away. Holding Option as you press does the same for one stroke.") {
                     brush.settings.erase.toggle()
                 }
                 Spacer(minLength: 0)
                 MaskCheck(title: "Follow edges", isOn: brush.settings.followEdges,
-                          help: "Strokes keep to the colour under the brush's centre, and snap to the picture's edges as they end. A turns it on or off.") {
+                          help: "Strokes keep to the color under the brush’s center, and snap to the picture’s edges as they end. A turns it on or off.") {
                     model.toggleFollowEdges()
                 }
             }
@@ -46,17 +46,18 @@ struct MaskBrushPendingRow: View {
     let kind: Kind
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous)
         let isMask = { if case .mask = kind { true } else { false } }()
+        // The row a stroke puts here takes this one's place.
+        let shape = RoundedRectangle(cornerRadius: isMask ? MaskRow.radius : MaskComponentRow.radius, style: .continuous)
         HStack(spacing: Graphite.Metric.s) {
             Image(systemName: MaskTile.brush.symbol)
                 .font(.system(size: isMask ? 14 : 12, weight: .light))
                 .foregroundStyle(Graphite.secondaryText)
-                .frame(width: isMask ? 18 : 18)
+                .frame(width: 18)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: title)
-                    .font(Graphite.Typeface.label)
+                    .font(Graphite.Typeface.label.weight(isMask ? .medium : .regular))
                     .foregroundStyle(Graphite.text)
                     .lineLimit(1)
                 if isMask {
@@ -77,9 +78,9 @@ struct MaskBrushPendingRow: View {
                     .accessibilityHidden(true)
             }
         }
-        .padding(.leading, 6)
+        .padding(.leading, isMask ? MaskRow.leading : MaskComponentRow.leading)
         .padding(.trailing, 8)
-        .frame(height: isMask ? MaskRow.height : Graphite.Metric.controlHeight)
+        .frame(height: isMask ? MaskRow.height : MaskComponentRow.height)
         .background { shape.fill(Graphite.selection.opacity(0.09)) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)

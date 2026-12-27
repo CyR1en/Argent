@@ -112,7 +112,7 @@ import Testing
         #expect(menu.entry("adjust.start.title")?.isEnabled == false)
         #expect(menu.entry("adjust.start.auto")?.isOn == true && menu.entry("adjust.start.original")?.isOn == false)
         #expect(menu.entry("adjust.start.note")?.isEnabled == false)
-        #expect(InspectorMenus.startingPointNote == "Changing it clears all of this frame's adjustments")
+        #expect(InspectorMenus.startingPointNote == "Changing it clears all of this frame’s adjustments")
         model.manualEdits[frame.url] = try edit(on: frame, origin: .original)
         menu = InspectorMenus.startingPoint(frame, model: model)
         #expect(menu.entry("adjust.start.auto")?.isOn == false && menu.entry("adjust.start.original")?.isOn == true)
@@ -1326,7 +1326,7 @@ import Testing
             root.layoutSubtreeIfNeeded()
             return AdjustmentSliderControl.sliders(in: .mask, under: root)
         }
-        let shape = ["Feather", "Centre X", "Centre Y", "Width", "Height", "Angle"]
+        let shape = ["Feather", "Center X", "Center Y", "Width", "Height", "Angle"]
         for _ in 0..<300 where sliders().count < 9 { try await Task.sleep(for: .milliseconds(10)) }
         let titles = sliders().map(\.spec.title)
         #expect(titles == ["Amount"] + ManualAdjustments.Control.allCases.map(\.title) + ["Warmth", "Magenta"])

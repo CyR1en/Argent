@@ -238,7 +238,7 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
         public init(axis: Axis, start: MaskPoint, end: MaskPoint) throws {
             let range = MaskSpace.coordinateRange
             guard [start.x, start.y, end.x, end.y].allSatisfy({ $0.isFinite && range.contains($0) }) else {
-                throw ManualDevelopmentError.invalidGeometry("A guide's ends are finite and near the picture.")
+                throw ManualDevelopmentError.invalidGeometry("A guide’s ends are finite and near the picture.")
             }
             guard hypot(end.x - start.x, end.y - start.y) >= Self.minimumLength else {
                 throw ManualDevelopmentError.invalidGeometry("A guide has two distinct ends.")
@@ -267,14 +267,14 @@ public struct GeometrySettings: Sendable, Equatable, Hashable, Codable {
             let corners = [topLeft, topRight, bottomRight, bottomLeft]
             let range = MaskSpace.coordinateRange
             guard corners.allSatisfy({ $0.x.isFinite && $0.y.isFinite && range.contains($0.x) && range.contains($0.y) }) else {
-                throw ManualDevelopmentError.invalidGeometry("A quad's corners are finite and near the picture.")
+                throw ManualDevelopmentError.invalidGeometry("A quad’s corners are finite and near the picture.")
             }
             var area: Double = 0
             for i in 0..<4 {
                 let a = corners[i], b = corners[(i + 1) % 4], c = corners[(i + 2) % 4]
                 let turn = Double(b.x - a.x) * Double(c.y - b.y) - Double(b.y - a.y) * Double(c.x - b.x)
                 guard turn > 1e-9 else {
-                    throw ManualDevelopmentError.invalidGeometry("A quad's corners go clockwise round a convex shape.")
+                    throw ManualDevelopmentError.invalidGeometry("A quad’s corners go clockwise around a convex shape.")
                 }
                 area += Double(a.x) * Double(b.y) - Double(b.x) * Double(a.y)
             }

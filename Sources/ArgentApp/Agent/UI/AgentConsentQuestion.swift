@@ -30,10 +30,7 @@ struct AgentConsentQuestion: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.3)
-                .contentShape(Rectangle())
-                .onTapGesture {}
-                .accessibilityHidden(true)
+            WindowScrim()
             card
                 .padding(Graphite.Metric.l)
         }
@@ -70,7 +67,7 @@ struct AgentConsentQuestion: View {
             SectionDivider()
             HStack(spacing: Graphite.Metric.s) {
                 Spacer()
-                Button("Not Now") { answer(.decline) }
+                Button("Not now") { answer(.decline) }
                     .buttonStyle(.graphite(.secondary))
                     .keyboardShortcut(.cancelAction)
                 Button("Allow") { answer(.allow(changeEdits: changeEdits, seePreviews: seePreviews)) }

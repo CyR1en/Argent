@@ -124,7 +124,7 @@ struct SplitDivider: View {
         let handleY = (top + bottom) / 2
         ZStack {
             Rectangle()
-                .fill(Graphite.selection.opacity(contrast == .increased ? 1 : 0.88))
+                .fill(Graphite.pictureAccent.opacity(contrast == .increased ? 1 : 0.88))
                 .frame(width: 1, height: picture.height)
                 .shadow(color: .black.opacity(0.35), radius: 1)
                 .position(x: x, y: picture.midY)

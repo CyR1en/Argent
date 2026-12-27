@@ -119,10 +119,10 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
             "Kodak VISION3 500T",
         ]
         #expect(stocks.filter { $0.status == "datasheet" && $0.modelledPrint == nil }.map(\.afterLine) == films.map {
-            "After \($0): Argent's model of the film, built from its published datasheet."
+            "After \($0): Argent’s model of the film, built from its published datasheet."
         })
         #expect(stocks.filter { $0.status == "approximation" }.compactMap(\.afterLine) == ["Kodak Portra 160", "Kodak ColorPlus 200", "CineStill 800T"].map {
-            "After \($0): Argent's approximation, using proxy data and not fitted to scans."
+            "After \($0): Argent’s approximation, using proxy data and not fitted to scans."
         })
         let vision = try #require(stocks.first { $0.id == "kodak-vision3-500t" }?.halation)
         let cine = try #require(stocks.first { $0.id == "cinestill-800t" }?.halation)
@@ -141,7 +141,7 @@ private func identityStock(boxSpeed: Float = 400) throws -> Stock {
         let tungsten = try #require(stocks.first { $0.id == "kodak-vision3-500t" })
         let cinema = try #require(stocks.first { $0.id == "kodak-vision3-500t-cinema" })
         #expect(tungsten.modelledPrint == nil)
-        #expect(cinema.afterLine == "After Kodak VISION3 500T on Kodak VISION Color Print Film 2383: Argent's projection model, based on published data.")
+        #expect(cinema.afterLine == "After Kodak VISION3 500T on Kodak VISION Color Print Film 2383: Argent’s projection model, based on published data.")
         #expect(cinema.boxSpeed == tungsten.boxSpeed)
         #expect(cinema.halation == tungsten.halation)
         let gray = 0.18 * (tungsten.exposureTransform?.nativeReferenceGray ?? SIMD3(repeating: 1))

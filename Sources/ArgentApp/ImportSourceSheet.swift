@@ -21,8 +21,7 @@ struct ImportSourceSheet: View {
                 Text("No card or removable drive is connected")
                     .font(Graphite.Typeface.body)
                     .foregroundStyle(Graphite.tertiaryText)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 4)
             }
             ForEach(model.cards) { card in
                 ImportSourceRow(symbol: "sdcard", title: card.name, detail: cardDetail(card), isChosen: chosen == card.id,
@@ -30,7 +29,7 @@ struct ImportSourceSheet: View {
                     chosen = card.id
                 }
                 .disabled(card.rawCount == nil)
-                .help(card.rawCount == nil ? RollModel.mayNotReadText(card.name) : "Import the card's frames")
+                .help(card.rawCount == nil ? RollModel.mayNotReadText(card.name) : "Import the card’s frames")
             }
             ForEach(model.drives) { drive in
                 ImportSourceRow(symbol: "externaldrive", title: drive.name, detail: "Choose a folder of ARW files on it", trailing: .more) {
@@ -42,7 +41,7 @@ struct ImportSourceSheet: View {
                 model.chooseImportFolder()
             }
             ImportSourceRow(symbol: "folder.badge.plus", title: "Add an existing folder…",
-                      detail: "Opens the folder in place without copying any files.", trailing: .key("\u{2318}O")) {
+                      detail: "Opens the folder in place without copying any files", trailing: .key("\u{2318}O")) {
                 model.chooseExistingFolder()
             }
             HStack(spacing: Graphite.Metric.s) {
@@ -59,7 +58,7 @@ struct ImportSourceSheet: View {
                 .buttonStyle(.graphite(.primary))
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.cards.first { $0.id == chosen }.map { !model.canImport($0) } ?? true)
-                .help("Read the chosen card's frames, then choose the ones to import")
+                .help("Read the chosen card’s frames, then choose the ones to import")
             }
             .padding(.top, 22)
         }
@@ -86,12 +85,11 @@ private struct SourceSection: View {
 
     var body: some View {
         Text(verbatim: title.uppercased())
-            .font(.system(size: 11, weight: .semibold))
-            .tracking(1.2)
+            .font(Graphite.Typeface.pageSection)
+            .tracking(1.4)
             .foregroundStyle(Graphite.tertiaryText)
             .padding(.top, 22)
             .padding(.bottom, 8)
-            .padding(.leading, 2)
             .accessibilityAddTraits(.isHeader)
     }
 }
@@ -120,7 +118,7 @@ struct ImportSourceRow: View {
             HStack(spacing: 13) {
                 Image(systemName: symbol)
                     .font(.system(size: 17, weight: .regular))
-                    .foregroundStyle(Graphite.dockAccent)
+                    .foregroundStyle(Graphite.selection)
                     .frame(width: 38, height: 38)
                     .background(Graphite.ink(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .accessibilityHidden(true)

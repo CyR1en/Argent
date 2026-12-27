@@ -235,6 +235,8 @@ struct StockShelfLayout: Equatable {
     static let sampleHeight: CGFloat = pictureHeight + 4 + 15 + 8
     static let headerHeight: CGFloat = 16
     static let shelfHeight: CGFloat = sampleHeight + headerHeight
+    /// The accent under the stock in use. Its name keeps the text color: the accent does not read on its own tint in every theme.
+    static let currentTint = 0.16
 
     let count: Int
     let sampleWidth: CGFloat
@@ -339,14 +341,14 @@ private struct StockSample: View {
                     }
                 Text(verbatim: name)
                     .font(.system(size: 12, weight: current ? .semibold : previewed ? .medium : .regular))
-                    .foregroundStyle(current ? Graphite.dockAccent : Graphite.text)
+                    .foregroundStyle(Graphite.text)
                     .lineLimit(1)
                     .frame(height: 15, alignment: .leading)
                     .padding(.horizontal, 1)
             }
             .padding(4)
             .frame(width: width, height: StockShelfLayout.sampleHeight, alignment: .leading)
-            .background(shape.fill(current ? Graphite.dockAccent.opacity(0.08) : Graphite.ink(hovered || previewed ? 0.07 : 0)))
+            .background(shape.fill(current ? Graphite.selection.opacity(StockShelfLayout.currentTint) : Graphite.ink(hovered || previewed ? 0.07 : 0)))
             .contentShape(shape)
         }
         .buttonStyle(StockSampleStyle())
@@ -363,10 +365,10 @@ private struct StockSample: View {
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: current)
         .help([StockCharacter.sentence(forStock: stock), stock.afterLine ?? name].compactMap { $0 }.joined(separator: " · "))
         .accessibilityLabel(name)
-        .accessibilityValue([current ? "In use for \(scope)" : nil, previewed ? "Previewing" : nil, isRollsOwn ? "the roll's stock" : nil]
+        .accessibilityValue([current ? "In use for \(scope)" : nil, previewed ? "Previewing" : nil, isRollsOwn ? "the roll’s stock" : nil]
             .compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint([
-            isRollsOwn && !current ? "Makes this frame follow the roll's stock again." : "Develops \(scope) through \(name).",
+            isRollsOwn && !current ? "Makes this frame follow the roll’s stock again." : "Develops \(scope) through \(name).",
             key.map { "Key \($0)." },
             current ? StockCharacter.sentence(forStock: model.shownStock) : nil,
             stock.afterLine
@@ -436,7 +438,7 @@ enum StockCharacter {
     }
 
     private static let lines: [String: String] = [
-        "argent-neutral": "camera colour, moderate contrast, soft highlights, open shadows",
+        "argent-neutral": "camera color, moderate contrast, soft highlights, open shadows",
         "kodak-portra-400": "warm neutral skin, soft highlight roll-off",
         "kodak-portra-160": "lowest contrast, pastel skin, very fine grain",
         "kodak-portra-800": "more contrast, visible grain, warmer shadows",
@@ -446,7 +448,7 @@ enum StockCharacter {
         "fujifilm-superia-400": "daylight-balanced consumer film, ISO 400",
         "fujifilm-pro-400h": "professional daylight film with gentle gradation",
         "fujifilm-c200": "daylight-balanced consumer film, ISO 200",
-        "kodak-portra-160-natural": "Portra 160 with gentler colour, for natural skin",
+        "kodak-portra-160-natural": "Portra 160 with gentler color, for natural skin",
         "kodak-colorplus-200": "a softer approximation based on Gold 200",
         "kodak-vision3-500t": "3200 K cinema negative, restrained halation",
         "kodak-vision3-500t-cinema": "same negative as Tungsten 500, with a projected cinema print",

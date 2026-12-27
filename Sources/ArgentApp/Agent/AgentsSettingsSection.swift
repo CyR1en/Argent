@@ -30,7 +30,7 @@ struct AgentsSettingsSection: View {
             SectionDivider()
             connectionSettings
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     private var connectionSettings: some View {
@@ -44,7 +44,7 @@ struct AgentsSettingsSection: View {
             .accessibilityLabel("Connected agents")
             ForEach(connections) { host in
                 SectionDivider()
-                SettingsRow(title: host.displayName, note: "\(host.attribution) • \(connectionStatus(host))") {
+                SettingsRow(title: host.displayName, note: "\(host.attribution) · \(connectionStatus(host))") {
                     if case .ended = host.grant {
                         EmptyView()
                     } else {

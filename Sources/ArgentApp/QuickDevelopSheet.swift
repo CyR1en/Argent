@@ -12,6 +12,8 @@ struct QuickDevelopSheet: View {
     @Environment(RollModel.self) private var model
     @FocusState private var focused: Bool
 
+    private static let padding: CGFloat = 24
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: question?.title ?? Self.title(frames))
@@ -24,19 +26,16 @@ struct QuickDevelopSheet: View {
                 Text("Name supplied by the host")
                     .font(Graphite.Typeface.small)
                     .foregroundStyle(Graphite.tertiaryText)
+                    .padding(.top, Graphite.Metric.xs)
             }
-            Text(verbatim: DevelopStatusText.summary(model, frames: frames))
+            Text(verbatim: DevelopStatusText.wrapping(DevelopStatusText.summary(model, frames: frames)))
                 .font(Graphite.Typeface.body)
                 .foregroundStyle(Graphite.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 6)
                 .padding(.bottom, 18)
             SectionDivider()
-            ViewThatFits(in: .vertical) {
-                settings
-                ScrollView { settings }
-                    .scrollBounceBehavior(.basedOnSize)
-            }
+            FittingScrollView(outset: Self.padding) { settings }
             SectionDivider()
             HStack(spacing: Graphite.Metric.s) {
                 Text(question == nil ? "The Develop page keeps these settings." : "These settings apply to this develop.")
@@ -44,7 +43,7 @@ struct QuickDevelopSheet: View {
                     .foregroundStyle(Graphite.tertiaryText)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button(question == nil ? "Cancel" : "Not Now") {
+                Button(question == nil ? "Cancel" : "Not now") {
                     if let question { question.decline() } else { model.cancelQuickDevelop(id: asked.id) }
                 }
                     .buttonStyle(.graphite(.secondary))
@@ -67,7 +66,7 @@ struct QuickDevelopSheet: View {
             }
             .padding(.top, 18)
         }
-        .padding(24)
+        .padding(Self.padding)
         .frame(maxWidth: 440)
         .graphiteCard(cornerRadius: 18)
         .padding(.horizontal, Graphite.Metric.l)
@@ -98,7 +97,8 @@ struct QuickDevelopSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let replacementReview, !replacementReview.files.isEmpty {
-                        Text("This develop may replace existing files for these frames.")
+                        Text(frames.count == 1 ? "This develop may replace an existing file for this frame."
+                             : "This develop may replace existing files for these frames.")
                             .foregroundStyle(Graphite.text)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(verbatim: replacementReview.names.joined(separator: ", "))

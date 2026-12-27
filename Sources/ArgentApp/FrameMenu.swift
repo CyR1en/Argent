@@ -224,7 +224,7 @@ extension RollModel {
     func showDevelopedInFinder(_ frame: Frame) {
         guard let file = developedFile(for: frame) else {
             NSSound.beep()
-            announce("\(frame.name)'s developed file is no longer where it was written")
+            announce("\(frame.name)’s developed file is no longer where it was written")
             return
         }
         NSWorkspace.shared.activateFileViewerSelecting([file])

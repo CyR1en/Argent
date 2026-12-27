@@ -27,38 +27,21 @@ struct ContentView: View {
                     .disabled(rollsBlocked)
                     .zIndex(1)
                 workspace
-                    .padding(.bottom, Graphite.Metric.workspaceInset)
-                    .padding(.trailing, stockBuilder != nil || showsInspector || showsDevelopPanel || showsImportPanel ? 0 : Graphite.Metric.workspaceInset)
+                    .padding([.bottom, .trailing], Graphite.Metric.workspaceInset)
                 if let stockBuilder {
                     StockBuilderPanel(session: stockBuilder)
                         .id(stockBuilder.id)
-                        .padding(.horizontal, Graphite.Metric.inspectorGutter)
-                        .padding(.bottom, Graphite.Metric.workspaceInset)
-                        .frame(width: Graphite.Metric.inspectorWidth)
-                        .frame(maxHeight: .infinity)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .besideWorkspace()
                 } else if showsInspector, let frame = model.adjustInspectorFrame {
                     ManualAdjustmentsView(frame: frame)
                         .id(frame.url)
-                        .padding(.horizontal, Graphite.Metric.inspectorGutter)
-                        .padding(.bottom, Graphite.Metric.workspaceInset)
-                        .frame(width: Graphite.Metric.adjustInspectorWidth)
-                        .frame(maxHeight: .infinity)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .besideWorkspace()
                 } else if showsDevelopPanel {
                     DevelopPanel()
-                        .padding(.horizontal, Graphite.Metric.inspectorGutter)
-                        .padding(.bottom, Graphite.Metric.workspaceInset)
-                        .frame(width: Graphite.Metric.inspectorWidth)
-                        .frame(maxHeight: .infinity)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .besideWorkspace()
                 } else if showsImportPanel, case .reviewing(let review) = model.importSession {
                     ImportPanel(review: review)
-                        .padding(.horizontal, Graphite.Metric.inspectorGutter)
-                        .padding(.bottom, Graphite.Metric.workspaceInset)
-                        .frame(width: Graphite.Metric.inspectorWidth)
-                        .frame(maxHeight: .infinity)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .besideWorkspace()
                 }
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { row = $0 }
@@ -113,6 +96,8 @@ struct ContentView: View {
                 ImportStockSheet(model: model, source: source, store: store, frame: model.shownFrame ?? model.selectedFrame)
             }
         }
+        // Outside the sheets, which take it from here.
+        .tint(Graphite.controlTint)
     }
 
     private var presetSheet: Binding<PresetPresentation?> {
@@ -226,6 +211,15 @@ struct ContentView: View {
             }
         }
         .animation(reduceMotion ? nil : Graphite.Motion.panel, value: model.workspacePage)
+    }
+}
+
+private extension View {
+    /// A panel's place beside the workspace, as far from the window's edge and foot as the workspace is.
+    func besideWorkspace() -> some View {
+        padding([.bottom, .trailing], Graphite.Metric.workspaceInset)
+            .frame(maxHeight: .infinity)
+            .transition(.move(edge: .trailing).combined(with: .opacity))
     }
 }
 

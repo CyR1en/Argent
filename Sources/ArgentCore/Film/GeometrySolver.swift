@@ -461,7 +461,7 @@ enum GeometrySolver {
         let source = quad.corners.map { SIMD2((Double($0.x) - 0.5) * wo, (Double($0.y) - 0.5) * ho) }
         let target = [SIMD2(-wo / 2, -ho / 2), SIMD2(wo / 2, -ho / 2), SIMD2(wo / 2, ho / 2), SIMD2(-wo / 2, ho / 2)]
         guard let h = homography(from: source, to: target) else {
-            throw ManualDevelopmentError.invalidGeometry("The quad's corners do not make a warp.")
+            throw ManualDevelopmentError.invalidGeometry("The quad’s corners do not make a warp.")
         }
         return h
     }

@@ -80,7 +80,7 @@ public final class BundledSmartMasks: SmartMaskEngine, @unchecked Sendable {
     }
 
     public static func needsModels(_ kind: SmartKind) -> String {
-        "\(kind.title) needs the mask models, a one-time download. Click to see their licences and download them."
+        "\(kind.title) needs the mask models, a one-time download. Click to see their licenses and download them."
     }
 
     private static func visionAvailability(_ request: VNRequest.Type, revision: Int, for title: String) -> SmartAvailability {

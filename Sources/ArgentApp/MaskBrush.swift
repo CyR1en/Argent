@@ -327,7 +327,7 @@ final class MaskBrush {
                 let pixels = FilmPreviews.frameDecodeSide(forPixels: renderPixels, frame: frame, geometry: cropGeometry, cropped: true)
                 (source ?? model.films)?.wantFrameDecode(frame, lens: editor.pictureLens(on: frame)?.settings ?? model.lensSettings(for: frame), pixels: pixels)
             }
-            return refuse("the frame's picture is not ready")
+            return refuse("the frame’s picture is not ready")
         }
         let point = geometry.maskPoint(event.point)
         let pressed = CACurrentMediaTime()

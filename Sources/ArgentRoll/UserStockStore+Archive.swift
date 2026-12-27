@@ -16,8 +16,8 @@ extension UserStockStore {
             case .tooLarge: "The stock package is too large."
             case .zipFailed: "The stock ZIP could not be read or written."
             case .undeclaredFile(let name): "The stock package holds \(name), which its manifest does not declare."
-            case .corruptAsset(let name): "The stock package's \(name) is missing or does not match its declared SHA-256."
-            case .digestMismatch: "The stock package does not reproduce the stock's look."
+            case .corruptAsset(let name): "The stock package’s \(name) is missing or does not match its declared SHA-256."
+            case .digestMismatch: "The stock package does not reproduce the stock’s look."
             }
         }
     }

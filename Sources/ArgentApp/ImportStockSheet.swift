@@ -65,45 +65,64 @@ struct ImportStockSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(source.isCube ? "Import LUT as Stock" : "Import Custom Stock").font(.title2)
-            Text(verbatim: source.url.lastPathComponent).foregroundStyle(.secondary)
-            if source.isCube {
-                HStack(alignment: .top, spacing: 16) {
-                    previewPane
-                    controls
+        VStack(alignment: .leading, spacing: 0) {
+            Text(source.isCube ? "Import LUT as stock" : "Import custom stock")
+                .font(Graphite.Typeface.panelTitle)
+                .accessibilityAddTraits(.isHeader)
+            Text(verbatim: source.url.lastPathComponent)
+                .font(Graphite.Typeface.body)
+                .foregroundStyle(Graphite.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.top, 6)
+            Group {
+                if source.isCube {
+                    HStack(alignment: .top, spacing: 20) {
+                        previewPane
+                        controls
+                    }
+                    .disabled(isWorking)
+                } else {
+                    Text("Install this stock so it’s available in the stock shelf. Existing stocks won’t be replaced.")
+                        .font(Graphite.Typeface.body)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .disabled(isWorking)
-            } else {
-                Text("Install this stock so it’s available in the stock shelf. Existing stocks won’t be replaced.")
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            if let failure = model.presetDocumentImportError {
-                Text(failure).foregroundStyle(.red).textSelection(.enabled)
+            .padding(.vertical, 18)
+            if model.presetDocumentImportError != nil || error != nil {
+                VStack(alignment: .leading, spacing: Graphite.Metric.s) {
+                    if let failure = model.presetDocumentImportError { FailureLine(text: failure) }
+                    if let error { FailureLine(text: error) }
+                }
+                .padding(.bottom, 18)
             }
-            if let error {
-                Text(error).foregroundStyle(.red).textSelection(.enabled)
-            }
-            HStack {
+            SectionDivider()
+            HStack(spacing: Graphite.Metric.s) {
                 if isWorking { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .buttonStyle(.graphite(.secondary))
+                    .keyboardShortcut(.cancelAction)
                     .disabled(isWorking)
-                Button("Import Stock", action: install).keyboardShortcut(.defaultAction)
+                Button("Import stock", action: install)
+                    .buttonStyle(.graphite(.primary))
+                    .keyboardShortcut(.defaultAction)
                     .disabled(isWorking || (source.isCube && (cube == nil || trimmedName.isEmpty || !(50...3200).contains(boxSpeed))))
             }
+            .padding(.top, 18)
         }
-        .padding(24)
-        .frame(width: source.isCube ? 730 : 480)
-        .focusEffectDisabled()
+        .frame(width: source.isCube ? 700 : 432)
+        .environment(\.isOnGlass, true)
+        .dialogSheet()
         .interactiveDismissDisabled(isWorking)
         .task { if source.isCube { await loadCube() } }
         .task(id: previewRequest) { await updatePreview(previewRequest) }
     }
 
     private var previewPane: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8).fill(.quaternary)
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
+        return ZStack {
+            shape.fill(Graphite.well)
             if let preview, let frame {
                 let box = previewLayout.box(frame, showing: preview), corner = previewLayout.corner(of: box)
                 StockPreviewPicture(image: preview, displayScale: displayScale)
@@ -113,46 +132,102 @@ struct ImportStockSheet: View {
                     .frame(width: Self.pane.width, height: Self.pane.height, alignment: .topLeading)
                     .accessibilityLabel("Imported stock preview")
             } else if let previewError {
-                Text(previewError).foregroundStyle(.secondary).padding()
+                previewNote(previewError)
             } else if frame == nil {
-                Text("Open or select a frame to see a preview.").foregroundStyle(.secondary).padding()
+                previewNote("Open or select a frame to see a preview.")
             } else if cube == nil && error != nil {
-                Text("Preview unavailable").foregroundStyle(.secondary)
+                previewNote("Preview unavailable")
             } else {
-                ProgressView("Preparing preview")
+                VStack(spacing: Graphite.Metric.s) {
+                    ProgressView().controlSize(.small)
+                    previewNote("Preparing preview…")
+                }
             }
         }
         .frame(width: Self.pane.width, height: Self.pane.height)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(shape)
+    }
+
+    private func previewNote(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(Graphite.Typeface.body)
+            .foregroundStyle(Graphite.secondaryText)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, Graphite.Metric.l)
     }
 
     private var controls: some View {
-        Form {
-            TextField("Name", text: $name)
-            ColorPicker("Canister Color", selection: $color, supportsOpacity: false)
-            Picker("Input Space", selection: $inputSpace) {
-                Text("Display sRGB / Rec. 709").tag(CubeImporter.InputSpace.displaySRGB)
-                Text("Sony S-Log3 / S-Gamut3.Cine").tag(CubeImporter.InputSpace.sonySLog3)
-                Text("Argent Raw Print").tag(CubeImporter.InputSpace.rawPrint)
+        VStack(spacing: 10) {
+            row("Name") {
+                TextField("Name", text: $name)
+                    .textFieldStyle(.plain)
+                    .font(Graphite.Typeface.label)
+                    .fieldFace()
             }
-            Picker("Grain", selection: $grain) {
-                ForEach(CubeImporter.Grain.allCases, id: \.self) { preset in
-                    Text(preset == .highSpeed ? "High-Speed" : preset.rawValue.capitalized).tag(preset)
-                }
+            row("Canister color") {
+                ColorPicker("Canister color", selection: $color, supportsOpacity: false)
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Picker("Halation", selection: $halation) {
-                ForEach(HalationChoice.allCases, id: \.self) { choice in
-                    Text(choice.rawValue.capitalized).tag(choice)
-                }
+            row("Input space") {
+                OutputMenu(title: "Input space", selection: $inputSpace, options: [.displaySRGB, .sonySLog3, .rawPrint], name: { space in
+                    switch space {
+                    case .displaySRGB: "Display sRGB / Rec. 709"
+                    case .sonySLog3: "Sony S-Log3 / S-Gamut3.Cine"
+                    case .rawPrint: "Argent raw print"
+                    }
+                }, help: "The colors the LUT expects to be given")
+            }
+            row("Grain") {
+                OutputMenu(title: "Grain", selection: $grain, options: CubeImporter.Grain.allCases,
+                           name: { $0 == .highSpeed ? "High speed" : $0.rawValue.capitalized },
+                           help: "The film grain drawn over the LUT’s colors")
+            }
+            row("Halation") {
+                OutputMenu(title: "Halation", selection: $halation, options: HalationChoice.allCases, name: \.rawValue.capitalized,
+                           help: "The glow around bright parts of the frame")
             }
             if halation == .custom {
-                Slider(value: $strength, in: 0...0.08) { Text("Strength") }
-                Slider(value: $greenShare, in: 0...1) { Text("Green Share") }
-                Slider(value: $radius, in: 60...350) { Text("Radius (µm)") }
+                slider("Strength", $strength, in: 0...0.08) { $0.formatted(.number.precision(.fractionLength(3))) }
+                slider("Green share", $greenShare, in: 0...1) { $0.formatted(.number.precision(.fractionLength(2))) }
+                slider("Radius (µm)", $radius, in: 60...350) { $0.formatted(.number.precision(.fractionLength(0))) }
             }
-            TextField("Box Speed (ISO 50–3200)", value: $boxSpeed, format: .number.grouping(.never))
+            row("Box speed") {
+                HStack(spacing: 6) {
+                    Text(verbatim: "ISO")
+                        .foregroundStyle(Graphite.secondaryText)
+                        .accessibilityHidden(true)
+                    TextField("Box speed", value: $boxSpeed, format: .number.grouping(.never))
+                        .textFieldStyle(.plain)
+                        .accessibilityHint(StockBuilderSession.boxSpeedLimits)
+                    Text(verbatim: "50–3200")
+                        .foregroundStyle(Graphite.tertiaryText)
+                        .accessibilityHidden(true)
+                }
+                .font(Graphite.Typeface.number)
+                .fieldFace()
+            }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func row(_ title: String, @ViewBuilder control: () -> some View) -> some View {
+        ControlRow(title: title, labelWidth: 100, control: control)
+    }
+
+    private func slider(_ title: String, _ value: Binding<Float>, in range: ClosedRange<Float>, format: (Float) -> String) -> some View {
+        row(title) {
+            SliderField(valueWidth: 52) {
+                Text(verbatim: format(value.wrappedValue))
+                    .font(Graphite.Typeface.number)
+                    .accessibilityHidden(true)
+            } slider: {
+                Slider(value: value, in: range)
+                    .controlSize(.small)
+                    .tint(Graphite.selection)
+                    .accessibilityLabel(title)
+            }
+        }
     }
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }

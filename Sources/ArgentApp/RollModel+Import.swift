@@ -608,6 +608,9 @@ struct ImportReview: Equatable {
 }
 
 extension RollModel {
+    /// An import on screen or at work, from its list of sources to the record of what it copied.
+    var isImportActive: Bool { isImportSourceShown || isImporting || importSession != .idle || isRecordingImport }
+
     func canImport(_ card: Card) -> Bool { card.rawCount != nil && !isQuitting && !isDeveloping && importSession == .idle }
 
     func startImport(_ card: Card) {

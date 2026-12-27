@@ -7,8 +7,18 @@ extension View {
             .glassEffectID(selected ? "selection" : nil, in: namespace)
     }
 
+    /// A container of its own keeps this glass behind the control. A toolbar's shared one would draw it over AppKit's segments.
     func glassPickerBackground() -> some View {
-        background { Color.clear.glassEffect(.regular, in: .capsule).allowsHitTesting(false) }
+        background {
+            GlassEffectContainer { Color.clear.glassEffect(.regular, in: .capsule) }
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// The track of a picker drawn here, filled as AppKit fills the track of its own.
+    func glassPickerTrack(in shape: some Shape = .capsule) -> some View {
+        background(Color(nsColor: .secondarySystemFill), in: shape)
+            .background { GlassEffectContainer { Color.clear.glassEffect(.regular, in: shape) }.allowsHitTesting(false) }
     }
 }
 
@@ -27,17 +37,17 @@ struct GraphiteSegmented<Value: Hashable>: View {
     var role: NSSegmentedControl.Role = .valueSelection
     @Binding var selection: Value
     let segments: [Segment]
-    var size: GraphiteButtonStyle.Size = .regular
+    /// As tall as the button of the same size.
+    var size: GraphiteButtonStyle.Size = .small
     var fillsWidth = false
+    /// The chosen segment's color in a picker of values. Tabs have none.
+    var tint = Graphite.controlTint
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var controlSize: ControlSize {
-        switch size {
-        case .small: .regular
-        case .regular: .large
-        case .large: .extraLarge
-        }
-    }
+    private var controlSize: ControlSize { size == .large ? .extraLarge : .large }
+
+    /// AppKit's segments are 28 or 36 points tall. For 32, the fill of their track runs on to the edge of the glass.
+    private var rim: CGFloat { size == .regular ? 2 : 0 }
 
     private var selectedIndex: Int {
         let value = selection
@@ -45,9 +55,13 @@ struct GraphiteSegmented<Value: Hashable>: View {
     }
 
     var body: some View {
-        Control(role: role, segments: segments, selected: selectedIndex, fillsWidth: fillsWidth, choose: choose)
+        Control(role: role, segments: segments, selected: selectedIndex, fillsWidth: fillsWidth, tint: NSColor(tint), choose: choose)
             .controlSize(controlSize)
             .fixedSize(horizontal: !fillsWidth, vertical: true)
+            .padding(rim)
+            .background {
+                if rim > 0 { Capsule().strokeBorder(Color(nsColor: .secondarySystemFill), lineWidth: rim) }
+            }
             .glassPickerBackground()
     }
 
@@ -65,6 +79,7 @@ struct GraphiteSegmented<Value: Hashable>: View {
         let segments: [Segment]
         let selected: Int
         let fillsWidth: Bool
+        let tint: NSColor
         let choose: (Int) -> Int
 
         func makeCoordinator() -> Coordinator { Coordinator() }
@@ -82,6 +97,7 @@ struct GraphiteSegmented<Value: Hashable>: View {
             context.coordinator.choose = choose
             if control.isEnabled != context.environment.isEnabled { control.isEnabled = context.environment.isEnabled }
             if control.role != role { control.role = role }
+            if control.selectedSegmentBezelColor != tint { control.selectedSegmentBezelColor = tint }
             let distribution: NSSegmentedControl.Distribution = fillsWidth ? .fillEqually : .fill
             if control.segmentDistribution != distribution { control.segmentDistribution = distribution }
             if context.coordinator.segments != segments {

@@ -533,11 +533,11 @@ extension LensCorrectionTests {
         var metadata = LensMetadata()
         #expect(metadata.summary == nil)
         metadata.lensModel = "E 28-75mm F2.8 A063"; metadata.focalLength = 75; metadata.fNumber = 2.8
-        #expect(metadata.summary == "E 28-75mm F2.8 A063, 75 mm, f/2.8")
+        #expect(metadata.summary == "E 28-75mm F2.8 A063, 75 mm, ƒ/2.8")
         metadata.lensModel = "FE 50mm F2.5 G"; metadata.focalLength = 50; metadata.fNumber = 5.6
-        #expect(metadata.summary == "FE 50mm F2.5 G, 50 mm, f/5.6")
+        #expect(metadata.summary == "FE 50mm F2.5 G, 50 mm, ƒ/5.6")
         metadata.lensModel = nil; metadata.focalLength = 35.5; metadata.fNumber = 8
-        #expect(metadata.summary == "35.5 mm, f/8")
+        #expect(metadata.summary == "35.5 mm, ƒ/8")
     }
 
     @Test func settingsValidateRoundTripAndLeaveMasksUnchanged() throws {

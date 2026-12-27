@@ -1,6 +1,7 @@
 import ArgentCore
 @testable import ArgentRoll
 import Foundation
+import SwiftUI
 import Testing
 @testable import ArgentApp
 
@@ -108,6 +109,34 @@ import Testing
             await FlagStateTests.develop(model) { model.developSelection() }
             #expect(model.quickDevelop == nil && jobs.last == [frames[0].url, frames[1].url])
         }
+    }
+
+    @Test func theDialogOpensWithoutHoldingTheMainThread() async throws {
+        try await Self.withModel { model, frames, _ in
+            let (window, host) = ContextMenuTests.window(QuickDevelopLayer().environment(model), size: NSSize(width: 1280, height: 860))
+            defer { window.close() }
+            let opened = DispatchSemaphore(value: 0)
+            // A layout that never ends gives a time limit no turn to act in, so another thread ends the run.
+            Thread.detachNewThread {
+                if opened.wait(timeout: .now() + 30) == .timedOut { fatalError("The develop dialog held the main thread for 30 seconds") }
+            }
+            model.askToDevelop([frames[1]])
+            ContextMenuTests.settle(host)
+            opened.signal()
+            #expect(model.quickDevelop?.frames == [frames[1].url])
+        }
+    }
+
+    @Test(arguments: [(500, 300), (200, 200)]) func aFittingScrollViewIsAsTallAsItsContentUntilTheRoomRunsOut(room: CGFloat, height: CGFloat) {
+        var measured: CGFloat = 0
+        let view = VStack(spacing: 0) {
+            FittingScrollView { Color.clear.frame(height: 300) }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured = $0 }
+            Spacer(minLength: 0)
+        }
+        let (window, _) = ContextMenuTests.window(view, size: NSSize(width: 300, height: room))
+        defer { window.close() }
+        #expect(measured == height)
     }
 
     @Test func theDialogsChoicesBecomeTheRollsOnlyWhenItDevelops() async throws {

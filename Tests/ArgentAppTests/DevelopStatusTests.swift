@@ -215,7 +215,7 @@ import Testing
         #expect(DevelopStatusText.detail(.stopped(Self.report(saved: 1, stopped: 1))) == "Resume continues with the remaining frames")
         #expect(DevelopStatusText.detail(.failed(Self.report(saved: 0, failed: 3))) == "Could not write")
         #expect(DevelopStatusText.detail(.failed(Self.report(saved: 2, failed: 1, reason: { _ in "The raw changed" }))) == "The raw changed")
-        #expect(DevelopStatusText.detail(.failed(Self.report(saved: 0, failed: 2, reason: { "Reason \($0)" }))) == "Each frame's reason is in Details")
+        #expect(DevelopStatusText.detail(.failed(Self.report(saved: 0, failed: 2, reason: { "Reason \($0)" }))) == "Each frame’s reason is in Details")
         #expect(DevelopStatusText.detail(.complete(Self.report(saved: 1))) == nil)
     }
 

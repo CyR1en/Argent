@@ -238,7 +238,7 @@ private struct MergeBracketCard: View {
         HStack(spacing: Graphite.Metric.s) {
             if dialog.isEditing {
                 let refusal = model.separateFromMergeDialogRefusal
-                Button("Separate Frames") { model.separateFromMergeDialog() }
+                Button("Separate frames") { model.separateFromMergeDialog() }
                     .buttonStyle(.graphite(.secondary))
                     .disabled(refusal != nil)
                     .help(refusal ?? "Make its RAW files frames of their own again. The merged frame and its adjustments go to the Trash.")
@@ -410,6 +410,8 @@ private struct MergeMemberTile: View {
                         .fixedSize()
                 }
             }
+            // The mark is taller than a name: a height of the row's own keeps the names and the lines under them level.
+            .frame(height: 17)
             Text(verbatim: MergeWords.memberCaption(frame, stops: stops, leftOut: leftOut != nil))
                 .font(Graphite.Typeface.caption)
                 .foregroundStyle(Graphite.secondaryText)
@@ -517,7 +519,7 @@ private struct MergeStatusLine: View {
             if row.refusal == nil, case .moved = row.plan?.status, row.moved != nil {
                 Button(dialog.showsMoved ? "Hide" : "Show") { model.showMergeMovement(!dialog.showsMoved) }
                     .buttonStyle(.graphite(.secondary, size: .small))
-                    .help(dialog.showsMoved ? "Hide what moved" : "Show where something moved between the frames, in the mask overlay’s colour")
+                    .help(dialog.showsMoved ? "Hide what moved" : "Show where something moved between the frames, in the mask overlay’s color")
             }
         }
         .frame(minHeight: 24)
@@ -553,7 +555,7 @@ private struct MergeBracketsList: View {
                 .padding(.bottom, 22)
             Text("FOUND IN THIS ROLL")
                 .font(Graphite.Typeface.pageSection)
-                .tracking(1.2)
+                .tracking(1.4)
                 .foregroundStyle(Graphite.tertiaryText)
                 .padding(.bottom, 8)
                 .accessibilityAddTraits(.isHeader)
@@ -592,7 +594,7 @@ private struct MergeBracketsList: View {
                     .buttonStyle(.graphite(.primary))
                     .keyboardShortcut(.defaultAction)
                     .disabled(refusal != nil)
-                    .help(refusal ?? "Merge each bracket ticked into one frame. The RAW files stay in the roll. Return.")
+                    .help(refusal ?? "Merge each selected bracket into one frame. The RAW files stay in the roll. Return.")
             }
             .padding(.top, 18)
         }
@@ -634,8 +636,8 @@ private struct MergeBracketRow: View {
             } label: {
                 ZStack {
                     if row.isTicked {
-                        Circle().fill(Color.white.opacity(0.94))
-                        Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.black.opacity(0.8))
+                        Circle().fill(Graphite.primaryTop)
+                        Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Graphite.onPrimary)
                     } else {
                         Circle().strokeBorder(Graphite.ink(0.5), lineWidth: 1.5)
                     }
@@ -647,7 +649,7 @@ private struct MergeBracketRow: View {
             .disabled(!row.canMerge)
             .help(row.refusal ?? (row.isTicked ? "Leave this bracket as it is" : "Merge this bracket"))
             .accessibilityLabel(MergeWords.range(row.frames))
-            .accessibilityValue(row.isTicked ? "ticked" : "not ticked")
+            .accessibilityValue(row.isTicked ? "Selected" : "Not selected")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)

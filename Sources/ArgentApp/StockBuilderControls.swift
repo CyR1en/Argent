@@ -87,24 +87,24 @@ enum StockBuilderControl: Hashable, Sendable {
 
     var help: String {
         switch self {
-        case .contrast: "Separate or soften the print's tones about mid-grey."
-        case .shadowToe: "Lift the darkest tones off black, as a film's toe does."
-        case .highlightShoulder: "Roll the brightest tones off below white, as a film's shoulder does."
+        case .contrast: "Separate or soften the print’s tones about mid-gray."
+        case .shadowToe: "Lift the darkest tones off black, as a film’s toe does."
+        case .highlightShoulder: "Roll the brightest tones off below white, as a film’s shoulder does."
         case .warmth: "Cool or warm every tone of the print."
         case .tint: "Lean every tone of the print toward green or magenta."
-        case .saturation: "Mute or intensify every colour alike; at −100 the print is grey."
-        case .vibrance: "Mute or intensify muted colours more than vivid ones."
-        case .splitHue(let zone): "The colour laid into the \(zone.rawValue)."
-        case .splitStrength(let zone): "How much of that colour the \(zone.rawValue) take."
-        case .mixerHue(let hue): "Turn the print's \(hue.rawValue)s toward a neighbouring hue."
-        case .mixerSaturation(let hue): "Mute or intensify the print's \(hue.rawValue)s."
-        case .grainStrength: "How much grain, as a share of the preset's own."
+        case .saturation: "Mute or intensify every color alike; at −100 the print is gray."
+        case .vibrance: "Mute or intensify muted colors more than vivid ones."
+        case .splitHue(let zone): "The color laid into the \(zone.rawValue)."
+        case .splitStrength(let zone): "How much of that color the \(zone.rawValue) take."
+        case .mixerHue(let hue): "Turn the print’s \(hue.rawValue)s toward a neighboring hue."
+        case .mixerSaturation(let hue): "Mute or intensify the print’s \(hue.rawValue)s."
+        case .grainStrength: "How much grain, as a share of the preset’s own."
         case .grainShadowBias: "Move grain into the shadows, or out of them."
-        case .halationStrength: "How brightly light spreads round a highlight."
+        case .halationStrength: "How brightly light spreads around a highlight."
         case .halationGreenShare: "How much of the glow is green beside its red: more turns it from red toward orange."
-        case .halationRadius: "How far the glow reaches on the film, in micrometres."
-        case .monochromeMix(let channel): "How much of the scene's \(["red", "green", "blue"][min(max(channel, 0), 2)]) light the film records."
-        case .paperTone(let channel): "The paper's \(["red", "green", "blue"][min(max(channel, 0), 2)]): lower one to tone the print away from it."
+        case .halationRadius: "How far the glow reaches on the film, in micrometers."
+        case .monochromeMix(let channel): "How much of the scene’s \(["red", "green", "blue"][min(max(channel, 0), 2)]) light the film records."
+        case .paperTone(let channel): "The paper’s \(["red", "green", "blue"][min(max(channel, 0), 2)]): lower one to tone the print away from it."
         }
     }
 

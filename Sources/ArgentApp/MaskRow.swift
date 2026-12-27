@@ -14,8 +14,8 @@ enum MaskBalanceControl: CaseIterable, Hashable {
 
     var help: String {
         switch self {
-        case .warmth: "Print the mask's part of the frame warmer or cooler, as Lab balance does the whole frame."
-        case .magenta: "Print the mask's part of the frame toward magenta or green, as Lab balance does the whole frame."
+        case .warmth: "Print the mask’s part of the frame warmer or cooler, as Lab balance does the whole frame."
+        case .magenta: "Print the mask’s part of the frame toward magenta or green, as Lab balance does the whole frame."
         }
     }
 
@@ -111,6 +111,7 @@ struct MaskRow: View, Equatable {
     }
 
     static let radius: CGFloat = 9
+    static let leading: CGFloat = 8
     static let restInk = 0.035, hoverInk = 0.055, selectedInk = 0.07
 
     var body: some View {
@@ -121,7 +122,7 @@ struct MaskRow: View, Equatable {
                 .frame(height: Self.height)
             if let status, status.hasActionLine { actionLine(status) }
         }
-        .padding(.leading, 6)
+        .padding(.leading, Self.leading)
         .padding(.trailing, 2)
         .frame(height: Self.height(for: status), alignment: .top)
         .background { shape.fill(Graphite.ink(isSelected ? Self.selectedInk : isHovered ? Self.hoverInk : Self.restInk)) }
@@ -344,10 +345,12 @@ struct MaskComponentRow: View, Equatable {
     }
 
     static let height: CGFloat = 30
+    static let radius = Graphite.Metric.actionRadius
+    static let leading: CGFloat = 9
 
     var body: some View {
         let editor = model.maskEditor, isSelected = editor.selection?.mask == maskID && editor.selection?.component == index
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
         let title = MaskSummary.title(of: component.shape) + (component.invert ? ", inverted" : "")
         HStack(spacing: Graphite.Metric.s) {
             Image(systemName: symbol)
@@ -367,7 +370,7 @@ struct MaskComponentRow: View, Equatable {
                 .accessibilityHidden(true)
             menu
         }
-        .padding(.leading, 9)
+        .padding(.leading, Self.leading)
         .padding(.trailing, 4)
         .frame(height: Self.height)
         .background { shape.fill(Graphite.ink(isSelected && !isOnly ? MaskRow.selectedInk : isHovered ? MaskRow.hoverInk : 0.045)) }

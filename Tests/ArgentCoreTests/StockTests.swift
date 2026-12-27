@@ -165,7 +165,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: directory) }
         let stock = try Stock.load(from: directory)
         #expect(stock.displayName == "Portra 400" && stock.modelledFilm == "Kodak Portra 400")
-        #expect(stock.afterLine == "After Kodak Portra 400: Argent's model of the film, built from its published datasheet.")
+        #expect(stock.afterLine == "After Kodak Portra 400: Argent’s model of the film, built from its published datasheet.")
 
         for film in [nil, NSNull(), ""] as [Any?] {
             var other = ToyStock.manifest()

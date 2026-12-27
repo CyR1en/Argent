@@ -288,11 +288,11 @@ import Testing
 
             let one = DevelopStatusText.summary(model, frames: [frames[2]])
             #expect(one == "1 of 8 frames · \(model.stockNames[other]) · rated at 800 · 1 frame with its own settings")
-            #expect(model.quickDevelopGrain(for: [frames[2]]) == QuickDevelopGrain(own: grain, note: "This frame's own grain, from its film settings."))
+            #expect(model.quickDevelopGrain(for: [frames[2]]) == QuickDevelopGrain(own: grain, note: "This frame’s own grain, from its film settings."))
             #expect(DevelopStatusText.summary(model, frames: [frames[1], frames[2]])
                     == "2 of 8 frames · \(model.stockNames[roll]) · 1 frame with its own settings")
             #expect(model.quickDevelopGrain(for: [frames[1], frames[2]])
-                    == QuickDevelopGrain(own: nil, note: "Sets the roll's grain; 1 of these frames keeps its own."))
+                    == QuickDevelopGrain(own: nil, note: "Sets the roll’s grain; 1 of these frames keeps its own."))
             #expect(model.quickDevelopGrain(for: [frames[1]]) == nil)
             #expect(DevelopStatusText.summary(model, frames: [frames[1]]) == "1 of 8 frames · \(model.stockNames[roll])")
         }

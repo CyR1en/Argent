@@ -60,7 +60,16 @@ struct ThemePalette: Equatable, Sendable {
         self.primaryTop = primaryTop
         self.primaryBottom = primaryBottom
         self.onPrimary = onPrimary
-        self.floatingOpaque = floatingOpaque ?? Self.mix(chrome, workspace, 0.25)
+        self.floatingOpaque = floatingOpaque ?? Self.mix(workspace, text, 0.04)
+    }
+
+    /// The primary color for AppKit's own controls. AppKit labels a fill white below half of white's luminance and black from there
+    /// up, so a color on which its white label would not read is lightened until it takes the black one.
+    var controlTint: UInt32 {
+        let white: UInt32 = 0xffffff
+        if Self.contrast(white, primaryBottom) >= 4.5 { return primaryBottom }
+        let steps = stride(from: 0, through: 1, by: 0.01).lazy.map { Self.mix(primaryBottom, white, $0) }
+        return steps.first { Self.luminance($0) >= 0.52 } ?? white
     }
 
     static func mix(_ a: UInt32, _ b: UInt32, _ amount: Double) -> UInt32 {
@@ -77,6 +86,11 @@ struct ThemePalette: Equatable, Sendable {
             return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
         }
         return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+    }
+
+    static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        let x = luminance(a), y = luminance(b)
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
     }
 
     static func neutralGray(matching color: UInt32) -> UInt32 {
@@ -107,11 +121,11 @@ struct AppTheme: Identifiable, Equatable, Sendable {
 enum ThemeCatalog {
     private static func dark(_ id: String, _ title: String, chrome: UInt32, workspace: UInt32, surround: UInt32? = nil, well: UInt32,
                              text: UInt32, secondary: Double, tertiary: Double, selection: UInt32? = nil,
-                             top: UInt32, bottom: UInt32, on: UInt32) -> ThemeVersion {
+                             top: UInt32, bottom: UInt32, on: UInt32, floating: UInt32? = nil) -> ThemeVersion {
         ThemeVersion(id: id, title: title, palette: ThemePalette(
             isDark: true, chrome: chrome, workspace: workspace, photoSurround: surround, well: well, text: text,
             secondaryOpacity: secondary, tertiaryOpacity: tertiary, selection: selection,
-            primaryTop: top, primaryBottom: bottom, onPrimary: on))
+            primaryTop: top, primaryBottom: bottom, onPrimary: on, floatingOpaque: floating))
     }
 
     private static func light(_ title: String, chrome: UInt32, workspace: UInt32, surround: UInt32? = nil, well: UInt32,
@@ -129,16 +143,16 @@ enum ThemeCatalog {
             light: light("Light", chrome: 0xe5e4e2, workspace: 0xf3f2ef, well: 0xe4e3e0, text: 0x1d1f21,
                          secondary: 0.78, tertiary: 0.72, top: 0x874820, bottom: 0x713916, on: 0xffffff),
             dark: [ThemeVersion(id: "dark", title: "Dark", palette: ThemePalette(
-                isDark: true, chrome: 0x1d1e20, workspace: 0x222325, photoSurround: 0x2a2c2e, well: 0x17181a,
+                isDark: true, chrome: 0x1d1e20, workspace: 0x222325, well: 0x17181a,
                 placeholder: 0x2d2e30, control: 0x363739, text: 0xf2f2f0, secondaryOpacity: 0.74, tertiaryOpacity: 0.61,
-                selection: 0xffce98, primaryTop: 0xffd7aa, primaryBottom: 0xf0b679, onPrimary: 0x1d1f21,
-                floatingOpaque: 0x2a2b2d))]),
+                selection: 0xffce98, primaryTop: 0xffd7aa, primaryBottom: 0xf0b679, onPrimary: 0x1d1f21))]),
         AppTheme(
             id: "middle-gray", name: "Middle gray",
             light: light("Light", chrome: 0xa3a3a3, workspace: 0xb0b0b0, surround: 0x777777, well: 0x9a9a9a, text: 0x141414,
                          secondary: 0.86, tertiary: 0.80, top: 0x3a3a3a, bottom: 0x262626, on: 0xf1f1f1),
-            dark: [dark("dark", "Dark", chrome: 0x525252, workspace: 0x5e5e5e, surround: 0x777777, well: 0x474747, text: 0xf1f1f1,
-                        secondary: 0.94, tertiary: 0.84, selection: 0xf1f1f1, top: 0xe2e2e2, bottom: 0xd4d4d4, on: 0x262626)]),
+            dark: [dark("dark", "Dark", chrome: 0x525252, workspace: 0x5e5e5e, surround: 0x777777, well: 0x474747, text: 0xffffff,
+                        secondary: 0.90, tertiary: 0.84, selection: 0xffffff, top: 0xe2e2e2, bottom: 0xd4d4d4, on: 0x262626,
+                        floating: 0x555555)]),
         AppTheme(
             id: "gruvbox", name: "Gruvbox",
             light: light("Light", chrome: 0xf2e5bc, workspace: 0xfbf1c7, well: 0xebdbb2, text: 0x3c3836,
@@ -150,19 +164,19 @@ enum ThemeCatalog {
             light: light("Light", chrome: 0xf6f8fa, workspace: 0xffffff, well: 0xeaeef2, text: 0x1f2328,
                          secondary: 0.80, tertiary: 0.72, top: 0x1a73dc, bottom: 0x0969da, on: 0xffffff),
             dark: [dark("dark-dimmed", "Dark Dimmed", chrome: 0x1c2128, workspace: 0x22272e, well: 0x1c2128, text: 0xcdd9e5,
-                        secondary: 0.80, tertiary: 0.70, top: 0x6fabf7, bottom: 0x539bf5, on: 0x1c2128),
-                   dark("dark", "Dark", chrome: 0x010409, workspace: 0x0d1117, well: 0x161b22, text: 0xe6edf3,
-                        secondary: 0.76, tertiary: 0.64, top: 0x5299f8, bottom: 0x2f81f7, on: 0x0d1117)]),
+                        secondary: 0.80, tertiary: 0.70, selection: 0x539bf5, top: 0x3874d2, bottom: 0x316dca, on: 0xffffff),
+                   dark("dark", "Dark", chrome: 0x010409, workspace: 0x0d1117, well: 0x010409, text: 0xe6edf3,
+                        secondary: 0.76, tertiary: 0.64, selection: 0x4493f8, top: 0x2470ec, bottom: 0x1f6feb, on: 0xffffff)]),
         AppTheme(
             id: "one-dark-pro", name: "One Dark Pro",
             light: light("One Light", chrome: 0xeaeaeb, workspace: 0xfafafa, well: 0xe5e5e6, text: 0x383a42,
-                         secondary: 0.86, tertiary: 0.78, top: 0x366be4, bottom: 0x2d65dc, on: 0xffffff),
-            dark: [dark("one-dark", "One Dark", chrome: 0x21252b, workspace: 0x282c34, well: 0x21252b, text: 0xabb2bf,
-                        secondary: 0.92, tertiary: 0.82, top: 0x7abcf2, bottom: 0x61afef, on: 0x21252b)]),
+                         secondary: 0.86, tertiary: 0.78, top: 0x3468de, bottom: 0x2a60d2, on: 0xffffff),
+            dark: [dark("one-dark", "One Dark", chrome: 0x21252b, workspace: 0x282c34, well: 0x21252b, text: 0xd7dae0,
+                        secondary: 0.78, tertiary: 0.66, top: 0x7abcf2, bottom: 0x61afef, on: 0x21252b)]),
         AppTheme(
             id: "tokyo-night", name: "Tokyo Night",
             light: light("Day", chrome: 0xd0d5e3, workspace: 0xe1e2e7, well: 0xd0d5e3, text: 0x243f85,
-                         secondary: 0.92, tertiary: 0.86, top: 0x2c70da, bottom: 0x2569d4, on: 0xffffff),
+                         secondary: 0.92, tertiary: 0.86, top: 0x2563c8, bottom: 0x1c58ba, on: 0xffffff),
             dark: [dark("night", "Night", chrome: 0x16161e, workspace: 0x1a1b26, well: 0x16161e, text: 0xc0caf5,
                         secondary: 0.80, tertiary: 0.66, top: 0x8fb1f8, bottom: 0x7aa2f7, on: 0x16161e),
                    dark("storm", "Storm", chrome: 0x1f2335, workspace: 0x24283b, well: 0x1f2335, text: 0xc0caf5,
@@ -183,7 +197,7 @@ enum ThemeCatalog {
         AppTheme(
             id: "catppuccin", name: "Catppuccin",
             light: light("Latte", chrome: 0xe6e9ef, workspace: 0xeff1f5, well: 0xdce0e8, text: 0x4c4f69,
-                         secondary: 0.94, tertiary: 0.86, selection: 0x6577f5, top: 0x8797fd, bottom: 0x7287fd, on: 0x11111b),
+                         secondary: 0.94, tertiary: 0.86, top: 0x5567df, bottom: 0x4a5cd6, on: 0xffffff),
             dark: [dark("mocha", "Mocha", chrome: 0x181825, workspace: 0x1e1e2e, well: 0x11111b, text: 0xcdd6f4,
                         secondary: 0.80, tertiary: 0.66, top: 0xc0c8fe, bottom: 0xb4befe, on: 0x11111b),
                    dark("macchiato", "Macchiato", chrome: 0x1e2030, workspace: 0x24273a, well: 0x181926, text: 0xcad3f5,
@@ -215,7 +229,9 @@ struct WindowShellStyle {
         let chrome = palette.chrome
         let red = chrome >> 16, green = chrome >> 8 & 255, blue = chrome & 255
         let neutral = max(red, green, blue) - min(red, green, blue) <= 5
-        tint = neutral ? chrome : ThemePalette.mix(ThemePalette.neutralGray(matching: chrome), chrome, saturation)
+        // The frost under the tint is gray. A thinner tint is made stronger in color by as much, so the shell keeps the theme's.
+        tint = neutral ? chrome : ThemePalette.mix(ThemePalette.neutralGray(matching: chrome), chrome,
+                                                   opacity > 0 ? saturation / opacity : saturation)
         if neutral {
             saturationControl = .neutral
         } else {
@@ -228,7 +244,7 @@ struct GraphiteColors {
     let isDark: Bool
     let chrome, workspace, photoSurround, well, placeholder, control: Color
     let text, secondaryText, tertiaryText, selection: Color
-    let primaryTop, primaryBottom, onPrimary, floatingOpaque: Color
+    let primaryTop, primaryBottom, onPrimary, controlTint, floatingOpaque: Color
     let ink: Color
     var shellSecondaryText: Color { ink.opacity(0.96) }
     var strongBorder: Color { ink.opacity(0.42) }
@@ -252,6 +268,7 @@ struct GraphiteColors {
         primaryTop = color(palette.primaryTop)
         primaryBottom = color(palette.primaryBottom)
         onPrimary = color(palette.onPrimary)
+        controlTint = color(palette.controlTint)
         floatingOpaque = color(palette.floatingOpaque)
         ink = palette.isDark ? .white : .black
         segmentThumb = palette.isDark ? Color.white.opacity(0.17) : Color.white.opacity(0.92)
@@ -381,6 +398,11 @@ struct GraphiteColors {
     }
 
     var colorScheme: ColorScheme { palette.isDark ? .dark : .light }
+
+    /// A light version's accent is too dark to find on a photograph, so there the theme's dark version lends its own.
+    var pictureAccent: Color {
+        palette.isDark ? colors.selection : color(darkVersion(of: theme).palette.selection)
+    }
 
     var staysDarkForWantOfLight: Bool {
         theme.light == nil && (mode == .light || (mode == .system && !systemIsDark))

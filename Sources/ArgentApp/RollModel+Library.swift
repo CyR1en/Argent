@@ -471,7 +471,7 @@ extension RollModel {
     var importSourceHelp: String {
         if isDeveloping { return "Import a roll when the develop is done" }
         if importSession != .idle { return "Import another roll when this import is done" }
-        return "Copy a card's or a folder's frames into a new roll. Command-I."
+        return "Copy a card’s or a folder’s frames into a new roll. Command-I."
     }
 
     func refreshDrives() {

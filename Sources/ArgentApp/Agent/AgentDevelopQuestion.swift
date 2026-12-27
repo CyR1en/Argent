@@ -282,9 +282,7 @@ extension RollModel {
     }
 
     var canPresentAgentDevelop: Bool {
-        guard !isLocalSheetShown, !isImporting, !isImportSourceShown, importTask == nil, frameMove == nil,
-              !hasDevelopGesture else { return false }
-        if case .reviewing = importSession { return false }
+        guard !isLocalSheetShown, !isImportActive, frameMove == nil, !hasDevelopGesture else { return false }
         if ProcessInfo.isRunningTests { return true }
         return NSApp.modalWindow == nil && !NSApp.windows.contains { window in
             window.attachedSheet != nil || (window is NSSavePanel && window.isVisible)
@@ -302,8 +300,7 @@ struct AgentDevelopQuestionView: View {
             let check = ReplacementCheck(folder: draft.folder.destination, output: draft.output)
             let review = question.replacementReview
             ZStack {
-                Color.black.opacity(0.3)
-                    .accessibilityHidden(true)
+                WindowScrim()
                 QuickDevelopSheet(asked: draft, frames: question.snapshot.frames, canDevelop: review != nil && check.folder != nil,
                                   question: question, replacementReview: review)
             }

@@ -156,9 +156,7 @@ struct LibraryArtwork: View {
 
     private func perforations(_ sample: LibrarySample?) -> some View {
         let active = sample != nil && sample?.index == hovered
-        let ink = active
-            ? (Graphite.isDark ? Graphite.selection : Color(red: 1.0, green: 0.80, blue: 0.54))
-            : Color(red: 0.89, green: 0.63, blue: 0.36)
+        let ink = active ? Graphite.pictureAccent : Color(red: 0.89, green: 0.63, blue: 0.36)
         return Canvas { context, size in
             let pitch = size.width / 8
             let holeWidth = min(8, pitch * 0.38)

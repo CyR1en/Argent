@@ -132,6 +132,24 @@ extension AgentConsentTests {
         #expect(AgentConsentRequest.next(in: state, canPresent: model.canPresentAgentDevelop) == nil)
     }
 
+    @MainActor @Test func questionsWaitForAnImportAndComeBackOnceItCloses() async throws {
+        let fixture = try AgentFixtureRoll.make()
+        defer { try? fixture.remove() }
+        let model = agentFixtureModel(fixture)
+        await model.open(fixture.roll)
+        #expect(model.canPresentAgentDevelop && model.agentBusyReason != .importing)
+
+        model.isImportSourceShown = true
+        #expect(!model.canPresentAgentDevelop && model.agentBusyReason == .importing)
+        model.startImport(folder: fixture.roll)
+        #expect(!model.canPresentAgentDevelop && model.agentBusyReason == .importing)
+        await model.importTask?.value
+        #expect(!model.canPresentAgentDevelop && model.agentBusyReason == .importing)
+
+        model.closeImport()
+        #expect(model.canPresentAgentDevelop && model.agentBusyReason != .importing)
+    }
+
     @MainActor @Test func consentLetsAnEarlierDevelopQuestionKeepItsTurn() {
         let state = AgentState()
         state.isEnabled = true

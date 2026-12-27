@@ -23,32 +23,10 @@ struct RollsDialog: View {
                 case .shortcuts: EmptyView()
                 }
             } else {
-                heading("This roll is no longer in the library.").frame(width: 410)
+                RollsDialogHeading(title: "This roll is no longer in the library.").frame(width: 410)
             }
         }
-        .foregroundStyle(Graphite.text)
-        .padding(24)
-        .background(Graphite.workspace)
-        .preferredColorScheme(Graphite.isDark ? .dark : .light)
-        .focusEffectDisabled()
-    }
-
-    private func heading(_ title: String, cancelShortcut: Bool = true) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(verbatim: title)
-                .font(DisplayFace.font(size: 22, face: "SemiBold"))
-                .tracking(-0.4)
-                .lineLimit(2)
-                .truncationMode(.middle)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            if cancelShortcut {
-                CloseButton(help: "Close") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            } else {
-                CloseButton(help: "Close") { dismiss() }
-            }
-        }
+        .dialogSheet()
     }
 
     private func information(_ roll: BookmarkStore.LibraryRoll) -> some View {
@@ -59,7 +37,7 @@ struct RollsDialog: View {
         let previewShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         let folderShape = RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
         return VStack(alignment: .leading, spacing: 14) {
-            heading(roll.name)
+            RollsDialogHeading(title: roll.name)
             Text(verbatim: date + frames)
                 .font(Graphite.Typeface.body.monospacedDigit())
                 .foregroundStyle(Graphite.secondaryText)
@@ -123,7 +101,7 @@ struct RollsDialog: View {
         let message = roll.volume.map { "Connect “\($0)” to open “\(roll.displayName)”." }
             ?? "Argent can’t reach the folder for “\(roll.displayName)”."
         return VStack(alignment: .leading, spacing: 14) {
-            heading(roll.volume == nil ? "Folder unavailable" : "Drive offline")
+            RollsDialogHeading(title: roll.volume == nil ? "Folder unavailable" : "Drive offline")
             Text(verbatim: message + (hasPreviews ? " You can still browse its saved previews." : ""))
                 .font(Graphite.Typeface.body)
                 .foregroundStyle(Graphite.secondaryText)
@@ -147,9 +125,9 @@ struct RollsDialog: View {
 
     private func removal(_ roll: BookmarkStore.LibraryRoll) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            heading("Remove from Rolls?", cancelShortcut: false)
+            RollsDialogHeading(title: "Remove from Rolls?", closesOnEscape: false)
             Text("Argent will forget “\(roll.displayName)” and its import history. The folder and its photos will stay where they are.")
-                .font(Graphite.Typeface.row)
+                .font(Graphite.Typeface.body)
                 .foregroundStyle(Graphite.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
                 .lineLimit(5)
@@ -172,36 +150,72 @@ struct RollsDialog: View {
     }
 
     private var shortcuts: some View {
-        let keys = [
-            ("Search rolls", "⌘ F  or  /"), ("Import roll", "⌘ I"), ("Add existing folder", "⌘ O"),
-            ("Quick Look", "Space"), ("Browse cover previews", "←  →"), ("Open focused roll", "Return"),
-            ("Close preview", "Esc"), ("Keyboard shortcuts", "?")
+        let rows = [
+            ("Search rolls", ["⌘F", "/"]), ("Import roll", ["⌘I"]), ("Add existing folder", ["⌘O"]),
+            ("Quick Look", ["Space"]), ("Browse cover previews", ["←", "→"]), ("Open focused roll", ["Return"]),
+            ("Close preview", ["Esc"]), ("Keyboard shortcuts", ["?"])
         ]
         return VStack(alignment: .leading, spacing: 14) {
-            heading("Keyboard shortcuts")
+            RollsDialogHeading(title: "Keyboard shortcuts")
             VStack(spacing: 0) {
-                ForEach(keys.indices, id: \.self) { index in
+                ForEach(rows.indices, id: \.self) { index in
                     if index > 0 { SectionDivider() }
-                    HStack {
-                        Text(verbatim: keys[index].0)
+                    HStack(spacing: 6) {
+                        Text(verbatim: rows[index].0)
                             .font(Graphite.Typeface.label)
                         Spacer()
-                        Text(verbatim: keys[index].1)
-                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Graphite.text)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Graphite.ink(0.09), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 0.75)
+                        ForEach(rows[index].1, id: \.self) { key in
+                            if key != rows[index].1.first {
+                                Text("or")
+                                    .font(Graphite.Typeface.small)
+                                    .foregroundStyle(Graphite.secondaryText)
                             }
+                            keyCap(key)
+                        }
                     }
                     .frame(height: 34)
+                    .accessibilityElement(children: .combine)
                 }
             }
         }
         .frame(width: 356)
+    }
+
+    private func keyCap(_ key: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        return Text(verbatim: key)
+            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+            .foregroundStyle(Graphite.text)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .frame(minWidth: 24)
+            .background(Graphite.ink(0.09), in: shape)
+            .overlay { shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 0.75) }
+    }
+}
+
+/// A dialog's title, with its cross level with the title's first line and ending where the column does.
+private struct RollsDialogHeading: View {
+    let title: String
+    var lineLimit = 2
+    var closeHelp = "Close"
+    var closesOnEscape = true
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Graphite.Metric.m) {
+            Text(verbatim: title)
+                .font(DisplayFace.font(size: 22, face: "SemiBold"))
+                .tracking(-0.4)
+                .lineLimit(lineLimit)
+                .truncationMode(.middle)
+                .frame(minHeight: Graphite.Metric.controlHeight)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            CloseButton(help: closeHelp) { dismiss() }
+                .keyboardShortcut(closesOnEscape ? .cancelAction : nil)
+                .padding(.trailing, -CloseButton.overhang)
+        }
     }
 }
 
@@ -216,16 +230,7 @@ private struct RollQuickLook: View {
         let current = covers.isEmpty ? 0 : min(max(0, index), covers.count - 1)
         let cover = covers.isEmpty ? nil : covers[current]
         return VStack(spacing: 14) {
-            HStack {
-                Text(verbatim: name)
-                    .font(DisplayFace.font(size: 21, face: "SemiBold"))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                CloseButton(help: "Close Quick Look") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
+            RollsDialogHeading(title: name, lineLimit: 1, closeHelp: "Close Quick Look")
             if let cover {
                 let previewShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
                 let stageShape = RoundedRectangle(cornerRadius: 10, style: .continuous)

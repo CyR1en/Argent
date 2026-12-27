@@ -47,6 +47,26 @@ struct GraphiteSegmentedTests {
         (control.cell?.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityProtocol }
     }
 
+    @Test(arguments: [GraphiteButtonStyle.Size.small, .regular, .large])
+    func pickersStandAsTallAsTheButtonsBesideThem(_ size: GraphiteButtonStyle.Size) {
+        let host = NSHostingView(rootView: GraphiteSegmented(selection: .constant(0), segments: [
+            .init(value: 0, title: "Fit"), .init(value: 1, title: "100%")
+        ], size: size))
+        #expect(host.fittingSize.height == GraphiteButtonStyle(size: size).height)
+    }
+
+    @Test func aPickerOfValuesIsInTheThemesColor() throws {
+        let host = NSHostingView(rootView: GraphiteSegmented(selection: .constant(0), segments: [
+            .init(value: 0, title: "Natural"), .init(value: 1, title: "Off")
+        ]))
+        host.layoutSubtreeIfNeeded()
+        let bezel = try #require(control(in: host)?.selectedSegmentBezelColor?.usingColorSpace(.sRGB))
+        let tint = try #require(NSColor(Graphite.controlTint).usingColorSpace(.sRGB))
+        #expect(abs(bezel.redComponent - tint.redComponent) < 0.01)
+        #expect(abs(bezel.greenComponent - tint.greenComponent) < 0.01)
+        #expect(abs(bezel.blueComponent - tint.blueComponent) < 0.01)
+    }
+
     @Test func tabsExposeTheirLabelsAndEnableIndividualDestinations() throws {
         let choices = Choices()
         let (window, host) = ContextMenuTests.window(PickerFixture(choices: choices, tabs: true))

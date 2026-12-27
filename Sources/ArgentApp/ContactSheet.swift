@@ -148,6 +148,11 @@ struct ContactSheet: View {
     }()
 }
 
+extension RollModel {
+    /// A color for what is drawn on the sheet's own ground. No theme's text reads on the 18 percent gray, where it is black instead.
+    func onSheet(_ color: Color) -> Color { graySurround ? .black : color }
+}
+
 private struct NoShownFrames: View {
     let filter: FlagFilter
     @Environment(RollModel.self) private var model
@@ -156,17 +161,17 @@ private struct NoShownFrames: View {
         VStack(spacing: Graphite.Metric.s) {
             Image(systemName: filter == .flagged ? "flag" : "flag.slash")
                 .font(.system(size: 30, weight: .ultraLight))
-                .foregroundStyle(Graphite.tertiaryText)
+                .foregroundStyle(model.onSheet(Graphite.tertiaryText))
                 .padding(.bottom, Graphite.Metric.xs)
                 .accessibilityHidden(true)
             Text(filter == .flagged ? "No flagged frames" : "No unflagged frames")
                 .font(Graphite.Typeface.panelTitle)
-                .foregroundStyle(Graphite.text)
+                .foregroundStyle(model.onSheet(Graphite.text))
                 .accessibilityAddTraits(.isHeader)
             Text(filter == .flagged ? "Frames flagged with F show here." : "Every frame of the roll is flagged.")
                 .font(Graphite.Typeface.body)
-                .foregroundStyle(Graphite.secondaryText)
-            Button("Show All Frames") { model.showFrames(.all) }
+                .foregroundStyle(model.onSheet(Graphite.secondaryText))
+            Button("Show all frames") { model.showFrames(.all) }
                 .buttonStyle(.graphite(.secondary))
                 .disabled(!model.canChangeFilter)
                 .help("Show every frame of the roll. Control-Command-0.")
@@ -189,17 +194,17 @@ private struct NoFramesLeft: View {
         VStack(spacing: Graphite.Metric.s) {
             Image(systemName: "film")
                 .font(.system(size: 30, weight: .ultraLight))
-                .foregroundStyle(Graphite.tertiaryText)
+                .foregroundStyle(model.onSheet(Graphite.tertiaryText))
                 .padding(.bottom, Graphite.Metric.xs)
                 .accessibilityHidden(true)
             Text("No frames in this roll")
                 .font(Graphite.Typeface.panelTitle)
-                .foregroundStyle(Graphite.text)
+                .foregroundStyle(model.onSheet(Graphite.text))
                 .accessibilityAddTraits(.isHeader)
             Text("Every frame of \(roll.name) has been moved out of it.")
                 .font(Graphite.Typeface.body)
-                .foregroundStyle(Graphite.secondaryText)
-            Button("Show Rolls") { model.showWorkspacePage(.rolls) }
+                .foregroundStyle(model.onSheet(Graphite.secondaryText))
+            Button("Show rolls") { model.showWorkspacePage(.rolls) }
                 .buttonStyle(.graphite(.secondary))
                 .padding(.top, Graphite.Metric.m)
         }
@@ -270,7 +275,7 @@ struct SheetCell: View {
                 .overlay {
                     if bracket.leading || bracket.trailing {
                         SheetBracketShape(leading: bracket.leading, trailing: bracket.trailing)
-                            .stroke(model.graySurround ? Color.black : Graphite.secondaryText, lineWidth: SheetBracketShape.lineWidth)
+                            .stroke(model.onSheet(Graphite.secondaryText), lineWidth: SheetBracketShape.lineWidth)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
@@ -303,14 +308,14 @@ struct SheetCell: View {
     }
 
     private func fileName(isOverridden: Bool, isAdjusted: Bool) -> some View {
-        let color = model.graySurround ? Color.black : isSelected || isHovered ? Graphite.text : Graphite.secondaryText
+        let color = model.onSheet(isSelected || isHovered ? Graphite.text : Graphite.secondaryText)
         let limit = width - 4 - (isOverridden ? 11 : 0)
         let image = SheetFileName.image(frame.name, color: color, limit: limit, scale: displayScale)
         return ZStack(alignment: .leading) {
             if let image { Image(decorative: image, scale: displayScale) }
             if isOverridden {
                 Circle()
-                    .fill(model.graySurround ? AnyShapeStyle(Color.black) : AnyShapeStyle(Graphite.secondaryText))
+                    .fill(model.onSheet(Graphite.secondaryText))
                     .frame(width: 5, height: 5)
                     .help(isAdjusted ? "This frame has its own adjustments" : "This frame has its own Rated at or Lab balance")
                     .accessibilityHidden(true)
@@ -320,7 +325,7 @@ struct SheetCell: View {
         .background {
             if isSelected {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(model.graySurround ? Color.black.opacity(0.18) : Graphite.ink(0.13))
+                    .fill(model.graySurround ? Color.white.opacity(0.18) : Graphite.ink(0.13))
                     .padding(.leading, -2)
                     .padding(.trailing, isOverridden ? -13 : -2)
             }
@@ -355,8 +360,8 @@ struct FlagBadge: View {
             // An inactive window's glass drops its tint; the filmstrip's plain tile keeps its colour.
             .foregroundStyle(isOnGlass || appearsActive ? Graphite.onPrimary : Graphite.text)
             .frame(width: side, height: side)
-            .background { if isOnGlass { shape.fill(Graphite.selection.opacity(0.94)) } }
-            .glassEffect(isOnGlass ? .identity : Glass.regular.tint(Graphite.selection.opacity(0.85)), in: shape)
+            .background { if isOnGlass { shape.fill(Graphite.primaryTop.opacity(0.94)) } }
+            .glassEffect(isOnGlass ? .identity : Glass.regular.tint(Graphite.primaryTop.opacity(0.85)), in: shape)
             .glassEffectTransition(.materialize)
             .help("This frame is flagged")
             .accessibilityHidden(true)

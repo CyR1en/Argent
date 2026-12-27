@@ -16,7 +16,7 @@ extension AgentCatalogue {
         }
         if stage >= .three {
             guide += "\n\n" + """
-            For models_missing, use Settings › Mask models. Read the frame for mask_limit or mask_pending. Ask before replacing masks. Develop asks in Argent. Mention retained camera details and location. Poll develop_status. On busy, wait for named work. Then, as on job_unknown, call status.
+            For models_missing, use Settings › Models. Read the frame for mask_limit or mask_pending. Ask before replacing masks. Develop asks in Argent. Mention retained camera details and location. Poll develop_status. On busy, wait for named work. Then, as on job_unknown, call status.
             """
         }
         return guide

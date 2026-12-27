@@ -25,10 +25,12 @@ struct DevelopProof: View {
             HStack(spacing: 0) {
                 rail
                     .zIndex(1)
-                workspace
-                panel
-                    .frame(width: Graphite.Metric.inspectorPanelWidth)
-                    .padding(.horizontal, Graphite.Metric.inspectorGutter)
+                HStack(spacing: Graphite.Metric.workspaceInset) {
+                    workspace
+                    panel
+                        .frame(width: Graphite.Metric.inspectorPanelWidth)
+                }
+                .padding(.trailing, Graphite.Metric.workspaceInset)
             }
             .padding(.bottom, Graphite.Metric.workspaceInset)
         }
@@ -70,7 +72,7 @@ struct DevelopProof: View {
     }
 
     private var rail: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: Graphite.Metric.railGap) {
             VStack(spacing: 2) {
                 ForEach(Self.railRooms, id: \.self) { symbol in
                     let isSelected = symbol == "square.and.arrow.up"
@@ -223,15 +225,9 @@ struct DevelopProof: View {
         .padding(.horizontal, Graphite.Metric.inspectorPadding)
         .padding(.top, Graphite.Metric.edge)
         .padding(.bottom, Graphite.Metric.inspectorPadding)
+        .background(colors.workspace, in: shape)
         .background {
-            shape.fill(colors.floatingOpaque.opacity(reduceTransparency
-                ? 1 : FloatingSurface.tintOpacity(isCard: false, isDark: colors.isDark)))
-        }
-        .clipShape(shape)
-        .background {
-            WorkspaceShadow(cornerRadius: Graphite.Metric.workspaceRadius, isDark: colors.isDark,
-                            fill: colors.floatingOpaque, cutoutInterior: !reduceTransparency,
-                            sparedLeadingGap: Graphite.Metric.inspectorGutter)
+            WorkspaceShadow(isDark: colors.isDark, fill: colors.workspace, sparedLeadingGap: Graphite.Metric.workspaceInset)
         }
         .overlay {
             if contrast == .increased { shape.strokeBorder(colors.strongBorder, lineWidth: 1) }
@@ -252,7 +248,7 @@ struct DevelopProof: View {
     private func segments(_ titles: [String], role: NSSegmentedControl.Role, fillsWidth: Bool = false) -> some View {
         GraphiteSegmented(role: role, selection: .constant(0),
                           segments: titles.enumerated().map { .init(value: $0.offset, title: $0.element) },
-                          fillsWidth: fillsWidth)
+                          fillsWidth: fillsWidth, tint: colors.controlTint)
             .environment(\.colorScheme, colors.isDark ? .dark : .light)
             .allowsHitTesting(false)
             .focusable(false)
@@ -272,7 +268,7 @@ struct DevelopProof: View {
             let filled = geometry.size.width * 0.84
             Capsule().fill(colors.ink.opacity(0.2))
                 .overlay(alignment: .leading) {
-                    Capsule().fill(colors.text).frame(width: filled)
+                    Capsule().fill(colors.selection).frame(width: filled)
                 }
                 .overlay(alignment: .leading) {
                     Capsule().fill(colors.proofHighlight).frame(width: 22, height: 14)

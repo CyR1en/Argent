@@ -3,6 +3,7 @@ import SwiftUI
 
 struct NoticeStack: View {
     @Binding var height: CGFloat
+    private let knock = AgentKnock.shared
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -22,6 +23,7 @@ struct NoticeStack: View {
         .padding(.horizontal, Graphite.Metric.edge)
         .padding(.top, model.isFrameOpen ? (model.isSplitComparing ? Self.splitTagsHeight : 0) : Self.sheetRowHeight)
         .animation(reduceMotion ? nil : (model.isScanning ? Graphite.Motion.arrive : Graphite.Motion.quick), value: model.isScanning)
+        .animation(reduceMotion ? nil : (knock.offer == .shown ? Graphite.Motion.arrive : Graphite.Motion.quick), value: knock.offer)
         .animation(reduceMotion ? nil : (model.unreadableNotice != nil ? Graphite.Motion.arrive : Graphite.Motion.quick),
                    value: model.unreadableNotice)
         .animation(reduceMotion ? nil : (model.missingStockNotice != nil ? Graphite.Motion.arrive : Graphite.Motion.quick),
@@ -44,6 +46,10 @@ struct NoticeStack: View {
             }
             if let card = model.offeredCard {
                 CardOfferNotice(card: card)
+                    .transition(.dropsIn)
+            }
+            if knock.offer == .shown {
+                AgentKnockNotice()
                     .transition(.dropsIn)
             }
             if let message = model.rollNoticeMessage {
@@ -129,7 +135,7 @@ private struct ClipboardNoticeView: View {
             if offer?.separates != nil {
                 Button("Separate") { model.separateFromNotice() }
                     .buttonStyle(.graphite(.quiet, size: .small))
-                    .help("Make the merged frame's RAW files frames of their own again")
+                    .help("Make the merged frame’s RAW files frames of their own again")
             }
             ForEach(notice.actions, id: \.self) { action in
                 switch action {

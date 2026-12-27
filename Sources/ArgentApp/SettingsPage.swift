@@ -3,6 +3,25 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var settingsIsCompact = false
+    @Entry var settingsPaneRise: CGFloat = 0
+}
+
+/// Fades a pane in while its words rise into place. The scroll view holding them stays still: one moved as it comes in
+/// takes its distance from the title strip on the way, and rests that much too high.
+struct SettingsPaneArrival: Transition {
+    let rise: CGFloat
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content
+            .environment(\.settingsPaneRise, phase == .willAppear ? rise : 0)
+            .opacity(phase == .willAppear ? 0 : 1)
+    }
+
+    struct Words: ViewModifier {
+        @Environment(\.settingsPaneRise) private var rise
+
+        func body(content: Content) -> some View { content.offset(y: rise) }
+    }
 }
 
 struct SettingsPage: View {
@@ -25,11 +44,14 @@ struct SettingsPage: View {
             ZStack {
                 paneScroll(pane)
                     .id(pane)
-                    .transition(.asymmetric(insertion: reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)),
-                                            removal: .identity))
+                    .transition(AsymmetricTransition(insertion: SettingsPaneArrival(rise: reduceMotion ? 0 : 6), removal: .identity))
             }
             .animation(reduceMotion ? nil : Graphite.Motion.panel, value: pane)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+            .overlay(alignment: .bottom) {
+                AgentKnockFootNotice()
+                    .padding(.bottom, Graphite.Metric.edge)
+            }
         }
         .overlay(alignment: .topTrailing) {
             CloseButton(help: "Close settings", bordered: true) { model.closeSettingsPage() }
@@ -81,6 +103,7 @@ struct SettingsPage: View {
                     .padding(.top, 20)
                     .padding(.bottom, 40)
                     .frame(maxWidth: .infinity)
+                    .modifier(SettingsPaneArrival.Words())
                     .id(Self.paneTop)
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -237,7 +260,8 @@ struct SettingsRow<Control: View>: View {
             control()
         }
         .padding(.horizontal, Graphite.Metric.inspectorPadding)
-        .padding(.vertical, 10)
+        // What a two-line row's least height leaves it, so a longer note stands in from the dividers as far.
+        .padding(.vertical, 13)
         .frame(minHeight: 62)
     }
 }
@@ -259,7 +283,7 @@ struct SettingsPercentField: View {
         } slider: {
             Slider(value: wholePercent, in: range)
                 .controlSize(.small)
-                .tint(Graphite.text)
+                .tint(Graphite.selection)
                 .accessibilityLabel(title)
                 .accessibilityValue(percent)
         }
@@ -299,7 +323,7 @@ private struct WindowShellCard: View {
                 .disabled(reduceTransparency)
             }
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     private func saturationNote(_ control: WindowShellStyle.SaturationControl) -> String {
@@ -373,7 +397,7 @@ private struct FrameSurroundCard: View {
                     }
                 }
             }
-            .graphiteCard(cornerRadius: Graphite.Metric.m)
+            .graphitePageCard()
 
             SettingsFootnote(text: "View › Gray Surround (⇧⌘G) \(ambientActive ? "always " : "")switches to 18% gray for proofing")
         }
@@ -459,7 +483,7 @@ private struct RollsSettingsCard: View {
                 }
             }
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
         .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }
     }
 }
@@ -479,7 +503,7 @@ struct MaskModelsSettingsCard: View {
                 ModelPackRunningRow(title: Self.stepTitle(step, sizeWords: download.sizeWords), step: step,
                                     note: "Downloading in the background. You can keep working while they install.") { download.cancel() }
                 SectionDivider()
-                licencesRow(note: "Non-commercial use for Sky, Subject and Background; Depth Anything 3 is under Apache 2.0")
+                licencesRow(note: "Non\u{2011}commercial use for Sky, Subject and Background; Depth Anything 3 is under Apache 2.0")
             case .failed(let why):
                 SettingsRow(title: "Download failed", note: why) {
                     HStack(spacing: Graphite.Metric.s) {
@@ -497,7 +521,7 @@ struct MaskModelsSettingsCard: View {
                 installedOrMissingBody(download: download, state: installState)
             }
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     @ViewBuilder private func installedOrMissingBody(download: MaskModelsDownload, state: MaskModelsInstallState) -> some View {
@@ -507,10 +531,10 @@ struct MaskModelsSettingsCard: View {
                         note: "Sky, Subject and Background are ready · \(download.installedSizeWords) on disk",
                         pill: "Ready") {
                 HStack(spacing: Graphite.Metric.s) {
-                    Button("Licences…") { model.showMaskModelsLicences() }
+                    Button("Licenses…") { model.showMaskModelsLicences() }
                         .buttonStyle(.graphite(.secondary))
                         .fixedSize()
-                        .help("Read the mask models' licences")
+                        .help("Read the mask models’ licenses")
                     Button(model.isRemovingMaskModels ? "Removing…" : "Remove…") {
                         isConfirmingRemoval = true
                     }
@@ -529,10 +553,10 @@ struct MaskModelsSettingsCard: View {
             SettingsRow(title: "Included in this build",
                         note: "Sky, Subject and Background are ready",
                         pill: "Ready") {
-                Button("Licences…") { model.showMaskModelsLicences() }
+                Button("Licenses…") { model.showMaskModelsLicences() }
                     .buttonStyle(.graphite(.secondary))
                     .fixedSize()
-                    .help("Read the mask models' licences")
+                    .help("Read the mask models’ licenses")
             }
             SectionDivider()
             SettingsRow(title: "Included models", note: Self.modelsSummary) {
@@ -541,7 +565,7 @@ struct MaskModelsSettingsCard: View {
         case .notInstalled(let hasDownloadedFiles):
             if hasDownloadedFiles {
                 SettingsRow(title: "Incomplete",
-                            note: "Older or partial mask models are on disk. Download the full pack (\(download.sizeWords), non-commercial use only) for Sky, Subject and Background, or remove the existing models.") {
+                            note: "Older or partial mask models are on disk. Download the full pack (\(download.sizeWords), non\u{2011}commercial use only) for Sky, Subject and Background, or remove the existing models.") {
                     HStack(spacing: Graphite.Metric.s) {
                         Button(model.isRemovingMaskModels ? "Removing…" : "Remove…") {
                             isConfirmingRemoval = true
@@ -553,7 +577,7 @@ struct MaskModelsSettingsCard: View {
                         Button("Download…") { model.showMaskModels() }
                             .buttonStyle(.graphite(.secondary))
                             .fixedSize()
-                            .help("Review licences and download the full mask models pack in the background")
+                            .help("Review licenses and download the full mask models pack in the background")
                     }
                 }
                 if let error = model.maskModelsRemovalError {
@@ -562,11 +586,11 @@ struct MaskModelsSettingsCard: View {
                 }
             } else {
                 SettingsRow(title: "Not installed",
-                            note: "Sky, Subject and Background use four optional models (\(download.sizeWords), non-commercial use only). Person works with macOS Vision.") {
+                            note: "Sky, Subject and Background use four optional models (\(download.sizeWords), non\u{2011}commercial use only). Person works with macOS Vision.") {
                     Button("Download…") { model.showMaskModels() }
                         .buttonStyle(.graphite(.secondary))
                         .fixedSize()
-                        .help("Review licences and download the mask models in the background")
+                        .help("Review licenses and download the mask models in the background")
                 }
                 if let error = model.maskModelsRemovalError {
                     SectionDivider()
@@ -576,7 +600,7 @@ struct MaskModelsSettingsCard: View {
         case .unavailable(let why, let hasDownloadedFiles):
             SettingsRow(title: "Unavailable", note: why) {
                 HStack(spacing: Graphite.Metric.s) {
-                    Button("Licences…") { model.showMaskModelsLicences() }
+                    Button("Licenses…") { model.showMaskModelsLicences() }
                         .buttonStyle(.graphite(.secondary))
                         .fixedSize()
                     if hasDownloadedFiles {
@@ -598,11 +622,11 @@ struct MaskModelsSettingsCard: View {
     }
 
     private func licencesRow(note: String) -> some View {
-        SettingsRow(title: "Model licences", note: note) {
-            Button("Licences…") { model.showMaskModelsLicences() }
+        SettingsRow(title: "Model licenses", note: note) {
+            Button("Licenses…") { model.showMaskModelsLicences() }
                 .buttonStyle(.graphite(.secondary))
                 .fixedSize()
-                .help("Read the mask models' licence texts")
+                .help("Read the mask models’ license texts")
         }
     }
 
@@ -638,18 +662,16 @@ struct ModelPackRunningRow: View {
                 case .downloading(let fraction):
                     ProgressView(value: fraction)
                         .progressViewStyle(.linear)
-                        .tint(Graphite.text)
                 case .checking, .unpacking, .done:
                     ProgressView()
                         .progressViewStyle(.linear)
-                        .tint(Graphite.text)
                 }
                 Text(verbatim: note)
                     .font(Graphite.Typeface.small)
                     .foregroundStyle(Graphite.secondaryText)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Stop Download", action: stop)
+            Button("Stop download", action: stop)
                 .buttonStyle(.graphite(.secondary))
                 .fixedSize()
                 .help("Cancel the download and remove any temporary files")
@@ -664,7 +686,7 @@ struct RemoveModelSettingsCard: View {
     @Binding var isConfirmingRemoval: Bool
     @Environment(RollModel.self) private var model
 
-    private static let summary = "ObjectClear, made on Stable Diffusion XL and CLIP · non-commercial use only"
+    private static let summary = "ObjectClear, made on Stable Diffusion XL and CLIP · non\u{2011}commercial use only"
 
     var body: some View {
         let download = model.removeModel
@@ -693,7 +715,7 @@ struct RemoveModelSettingsCard: View {
                 installedOrMissingBody(download: download, state: model.removeModelInstallState)
             }
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     @ViewBuilder private func installedOrMissingBody(download: RemoveModelDownload, state: RemoveModelInstallState) -> some View {
@@ -714,7 +736,7 @@ struct RemoveModelSettingsCard: View {
         case .notInstalled(let hasDownloadedFiles):
             if hasDownloadedFiles {
                 SettingsRow(title: "Incomplete",
-                            note: "Part of an older or unfinished model is on disk. Download the model (\(download.sizeWords), non-commercial use only), or delete what is there.") {
+                            note: "Part of an older or unfinished model is on disk. Download the model (\(download.sizeWords), non\u{2011}commercial use only), or delete what is there.") {
                     HStack(spacing: Graphite.Metric.s) {
                         deleteButton(help: "Delete what is on disk of the downloaded model")
                         downloadButton
@@ -722,7 +744,7 @@ struct RemoveModelSettingsCard: View {
                 }
             } else {
                 SettingsRow(title: "Not installed",
-                            note: "Remove draws what was behind an object with an optional model (\(download.sizeWords), non-commercial use only).") {
+                            note: "Remove draws what was behind an object with an optional model (\(download.sizeWords), non\u{2011}commercial use only).") {
                     downloadButton
                 }
             }
@@ -737,14 +759,14 @@ struct RemoveModelSettingsCard: View {
         Button("Download…") { model.showRemoveModel() }
             .buttonStyle(.graphite(.secondary))
             .fixedSize()
-            .help("Review the licences and download Remove’s model in the background")
+            .help("Review the licenses and download Remove’s model in the background")
     }
 
     private var licencesButton: some View {
-        Button("Licences…") { model.showRemoveModelLicences() }
+        Button("Licenses…") { model.showRemoveModelLicences() }
             .buttonStyle(.graphite(.secondary))
             .fixedSize()
-            .help("Read the licences of Remove’s model")
+            .help("Read the licenses of Remove’s model")
     }
 
     private func deleteButton(help: String) -> some View {
@@ -756,7 +778,7 @@ struct RemoveModelSettingsCard: View {
     }
 
     private var licencesRow: some View {
-        SettingsRow(title: "Model licences", note: Self.summary) { licencesButton }
+        SettingsRow(title: "Model licenses", note: Self.summary) { licencesButton }
     }
 
     static func stepTitle(_ step: MaskModelPack.Step, sizeWords: String) -> String {
@@ -797,11 +819,11 @@ struct DevelopMemoryCard: View {
                 size: .large,
                 fillsWidth: true
             )
-            .frame(width: max(84, CGFloat(settings.offeredChoices.count) * (isCompact ? 60 : 76)))
+            .frame(width: max(84, CGFloat(settings.offeredChoices.count) * (isCompact ? 60 : 64)))
             .disabled(!settings.hasExtraChoices)
             .accessibilityLabel("Memory while developing")
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     private static func help(for choice: DevelopBudget.Choice, defaultAmount: String, hasExtraChoices: Bool) -> String {
@@ -820,7 +842,7 @@ private struct UpdatesCard: View {
         let channel = Binding(get: { updates.channel }, set: { updates.setChannel($0) })
         VStack(spacing: 0) {
             SettingsRow(title: About.versionText(), note: statusNote) {
-                Button("Check for Updates…") { updates.checkForUpdates() }
+                Button("Check for updates…") { updates.checkForUpdates() }
                     .buttonStyle(.graphite(.secondary))
                     .fixedSize()
                     .disabled(!updates.canCheckForUpdates)
@@ -857,7 +879,7 @@ private struct UpdatesCard: View {
                 .accessibilityLabel("Update channel")
             }
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     private var statusNote: String {

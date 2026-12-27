@@ -32,6 +32,13 @@ struct ModelPackWords: Sendable {
     var installed: String
     var agreeHelp: String
     var texts: @Sendable () -> [(name: String, text: String)]
+
+    /// A model's name and what it does, in one run, so that a long line goes on under the name.
+    @MainActor static func heading(_ model: Model) -> Text {
+        let name = Text(verbatim: model.name).font(Graphite.Typeface.body.weight(.semibold)).foregroundStyle(Graphite.text)
+        let role = Text(verbatim: model.role).font(Graphite.Typeface.small).foregroundStyle(Graphite.secondaryText)
+        return Text("\(name)  \(role)")
+    }
 }
 
 /// A pack's download: shown from what needs its models while they are not here, it says what they are and under which terms, and
@@ -260,6 +267,35 @@ final class ResumeOnce: @unchecked Sendable {
     }
 }
 
+/// The license texts, one at a time, in a column wide enough for the lines their authors broke.
+struct LicenseReader: View {
+    let texts: [(name: String, text: String)]
+    @Binding var chosen: Int
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let well = RoundedRectangle(cornerRadius: Graphite.Metric.actionRadius, style: .continuous)
+        let shown = min(chosen, texts.count - 1)
+        VStack(spacing: Graphite.Metric.s) {
+            OutputMenu(title: "License", selection: $chosen, options: Array(texts.indices), name: { texts[$0].name },
+                       help: "Choose which license to read")
+            ScrollView {
+                Text(verbatim: texts[shown].text)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Graphite.text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Graphite.Metric.m)
+            }
+            .id(shown)
+            .frame(minHeight: 120)
+            .background(Graphite.ink(SettingsAppearance.tileRestInk), in: well)
+            .clipShape(well)
+            .overlay { well.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1) }
+        }
+    }
+}
+
 struct ModelPackSheet<Pack: ModelPack>: View {
     let download: ModelPackDownload<Pack>
     let words: ModelPackWords
@@ -286,7 +322,7 @@ struct ModelPackSheet<Pack: ModelPack>: View {
                 .padding(.top, 20)
         }
         .padding(24)
-        .frame(maxWidth: 560)
+        .frame(maxWidth: download.showsTexts ? 660 : 560)
         .graphiteCard(cornerRadius: 18)
         .padding(Graphite.Metric.l)
         .focusable()
@@ -311,16 +347,8 @@ struct ModelPackSheet<Pack: ModelPack>: View {
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(words.models) { item in
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(verbatim: item.name)
-                            .font(Graphite.Typeface.body.weight(.semibold))
-                            .foregroundStyle(Graphite.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(verbatim: item.role)
-                            .font(Graphite.Typeface.small)
-                            .foregroundStyle(Graphite.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    ModelPackWords.heading(item)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(verbatim: item.terms)
                         .font(Graphite.Typeface.small)
                         .foregroundStyle(Graphite.secondaryText)
@@ -340,26 +368,15 @@ struct ModelPackSheet<Pack: ModelPack>: View {
         let all = words.texts()
         return VStack(alignment: .leading, spacing: 10) {
             if all.isEmpty {
-                Text("This build of Argent does not carry the licence texts. They come with the models.")
+                Text("This build of Argent does not carry the license texts. They come with the models.")
                     .font(Graphite.Typeface.body)
                     .foregroundStyle(Graphite.secondaryText)
             } else {
-                Picker("Licence", selection: $chosenText) {
-                    ForEach(all.indices, id: \.self) { index in Text(verbatim: all[index].name).tag(index) }
-                }
-                .labelsHidden()
-                ScrollView {
-                    Text(verbatim: all[min(chosenText, all.count - 1)].text)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Graphite.text)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .id(chosenText)
-                .frame(minHeight: 120, maxHeight: 320)
+                LicenseReader(texts: all, chosen: $chosenText)
+                    .frame(maxHeight: 380)
             }
         }
-        .padding(.top, 10)
+        .padding(.top, Graphite.Metric.m)
     }
 
     @ViewBuilder private var footer: some View {
@@ -407,7 +424,7 @@ struct ModelPackSheet<Pack: ModelPack>: View {
     }
 
     private var licencesButton: some View {
-        Button(download.showsTexts ? "Summary" : "Read the licences") { download.showsTexts.toggle() }
+        Button(download.showsTexts ? "Summary" : "Read the licenses") { download.showsTexts.toggle() }
             .buttonStyle(.graphite(.secondary))
             .fixedSize()
     }
@@ -420,7 +437,7 @@ struct ModelPackSheet<Pack: ModelPack>: View {
                 .keyboardShortcut(.cancelAction)
                 .fixedSize()
                 .help("The download goes on")
-            Button("Stop Download") { download.cancel() }
+            Button("Stop download") { download.cancel() }
                 .buttonStyle(.graphite(.secondary))
                 .fixedSize()
         case .done:
@@ -457,7 +474,7 @@ struct ModelPackSheet<Pack: ModelPack>: View {
                     .buttonStyle(.graphite(.secondary))
                     .keyboardShortcut(.cancelAction)
                     .fixedSize()
-                Button(download.phase == .idle ? "Agree and Download (\(download.sizeWords))" : "Try Again") { download.start() }
+                Button(download.phase == .idle ? "Agree and download (\(download.sizeWords))" : "Try Again") { download.start() }
                     .buttonStyle(.graphite(.primary))
                     .keyboardShortcut(agreesOnReturn ? .defaultAction : nil)
                     .fixedSize()

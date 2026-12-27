@@ -30,10 +30,10 @@ import SwiftUI
         var help: String {
             switch self {
             case .tone: "Contrast, the toe and the shoulder, and the tone curves"
-            case .color: "Warmth, tint, saturation, split tone and the colour mixer"
-            case .grain: "The grain's size, strength and where it sits"
-            case .halation: "The glow round highlights: its strength, colour and reach"
-            case .monochrome: "How a monochrome stock weighs the scene's colours, and its paper's tone"
+            case .color: "Warmth, tint, saturation, split tone and the color mixer"
+            case .grain: "The grain’s size, strength and where it sits"
+            case .halation: "The glow around highlights: its strength, color and reach"
+            case .monochrome: "How a monochrome stock weighs the scene’s colors, and its paper’s tone"
             }
         }
     }

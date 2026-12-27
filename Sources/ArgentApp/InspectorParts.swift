@@ -180,7 +180,7 @@ struct InspectorSwitch: View {
     var body: some View {
         Button(action: action) {
             Capsule()
-                .fill(isOn ? AnyShapeStyle(Graphite.selection) : AnyShapeStyle(Graphite.ink(0.2)))
+                .fill(isOn ? AnyShapeStyle(Graphite.primaryTop) : AnyShapeStyle(Graphite.ink(0.2)))
                 .frame(width: Self.size.width, height: Self.size.height)
                 .overlay(alignment: isOn ? .trailing : .leading) {
                     Circle()

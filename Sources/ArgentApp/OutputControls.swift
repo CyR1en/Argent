@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor enum OutputPicker {
     static func format(_ output: Binding<OutputSettings>) -> some View {
         OutputMenu(title: "Format", selection: output.format, options: OutputSettings.Format.allCases, name: \.title,
-                   help: "The developed files' format: JPEG and HEIC at the quality chosen, or uncompressed 16-bit TIFF")
+                   help: "The developed files’ format: JPEG and HEIC at the quality chosen, or uncompressed 16-bit TIFF")
     }
 
     static func space(_ output: Binding<OutputSettings>) -> some View {
@@ -20,11 +20,11 @@ import SwiftUI
     static func grain(_ output: Binding<OutputSettings>) -> some View {
         GraphiteSegmented(selection: output.grain,
                           segments: OutputSettings.Grain.allCases.map { .init(value: $0, title: $0.title, help: grainHelp) },
-                          size: .regular, fillsWidth: true)
+                          fillsWidth: true)
             .accessibilityLabel("Grain")
     }
 
-    static let grainHelp = "Natural develops the stock's film grain into the files; Off leaves it out"
+    static let grainHelp = "Natural develops the stock’s film grain into the files; Off leaves it out"
 }
 
 extension OutputSettings.Size {
@@ -79,10 +79,11 @@ private struct OutputSizeControl: View {
                     HStack {
                         Text("Long edge").font(Graphite.Typeface.label)
                         Spacer()
-                        EntryField("Long edge in pixels", text: $draft, isBordered: true, onSubmit: apply)
+                        EntryField("Long edge in pixels", text: $draft, showsPrompt: true, onSubmit: apply)
                             .focused($focused)
                             .multilineTextAlignment(.trailing)
                             .font(Graphite.Typeface.number)
+                            .fieldFace(inset: 6)
                             .frame(width: 82)
                         Text("px").foregroundStyle(Graphite.secondaryText)
                     }
@@ -177,8 +178,7 @@ struct QualityControl: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.locale) private var locale
     /// The number being typed in. The page opens with nothing typed in: AppKit would give the
-    /// field its first focus and select "92" in the system's highlight, the only colour on the
-    /// page, where the keyboard belongs to the grid.
+    /// field its first focus and select "92", where the keyboard belongs to the grid.
     @FocusState private var isTyping: Bool
 
     var body: some View {
@@ -217,7 +217,7 @@ struct QualityControl: View {
         let range = OutputSettings.qualityRange
         return Slider(value: quality, in: Double(range.lowerBound)...Double(range.upperBound))
             .controlSize(.small)
-            .tint(Graphite.text)
+            .tint(Graphite.selection)
             .accessibilityLabel("Quality")
             .accessibilityValue(output.format.hasQuality ? "\(output.quality)" : "None, TIFF is uncompressed")
     }
@@ -225,7 +225,7 @@ struct QualityControl: View {
     @ViewBuilder private var number: some View {
         Group {
             if output.format.hasQuality {
-                EntryField("Quality number", text: typed, color: Graphite.text)
+                EntryField("Quality number", text: typed)
                     .multilineTextAlignment(.center)
                     .focused($isTyping)
                     .task {
@@ -239,7 +239,7 @@ struct QualityControl: View {
         }
         .font(Graphite.Typeface.number)
         .foregroundStyle(Graphite.text)
-        .help(output.format.hasQuality ? "Higher keeps more detail in larger files; 92 is Argent's default. Type a number from 0 to 100."
+        .help(output.format.hasQuality ? "Higher keeps more detail in larger files; 92 is Argent’s default. Type a number from 0 to 100."
                                        : "TIFF is uncompressed and has no quality")
     }
 }

@@ -14,14 +14,13 @@ struct AgentsPopover: View {
                 .font(Graphite.Typeface.sectionTitle)
                 .accessibilityAddTraits(.isHeader)
             SectionDivider()
-            ScrollView {
+            FittingScrollView(outset: Graphite.Metric.l) {
                 connections(undoableIDs: undoableIDs)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: 344)
-            .fixedSize(horizontal: false, vertical: true)
             if AgentCatalogue.activeStage >= .two {
-                Button("Undo Agent Edits") {
+                Button("Undo agent edits") {
                     do {
                         try AgentUndoHistory.undoAgentEdits(in: model, state: state)
                         dismiss()
@@ -44,27 +43,27 @@ struct AgentsPopover: View {
     private func connections(undoableIDs: Set<UUID>) -> some View {
         VStack(alignment: .leading, spacing: Graphite.Metric.m) {
             ForEach(state.allowedConnections) { host in
-                HStack(alignment: .center, spacing: Graphite.Metric.s) {
-                    VStack(alignment: .leading, spacing: Graphite.Metric.xs) {
+                VStack(alignment: .leading, spacing: Graphite.Metric.xs) {
+                    HStack(spacing: Graphite.Metric.s) {
                         Text(verbatim: host.hostName)
                             .font(Graphite.Typeface.row)
                             .lineLimit(1)
                             .help(host.hostName)
+                        Spacer(minLength: 0)
+                        Button("Disconnect") {
+                            AgentService.current(for: model)?.disconnect(host.id)
+                            model.announce("Disconnected \(host.displayName)")
+                        }
+                        .buttonStyle(.graphite(.secondary, size: .small))
+                        .help("End the connection to \(host.displayName)")
+                        .accessibilityLabel("Disconnect \(host.displayName)")
+                    }
+                    Group {
                         Text(verbatim: host.attribution)
-                            .font(Graphite.Typeface.small)
-                            .foregroundStyle(Graphite.secondaryText)
                         Text(verbatim: host.activity)
-                            .font(Graphite.Typeface.small)
-                            .foregroundStyle(Graphite.secondaryText)
                     }
-                    Spacer(minLength: 0)
-                    Button("Disconnect") {
-                        AgentService.current(for: model)?.disconnect(host.id)
-                        model.announce("Disconnected \(host.displayName)")
-                    }
-                    .buttonStyle(.graphite(.secondary, size: .small))
-                    .help("End the connection to \(host.displayName)")
-                    .accessibilityLabel("Disconnect \(host.displayName)")
+                    .font(Graphite.Typeface.small)
+                    .foregroundStyle(Graphite.secondaryText)
                 }
                 changes(for: host, undoableIDs: undoableIDs)
                 SectionDivider()
@@ -119,8 +118,9 @@ struct AgentsPopover: View {
                 .help(name)
             Spacer(minLength: 0)
             if let frame {
-                Button("Show Frame") { show(frame, opening: opening) }
+                Button("Show frame") { show(frame, opening: opening) }
                     .buttonStyle(.graphite(.quiet, size: .small))
+                    .padding(.trailing, -Graphite.Metric.s)
                     .accessibilityLabel("Show frame \(name)")
                     .disabled(!Self.canShowFrame(in: model))
             }

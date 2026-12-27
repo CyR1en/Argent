@@ -173,7 +173,7 @@ struct SmartRowStatus: Equatable, Sendable {
         switch stage {
         case .queued, .reading, .finding: return update ? "Updating the \(kind.noun)…" : "Finding \(kind.object)…"
         case .waitingForDevelop: return "Waiting for the develop…"
-        case .preparing(let fraction): return "Preparing masks… \(Int((fraction * 100).rounded())) %"
+        case .preparing(let fraction): return "Preparing masks… \(Int((fraction * 100).rounded()))%"
         case .checkingWater: return "Leaving out reflections…"
         }
     }
@@ -210,7 +210,7 @@ struct SmartRowStatus: Equatable, Sendable {
     }
 
     static let brushFull = SmartRowStatus(text: "The brush is full",
-                                          detail: "A mask's brushes hold \(MaskSet.maximumBrushPoints.formatted()) points at most, and this mask's are spent, so a stroke on it paints nothing. Paint the rest in a new mask.")
+                                          detail: "A mask’s brushes hold \(MaskSet.maximumBrushPoints.formatted()) points at most, and this mask’s are spent, so a stroke on it paints nothing. Paint the rest in a new mask.")
 
     static func brushIsFull(_ mask: Mask) -> Bool { mask.brushPointCount >= MaskSet.maximumBrushPoints }
 

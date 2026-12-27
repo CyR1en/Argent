@@ -142,7 +142,7 @@ import Testing
         #expect(RemoveRowSpeech.value(Row(id: Self.id, number: 1, includesEffects: false)) == "on, object only")
         #expect(RemoveRowSpeech.value(Self.face)
                 == "on, Redrew part of a face. This removal drew new pixels inside a face. Look at it at full size before you develop.")
-        #expect(RemoveRowSpeech.value(Self.soft) == "on, Soft at full size. The model works at a small size, so a large removal is soft at 100 %.")
+        #expect(RemoveRowSpeech.value(Self.soft) == "on, Soft at full size. The model works at a small size, so a large removal is soft at 100%.")
         #expect(RemoveRowSpeech.value(Self.again) == "on, Removing… 2 of 8")
         #expect(RemoveRowSpeech.value(Self.pending) == "Removing… 1 of 8")
     }

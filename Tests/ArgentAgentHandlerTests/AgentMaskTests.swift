@@ -805,7 +805,7 @@ struct AgentMaskTests {
         defer { fixture.remove() }
         let result = try await fixture.call(.addMask, ["kind": .string("subject")])
         #expect(result.code == .modelsMissing)
-        #expect(try agentTestString(result.fields["next"]).contains("Settings › Mask models"))
+        #expect(try agentTestString(result.fields["next"]).contains("Settings › Models"))
         #expect(fixture.model.masks(for: fixture.frame).isEmpty && !fixture.manager.canUndo)
         #expect(!fixture.model.maskModels.isShown && !fixture.model.maskModels.isRunning)
         let status = try await fixture.call(.status, [:])

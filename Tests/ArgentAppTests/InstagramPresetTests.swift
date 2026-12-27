@@ -8,7 +8,7 @@ import Testing
     @Test func everyPresetFitsItsRowInTheDevelopPanel() {
         _ = NSApplication.shared
         #expect(InstagramPresets.shapes.map(\.size) == OutputSettings.Size.instagramPresets)
-        let room = Graphite.Metric.inspectorPanelWidth - 2 * Graphite.Metric.inspectorPadding - DevelopOutputRows.labelWidth
+        let room = Graphite.Metric.inspectorPanelWidth - 2 * Graphite.Metric.inspectorPadding - Graphite.Metric.controlLabel
         for output in [OutputSettings()] + OutputSettings.Size.instagramPresets.map(OutputSettings().applyingInstagramPreset) {
             let view = NSHostingView(rootView: InstagramPresets(output: .constant(output)).fixedSize())
             view.layoutSubtreeIfNeeded()

@@ -54,6 +54,7 @@ struct RollsPage: View {
         }
         .overlay(alignment: .bottom) {
             VStack(spacing: 8) {
+                AgentKnockFootNotice()
                 RollsFootNotice()
                 if let removed {
                     HStack(spacing: Graphite.Metric.m) {
@@ -408,7 +409,6 @@ private struct PendingRollRow: View {
                     .foregroundStyle(Graphite.secondaryText)
                 ProgressView(value: progress)
                     .progressViewStyle(.linear)
-                    .tint(Graphite.selection)
             }
             .frame(width: metrics.meta, alignment: .leading)
             LibraryArtwork(layout: .filmstrips, covers: visible == 0 ? nil : covers.prefix(visible).map(RollCoverStore.Cover.init(thumbnail:)),
@@ -471,11 +471,11 @@ private struct RollsMessage: View {
     let dismiss: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: Graphite.Metric.m) {
-            Image(systemName: "exclamationmark.triangle")
+        HStack(alignment: .firstTextBaseline, spacing: Graphite.Metric.m) {
+            // The open roll's page has the info symbol beside the same line. A hint means a folder could not be opened.
+            Image(systemName: hint == nil ? "info.circle" : "exclamationmark.triangle")
                 .font(.system(size: 15, weight: .light))
                 .foregroundStyle(Graphite.secondaryText)
-                .padding(.top, 1)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: message)
@@ -492,8 +492,9 @@ private struct RollsMessage: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
             CloseButton(help: "Hide this message", action: dismiss)
-                .padding(.top, -4)
-                .padding(.trailing, -4)
+                .padding(.trailing, -CloseButton.overhang)
+                // Level with the message's first line, which is this much shorter than the button.
+                .padding(.vertical, -6)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -724,7 +725,7 @@ struct ModelPackNoticeWords {
                                                   progressHelp: "View the download of Remove’s model in Settings")
 }
 
-private extension View {
+extension View {
     func footNotice() -> some View {
         foregroundStyle(Graphite.text)
             .padding(.leading, 16)

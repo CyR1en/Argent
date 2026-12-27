@@ -7,14 +7,12 @@ struct ManualAdjustmentsView: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lens: (file: LensFile, hasProfile: Bool)?
     @State private var isCompact = false
     @State private var isScrolled = false
 
     var body: some View {
-        let panel = RoundedRectangle(cornerRadius: Graphite.Metric.workspaceRadius, style: .continuous)
         let navigation = model.inspectorNavigation, page = navigation.page
         HStack(spacing: 0) {
             AdjustSpine(frame: frame)
@@ -39,23 +37,7 @@ struct ManualAdjustmentsView: View {
         .contentShape(Rectangle())
         .contextMenu(entries: { InspectorMenus.ground(of: model.openAdjustSection, frame: frame, model: model) })
         .frame(width: Graphite.Metric.adjustPanelWidth)
-        .background {
-            panel.fill(Graphite.chrome)
-                .overlay { panel.fill(Graphite.ink(Graphite.isDark ? 0.034 : 0.014)) }
-        }
-        .clipShape(panel)
-        .contentShape(panel)
-        .background {
-            WorkspaceShadow(cornerRadius: Graphite.Metric.workspaceRadius, isDark: Graphite.isDark, fill: Graphite.chrome,
-                            sparedLeadingGap: Graphite.Metric.inspectorGutter)
-        }
-        .overlay {
-            if contrast == .increased {
-                panel.strokeBorder(Graphite.strongBorder, lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-        }
-        .environment(\.isOnGlass, true)
+        .graphitePanel()
         .focusEffectDisabled()
         .foregroundStyle(Graphite.text)
         .accessibilityElement(children: .contain)
@@ -102,7 +84,7 @@ struct ManualAdjustmentsView: View {
                 Spacer(minLength: Graphite.Metric.s)
                 AdjustSaveLine(frame: frame)
                 CloseButton(help: "Close Adjust") { model.isAdjustmentsShown = false }
-                    .padding(.trailing, -6)
+                    .padding(.trailing, -CloseButton.overhang)
             }
             .frame(height: 24)
             AdjustMergedFrom(frame: frame)
@@ -234,7 +216,7 @@ private struct AdjustSaveLine: View {
             StatusLabel(symbol: isSaved || isSaving ? "checkmark" : "circle",
                         text: isSaving ? "Saving…" : isSaved ? "Saved" : "No adjustments", isBusy: isSaving, isCompact: true)
                 .help(isSaving ? "Saving adjustments"
-                      : isSaved ? "This frame's adjustments are saved. They save automatically as you make them."
+                      : isSaved ? "This frame’s adjustments are saved. They save automatically as you make them."
                       : "This frame shows \(model.startingPoint(for: frame) == .original ? "the Original" : "Auto") as it is. Adjustments save automatically as you make them.")
         }
     }
@@ -460,8 +442,8 @@ private struct AdjustStartingPoint: View {
         .disabled(!canChange)
         .onHover { isHovered = $0 }
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
-        .help(isFromOriginal ? "This frame starts from the Original: as shot at its Rated at, with the film and none of Auto's corrections."
-              : "This frame starts from Auto's exposure and lab filtration.")
+        .help(isFromOriginal ? "This frame starts from the Original: as shot at its Rated at, with the film and none of Auto’s corrections."
+              : "This frame starts from Auto’s exposure and lab filtration.")
         .accessibilityLabel("This frame starts from")
         .accessibilityValue(isFromOriginal ? "Original" : "Auto")
     }
@@ -1016,9 +998,9 @@ extension Presence.Control {
         switch self {
         case .texture: "Bring out or smooth fine detail before the film is developed."
         case .clarity: "Strengthen or soften local contrast before the film is developed."
-        case .dehaze: "Clear or add atmospheric haze in the scene's light, before Exposure."
-        case .vibrance: "Intensify muted print colours more than vivid ones, sparing skin tones, or mute them."
-        case .saturation: "Intensify or mute every print colour alike; at −100 the print is grey."
+        case .dehaze: "Clear or add atmospheric haze in the scene’s light, before Exposure."
+        case .vibrance: "Intensify muted print colors more than vivid ones, sparing skin tones, or mute them."
+        case .saturation: "Intensify or mute every print color alike; at −100 the print is gray."
         }
     }
 }
@@ -1033,11 +1015,11 @@ extension ManualAdjustments.Slider {
             switch control {
             case .distortion: "Adjust the amount of distortion correction."
             case .vignette: "Brighten or darken the corners before the film is developed."
-            case .vignetteMidpoint: "Set how far the vignetting reaches toward the centre."
-            case .purpleAmount: "Remove purple fringes along edges; higher amounts reach farther from clean colour."
+            case .vignetteMidpoint: "Set how far the vignetting reaches toward the center."
+            case .purpleAmount: "Remove purple fringes along edges; higher amounts reach farther from clean color."
             case .purpleHueLow: "Set the low end of the purple fringe hues; it stops 10 below the high end."
             case .purpleHueHigh: "Set the high end of the purple fringe hues; it stops 10 above the low end."
-            case .greenAmount: "Remove green fringes along edges; higher amounts reach farther from clean colour."
+            case .greenAmount: "Remove green fringes along edges; higher amounts reach farther from clean color."
             case .greenHueLow: "Set the low end of the green fringe hues; it stops 10 below the high end."
             case .greenHueHigh: "Set the high end of the green fringe hues; it stops 10 above the low end."
             }

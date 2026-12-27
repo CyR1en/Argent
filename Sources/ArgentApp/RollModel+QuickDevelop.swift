@@ -37,10 +37,10 @@ extension RollModel {
     func quickDevelopGrain(for frames: [Frame]) -> QuickDevelopGrain? {
         let own = frames.compactMap { frameControls($0).grain }
         guard let first = own.first else { return nil }
-        if frames.count == 1 { return QuickDevelopGrain(own: first, note: "This frame's own grain, from its film settings.") }
+        if frames.count == 1 { return QuickDevelopGrain(own: first, note: "This frame’s own grain, from its film settings.") }
         let keep = own.count == frames.count ? "each of these frames keeps its own"
             : own.count == 1 ? "1 of these frames keeps its own" : "\(own.count) of these frames keep their own"
-        return QuickDevelopGrain(own: nil, note: "Sets the roll's grain; \(keep).")
+        return QuickDevelopGrain(own: nil, note: "Sets the roll’s grain; \(keep).")
     }
 
     var canConfirmQuickDevelop: Bool {

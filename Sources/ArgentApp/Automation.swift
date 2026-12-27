@@ -2192,7 +2192,7 @@ enum Automation {
             object["moved"] = row.moved != nil
             object["movedRegions"] = row.plan?.movedRegions ?? NSNull()
             object["footer"] = dialog.isEditing
-                ? "Separate Frames" + (model.separateFromMergeDialogRefusal.map { " (\($0))" } ?? "")
+                ? "Separate frames" + (model.separateFromMergeDialogRefusal.map { " (\($0))" } ?? "")
                 : "The RAW files stay in the roll."
             items = row.frames.map { frame -> [String: Any] in
                 let isBase = row.base == frame.url

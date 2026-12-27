@@ -159,6 +159,7 @@ struct CurveEditorView: View {
                     .disabled(selected == nil)
                 Spacer(minLength: 0)
                 deleteButton
+                    .padding(.trailing, -6)
             }
             if let validationMessage {
                 Text(verbatim: validationMessage)
@@ -401,7 +402,7 @@ struct CurveChannelPicker: View {
         }
         .fixedSize()
         .padding(2)
-        .glassPickerBackground()
+        .glassPickerTrack()
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: selection)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Curve channel")
@@ -446,7 +447,7 @@ private struct CurveShapePicker: View, Equatable {
             }
         }
         .padding(2)
-        .background { Color.clear.glassEffect(.regular, in: .rect(cornerRadius: Self.radius + 2)) }
+        .glassPickerTrack(in: .rect(cornerRadius: Self.radius + 2))
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: chosen)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Starting shape")
@@ -482,7 +483,7 @@ private struct CurveShapePicker: View, Equatable {
         .onHover { over in
             if over { hovered = preset } else if hovered == preset { hovered = nil }
         }
-        .help("\(preset.title): replace this channel's point and region curve with this shape. Other channels and Light adjustments stay as they are.")
+        .help("\(preset.title): replace this channel’s point and region curve with this shape. Other channels and Light adjustments stay as they are.")
         .accessibilityLabel("\(preset.title), \(channel.title.lowercased()) curve shape")
         .accessibilityAddTraits(isChosen ? .isSelected : [])
     }

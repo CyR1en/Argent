@@ -20,7 +20,7 @@ struct StockChooserButton: View {
                 Image(systemName: "chevron.up")
                     .font(.system(size: 9, weight: .semibold))
                     .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                    .foregroundStyle(isExpanded ? Graphite.dockAccent : Graphite.secondaryText)
+                    .foregroundStyle(isExpanded ? Graphite.text : Graphite.secondaryText)
             }
             .frame(height: 40)
             .contentShape(Rectangle())
@@ -41,15 +41,16 @@ struct StockChooserButton: View {
             HStack(spacing: 5) {
                 Text(verbatim: scope)
                     .font(Graphite.Typeface.caption.weight(.medium))
-                    .foregroundStyle(isExpanded ? Graphite.dockAccent : Graphite.secondaryText)
+                    .foregroundStyle(isExpanded ? Graphite.text : Graphite.secondaryText)
                 if isOwn {
-                    Circle().fill(Graphite.dockAccent).frame(width: 5, height: 5).accessibilityHidden(true)
+                    Circle().fill(Graphite.selection).frame(width: 5, height: 5).accessibilityHidden(true)
                 }
             }
             Text(verbatim: name)
                 .font(DisplayFace.font(size: 14, face: "SemiBold"))
                 .foregroundStyle(Graphite.text)
                 .contentTransition(.opacity)
+                .frame(height: 17)
         }
         .lineLimit(1)
         .frame(width: 88, alignment: .leading)
@@ -63,8 +64,8 @@ struct StockChooserButton: View {
     static func help(stockCount: Int, isFrame: Bool = false, isOwn: Bool = false, roll: String? = nil) -> String {
         let keys = min(stockCount, 9)
         let line = !isFrame ? "The film stock for the whole roll: every frame without its own develops through it."
-            : isOwn ? "This frame's own film stock." + (roll.map { " The roll's is \($0)." } ?? "")
-            : "This frame's film stock, the same as the roll's. Choosing another gives the frame its own."
+            : isOwn ? "This frame’s own film stock." + (roll.map { " The roll’s is \($0)." } ?? "")
+            : "This frame’s film stock, the same as the roll’s. Choosing another gives the frame its own."
         switch keys {
         case 0: return line
         case 1: return line + " Key 1."

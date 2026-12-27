@@ -143,7 +143,7 @@ enum MaskKeys {
          addingShape(.linear, .subtract), addingShape(.radial, .subtract),
          addingShape(.linear, .intersect), addingShape(.radial, .intersect)],
         [MaskKey(.showOverlay, "Show Overlay", KeyChord("o"), isEnabled: maskIsSelected),
-         MaskKey(.nextOverlayColour, "Next Overlay Colour", KeyChord("o", [.shift]), isEnabled: maskIsSelected),
+         MaskKey(.nextOverlayColour, "Next Overlay Color", KeyChord("o", [.shift]), isEnabled: maskIsSelected),
          MaskKey(.invert, "Invert Mask", KeyChord("'"), isEnabled: maskIsSelected),
          MaskKey(.showPins, "Show Pins", KeyChord("h"), isEnabled: pinsCanShow)],
         [MaskKey(.nextMask, "Next Mask", KeyChord(KeyEquivalent.downArrow.character, [.option]), isEnabled: frameHasMasks),

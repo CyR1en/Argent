@@ -24,7 +24,7 @@ import Testing
         #expect(Caption.removing(step: 3, of: 8).text == "Removing… 3 of 8")
         #expect(Caption.healed.text == "Filled from its surroundings" && Caption.healed.help?.contains("no model ran") == true)
         #expect(!Caption.healed.isBusy && Caption.healed.progress == nil && Caption.healed.symbol == nil && !Caption.healed.opensFace)
-        #expect(Caption.preparing(0.4).text == "Preparing Remove… 40 %" && Caption.preparing(nil).text == "Preparing Remove…")
+        #expect(Caption.preparing(0.4).text == "Preparing Remove… 40%" && Caption.preparing(nil).text == "Preparing Remove…")
         #expect(Caption.loading.text == "Loading the model…" && Caption.waitingForDevelop.text == "Waiting for the develop…")
         #expect(Caption.missing.text == "Patch missing" && Caption.soft.text == "Soft at full size")
         #expect(Caption.olderDecode.text == "Made before the decoder changed")

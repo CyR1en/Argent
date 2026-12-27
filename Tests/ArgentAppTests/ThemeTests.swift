@@ -4,10 +4,15 @@ import Testing
 @testable import ArgentApp
 
 @MainActor @Suite struct ThemeTests {
-    private static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
-        let x = ThemePalette.luminance(a), y = ThemePalette.luminance(b)
-        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    private static func contrast(_ a: UInt32, _ b: UInt32) -> Double { ThemePalette.contrast(a, b) }
+
+    /// CIE L*, on which an equal step looks equal.
+    private static func lightness(_ color: UInt32) -> Double {
+        let y = ThemePalette.luminance(color)
+        return y > 0.008856 ? 116 * cbrt(y) - 16 : 903.3 * y
     }
+
+    private static func channels(_ color: UInt32) -> [Double] { [16, 8, 0].map { Double(color >> $0 & 0xff) } }
 
     private static func over(_ color: UInt32, _ opacity: Double, _ ground: UInt32) -> UInt32 {
         ThemePalette.mix(ground, color, opacity)
@@ -26,7 +31,7 @@ import Testing
         for (name, version) in Self.allVersions {
             let palette = version.palette
             let ink: UInt32 = palette.isDark ? 0xffffff : 0x000000
-            let panel = Self.over(ink, palette.isDark ? 0.034 : 0.014, palette.chrome)
+            let panel = palette.workspace
             let chosen = palette.isDark ? Self.over(ink, CropTileStyle.chosenInk, panel) : Self.over(0xffffff, 0.92, panel)
             let hovered = Self.over(ink, CropTileStyle.hoverInk, panel)
             #expect(Self.contrast(Self.over(palette.text, palette.secondaryOpacity, panel), panel) >= 4.5, "\(name) tile")
@@ -70,11 +75,58 @@ import Testing
         }
     }
 
-    @Test func everyPalettesSelectionAccentReads() {
+    /// As text too: an open roll's mark, what a Stock Builder section changes.
+    @Test func everyPalettesAccentReadsOnEverySurface() {
         for (name, version) in Self.allVersions {
             let palette = version.palette
-            for ground in [palette.workspace, palette.chrome] {
-                #expect(Self.contrast(palette.selection, ground) >= 3, "\(name) selection accent")
+            for ground in [palette.workspace, palette.chrome, palette.floatingOpaque] {
+                #expect(Self.contrast(palette.selection, ground) >= 4.5, "\(name) accent")
+            }
+        }
+    }
+
+    @Test func everyPaletteKeepsWhatIsChosenOrOpenReadable() {
+        for (name, version) in Self.allVersions {
+            let palette = version.palette
+            let ink: UInt32 = palette.isDark ? 0xffffff : 0x000000
+            let tile = Self.over(palette.selection, StockShelfLayout.currentTint, palette.floatingOpaque)
+            #expect(Self.contrast(palette.text, tile) >= 4.5, "\(name) stock in use")
+            let row = Self.over(ink, PresetLibrarySheet.chosenInk, palette.well)
+            #expect(Self.contrast(palette.text, row) >= 4.5, "\(name) chosen preset")
+            for ground in [palette.workspace, palette.floatingOpaque] {
+                let button = Self.over(ink, GraphiteButtonStyle.openInk, ground)
+                #expect(Self.contrast(palette.text, button) >= 4.5, "\(name) open button")
+            }
+        }
+    }
+
+    @Test func surfacesKeepOneOrderInEveryTheme() {
+        for (name, version) in Self.allVersions {
+            let palette = version.palette, page = Self.lightness(palette.workspace)
+            #expect(Self.lightness(palette.well) < page - 1.5, "\(name) well")
+            #expect((2...4.5).contains(abs(Self.lightness(palette.floatingOpaque) - page)), "\(name) floating surface")
+        }
+    }
+
+    /// AppKit labels a control's fill white below half of white's luminance and black from there up (macOS 27).
+    @Test func everyPalettesNativeControlsTakeAColorTheirLabelReadsOn() {
+        for (name, version) in Self.allVersions {
+            let tint = version.palette.controlTint
+            #expect(Self.contrast(ThemePalette.luminance(tint) < 0.5 ? 0xffffff : 0x000000, tint) >= 4.5, "\(name) native control")
+        }
+    }
+
+    /// The split's divider, a chosen guide, a frame's mark in the filmstrip: they are looked for on the photograph, in either Mode.
+    @Test func theAccentOnAPhotographIsTheDarkVersionsInEitherMode() {
+        for theme in ThemeCatalog.themes {
+            for version in theme.dark {
+                #expect(ThemePalette.luminance(version.palette.selection) >= 0.2, "\(theme.name) \(version.title)")
+                let settings = AppearanceSettings(defaults: Self.defaults())
+                settings.selectDarkVersion(version.id, of: theme.id)
+                let dark = settings.pictureAccent
+                #expect(dark == settings.colors.selection)
+                settings.setMode(.light)
+                #expect(settings.pictureAccent == dark, "\(theme.name) \(version.title) in light")
             }
         }
     }
@@ -127,7 +179,7 @@ import Testing
             let palette = version.palette
             let ink: UInt32 = palette.isDark ? 0xffffff : 0x000000
             let card = Self.over(ink, 0.05, palette.workspace)
-            for ground in [palette.workspace, palette.chrome] {
+            for ground in [palette.workspace, palette.chrome, palette.floatingOpaque] {
                 #expect(Self.contrast(palette.text, ground) >= 4.5, "\(name) text")
                 #expect(Self.contrast(Self.over(palette.text, palette.secondaryOpacity, ground), ground) >= 4.5, "\(name) secondary")
                 #expect(Self.contrast(Self.over(palette.text, palette.tertiaryOpacity, ground), ground) >= 4.5, "\(name) tertiary")
@@ -135,7 +187,6 @@ import Testing
             #expect(Self.contrast(Self.over(palette.text, palette.secondaryOpacity, card), card) >= 4.5, "\(name) secondary on a card")
             #expect(Self.contrast(palette.onPrimary, palette.primaryTop) >= 4.5, "\(name) on the primary's top")
             #expect(Self.contrast(palette.onPrimary, palette.primaryBottom) >= 4.5, "\(name) on the primary's foot")
-            #expect(Self.contrast(palette.onPrimary, palette.selection) >= 3, "\(name) flag")
         }
     }
 
@@ -156,11 +207,9 @@ import Testing
         }
     }
 
-    @Test func aPhotographsSurroundIsNeutralExceptGraphitesOwn() {
-        for (name, version) in Self.allVersions where name != "Graphite Dark" {
-            let surround = version.palette.photoSurround
-            let red = surround >> 16 & 0xff, green = surround >> 8 & 0xff, blue = surround & 0xff
-            #expect(red == green && green == blue, "\(name)")
+    @Test func aPhotographsSurroundIsNeutralInEveryTheme() {
+        for (name, version) in Self.allVersions {
+            #expect(Set(Self.channels(version.palette.photoSurround)).count == 1, "\(name)")
         }
     }
 
@@ -177,7 +226,7 @@ import Testing
         #expect(settings.themeID == "graphite")
         let palette = settings.palette
         #expect(palette.isDark)
-        #expect(palette.chrome == 0x1d1e20 && palette.workspace == 0x222325 && palette.photoSurround == 0x2a2c2e)
+        #expect(palette.chrome == 0x1d1e20 && palette.workspace == 0x222325 && palette.photoSurround == 0x232323)
         #expect(palette.well == 0x17181a && palette.placeholder == 0x2d2e30 && palette.control == 0x363739)
         #expect(palette.text == 0xf2f2f0 && palette.selection == 0xffce98 && palette.floatingOpaque == 0x2a2b2d)
         #expect(palette.primaryTop == 0xffd7aa && palette.primaryBottom == 0xf0b679 && palette.onPrimary == 0x1d1f21)
@@ -314,6 +363,21 @@ import Testing
                         }
                     }
                 }
+            }
+        }
+    }
+
+    @Test func theShellShowsTheThemesColorHoweverMuchFrostShows() {
+        func spread(_ color: UInt32) -> Double { Self.channels(color).max()! - Self.channels(color).min()! }
+        for (name, version) in Self.allVersions {
+            let palette = version.palette
+            for transparency in [0.0, 0.3, 0.6, 0.82] {
+                let shell = WindowShellStyle(palette: palette, transparency: transparency, saturation: 1, reduceTransparency: false)
+                guard shell.saturationControl == .available else { continue }
+                let ground = Self.over(shell.tint, shell.opacity, palette.isDark ? 0x404040 : 0xe4e4e4)
+                // A light version's tint can reach white before it is as strong as the frost asks.
+                let least = palette.isDark ? spread(palette.chrome) - 2 : 0.6 * spread(palette.chrome)
+                #expect((least...spread(palette.chrome) + 2).contains(spread(ground)), "\(name) at \(transparency)")
             }
         }
     }

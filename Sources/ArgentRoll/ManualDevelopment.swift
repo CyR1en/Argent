@@ -162,7 +162,7 @@ public enum DevelopmentResolver {
             case .retiredBaseline:
                 return "This edit was pinned to a retired lab-balance correction. Update Automatic Baseline to use current Auto."
             case .invalidBaseline:
-                return "This edit's automatic baseline is invalid. Update Automatic Baseline to continue."
+                return "This edit’s automatic baseline is invalid. Update Automatic Baseline to continue."
             }
         }
     }

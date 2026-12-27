@@ -41,7 +41,7 @@ struct AppRail: View {
                     .reportRailFrame(.back, in: appRailSpace) { railFrames[.back] = $0 }
                     .glassEffectID("back", in: glassNamespace)
                     .glassEffectTransition(.materialize)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, Graphite.Metric.railGap)
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.72).combined(with: .opacity).combined(with: .offset(y: 12)))
                     .onDisappear { clearHoverIfMatching(.back) }
                 }
@@ -59,7 +59,7 @@ struct AppRail: View {
                 .reportRailFrame(.settings, in: appRailSpace) { railFrames[.settings] = $0 }
                 .glassEffectID("settings", in: glassNamespace)
                 .glassEffectTransition(.materialize)
-                .padding(.top, 12)
+                .padding(.top, Graphite.Metric.railGap)
             }
             .animation(reduceMotion ? nil : Graphite.Motion.surface, value: hasRoll)
             .animation(reduceMotion ? nil : Graphite.Motion.swell, value: showsBackPod)
@@ -208,7 +208,7 @@ struct AppRail: View {
                         .offset(x: isVisible || reduceMotion ? 0 : -4)
                         .animation(reduceMotion ? nil : (isVisible ? Graphite.Motion.arrive : Graphite.Motion.quick), value: isVisible)
                 }
-                .offset(x: Graphite.Metric.railWidth + 2, y: frame.midY)
+                .offset(x: Graphite.Metric.railWidth, y: frame.midY)
                 .animation(shouldGlideTip && !reduceMotion ? Graphite.Motion.glide : nil, value: frame.midY)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -415,6 +415,7 @@ private struct RailBackPod: View {
             Image(systemName: "chevron.left")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Graphite.shellText)
+                .opacity(isDisabled ? 0.36 : 1)
                 .offset(x: spot.isInside && !reduceMotion && !isDisabled ? -1.5 : 0)
                 .frame(width: Graphite.Metric.railBackPod, height: Graphite.Metric.railBackPod)
                 .contentShape(Circle())
@@ -463,6 +464,8 @@ private struct RailSettingsPod: View {
                 progress: progress,
                 wantsAttention: wantsAttention
             )
+            // On the glyph: the rail's glass is drawn apart from the button, which an opacity outside it does not reach.
+            .opacity(isEnabled ? 1 : 0.36)
             .contentShape(Circle())
         }
         .buttonStyle(RailCircularPodStyle(
@@ -473,7 +476,6 @@ private struct RailSettingsPod: View {
             contrast: contrast,
             onPress: { if $0 { onHover(false) } }
         ))
-        .opacity(isEnabled ? 1 : 0.36)
         .onContinuousHover { phase in
             spot.follow(phase)
             switch phase {
