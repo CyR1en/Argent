@@ -520,6 +520,34 @@ struct SectionDivider: View {
     }
 }
 
+/// As tall as its content, up to the room there is, where it scrolls. The content is made once. `ViewThatFits` makes a copy to
+/// measure and a copy to scroll, and native fields and pickers in both could keep an opening card in its first layout for good.
+struct FittingScrollView<Content: View>: View {
+    /// How far the view runs past its content on each side, to put the scroller at the edge of a card.
+    var outset: CGFloat = 0
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ContentHeight {
+            ScrollView { content.padding(.horizontal, outset) }
+                .scrollBounceBehavior(.basedOnSize)
+        }
+        .padding(.horizontal, -outset)
+    }
+
+    private struct ContentHeight: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            guard let scroll = subviews.first else { return .zero }
+            let content = scroll.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+            return CGSize(width: content.width, height: min(content.height, proposal.height ?? .infinity))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        }
+    }
+}
+
 struct SliderField<ValueFace: View, Track: View>: View {
     let valueWidth: CGFloat
     @ViewBuilder let value: ValueFace

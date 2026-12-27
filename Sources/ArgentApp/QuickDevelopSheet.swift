@@ -12,6 +12,8 @@ struct QuickDevelopSheet: View {
     @Environment(RollModel.self) private var model
     @FocusState private var focused: Bool
 
+    private static let padding: CGFloat = 24
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: question?.title ?? Self.title(frames))
@@ -32,11 +34,7 @@ struct QuickDevelopSheet: View {
                 .padding(.top, 6)
                 .padding(.bottom, 18)
             SectionDivider()
-            ViewThatFits(in: .vertical) {
-                settings
-                ScrollView { settings }
-                    .scrollBounceBehavior(.basedOnSize)
-            }
+            FittingScrollView(outset: Self.padding) { settings }
             SectionDivider()
             HStack(spacing: Graphite.Metric.s) {
                 Text(question == nil ? "The Develop page keeps these settings." : "These settings apply to this develop.")
@@ -67,7 +65,7 @@ struct QuickDevelopSheet: View {
             }
             .padding(.top, 18)
         }
-        .padding(24)
+        .padding(Self.padding)
         .frame(maxWidth: 440)
         .graphiteCard(cornerRadius: 18)
         .padding(.horizontal, Graphite.Metric.l)
