@@ -30,7 +30,7 @@ struct AgentsSettingsSection: View {
             SectionDivider()
             connectionSettings
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     private var connectionSettings: some View {

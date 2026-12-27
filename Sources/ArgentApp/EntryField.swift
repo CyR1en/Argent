@@ -6,15 +6,13 @@ import SwiftUI
 struct EntryField: NSViewRepresentable {
     let label: String
     @Binding var text: String
-    var isBordered = false
-    var color: Color = .primary
+    var showsPrompt = false
     var onSubmit: () -> Void = {}
 
-    init(_ label: String, text: Binding<String>, isBordered: Bool = false, color: Color = .primary, onSubmit: @escaping () -> Void = {}) {
+    init(_ label: String, text: Binding<String>, showsPrompt: Bool = false, onSubmit: @escaping () -> Void = {}) {
         self.label = label
         _text = text
-        self.isBordered = isBordered
-        self.color = color
+        self.showsPrompt = showsPrompt
         self.onSubmit = onSubmit
     }
 
@@ -28,14 +26,13 @@ struct EntryField: NSViewRepresentable {
             coordinator.write(field)
             coordinator.finish(field)
         }
-        field.isBezeled = isBordered
-        field.bezelStyle = .roundedBezel
-        field.drawsBackground = isBordered
+        field.isBezeled = false
+        field.drawsBackground = false
         field.focusRingType = .none
         field.usesSingleLineMode = true
         field.lineBreakMode = .byTruncatingTail
         field.cell?.isScrollable = true
-        field.placeholderString = isBordered ? label : nil
+        field.placeholderString = showsPrompt ? label : nil
         field.setAccessibilityLabel(label)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -56,7 +53,7 @@ struct EntryField: NSViewRepresentable {
             field.abortEditing()
             coordinator.finish(field)
         }
-        field.textColor = NSColor(color)
+        field.textColor = NSColor(Graphite.text)
         field.alignment = switch environment.multilineTextAlignment {
         case .leading: .natural
         case .center: .center
@@ -99,6 +96,17 @@ struct EntryField: NSViewRepresentable {
 
 final class EntryTextField: NSTextField {
     fileprivate var onAccessibilityValue: (() -> Void)?
+
+    /// The theme's caret and highlight, as SwiftUI gives a field of its own under a tint. The window's editor has the Mac's.
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        if let editor = currentEditor() as? NSTextView {
+            let tint = NSColor(Graphite.controlTint)
+            editor.insertionPointColor = tint
+            editor.selectedTextAttributes[.backgroundColor] = tint.blended(withFraction: 0.7, of: NSColor(white: Graphite.isDark ? 0.35 : 1, alpha: 1))
+        }
+        return true
+    }
 
     override class var cellClass: AnyClass? {
         get { Cell.self }

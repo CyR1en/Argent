@@ -48,6 +48,10 @@ struct SettingsPage: View {
             }
             .animation(reduceMotion ? nil : Graphite.Motion.panel, value: pane)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+            .overlay(alignment: .bottom) {
+                AgentKnockFootNotice()
+                    .padding(.bottom, Graphite.Metric.edge)
+            }
         }
         .overlay(alignment: .topTrailing) {
             CloseButton(help: "Close settings", bordered: true) { model.closeSettingsPage() }
@@ -256,7 +260,8 @@ struct SettingsRow<Control: View>: View {
             control()
         }
         .padding(.horizontal, Graphite.Metric.inspectorPadding)
-        .padding(.vertical, 10)
+        // What a two-line row's least height leaves it, so a longer note stands in from the dividers as far.
+        .padding(.vertical, 13)
         .frame(minHeight: 62)
     }
 }
@@ -278,7 +283,7 @@ struct SettingsPercentField: View {
         } slider: {
             Slider(value: wholePercent, in: range)
                 .controlSize(.small)
-                .tint(Graphite.text)
+                .tint(Graphite.selection)
                 .accessibilityLabel(title)
                 .accessibilityValue(percent)
         }
@@ -318,7 +323,7 @@ private struct WindowShellCard: View {
                 .disabled(reduceTransparency)
             }
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     private func saturationNote(_ control: WindowShellStyle.SaturationControl) -> String {
@@ -392,7 +397,7 @@ private struct FrameSurroundCard: View {
                     }
                 }
             }
-            .graphiteCard(cornerRadius: Graphite.Metric.m)
+            .graphitePageCard()
 
             SettingsFootnote(text: "View › Gray Surround (⇧⌘G) \(ambientActive ? "always " : "")switches to 18% gray for proofing")
         }
@@ -478,7 +483,7 @@ private struct RollsSettingsCard: View {
                 }
             }
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
         .onScrollVisibilityChange(threshold: 0.01) { isVisible = $0 }
     }
 }
@@ -516,7 +521,7 @@ struct MaskModelsSettingsCard: View {
                 installedOrMissingBody(download: download, state: installState)
             }
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     @ViewBuilder private func installedOrMissingBody(download: MaskModelsDownload, state: MaskModelsInstallState) -> some View {
@@ -657,11 +662,9 @@ struct ModelPackRunningRow: View {
                 case .downloading(let fraction):
                     ProgressView(value: fraction)
                         .progressViewStyle(.linear)
-                        .tint(Graphite.text)
                 case .checking, .unpacking, .done:
                     ProgressView()
                         .progressViewStyle(.linear)
-                        .tint(Graphite.text)
                 }
                 Text(verbatim: note)
                     .font(Graphite.Typeface.small)
@@ -712,7 +715,7 @@ struct RemoveModelSettingsCard: View {
                 installedOrMissingBody(download: download, state: model.removeModelInstallState)
             }
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     @ViewBuilder private func installedOrMissingBody(download: RemoveModelDownload, state: RemoveModelInstallState) -> some View {
@@ -816,11 +819,11 @@ struct DevelopMemoryCard: View {
                 size: .large,
                 fillsWidth: true
             )
-            .frame(width: max(84, CGFloat(settings.offeredChoices.count) * (isCompact ? 60 : 76)))
+            .frame(width: max(84, CGFloat(settings.offeredChoices.count) * (isCompact ? 60 : 64)))
             .disabled(!settings.hasExtraChoices)
             .accessibilityLabel("Memory while developing")
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     private static func help(for choice: DevelopBudget.Choice, defaultAmount: String, hasExtraChoices: Bool) -> String {
@@ -876,7 +879,7 @@ private struct UpdatesCard: View {
                 .accessibilityLabel("Update channel")
             }
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     private var statusNote: String {

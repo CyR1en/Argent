@@ -116,7 +116,7 @@ struct WorkspaceDock: View {
             HStack(spacing: 6) {
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(settingsShown ? Graphite.dockAccent : Graphite.secondaryText)
+                    .foregroundStyle(settingsShown ? Graphite.text : Graphite.secondaryText)
                 if !compact {
                     Text("Film settings")
                         .font(Graphite.Typeface.label.weight(.medium))
@@ -176,7 +176,7 @@ struct WorkspaceDock: View {
         }
         .lineLimit(1)
         .padding(.leading, 14)
-        .padding(.trailing, 6)
+        .padding(.trailing, 14 - CloseButton.overhang)
         .padding(.top, 6)
         .animation(reduceMotion ? nil : Graphite.Motion.quick, value: preview)
         .geometryGroup()

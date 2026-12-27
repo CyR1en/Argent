@@ -170,7 +170,7 @@ import Testing
     }
 
     private static func area(window: CGSize, inspector: Bool = false) -> CGSize {
-        let width = window.width - Graphite.Metric.railWidth - (inspector ? Graphite.Metric.inspectorWidth : Graphite.Metric.workspaceInset)
+        let width = window.width - Graphite.Metric.railWidth - Graphite.Metric.workspaceInset - (inspector ? Graphite.Metric.inspectorWidth : 0)
         let height = window.height - Graphite.Metric.titleStripHeight - Graphite.Metric.workspaceInset - Graphite.Metric.dockBand
         return CGSize(width: width, height: height)
     }
@@ -195,7 +195,7 @@ import Testing
 
     @Test func atTheApprovedSizeALandscapeFrameMeetsTheTopOfTheWorkspaceAndTheBand() {
         let area = Self.area(window: CGSize(width: 1280, height: 860))
-        #expect(area == CGSize(width: 1214, height: 726))
+        #expect(area == CGSize(width: 1216, height: 726))
         let box = FrameLayout(area: area, displayScale: 2).box(Self.frame(portrait: false))
         #expect(box == CGSize(width: 1089, height: 726))
     }

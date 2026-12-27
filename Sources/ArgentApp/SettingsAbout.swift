@@ -209,7 +209,7 @@ struct SettingsAbout: View {
         .padding(.horizontal, Graphite.Metric.inspectorPadding)
         .padding(.vertical, Graphite.Metric.m)
         .frame(minHeight: 62)
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     private var links: some View {
@@ -226,7 +226,7 @@ struct SettingsAbout: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .graphiteCard(cornerRadius: Graphite.Metric.m)
+        .graphitePageCard()
     }
 
     private func notice(_ title: String, _ words: String) -> some View {
@@ -261,8 +261,7 @@ private struct AboutLinkCell: View {
                     .foregroundStyle(Graphite.secondaryText)
                     .accessibilityHidden(true)
             }
-            .padding(.leading, Graphite.Metric.inspectorPadding)
-            .padding(.trailing, Graphite.Metric.l)
+            .padding(.horizontal, Graphite.Metric.inspectorPadding)
             .frame(minHeight: 56)
             .background(isHovered ? Graphite.hoverFill : .clear)
             .contentShape(Rectangle())

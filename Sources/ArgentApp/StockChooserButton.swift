@@ -20,7 +20,7 @@ struct StockChooserButton: View {
                 Image(systemName: "chevron.up")
                     .font(.system(size: 9, weight: .semibold))
                     .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                    .foregroundStyle(isExpanded ? Graphite.dockAccent : Graphite.secondaryText)
+                    .foregroundStyle(isExpanded ? Graphite.text : Graphite.secondaryText)
             }
             .frame(height: 40)
             .contentShape(Rectangle())
@@ -41,15 +41,16 @@ struct StockChooserButton: View {
             HStack(spacing: 5) {
                 Text(verbatim: scope)
                     .font(Graphite.Typeface.caption.weight(.medium))
-                    .foregroundStyle(isExpanded ? Graphite.dockAccent : Graphite.secondaryText)
+                    .foregroundStyle(isExpanded ? Graphite.text : Graphite.secondaryText)
                 if isOwn {
-                    Circle().fill(Graphite.dockAccent).frame(width: 5, height: 5).accessibilityHidden(true)
+                    Circle().fill(Graphite.selection).frame(width: 5, height: 5).accessibilityHidden(true)
                 }
             }
             Text(verbatim: name)
                 .font(DisplayFace.font(size: 14, face: "SemiBold"))
                 .foregroundStyle(Graphite.text)
                 .contentTransition(.opacity)
+                .frame(height: 17)
         }
         .lineLimit(1)
         .frame(width: 88, alignment: .leading)

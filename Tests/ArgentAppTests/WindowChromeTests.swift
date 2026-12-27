@@ -76,7 +76,7 @@ import Testing
 
     @Test(arguments: [(true, false), (true, true), (false, false), (false, true)])
     func aPanelsShadowStaysOffThePhotographBesideIt(isDark: Bool, cutoutInterior: Bool) throws {
-        let gutter = Graphite.Metric.inspectorGutter
+        let gutter = Graphite.Metric.workspaceInset
         let shape = RoundedRectangle(cornerRadius: Graphite.Metric.workspaceRadius, style: .continuous)
         func render(spared: Bool) throws -> NSBitmapImageRep {
             let scene = HStack(spacing: gutter) {
@@ -102,7 +102,7 @@ import Testing
         #expect(try luma(spared, 230, 46) > 0.999)
         #expect(try luma(unspared, 239.5, 120) < 0.995)
         let farChrome = try luma(spared, 10, 120)
-        #expect(try luma(spared, 246, 120) < farChrome)
+        #expect(try luma(spared, 240 + gutter / 2, 120) < farChrome)
         #expect(try luma(spared, 350, 36) < farChrome)
     }
 
@@ -119,7 +119,7 @@ import Testing
         func luma(_ x: CGFloat) throws -> CGFloat {
             try #require(rep.colorAt(x: Int(x * 2), y: 500)?.usingColorSpace(.sRGB)).redComponent
         }
-        let edgeX = DevelopProof.size.width - Graphite.Metric.inspectorWidth - 0.5
+        let edgeX = DevelopProof.size.width - Graphite.Metric.inspectorWidth - Graphite.Metric.workspaceInset - 0.5
         #expect(abs(try luma(edgeX) - luma(edgeX - Graphite.Metric.edge + 2.5)) < 0.75 / 255)
     }
 

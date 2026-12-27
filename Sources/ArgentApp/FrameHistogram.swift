@@ -313,11 +313,12 @@ struct FrameHistogramView: View {
                 .frame(height: StepWedge.thickness)
         }
         .frame(maxWidth: .infinity)
+        // The edge is drawn over the well, so what is plotted stops inside it.
+        .clipShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous).inset(by: 1))
         .background {
             RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
                 .fill(Graphite.well.shadow(.inner(color: .black.opacity(0.22), radius: 1.5, y: 1)))
         }
-        .clipShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
                 .strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.07), lineWidth: 1)

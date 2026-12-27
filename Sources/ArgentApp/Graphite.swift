@@ -34,15 +34,15 @@ import SwiftUI
     static var border: Color { ink(0.12) }
     static var strongBorder: Color { colors.strongBorder }
     static var selection: Color { colors.selection }
-    static var dockAccent: Color {
-        isDark ? Color(red: 0.95, green: 0.82, blue: 0.61) : Color(red: 0.44, green: 0.30, blue: 0.10)
-    }
+    /// The accent for what is drawn on a photograph, or on film.
+    static var pictureAccent: Color { AppearanceSettings.shared.pictureAccent }
 
     static var segmentThumb: Color { colors.segmentThumb }
 
     static var primaryTop: Color { colors.primaryTop }
     static var primaryBottom: Color { colors.primaryBottom }
     static var onPrimary: Color { colors.onPrimary }
+    static var controlTint: Color { colors.controlTint }
 
     static var floatingOpaque: Color { colors.floatingOpaque }
     static let shadow = Color.black.opacity(0.30)
@@ -74,9 +74,10 @@ import SwiftUI
         /// buttons, which end about 78 points in.
         static let titleStripLeading: CGFloat = 94
 
-        static let railWidth: CGFloat = 60
         static let railCapsuleWidth: CGFloat = 46
+        static let railWidth: CGFloat = railCapsuleWidth + 2 * workspaceInset
         static let railCapsulePadding: CGFloat = 4
+        static let railGap: CGFloat = 10
         static let railSlot: CGFloat = 38
         static let railBackPod: CGFloat = 40
         static let railUtilityPod: CGFloat = 36
@@ -84,6 +85,7 @@ import SwiftUI
         static let railItemRadius: CGFloat = 10
         static let railIcon: CGFloat = 17
 
+        /// The gap around everything that stands on the window's shell: the workspace, the panel beside it and the rail.
         static let workspaceInset: CGFloat = 6
         static let workspaceRadius: CGFloat = 16
         static let edge: CGFloat = 18
@@ -92,6 +94,8 @@ import SwiftUI
         static let actionRadius: CGFloat = 8
         static let controlHeight: CGFloat = 28
         static let controlRadius: CGFloat = 7
+        /// The column a form's rows keep their names in.
+        static let controlLabel: CGFloat = 84
         static let segmentRadius: CGFloat = 6
 
         static let dockHeight: CGFloat = 54
@@ -102,12 +106,12 @@ import SwiftUI
         static let panelRadius: CGFloat = 16
 
         static let inspectorPanelWidth: CGFloat = 280
-        static let inspectorGutter: CGFloat = 12
-        static let inspectorWidth: CGFloat = inspectorPanelWidth + 2 * inspectorGutter
+        /// What a panel beside the workspace takes of its width: the panel and the gap past it.
+        static let inspectorWidth: CGFloat = inspectorPanelWidth + workspaceInset
         static let inspectorPadding: CGFloat = 20
         static let adjustPanelWidth: CGFloat = 320
         static let adjustSpine: CGFloat = 44
-        static let adjustInspectorWidth: CGFloat = adjustPanelWidth + 2 * inspectorGutter
+        static let adjustInspectorWidth: CGFloat = adjustPanelWidth + workspaceInset
         static let adjustPadding: CGFloat = 16
         static let adjustColumn: CGFloat = adjustPanelWidth - adjustSpine - 2 * adjustPadding
         static let adjustFoot: CGFloat = 56
@@ -184,6 +188,9 @@ struct GraphiteButtonStyle: ButtonStyle {
     enum Kind { case primary, secondary, quiet, icon }
     enum Size { case regular, small, large }
 
+    /// The ink under a quiet button while what it opens is shown.
+    static let openInk = 0.13
+
     var kind: Kind = .secondary
     var size: Size = .regular
     var isOn = false
@@ -205,6 +212,27 @@ extension ButtonStyle where Self == GraphiteButtonStyle {
     static func graphite(_ kind: GraphiteButtonStyle.Kind, size: GraphiteButtonStyle.Size = .regular,
                          isOn: Bool = false) -> GraphiteButtonStyle {
         GraphiteButtonStyle(kind: kind, size: size, isOn: isOn)
+    }
+}
+
+extension View {
+    /// The face of a field to type in: a menu's height, edge and inset.
+    func fieldFace(inset: CGFloat = 12) -> some View { modifier(FieldFace(inset: inset)) }
+}
+
+private struct FieldFace: ViewModifier {
+    let inset: CGFloat
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous)
+        content
+            .padding(.horizontal, inset)
+            .frame(height: Graphite.Metric.controlHeight)
+            .background(shape.fill(Graphite.ink(0.05)))
+            .overlay { shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1) }
+            .opacity(isEnabled ? 1 : 0.42)
     }
 }
 
@@ -286,7 +314,7 @@ private struct GraphiteButton: View {
         switch style.kind {
         case .primary: 0
         case .secondary, .icon: isOnGlass ? 0.15 : (Graphite.isDark ? 0.22 : 0.14)
-        case .quiet: 0.14
+        case .quiet: GraphiteButtonStyle.openInk
         }
     }
 
@@ -382,34 +410,78 @@ private struct ToggleWash<S: Shape>: View {
 }
 
 extension View {
-    func graphiteFloating(cornerRadius: CGFloat = Graphite.Metric.dockRadius, besideWorkspace: Bool = false) -> some View {
-        modifier(FloatingSurface(cornerRadius: cornerRadius, isCard: false,
-                                 sparedLeadingGap: besideWorkspace ? Graphite.Metric.inspectorGutter : nil))
+    func graphiteFloating(cornerRadius: CGFloat = Graphite.Metric.dockRadius) -> some View {
+        modifier(FloatingSurface(cornerRadius: cornerRadius, isCard: false))
     }
 
     func graphiteCard(cornerRadius: CGFloat = Graphite.Metric.panelRadius) -> some View {
         modifier(FloatingSurface(cornerRadius: cornerRadius, isCard: true))
+    }
+
+    /// A card on a page. Only the page is behind it, so frost would show nothing and move its color by a different step in each theme.
+    func graphitePageCard() -> some View {
+        modifier(FloatingSurface(cornerRadius: Graphite.Metric.m, isCard: true, isSolid: true))
+    }
+
+    /// A panel that stands beside the workspace: the same solid sheet, on the same shell.
+    func graphitePanel() -> some View { modifier(PanelSurface()) }
+}
+
+private struct PanelSurface: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.workspaceRadius, style: .continuous)
+        content
+            .environment(\.isOnGlass, true)
+            .background(Graphite.workspace)
+            .clipShape(shape)
+            .contentShape(shape)
+            .background {
+                WorkspaceShadow(isDark: Graphite.isDark, fill: Graphite.workspace, sparedLeadingGap: Graphite.Metric.workspaceInset)
+            }
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(Graphite.strongBorder, lineWidth: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+    }
+}
+
+/// Dims the whole window behind a question asked above every page, its title strip too, and takes the clicks there. The
+/// window still moves by it.
+struct WindowScrim: View {
+    var body: some View {
+        Color.black.opacity(0.3)
+            .contentShape(Rectangle())
+            .onTapGesture {}
+            .gesture(WindowDragGesture())
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
     }
 }
 
 struct FloatingSurface: ViewModifier {
     let cornerRadius: CGFloat
     let isCard: Bool
-    var sparedLeadingGap: CGFloat?
+    var isSolid = false
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     static func tintOpacity(isCard: Bool, isDark: Bool) -> Double {
-        isCard ? (isDark ? 0.60 : 0.66) : (isDark ? 0.85 : 0.80)
+        isCard ? (isDark ? 0.60 : 0.66) : (isDark ? 0.88 : 0.80)
     }
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let tintOpacity = Self.tintOpacity(isCard: isCard, isDark: Graphite.isDark)
+        let isOpaque = isSolid || reduceTransparency
         content
             .environment(\.isOnGlass, true)
             .background {
-                if reduceTransparency {
+                if isOpaque {
                     Graphite.floatingOpaque
                 } else {
                     ZStack {
@@ -426,8 +498,7 @@ struct FloatingSurface: ViewModifier {
             .contentShape(shape)
             .background {
                 WorkspaceShadow(cornerRadius: cornerRadius, isDark: Graphite.isDark,
-                                fill: Graphite.floatingOpaque, cutoutInterior: !reduceTransparency,
-                                sparedLeadingGap: sparedLeadingGap)
+                                fill: Graphite.floatingOpaque, cutoutInterior: !isOpaque)
             }
             .overlay {
                 shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.09),
@@ -517,6 +588,52 @@ struct DockDivider: View {
 struct SectionDivider: View {
     var body: some View {
         Graphite.hairline.frame(height: 1).frame(maxWidth: .infinity).accessibilityHidden(true)
+    }
+}
+
+/// A form's row: its name in a column the rows share, and its control across the rest.
+struct ControlRow<Control: View>: View {
+    let title: String
+    var labelWidth = Graphite.Metric.controlLabel
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(title)
+                .font(Graphite.Typeface.label)
+                .foregroundStyle(Graphite.text)
+                .frame(width: labelWidth, alignment: .leading)
+                .accessibilityHidden(true)
+            control
+                .frame(maxWidth: .infinity)
+        }
+        .frame(minHeight: Graphite.Metric.controlHeight)
+    }
+}
+
+/// Why something could not be done, said where it was asked for.
+struct FailureLine: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).accessibilityHidden(true)
+            Text(verbatim: text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
+        .font(Graphite.Typeface.small)
+        .foregroundStyle(Graphite.text)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension View {
+    /// The ground of a dialog in a sheet of its own, in the app's light or dark.
+    func dialogSheet() -> some View {
+        foregroundStyle(Graphite.text)
+            .padding(24)
+            .background(Graphite.workspace)
+            .preferredColorScheme(Graphite.isDark ? .dark : .light)
+            .focusEffectDisabled()
     }
 }
 
@@ -725,6 +842,10 @@ extension View {
 }
 
 struct CloseButton: View {
+    /// From the cross to the edge of its button, which shows only under the pointer. At the end of a row the button runs this
+    /// far past it, so that the cross ends where the row does.
+    static let overhang: CGFloat = 11.5
+
     var help = "Close"
     var bordered = false
     let action: () -> Void

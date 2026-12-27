@@ -94,6 +94,7 @@ private struct RollDockField<Value: Hashable, Items: View>: View {
                         .foregroundStyle(Graphite.secondaryText)
                 }
                 .foregroundStyle(Graphite.text)
+                .frame(height: 17)
             }
             .lineLimit(1)
             .padding(.horizontal, compact ? 5 : 10)

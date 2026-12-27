@@ -196,7 +196,6 @@ struct RemoveModelOffer: View {
                     if case .downloading(let fraction) = step { ProgressView(value: fraction) } else { ProgressView() }
                 }
                 .progressViewStyle(.linear)
-                .tint(Graphite.text)
                 .accessibilityHidden(true)
                 button("Details…", help: RemoveCopy.modelDetailsHelp)
             case .failed:

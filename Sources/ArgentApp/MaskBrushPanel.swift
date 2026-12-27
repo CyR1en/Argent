@@ -46,17 +46,18 @@ struct MaskBrushPendingRow: View {
     let kind: Kind
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous)
         let isMask = { if case .mask = kind { true } else { false } }()
+        // The row a stroke puts here takes this one's place.
+        let shape = RoundedRectangle(cornerRadius: isMask ? MaskRow.radius : MaskComponentRow.radius, style: .continuous)
         HStack(spacing: Graphite.Metric.s) {
             Image(systemName: MaskTile.brush.symbol)
                 .font(.system(size: isMask ? 14 : 12, weight: .light))
                 .foregroundStyle(Graphite.secondaryText)
-                .frame(width: isMask ? 18 : 18)
+                .frame(width: 18)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: title)
-                    .font(Graphite.Typeface.label)
+                    .font(Graphite.Typeface.label.weight(isMask ? .medium : .regular))
                     .foregroundStyle(Graphite.text)
                     .lineLimit(1)
                 if isMask {
@@ -77,9 +78,9 @@ struct MaskBrushPendingRow: View {
                     .accessibilityHidden(true)
             }
         }
-        .padding(.leading, 6)
+        .padding(.leading, isMask ? MaskRow.leading : MaskComponentRow.leading)
         .padding(.trailing, 8)
-        .frame(height: isMask ? MaskRow.height : Graphite.Metric.controlHeight)
+        .frame(height: isMask ? MaskRow.height : MaskComponentRow.height)
         .background { shape.fill(Graphite.selection.opacity(0.09)) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)

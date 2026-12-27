@@ -113,6 +113,7 @@ struct ThumbnailSizeControl: View {
             .help("Thumbnail size. Command-Plus and Command-Minus, or pinch.")
             Button { model.changeSize(by: 1) } label: { SizeSquare(side: 16) }
                 .buttonStyle(SizeSquareStyle())
+                .padding(.trailing, -3)
                 .disabled(!model.canChangeSize(by: 1))
                 .help("Larger thumbnails. Command-Plus, or pinch out.")
                 .accessibilityLabel("Larger Thumbnails")
@@ -144,13 +145,14 @@ private struct SizeSquareStyle: ButtonStyle {
 
     private struct SizeSquareButton: View {
         let configuration: ButtonStyle.Configuration
+        @Environment(RollModel.self) private var model
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @State private var isHovered = false
 
         var body: some View {
             configuration.label
-                .foregroundStyle(isHovered || configuration.isPressed ? Graphite.text : Graphite.secondaryText)
+                .foregroundStyle(model.onSheet(isHovered || configuration.isPressed ? Graphite.text : Graphite.secondaryText))
                 .opacity(isEnabled ? 1 : 0.42)
                 .onHover { isHovered = $0 }
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
@@ -164,6 +166,7 @@ private struct StepSlider: View {
     let step: Int
     let count: Int
     let change: (Int) -> Void
+    @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var isHovered = false
@@ -184,7 +187,7 @@ private struct StepSlider: View {
         let grown: CGFloat = reduceMotion ? 1 : held != nil ? Self.lens / knob : isHovered ? 1.22 : 1
         ZStack(alignment: .leading) {
             Capsule()
-                .fill(Graphite.ink(contrast == .increased ? 0.55 : 0.36))
+                .fill(model.onSheet(Graphite.ink(1)).opacity(contrast == .increased ? 0.55 : 0.36))
                 .frame(height: 3)
             Circle()
                 .fill(Color.white.opacity(isHovered ? 0.12 : 0))

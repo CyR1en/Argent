@@ -209,20 +209,19 @@ private struct ThemeTile: View {
             HStack(spacing: Graphite.Metric.m) {
                 swatch
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 0) {
                         Text(verbatim: theme.name)
                             .font(isSelected ? Graphite.Typeface.chipTitle : Graphite.Typeface.label)
                         if isSelected {
                             Image(systemName: "checkmark.circle")
                                 .font(Graphite.Typeface.label)
+                                .padding(.leading, 5)
                         }
-                    }
-                    HStack(spacing: 6) {
-                        Text(verbatim: theme.light.map { "\($0.title) · \(dark.title)" } ?? dark.title)
-                            .foregroundStyle(Graphite.secondaryText)
                         if theme.dark.count > 1 {
                             let badgeShape = RoundedRectangle(cornerRadius: Graphite.Metric.xs)
+                            Spacer(minLength: Graphite.Metric.xs)
                             Text("+\(theme.dark.count - 1)")
+                                .font(Graphite.Typeface.caption)
                                 .monospacedDigit()
                                 .padding(.horizontal, Graphite.Metric.xs)
                                 .background(Graphite.ink(SettingsAppearance.tileBadgeInk), in: badgeShape)
@@ -233,13 +232,16 @@ private struct ThemeTile: View {
                                 .fixedSize()
                         }
                     }
-                    .font(Graphite.Typeface.caption)
+                    Text(verbatim: theme.light.map { "\($0.title) · \(dark.title)" } ?? dark.title)
+                        .font(Graphite.Typeface.caption)
+                        .foregroundStyle(Graphite.secondaryText)
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .foregroundStyle(Graphite.text)
-            .padding(.horizontal, Graphite.Metric.m)
+            .padding(.leading, Graphite.Metric.m)
+            .padding(.trailing, Graphite.Metric.s)
             .frame(height: 56)
             .background(shape.fill(Graphite.ink(isHovered ? SettingsAppearance.tileHoverInk : SettingsAppearance.tileRestInk)))
             .overlay {

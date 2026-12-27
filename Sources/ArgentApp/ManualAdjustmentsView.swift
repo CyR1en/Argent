@@ -7,14 +7,12 @@ struct ManualAdjustmentsView: View {
     let frame: Frame
     @Environment(RollModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lens: (file: LensFile, hasProfile: Bool)?
     @State private var isCompact = false
     @State private var isScrolled = false
 
     var body: some View {
-        let panel = RoundedRectangle(cornerRadius: Graphite.Metric.workspaceRadius, style: .continuous)
         let navigation = model.inspectorNavigation, page = navigation.page
         HStack(spacing: 0) {
             AdjustSpine(frame: frame)
@@ -39,23 +37,7 @@ struct ManualAdjustmentsView: View {
         .contentShape(Rectangle())
         .contextMenu(entries: { InspectorMenus.ground(of: model.openAdjustSection, frame: frame, model: model) })
         .frame(width: Graphite.Metric.adjustPanelWidth)
-        .background {
-            panel.fill(Graphite.chrome)
-                .overlay { panel.fill(Graphite.ink(Graphite.isDark ? 0.034 : 0.014)) }
-        }
-        .clipShape(panel)
-        .contentShape(panel)
-        .background {
-            WorkspaceShadow(cornerRadius: Graphite.Metric.workspaceRadius, isDark: Graphite.isDark, fill: Graphite.chrome,
-                            sparedLeadingGap: Graphite.Metric.inspectorGutter)
-        }
-        .overlay {
-            if contrast == .increased {
-                panel.strokeBorder(Graphite.strongBorder, lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-        }
-        .environment(\.isOnGlass, true)
+        .graphitePanel()
         .focusEffectDisabled()
         .foregroundStyle(Graphite.text)
         .accessibilityElement(children: .contain)
@@ -102,7 +84,7 @@ struct ManualAdjustmentsView: View {
                 Spacer(minLength: Graphite.Metric.s)
                 AdjustSaveLine(frame: frame)
                 CloseButton(help: "Close Adjust") { model.isAdjustmentsShown = false }
-                    .padding(.trailing, -6)
+                    .padding(.trailing, -CloseButton.overhang)
             }
             .frame(height: 24)
             AdjustMergedFrom(frame: frame)

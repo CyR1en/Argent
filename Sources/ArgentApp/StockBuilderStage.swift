@@ -13,7 +13,7 @@ struct StockBuilderStage: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            (model.graySurround ? Palette.gray18 : Graphite.photoSurround)
+            (session.frame == nil ? Graphite.workspace : model.graySurround ? Palette.gray18 : Graphite.photoSurround)
                 .contentShape(Rectangle())
                 .onTapGesture { focused = true }
             if let frame = session.frame {

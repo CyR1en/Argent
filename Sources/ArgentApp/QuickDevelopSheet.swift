@@ -26,8 +26,9 @@ struct QuickDevelopSheet: View {
                 Text("Name supplied by the host")
                     .font(Graphite.Typeface.small)
                     .foregroundStyle(Graphite.tertiaryText)
+                    .padding(.top, Graphite.Metric.xs)
             }
-            Text(verbatim: DevelopStatusText.summary(model, frames: frames))
+            Text(verbatim: DevelopStatusText.wrapping(DevelopStatusText.summary(model, frames: frames)))
                 .font(Graphite.Typeface.body)
                 .foregroundStyle(Graphite.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -96,7 +97,8 @@ struct QuickDevelopSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let replacementReview, !replacementReview.files.isEmpty {
-                        Text("This develop may replace existing files for these frames.")
+                        Text(frames.count == 1 ? "This develop may replace an existing file for this frame."
+                             : "This develop may replace existing files for these frames.")
                             .foregroundStyle(Graphite.text)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(verbatim: replacementReview.names.joined(separator: ", "))

@@ -332,13 +332,16 @@ import Testing
         let reference = FrameSurroundSample(width: width, height: height, rim: .init(rows: whole, columns: whole),
                                             field: whole, space: .sRGB)
 
+        // The ground the limit below was measured on. A darker one takes more levels for the same difference.
+        var palette = Self.darkPalette
+        palette.photoSurround = 0x2a2c2e
         let size = CGSize(width: 1300, height: 900)
         let scale = min(900 / photo.width, 640 / photo.height)
         let fitted = CGSize(width: photo.width * scale, height: photo.height * scale)
         let state = FrameSurroundDrawState(
             viewSize: size, workspaceSize: size,
             photoRect: CGRect(x: (size.width - fitted.width) / 2, y: 80, width: fitted.width, height: fitted.height),
-            previousPhotoRect: nil, palette: Self.darkPalette, outputSpace: .sRGB, intensity: 0.68,
+            previousPhotoRect: nil, palette: palette, outputSpace: .sRGB, intensity: 0.68,
             blend: 1, hasCurrent: true, hasPrevious: false
         )
         let textures = FrameSurroundTextureSet()

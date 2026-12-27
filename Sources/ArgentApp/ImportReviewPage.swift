@@ -26,6 +26,7 @@ struct ImportReviewPage: View {
 
 struct ImportTopBar: View {
     @Environment(RollModel.self) private var model
+    @Environment(AgentState.self) private var agents: AgentState?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum Phase: Equatable { case none, reading, reviewing, copying, failed }
@@ -51,6 +52,9 @@ struct ImportTopBar: View {
                                                      destination: model.importSettings.destination,
                                                      lookupFrameCount: model.importLookupFrameCount))
                 HStack(spacing: Graphite.Metric.m) {
+                    if AgentTitleButton.isVisible(in: agents) {
+                        AgentTitleButton(compact: true)
+                    }
                     if phase != .none {
                         dismissal(session)
                     }
@@ -290,12 +294,16 @@ private struct ImportReviewSheet: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            Text(review.selected.count > 1 ? "Click one or press Space to change where they go"
-                 : "Click a frame or press Space to change where it goes")
-                .font(Graphite.Typeface.small)
-                .foregroundStyle(Graphite.tertiaryText)
-                .lineLimit(1)
-                .layoutPriority(-1)
+            ViewThatFits(in: .horizontal) {
+                Text(review.selected.count > 1 ? "Click one or press Space to change where they go"
+                     : "Click a frame or press Space to change where it goes")
+                    .font(Graphite.Typeface.small)
+                    .foregroundStyle(Graphite.tertiaryText)
+                    .lineLimit(1)
+                    .fixedSize()
+                Color.clear.frame(width: 0, height: 0)
+            }
+            .layoutPriority(-1)
         }
         .padding(.horizontal, Graphite.Metric.edge)
         .padding(.top, 14)
@@ -601,7 +609,7 @@ struct ImportPanel: View {
                 .padding(.vertical, Graphite.Metric.inspectorPadding)
         }
         .frame(width: Graphite.Metric.inspectorPanelWidth)
-        .graphiteFloating(cornerRadius: Graphite.Metric.workspaceRadius, besideWorkspace: true)
+        .graphitePanel()
         .foregroundStyle(Graphite.text)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Import")
@@ -616,17 +624,18 @@ struct ImportPanel: View {
         }
         if organization == .oneRoll {
             label("Name")
-                .padding(.top, 14)
+                .padding(.top, 12)
             TextField(review.defaultName, text: Binding(get: { review.name }, set: { name in model.reviewImport { $0.name = name } }))
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
                 .focusEffectDisabled()
                 .font(Graphite.Typeface.label)
-                .help("The roll's name, and its folder's. The day of the first frame to import until changed.")
+                .fieldFace()
+                .help("The roll’s name, and its folder’s. The day of the first frame to import until changed.")
                 .accessibilityLabel("Name")
         }
         label("Copy to")
-            .padding(.top, 14)
-        Menu { destinationChoices } label: { MenuFace(text: Self.title(model.importSettings.destination)) }
+            .padding(.top, 12)
+        Menu { destinationChoices } label: { MenuFace(text: Self.title(model.importSettings.destination), minWidth: 96) }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
@@ -813,7 +822,7 @@ struct ImportPanel: View {
             Text(verbatim: "·").accessibilityHidden(true)
             Button("Reset to defaults") { model.resetImportCull() }
                 .buttonStyle(.plain)
-                .underline()
+                .underline(!model.isImportCullDefault)
                 .foregroundStyle(Graphite.secondaryText)
                 .disabled(model.isImportCullDefault)
                 .help("Put the cull back as it first was, and on")
@@ -829,11 +838,7 @@ struct ImportPanel: View {
                 .font(Graphite.Typeface.sectionTitle)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            Toggle(label, isOn: isOn)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .labelsHidden()
-                .help(help)
+            InspectorSwitch(title: label, isOn: isOn.wrappedValue, help: help) { isOn.wrappedValue.toggle() }
         }
     }
 
@@ -843,11 +848,7 @@ struct ImportPanel: View {
                 .font(Graphite.Typeface.label)
                 .accessibilityHidden(true)
             Spacer()
-            Toggle(title, isOn: isOn)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .labelsHidden()
-                .help(help)
+            InspectorSwitch(title: title, isOn: isOn.wrappedValue, help: help) { isOn.wrappedValue.toggle() }
         }
     }
 

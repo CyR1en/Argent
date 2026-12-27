@@ -28,11 +28,11 @@ struct AgentTitleButton: View {
                         Text(verbatim: status)
                             .font(Graphite.Typeface.small)
                             .lineLimit(1)
-                            .frame(maxWidth: 184)
+                            .frame(maxWidth: 256)
                     }
                 }
             }
-            .buttonStyle(.graphite(.secondary, size: .small))
+            .buttonStyle(.graphite(.secondary))
             .help("Agent activity")
             .accessibilityLabel("Agent activity")
             .accessibilityValue(status)

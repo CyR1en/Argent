@@ -35,20 +35,13 @@ struct AgentQuestionLayer: View {
         let question = state?.questions.first
         let enabled = state?.isEnabled == true
         let waitingForConsent = if case .consent = question { true } else { false }
-        let hasOffer = knock.offer == .pending || knock.offer == .shown
-        let hasPresentation = waitingForConsent || hasOffer
+        let hasPresentation = waitingForConsent || knock.offer == .pending
         let ready = hasPresentation && model.canPresentAgentDevelop
         let waitingForTurn = hasPresentation && !ready
         let consent = AgentConsentRequest.next(in: state, canPresent: ready)
         let canOffer = ready && !enabled && question == nil
 
-        ZStack(alignment: .top) {
-            if canOffer, knock.offer == .shown {
-                AgentKnockNotice(knock: knock)
-                    .frame(maxWidth: 460)
-                    .padding(.top, Graphite.Metric.titleStripHeight + Graphite.Metric.l)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            }
+        ZStack {
             if case .develop(_, let content) = question {
                 content()
             } else if let consent, let host = state?.connections[consent.connection], let roll = model.roll {

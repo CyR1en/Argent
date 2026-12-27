@@ -300,8 +300,7 @@ struct AgentDevelopQuestionView: View {
             let check = ReplacementCheck(folder: draft.folder.destination, output: draft.output)
             let review = question.replacementReview
             ZStack {
-                Color.black.opacity(0.3)
-                    .accessibilityHidden(true)
+                WindowScrim()
                 QuickDevelopSheet(asked: draft, frames: question.snapshot.frames, canDevelop: review != nil && check.folder != nil,
                                   question: question, replacementReview: review)
             }

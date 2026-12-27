@@ -21,8 +21,7 @@ struct ImportSourceSheet: View {
                 Text("No card or removable drive is connected")
                     .font(Graphite.Typeface.body)
                     .foregroundStyle(Graphite.tertiaryText)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 4)
             }
             ForEach(model.cards) { card in
                 ImportSourceRow(symbol: "sdcard", title: card.name, detail: cardDetail(card), isChosen: chosen == card.id,
@@ -86,12 +85,11 @@ private struct SourceSection: View {
 
     var body: some View {
         Text(verbatim: title.uppercased())
-            .font(.system(size: 11, weight: .semibold))
-            .tracking(1.2)
+            .font(Graphite.Typeface.pageSection)
+            .tracking(1.4)
             .foregroundStyle(Graphite.tertiaryText)
             .padding(.top, 22)
             .padding(.bottom, 8)
-            .padding(.leading, 2)
             .accessibilityAddTraits(.isHeader)
     }
 }
@@ -120,7 +118,7 @@ struct ImportSourceRow: View {
             HStack(spacing: 13) {
                 Image(systemName: symbol)
                     .font(.system(size: 17, weight: .regular))
-                    .foregroundStyle(Graphite.dockAccent)
+                    .foregroundStyle(Graphite.selection)
                     .frame(width: 38, height: 38)
                     .background(Graphite.ink(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .accessibilityHidden(true)

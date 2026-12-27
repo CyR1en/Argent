@@ -61,30 +61,34 @@ struct DevelopPanel: View {
                 .padding(.bottom, Graphite.Metric.inspectorPadding)
         }
         .frame(width: Graphite.Metric.inspectorPanelWidth)
-        .graphiteFloating(cornerRadius: Graphite.Metric.workspaceRadius, besideWorkspace: true)
+        .graphitePanel()
         .foregroundStyle(Graphite.text)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Develop")
         .animation(reduceMotion ? nil : Motion.stateChange, value: model.developStatus)
     }
 
+    private static let titleHeight: CGFloat = 24
+
     private var heading: some View {
-        HStack(alignment: .top, spacing: Graphite.Metric.m) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Develop")
-                    .font(Graphite.Typeface.panelTitle)
-                    .foregroundStyle(Graphite.text)
-                    .accessibilityAddTraits(.isHeader)
-                Text(verbatim: DevelopStatusText.summary(model, frames: model.framesToDevelop()))
-                    .font(Graphite.Typeface.body)
-                    .foregroundStyle(Graphite.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: Graphite.Metric.s)
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Develop")
+                .font(Graphite.Typeface.panelTitle)
+                .foregroundStyle(Graphite.text)
+                .frame(height: Self.titleHeight)
+                .accessibilityAddTraits(.isHeader)
+            Text(verbatim: DevelopStatusText.wrapping(DevelopStatusText.summary(model, frames: model.framesToDevelop())))
+                .font(Graphite.Typeface.body)
+                .foregroundStyle(Graphite.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .overlay(alignment: .topTrailing) {
             CloseButton(help: "Close Develop") { model.closeDevelopPage() }
                 .keyboardShortcut(.cancelAction)
-                .padding(.top, 1)
+                .frame(height: Self.titleHeight)
+                .padding(.trailing, -CloseButton.overhang)
         }
     }
 
@@ -157,6 +161,9 @@ struct DevelopPanel: View {
     @ViewBuilder private var closeIssues: some View {
         Spacer(minLength: 0)
         CloseButton(help: "Hide this until the next develop finishes") { model.areIssuesDismissed = true }
+            .padding(.trailing, -CloseButton.overhang)
+            // Level with the title's one line, which is this much shorter than the button.
+            .padding(.vertical, -5)
     }
 
     @ViewBuilder private func developing(_ progress: DevelopProgress) -> some View {
@@ -238,7 +245,7 @@ struct DevelopFolderField: View {
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .frame(height: 36)
             .background(shape.fill(Graphite.ink(0.05)))
             .overlay { shape.strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1) }
@@ -269,8 +276,9 @@ struct DevelopFolderField: View {
                 .toggleStyle(.checkbox)
                 .font(Graphite.Typeface.label)
             if choice.usesSubfolder {
-                EntryField("Subfolder name", text: $choice.subfolderName, isBordered: true)
+                EntryField("Subfolder name", text: $choice.subfolderName, showsPrompt: true)
                     .font(Graphite.Typeface.body)
+                    .fieldFace()
                 if choice.destination == nil {
                     Text("Enter a single folder name.")
                         .font(Graphite.Typeface.small)
@@ -309,23 +317,21 @@ struct DevelopOutputRows: View {
     var frame: Frame? = nil
     var ownGrain: QuickDevelopGrain? = nil
 
-    static let labelWidth: CGFloat = 84
-
     var body: some View {
         VStack(spacing: Graphite.Metric.m) {
-            row("Instagram") { InstagramPresets(output: $output) }
-            row("Format") { OutputPicker.format($output) }
-            row("Quality") { QualityControl(output: $output) }
-            row("Size") { OutputPicker.size($output, frame: frame) }
-            row("Color space") { OutputPicker.space($output) }
+            ControlRow(title: "Instagram") { InstagramPresets(output: $output) }
+            ControlRow(title: "Format") { OutputPicker.format($output) }
+            ControlRow(title: "Quality") { QualityControl(output: $output) }
+            ControlRow(title: "Size") { OutputPicker.size($output, frame: frame) }
+            ControlRow(title: "Color space") { OutputPicker.space($output) }
             if let own = ownGrain?.own {
-                row("Grain") {
+                ControlRow(title: "Grain") {
                     OutputPicker.grain(.constant(output.grain(own)))
                         .disabled(true)
                         .help(ownGrain?.note ?? "")
                 }
             } else {
-                row("Grain") { OutputPicker.grain($output) }
+                ControlRow(title: "Grain") { OutputPicker.grain($output) }
             }
             if let note = ownGrain?.note {
                 Text(verbatim: note)
@@ -333,22 +339,9 @@ struct DevelopOutputRows: View {
                     .foregroundStyle(Graphite.tertiaryText)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, Self.labelWidth)
+                    .padding(.leading, Graphite.Metric.controlLabel)
             }
         }
-    }
-
-    private func row(_ title: String, @ViewBuilder control: () -> some View) -> some View {
-        HStack(spacing: 0) {
-            Text(title)
-                .font(Graphite.Typeface.label)
-                .foregroundStyle(Graphite.text)
-                .frame(width: Self.labelWidth, alignment: .leading)
-                .accessibilityHidden(true)
-            control()
-                .frame(maxWidth: .infinity)
-        }
-        .frame(minHeight: Graphite.Metric.controlHeight)
     }
 }
 
@@ -364,7 +357,9 @@ struct InstagramPresets: View {
             ForEach(Self.shapes, id: \.size) { shape in
                 let isOn = output.isInstagramPreset && output.size == shape.size
                 let edge = shape.size.longEdge ?? 0
-                Button(shape.name) { output = output.applyingInstagramPreset(shape.size) }
+                Button { output = output.applyingInstagramPreset(shape.size) } label: {
+                    Text(verbatim: shape.name).frame(maxWidth: .infinity)
+                }
                     .buttonStyle(.graphite(isOn ? .primary : .secondary, size: .small))
                     .help("One-click sRGB JPEG at \(edge) px long edge (quality 90) for \(shape.posts) Instagram posts. Keeps the crop’s aspect ratio.")
                     .accessibilityLabel("Instagram \(shape.name), \(edge) pixels")
@@ -503,7 +498,7 @@ struct DevelopMarkBadge: View {
             .foregroundStyle(mark == .developed ? Color.white : Graphite.onPrimary)
             .frame(width: side, height: side)
             .background {
-                Circle().fill(mark == .developed ? Color.black.opacity(0.58) : Graphite.selection.opacity(0.96))
+                Circle().fill(mark == .developed ? Color.black.opacity(0.58) : Graphite.primaryTop.opacity(0.96))
             }
             .overlay { Circle().strokeBorder(Color.white.opacity(mark == .developed ? 0.28 : 0), lineWidth: 1) }
             .shadow(color: Color.black.opacity(0.25), radius: 1.5, y: 0.5)

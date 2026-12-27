@@ -331,7 +331,7 @@ struct CropTransformView: View {
                 }
             }
             .font(.system(size: 15, weight: .light))
-            .padding(.trailing, -5)
+            .padding(.trailing, -7)
         }
         .revealsEdit(.orientation)
     }

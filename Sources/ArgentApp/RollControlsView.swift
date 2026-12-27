@@ -30,12 +30,13 @@ struct RollControlsView: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 CloseButton(help: "Close film settings") { dismiss() }
+                    .padding(.trailing, -CloseButton.overhang)
             }
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     scopeHeading(ControlsScope(frame: frame))
                     Spacer(minLength: 8)
-                    if let frame { SameAsRollButton(frame: frame) }
+                    if let frame { SameAsRollButton(frame: frame).padding(.trailing, -8) }
                 }
                 setting("Rated at") { RatedAtControl(frame: frame) }
                 if (frame.flatMap(model.stock(for:)) ?? model.currentStock)?.monochrome != nil {
@@ -89,9 +90,10 @@ struct RollControlsView: View {
 
     private func scopeHeading(_ scope: ControlsScope) -> some View {
         Text(verbatim: scope.title)
-            .font(.system(size: 10, weight: .semibold))
+            .font(Graphite.Typeface.pageSection)
+            .tracking(1.4)
             .textCase(.uppercase)
-            .foregroundStyle(Graphite.secondaryText)
+            .foregroundStyle(Graphite.tertiaryText)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -203,14 +205,11 @@ struct RollFilmLookControls: View {
             }
             if RollControls.offersOptics(stock) {
                 row("Emulsion optics") {
-                    Toggle("Emulsion optics", isOn: Binding(get: { look.spatialOptics }, set: { value in
-                        model.setRollControl(value, at: \.spatialOptics, field: .filmLook, actionName: "Emulsion optics")
-                    }))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .labelsHidden()
+                    InspectorSwitch(title: "Emulsion optics", isOn: look.spatialOptics,
+                                    help: "The film’s own sharpness and edge effects, from its datasheet’s MTF") {
+                        model.setRollControl(!look.spatialOptics, at: \.spatialOptics, field: .filmLook, actionName: "Emulsion optics")
+                    }
                     .disabled(model.roll == nil)
-                    .help("The film's own sharpness and edge effects, from its datasheet's MTF")
                 }
             }
         }
@@ -241,6 +240,7 @@ struct RollFilmLookControls: View {
             Spacer(minLength: 8)
             control()
         }
+        .frame(minHeight: Graphite.Metric.controlHeight)
     }
 
     private func choice<Value: Hashable>(_ label: String, values: [Value], selection: Value,
@@ -271,13 +271,13 @@ struct FrameOverrideIndicator: ViewModifier {
             .overlay {
                 if isOwn {
                     RoundedRectangle(cornerRadius: Graphite.Metric.controlRadius, style: .continuous)
-                        .strokeBorder(Graphite.dockAccent.opacity(0.6), lineWidth: 1)
+                        .strokeBorder(Graphite.selection.opacity(0.6), lineWidth: 1)
                         .allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .topTrailing) {
                 if isOwn {
-                    Circle().fill(Graphite.dockAccent)
+                    Circle().fill(Graphite.selection)
                         .frame(width: 7, height: 7)
                         .overlay { Circle().strokeBorder(Graphite.floatingOpaque, lineWidth: 1) }
                         .offset(x: 2, y: -2)
@@ -671,7 +671,7 @@ private struct HalationScrubberBar: View {
                             .lineLimit(1)
                         if showsTint {
                             Circle()
-                                .fill(Graphite.dockAccent)
+                                .fill(Graphite.selection)
                                 .frame(width: 5, height: 5)
                                 .transition(reduceMotion ? .identity : .scale(scale: 0.4).combined(with: .opacity))
                                 .accessibilityHidden(true)
@@ -800,7 +800,7 @@ private struct HalationScrubberBar: View {
             ZStack(alignment: .leading) {
                 shape.fill(Graphite.ink(isDark ? 0.055 : 0.045))
                 if showsKeyboardFocus {
-                    shape.fill(Graphite.dockAccent.opacity(0.10))
+                    shape.fill(Graphite.selection.opacity(0.10))
                 }
                 LinearGradient(
                     colors: [Color.black.opacity(isDark ? 0.22 : 0.06), .clear],
@@ -814,8 +814,8 @@ private struct HalationScrubberBar: View {
                     ZStack(alignment: .top) {
                         LinearGradient(
                             colors: showsTint
-                                ? [Graphite.dockAccent.opacity(isDark ? 0.21 : 0.17),
-                                   Graphite.dockAccent.opacity(isDark ? 0.12 : 0.10)]
+                                ? [Graphite.selection.opacity(isDark ? 0.21 : 0.17),
+                                   Graphite.selection.opacity(isDark ? 0.12 : 0.10)]
                                 : [Graphite.ink(isDark ? 0.18 : 0.12),
                                    Graphite.ink(isDark ? 0.11 : 0.08)],
                             startPoint: .top,
@@ -844,7 +844,7 @@ private struct HalationScrubberBar: View {
                     let needleX = min(size.width - 1 - needleWidth / 2,
                                       max(1 + needleWidth / 2, fillWidth - needleWidth / 2))
                     Capsule()
-                        .fill(showsTint || showsKeyboardFocus ? Graphite.dockAccent : Graphite.selection)
+                        .fill(Graphite.selection)
                         .opacity(isHovered || isDragging || showsKeyboardFocus ? 1 : (showsTint ? 0.92 : 0.70))
                         .frame(width: needleWidth, height: max(0, size.height - 10))
                         .position(x: needleX, y: size.height / 2)
@@ -915,8 +915,7 @@ private struct HalationScrubberBar: View {
     }
 
     private func valueReadout(glides: Bool, showsTint: Bool) -> some View {
-        let textColor: Color = showsTint ? Graphite.dockAccent
-            : (isDragging || isHovered || showsKeyboardFocus ? Graphite.text : Graphite.secondaryText)
+        let textColor: Color = showsTint || isDragging || isHovered || showsKeyboardFocus ? Graphite.text : Graphite.secondaryText
         return Animated(value: CGFloat(current)) { counted in
             Text(verbatim: spec.formatted(spec.snapped(Float(counted))))
                 .font(Graphite.Typeface.number.weight(.medium))

@@ -105,6 +105,7 @@ struct OnboardingView: View {
             if onboarding.step != .maskModels {
                 Button("Skip setup") { onboarding.complete() }
                     .buttonStyle(.graphite(.quiet, size: .small))
+                    .padding(.trailing, -Graphite.Metric.s)
                     .help("Skip setup and go straight to Argent. You can change any setting later in Settings.")
             }
         }
@@ -233,11 +234,9 @@ struct OnboardingView: View {
             case .downloading(let fraction):
                 ProgressView(value: fraction)
                     .progressViewStyle(.linear)
-                    .tint(Graphite.text)
             case .checking, .unpacking, .done:
                 ProgressView()
                     .progressViewStyle(.linear)
-                    .tint(Graphite.text)
             }
             Text("Downloading in the background. You can finish setup now and monitor progress anytime in Settings.")
                 .font(Graphite.Typeface.small)
@@ -312,15 +311,8 @@ struct OnboardingView: View {
                 ForEach(Array(MaskModelsDownload.models.enumerated()), id: \.element.id) { index, item in
                     if index > 0 { SectionDivider() }
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(verbatim: item.name)
-                                .font(Graphite.Typeface.body.weight(.semibold))
-                                .foregroundStyle(Graphite.text)
-                            Text(verbatim: item.role)
-                                .font(Graphite.Typeface.small)
-                                .foregroundStyle(Graphite.secondaryText)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        ModelPackWords.heading(item)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text(verbatim: item.terms)
                             .font(Graphite.Typeface.caption)
                             .foregroundStyle(Graphite.secondaryText)
@@ -364,27 +356,8 @@ struct OnboardingView: View {
                     .font(Graphite.Typeface.body)
                     .foregroundStyle(Graphite.secondaryText)
             } else {
-                Picker("Licence", selection: $chosenLicence) {
-                    ForEach(all.indices, id: \.self) { index in
-                        Text(verbatim: all[index].name).tag(index)
-                    }
-                }
-                .labelsHidden()
-                ScrollView {
-                    Text(verbatim: all[min(chosenLicence, all.count - 1)].text)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Graphite.text)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .id(chosenLicence)
-                .frame(minHeight: 140, maxHeight: 290)
-                .padding(12)
-                .background(Graphite.ink(SettingsAppearance.tileRestInk), in: RoundedRectangle(cornerRadius: Graphite.Metric.s, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: Graphite.Metric.s, style: .continuous)
-                        .strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.border, lineWidth: 1)
-                }
+                LicenseReader(texts: all, chosen: $chosenLicence)
+                    .frame(maxHeight: 340)
             }
         }
     }

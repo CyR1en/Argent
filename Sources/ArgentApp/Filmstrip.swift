@@ -117,7 +117,7 @@ private struct Filmstrip: View {
             .overlay(alignment: .topLeading) {
                 if let open = frames.firstIndex(where: { $0.id == selection }) {
                     Capsule()
-                        .fill(Graphite.dockAccent)
+                        .fill(Graphite.selection)
                         .frame(width: 18, height: 2)
                         .offset(x: FilmstripWindow.inset + CGFloat(open) * FilmstripWindow.pitch + (FilmstripWindow.thumbnail - 18) / 2,
                                 y: FilmstripWindow.inset + FilmstripWindow.thumbnail * 2 / 3 + (FilmstripWindow.inset - 2) / 2)
@@ -220,7 +220,7 @@ private struct FilmstripThumbnail: View {
         return picture
             .overlay(alignment: .bottomTrailing) {
                 if hasOwn {
-                    Circle().fill(Graphite.dockAccent)
+                    Circle().fill(Graphite.pictureAccent)
                         .frame(width: 4, height: 4)
                         .overlay { Circle().strokeBorder(Color.black.opacity(0.45), lineWidth: 1).padding(-1) }
                         .padding(3)
@@ -275,7 +275,7 @@ private struct FlagToggle: View {
         Button { model.toggleFlag(frame) } label: {
             Image(systemName: isFlagged ? "flag.fill" : "flag")
                 .font(.system(size: 14, weight: .light))
-                .foregroundStyle(isFlagged ? Graphite.dockAccent : Graphite.text)
+                .foregroundStyle(isFlagged ? Graphite.selection : Graphite.text)
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? false : isFlagged)
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isFlagged)

@@ -316,7 +316,7 @@ struct CropSizeFields: View {
             }
             .buttonStyle(InspectorQuietStyle())
             .padding(.leading, 6)
-            .padding(.trailing, -4)
+            .padding(.trailing, -6)
             .accessibilityLabel(locked ? "Unlock aspect ratio" : "Lock aspect ratio")
             .help(locked ? "The sides keep their ratio. Unlock to set width and height independently." : "Lock the crop’s current shape.")
         }

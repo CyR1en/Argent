@@ -69,7 +69,7 @@ import Testing
     @Test func theWayBackEndsOnTheSameWellBesideTheInspectorAsWithoutIt() throws {
         let room = CGRect(x: 60, y: 52, width: 1200, height: 800)
         let well = try #require(FrameHero.Well(index: 17, count: 30, cell: 168, sheetTop: 50, sheetBottom: 82, room: room).rect)
-        let beside = room.width - Graphite.Metric.inspectorWidth + Graphite.Metric.workspaceInset
+        let beside = room.width - Graphite.Metric.inspectorWidth
         #expect(SheetGeometry(width: beside, targetCell: 168).columns != SheetGeometry(width: room.width, targetCell: 168).columns)
         for width in [room.width, beside] {
             let size = CGSize(width: width, height: room.height)

@@ -121,7 +121,7 @@ struct RollsToolbar: View {
         let borderColor = contrast == .increased ? Graphite.strongBorder : Graphite.border
         return HStack(spacing: 7) {
             Button { focus = .search } label: {
-                Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium))
+                Image(systemName: "magnifyingglass").font(.system(size: 13))
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()

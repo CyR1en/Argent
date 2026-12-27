@@ -306,9 +306,8 @@ struct LibraryRollCell: View {
     }
 
     private var openLabel: some View {
-        let dotColor: Color = (layout == .covers && !Graphite.isDark) ? .white : Graphite.selection
-        return HStack(spacing: 5) {
-            Circle().fill(dotColor).frame(width: 6, height: 6)
+        HStack(spacing: 5) {
+            Circle().fill(layout == .covers ? Graphite.pictureAccent : Graphite.selection).frame(width: 6, height: 6)
             Text("Open")
                 .font(DisplayFace.font(size: 12, face: "SemiBold"))
                 .foregroundStyle(layout == .covers ? Color.white : Graphite.selection)

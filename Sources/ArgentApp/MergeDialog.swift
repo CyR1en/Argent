@@ -410,6 +410,8 @@ private struct MergeMemberTile: View {
                         .fixedSize()
                 }
             }
+            // The mark is taller than a name: a height of the row's own keeps the names and the lines under them level.
+            .frame(height: 17)
             Text(verbatim: MergeWords.memberCaption(frame, stops: stops, leftOut: leftOut != nil))
                 .font(Graphite.Typeface.caption)
                 .foregroundStyle(Graphite.secondaryText)
@@ -553,7 +555,7 @@ private struct MergeBracketsList: View {
                 .padding(.bottom, 22)
             Text("FOUND IN THIS ROLL")
                 .font(Graphite.Typeface.pageSection)
-                .tracking(1.2)
+                .tracking(1.4)
                 .foregroundStyle(Graphite.tertiaryText)
                 .padding(.bottom, 8)
                 .accessibilityAddTraits(.isHeader)
@@ -634,8 +636,8 @@ private struct MergeBracketRow: View {
             } label: {
                 ZStack {
                     if row.isTicked {
-                        Circle().fill(Color.white.opacity(0.94))
-                        Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.black.opacity(0.8))
+                        Circle().fill(Graphite.primaryTop)
+                        Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Graphite.onPrimary)
                     } else {
                         Circle().strokeBorder(Graphite.ink(0.5), lineWidth: 1.5)
                     }

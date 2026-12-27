@@ -20,15 +20,7 @@ struct TitleStrip: View {
             } else if model.workspacePage == .roll || model.workspacePage == .develop, model.roll != nil {
                 WorkspaceTopBar()
             } else if model.workspacePage == .importReview {
-                if AgentTitleButton.isVisible(in: agents) {
-                    HStack(spacing: 0) {
-                        ImportTopBar()
-                        AgentTitleButton(compact: true)
-                            .padding(.trailing, Graphite.Metric.workspaceInset + Graphite.Metric.edge)
-                    }
-                } else {
-                    ImportTopBar()
-                }
+                ImportTopBar()
             } else {
                 TitleStripLayout {
                     Wordmark()

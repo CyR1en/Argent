@@ -235,6 +235,8 @@ struct StockShelfLayout: Equatable {
     static let sampleHeight: CGFloat = pictureHeight + 4 + 15 + 8
     static let headerHeight: CGFloat = 16
     static let shelfHeight: CGFloat = sampleHeight + headerHeight
+    /// The accent under the stock in use. Its name keeps the text color: the accent does not read on its own tint in every theme.
+    static let currentTint = 0.16
 
     let count: Int
     let sampleWidth: CGFloat
@@ -339,14 +341,14 @@ private struct StockSample: View {
                     }
                 Text(verbatim: name)
                     .font(.system(size: 12, weight: current ? .semibold : previewed ? .medium : .regular))
-                    .foregroundStyle(current ? Graphite.dockAccent : Graphite.text)
+                    .foregroundStyle(Graphite.text)
                     .lineLimit(1)
                     .frame(height: 15, alignment: .leading)
                     .padding(.horizontal, 1)
             }
             .padding(4)
             .frame(width: width, height: StockShelfLayout.sampleHeight, alignment: .leading)
-            .background(shape.fill(current ? Graphite.dockAccent.opacity(0.08) : Graphite.ink(hovered || previewed ? 0.07 : 0)))
+            .background(shape.fill(current ? Graphite.selection.opacity(StockShelfLayout.currentTint) : Graphite.ink(hovered || previewed ? 0.07 : 0)))
             .contentShape(shape)
         }
         .buttonStyle(StockSampleStyle())

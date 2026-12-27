@@ -840,6 +840,12 @@ private final class AdjustmentSliderCell: NSSliderCell {
             }
         } else {
             super.drawKnob(knobRect)
+            guard !Graphite.isDark else { return }
+            // White on a light panel, which can be white too.
+            Graphite.inkNSColor(isEnabled ? 0.26 : 0.14).setStroke()
+            let edge = NSBezierPath(ovalIn: knobRect.insetBy(dx: 0.25, dy: 0.25))
+            edge.lineWidth = 0.5
+            edge.stroke()
         }
     }
 }

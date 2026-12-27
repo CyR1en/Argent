@@ -53,7 +53,7 @@ struct CropOverlayView: View {
                     drawGuide(guide, selected: selectedGuide == 0, resolved: resolved, context: context)
                 }
                 if tool == .guided, let draft = draftGuide {
-                    drawLine(from: areaPoint(draft.start), to: areaPoint(draft.end), color: .accentColor,
+                    drawLine(from: areaPoint(draft.start), to: areaPoint(draft.end), color: Graphite.pictureAccent, width: 2,
                              handleSize: 9, context: context)
                 }
             }
@@ -100,7 +100,7 @@ struct CropOverlayView: View {
         guide.addLine(to: end)
         context.stroke(guide, with: .color(.black.opacity(0.6)), style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
         context.stroke(guide, with: .color(.white), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-        drawLine(from: start, to: end, color: Graphite.selection, handleSize: 8, context: context)
+        drawLine(from: start, to: end, color: Graphite.pictureAccent, handleSize: 8, context: context)
     }
 
     private func drawAlignmentGrid(in crop: CGRect, context: GraphicsContext) {
@@ -154,7 +154,7 @@ struct CropOverlayView: View {
         }
         context.stroke(handles, with: .color(.black.opacity(0.8)), lineWidth: 4.5)
         context.stroke(handles, with: .color(.white), lineWidth: 3)
-        context.stroke(selected, with: .color(Graphite.selection), lineWidth: 4)
+        context.stroke(selected, with: .color(Graphite.pictureAccent), lineWidth: 4)
     }
 
     private func drawGrid(_ mode: CropGridMode, in crop: CGRect, context: GraphicsContext) {
@@ -173,16 +173,16 @@ struct CropOverlayView: View {
     private func drawGuide(_ guide: GeometrySettings.GuideLine, selected: Bool, resolved: ResolvedGeometry?, context: GraphicsContext) {
         guard let start = CropInteraction.displayGuidePoint(guide.start, resolved: resolved),
               let end = CropInteraction.displayGuidePoint(guide.end, resolved: resolved) else { return }
-        drawLine(from: areaPoint(start), to: areaPoint(end), color: selected ? .accentColor : .white,
-                 handleSize: 9, context: context)
+        drawLine(from: areaPoint(start), to: areaPoint(end), color: selected ? Graphite.pictureAccent : .white,
+                 width: selected ? 2 : 1.3, handleSize: 9, context: context)
     }
 
-    private func drawLine(from start: CGPoint, to end: CGPoint, color: Color, handleSize: CGFloat, context: GraphicsContext) {
+    private func drawLine(from start: CGPoint, to end: CGPoint, color: Color, width: CGFloat = 1.3, handleSize: CGFloat, context: GraphicsContext) {
         var line = Path()
         line.move(to: start)
         line.addLine(to: end)
-        context.stroke(line, with: .color(.black.opacity(0.85)), lineWidth: 3)
-        context.stroke(line, with: .color(color), lineWidth: 1.3)
+        context.stroke(line, with: .color(.black.opacity(0.85)), lineWidth: width + 1.7)
+        context.stroke(line, with: .color(color), lineWidth: width)
         drawHandle(at: start, diameter: handleSize, color: color, context: context)
         drawHandle(at: end, diameter: handleSize, color: color, context: context)
     }

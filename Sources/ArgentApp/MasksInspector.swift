@@ -341,7 +341,7 @@ private struct MaskPanelBar: View, Equatable {
 
     nonisolated static func == (a: Self, b: Self) -> Bool { a.name == b.name }
 
-    static let height: CGFloat = 22
+    static let height: CGFloat = 24
     static let facesWidth: CGFloat = 140
     @State private var overlayHovered = false
 

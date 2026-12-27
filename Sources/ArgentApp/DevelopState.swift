@@ -210,6 +210,11 @@ enum DevelopStatusText {
         return parts.joined(separator: " · ")
     }
 
+    /// Breaks a line of parts between them, never inside one.
+    static func wrapping(_ parts: String) -> String {
+        parts.components(separatedBy: " · ").map { $0.replacingOccurrences(of: " ", with: "\u{A0}") }.joined(separator: "\u{A0}· ")
+    }
+
     static func abbreviated(_ url: URL) -> String {
         let home = getpwuid(getuid()).flatMap { String(validatingCString: $0.pointee.pw_dir) } ?? NSHomeDirectory()
         let path = url.path
