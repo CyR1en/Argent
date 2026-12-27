@@ -153,13 +153,13 @@ import Testing
         lens.focalLength = 50
         #expect(lens.takenAt == "50 mm")
         lens.fNumber = 5.6
-        #expect(lens.takenAt == "50 mm · f/5.6")
-        #expect(lens.summary == "FE 50mm F2.5 G, 50 mm, f/5.6")
+        #expect(lens.takenAt == "50 mm · ƒ/5.6")
+        #expect(lens.summary == "FE 50mm F2.5 G, 50 mm, ƒ/5.6")
         lens.focalLength = nil
-        #expect(lens.takenAt == "f/5.6")
+        #expect(lens.takenAt == "ƒ/5.6")
         lens.focalLength = 18.5
         lens.fNumber = 4
-        #expect(lens.takenAt == "18.5 mm · f/4")
+        #expect(lens.takenAt == "18.5 mm · ƒ/4")
     }
 
     @Test func malformedLensSpecificationIsAbsent() throws {

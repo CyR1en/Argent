@@ -21,7 +21,7 @@ struct AgentsPopover: View {
             .frame(maxHeight: 344)
             .fixedSize(horizontal: false, vertical: true)
             if AgentCatalogue.activeStage >= .two {
-                Button("Undo Agent Edits") {
+                Button("Undo agent edits") {
                     do {
                         try AgentUndoHistory.undoAgentEdits(in: model, state: state)
                         dismiss()
@@ -119,7 +119,7 @@ struct AgentsPopover: View {
                 .help(name)
             Spacer(minLength: 0)
             if let frame {
-                Button("Show Frame") { show(frame, opening: opening) }
+                Button("Show frame") { show(frame, opening: opening) }
                     .buttonStyle(.graphite(.quiet, size: .small))
                     .accessibilityLabel("Show frame \(name)")
                     .disabled(!Self.canShowFrame(in: model))

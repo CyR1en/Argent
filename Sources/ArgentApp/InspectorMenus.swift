@@ -132,7 +132,7 @@ import SwiftUI
     }
 
     static let startingPointTitle = "Starting from"
-    static let startingPointNote = "Changing it clears all of this frame's adjustments"
+    static let startingPointNote = "Changing it clears all of this frame’s adjustments"
 
     static func resetBalance(_ frame: Frame, model: RollModel) -> MenuEntry {
         .action("adjust.resetBalance", "Reset Balance", isEnabled: canReset(.balance, frame, model: model)) { model.resetBalance(for: frame) }

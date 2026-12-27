@@ -10,18 +10,18 @@ struct MaskBrushOptions: View {
         VStack(alignment: .leading, spacing: Graphite.Metric.s) {
             InspectorSectionHeader(title: "Brush")
             VStack(spacing: AdjustRowMetric.rowSpacing) {
-                row(.brushSize, help: "The brush's width, as a share of the picture's longer side. ] and [ change it.", \.size)
-                row(.brushFeather, help: "How far in from its edge the brush's softness reaches. Shift-] and Shift-[ change it.", \.feather)
+                row(.brushSize, help: "The brush’s width, as a share of the picture’s longer side. ] and [ change it.", \.size)
+                row(.brushFeather, help: "How far in from its edge the brush’s softness reaches. Shift-] and Shift-[ change it.", \.feather)
                 row(.brushFlow, help: "How much one stroke lays down; strokes over it build up. The number keys set it, 1 to 0.", \.flow)
             }
             HStack(spacing: Graphite.Metric.s) {
                 MaskCheck(title: "Erase", isOn: brush.settings.erase,
-                          help: "Strokes take this brush's paint away. Holding Option as you press does the same for one stroke.") {
+                          help: "Strokes take this brush’s paint away. Holding Option as you press does the same for one stroke.") {
                     brush.settings.erase.toggle()
                 }
                 Spacer(minLength: 0)
                 MaskCheck(title: "Follow edges", isOn: brush.settings.followEdges,
-                          help: "Strokes keep to the colour under the brush's centre, and snap to the picture's edges as they end. A turns it on or off.") {
+                          help: "Strokes keep to the color under the brush’s center, and snap to the picture’s edges as they end. A turns it on or off.") {
                     model.toggleFollowEdges()
                 }
             }

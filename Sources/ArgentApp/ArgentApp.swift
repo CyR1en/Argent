@@ -421,7 +421,7 @@ struct ArgentCommands: Commands {
                 .help(state.merge.canEditMerge ? "Change which frames this merged frame takes in" : state.merge.editMergeHelp ?? "")
             Button("Separate Frames") { (model.shownFrame ?? model.selectedFrame).map(model.separateFrames) }
                 .disabled(!state.merge.canSeparate || !state.actsOnFrames)
-                .help(state.merge.canSeparate ? "Make this merged frame's frames frames of their own again" : state.merge.separateHelp ?? "")
+                .help(state.merge.canSeparate ? "Make this merged frame’s frames frames of their own again" : state.merge.separateHelp ?? "")
             Divider()
             // One item whose title follows the frame, on the sheet and in the frame view. Plain F, as the
             // number keys switch stocks: a focused text field takes the key first, and so does the

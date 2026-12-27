@@ -36,7 +36,7 @@ public struct LensMetadata: Sendable, Equatable {
         func number(_ value: Double) -> String {
             String(format: value.rounded() == value ? "%.0f" : "%.1f", locale: Locale(identifier: "en_US_POSIX"), value)
         }
-        return [focalLength.map { number($0) + " mm" }, fNumber.map { "f/" + number($0) }].compactMap { $0 }
+        return [focalLength.map { number($0) + " mm" }, fNumber.map { "ƒ/" + number($0) }].compactMap { $0 }
     }
 
     public static func read(from url: URL) throws -> LensMetadata {

@@ -1,13 +1,13 @@
 <h1 align="center">
   <img src="design/banner.jpg" width="100%"
-       alt="Argent. Raw files, developed as film. A black-and-white print of snowy mountains lies on paper beside a curling strip of orange colour negative.">
+       alt="Argent. Raw files, developed as film. A black-and-white print of snowy mountains lies on paper beside a curling strip of orange color negative.">
 </h1>
 
 <p align="center"><strong>A digital roll. A film finish.</strong></p>
 
 <p align="center">
   Native development for Sony RAW files.<br>
-  Modelled colour negative and print. Made for Mac.
+  Modeled color negative and print. Made for Mac.
 </p>
 
 <p align="center">
@@ -22,13 +22,13 @@
 
 Argent turns a folder of RAW files into a roll of finished film-look images. Choose a stock,
 let Auto find the print exposure and lab balance, and refine only the frames that need it.
-The photograph stays at the centre, in a native SwiftUI interface built around the roll.
+The photograph stays at the center, in a native SwiftUI interface built around the roll.
 
 **Open source (Apache 2.0) · [Download Argent](https://github.com/CyR1en/Argent/releases/tag/nightly) · macOS 27 · Apple silicon**
 
 ## Film, not a filter
 
-Every frame starts with scene-linear RAW and passes through a modelled colour negative and
+Every frame starts with scene-linear RAW and passes through a modeled color negative and
 print. Grain, halation and capture sharpening use the same renderer in previews and developed
 files.
 
@@ -38,7 +38,7 @@ Superia 400; Tungsten 500, Cinema 500 and Tungsten 800.
 
 Most are based on published Kodak and Fujifilm datasheets. ColorPlus 200 uses Gold 200 as a
 proxy; Tungsten 800 uses CineStill's published curves with proxy spectra. None is fitted to
-lab scans. Portra Natural reduces Portra 160's couplers to 60% for gentler skin colour,
+lab scans. Portra Natural reduces Portra 160's couplers to 60% for gentler skin color,
 a rendering choice rather than a measured film. [Inside the film model →](bake/README.md)
 
 ## The workflow
@@ -95,7 +95,7 @@ Argent is installed in Applications) to copy the `Argent --mcp` command into you
 Each connection asks for permission in Argent for the open roll, with separate **Change edits** and
 **See previews** checkboxes. An agent you allow can:
 
-- **Look** through the roll, see any frame or a sheet of them, compare stocks, neighbours or an edit
+- **Look** through the roll, see any frame or a sheet of them, compare stocks, neighbors or an edit
   with its starting point, and measure which of several near-identical frames is sharpest.
 - **Edit** any frames: Light, Presence, Balance, Curves, Lens, crop and masks, the roll's or a frame's
   film, pasted adjustments and presets, and flags.
@@ -121,7 +121,7 @@ Updates…**, with Stable and Nightly channels).
 The [releases page](https://github.com/CyR1en/Argent/releases) also lists versioned disk images
 when published. Published app builds omit the smart-mask and Remove models. Sky, Subject and
 Background offer theirs, and Remove its own, as separate, free non-commercial downloads, each
-with its licence terms shown before download.
+with its license terms shown before download.
 
 ## Build locally
 
@@ -151,7 +151,7 @@ image with the models `build/Argent.app` holds; `--no-models` leaves them out fo
 anyone else, and `--notarize` notarizes and staples both the app and the disk image with Apple
 (`scripts/notarize.sh`). The disk image script needs Python 3.11 or newer in `.venv`.
 
-For optional local models, see [model setup and licences](scripts/README.md). No weights go to
+For optional local models, see [model setup and licenses](scripts/README.md). No weights go to
 anyone else inside an app: only as the two downloads, on the conditions written there.
 
 <details>
@@ -205,14 +205,14 @@ contracts, see [argent-bake](bake/README.md).
 References to `docs/` in the code point to separate project notes that are not in this
 checkout. They are not needed to build, run or test the app.
 
-## Licence
+## License
 
 Argent is licensed under the [Apache License 2.0](LICENSE). A few files keep their own terms, the CIE
 tables in `bake/argent_bake/data/` (CC BY-SA 4.0) and the Hanken Grotesk font (SIL OFL 1.1), as
 [NOTICE](NOTICE) lists. Built with DINOv3. No model weights are in this repository: the optional
 mask models download and Remove's model's are each offered free for non-commercial use under
-their own licences (shown before download), and the conversion scripts download the weights
-under theirs ([model licences](scripts/models/licences/README.md)).
+their own licenses (shown before download), and the conversion scripts download the weights
+under theirs ([model licenses](scripts/models/licences/README.md)).
 Constants chosen on research-only data must be refit before any commercial use; [NOTICE](NOTICE)
 names them. Film names identify the stocks whose published
 data each model follows; Argent is not affiliated with their makers.

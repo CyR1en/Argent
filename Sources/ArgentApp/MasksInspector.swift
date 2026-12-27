@@ -61,7 +61,7 @@ struct MasksInspector: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Update Automatic Baseline") { model.updateAutomaticBaseline(for: frame) }
                     .buttonStyle(.graphite(.secondary, size: .small))
-                    .help("Keep the adjustment values and take this frame's starting point again with the current rendering versions. The picture can change.")
+                    .help("Keep the adjustment values and take this frame’s starting point again with the current rendering versions. The picture can change.")
             }
             .accessibilityElement(children: .contain)
         }
@@ -390,11 +390,11 @@ private struct MaskPanelBar: View, Equatable {
                 Toggle(choice.title, isOn: Binding(get: { editor.overlayColour == choice }, set: { _ in editor.overlayColour = choice }))
             }
         }
-        .help("Keep this mask's overlay up. O shows or hides it; Shift-O, or a right-click, changes its colour.")
+        .help("Keep this mask’s overlay up. O shows or hides it; Shift-O, or a right-click, changes its color.")
         .accessibilityLabel("Show overlay")
         .accessibilityAddTraits(.isToggle)
         .accessibilityValue(isOn ? "On, \(editor.overlayColour.title)" : "Off")
-        .accessibilityAction(named: "Next overlay colour") { editor.overlayColour = editor.overlayColour.next }
+        .accessibilityAction(named: "Next overlay color") { editor.overlayColour = editor.overlayColour.next }
         .fixedSize()
     }
 }

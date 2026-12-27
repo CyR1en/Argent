@@ -42,7 +42,7 @@ struct QuickDevelopSheet: View {
                     .foregroundStyle(Graphite.tertiaryText)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button(question == nil ? "Cancel" : "Not Now") {
+                Button(question == nil ? "Cancel" : "Not now") {
                     if let question { question.decline() } else { model.cancelQuickDevelop(id: asked.id) }
                 }
                     .buttonStyle(.graphite(.secondary))

@@ -70,7 +70,7 @@ struct AgentConsentQuestion: View {
             SectionDivider()
             HStack(spacing: Graphite.Metric.s) {
                 Spacer()
-                Button("Not Now") { answer(.decline) }
+                Button("Not now") { answer(.decline) }
                     .buttonStyle(.graphite(.secondary))
                     .keyboardShortcut(.cancelAction)
                 Button("Allow") { answer(.allow(changeEdits: changeEdits, seePreviews: seePreviews)) }

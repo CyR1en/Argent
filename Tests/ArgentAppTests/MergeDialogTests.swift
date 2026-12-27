@@ -310,7 +310,7 @@ import Testing
             #expect(dialog.rows[0].picture == nil && dialog.rows[0].includedCount == 3)
 
             model.tickMergeRow(0, false)
-            #expect(model.mergeConfirmRefusal == "Tick the brackets to merge" && MergeWords.primary(dialog) == "Merge")
+            #expect(model.mergeConfirmRefusal == "Select the brackets to merge" && MergeWords.primary(dialog) == "Merge")
             model.tickMergeRow(0, true)
 
             model.confirmMerge()

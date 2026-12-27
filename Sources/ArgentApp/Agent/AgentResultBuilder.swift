@@ -245,7 +245,7 @@ enum AgentResultBuilder {
         case .removalsPresent: "Offer a reset of one part that preserves the frame's removals."
         case .selectionWouldMove: "Leave the person's selection as it is and ask them how to proceed."
         case .undoUnavailable: "Leave the undo step to the person."
-        case .modelsMissing: "Ask the person to check Settings › Mask models."
+        case .modelsMissing: "Ask the person to check Settings › Models."
         case .maskLimit: "Read the frame and ask the person before replacing an existing mask."
         case .maskPending: "Read the frame again for the mask's state."
         case .busy: "Wait for the develop already under way to finish, then call status."

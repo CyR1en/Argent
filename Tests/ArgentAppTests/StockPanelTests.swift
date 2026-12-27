@@ -121,9 +121,9 @@ import Testing
         #expect(StockChooserButton.help(stockCount: 12).hasSuffix("Keys 1 to 9."))
         #expect(StockChooserButton.help(stockCount: 0) == "The film stock for the whole roll: every frame without its own develops through it.")
         #expect(StockChooserButton.help(stockCount: 6, isFrame: true, isOwn: true, roll: "Portra 400")
-                == "This frame's own film stock. The roll's is Portra 400. Keys 1 to 6.")
+                == "This frame’s own film stock. The roll’s is Portra 400. Keys 1 to 6.")
         #expect(StockChooserButton.help(stockCount: 0, isFrame: true)
-                == "This frame's film stock, the same as the roll's. Choosing another gives the frame its own.")
+                == "This frame’s film stock, the same as the roll’s. Choosing another gives the frame its own.")
     }
 
     @Test func sixShallowSamplesFitAWideShelfAndBrowseInANarrowOne() {

@@ -14,18 +14,18 @@ enum About {
 
     static let summary = """
         Argent turns a folder of RAW files into a roll of finished film-look images. Choose a stock, let Auto find the \
-        print exposure and lab balance, and refine only the frames that need it. Every frame passes through a modelled \
-        colour negative and print, and all of it is developed on your Mac.
+        print exposure and lab balance, and refine only the frames that need it. Every frame passes through a modeled \
+        color negative and print, and all of it is developed on your Mac.
         """
 
     static let statusNote = """
         Most stocks are based on Kodak and Fujifilm datasheets. ColorPlus 200 uses Gold 200 as a proxy; \
-        Tungsten 800 uses CineStill's published C-41 curves with proxy spectra. \
-        Portra Natural reduces Portra 160's coupling for gentler skin colour. None is fitted to lab scans.
+        Tungsten 800 uses CineStill’s published C-41 curves with proxy spectra. \
+        Portra Natural reduces Portra 160’s coupling for gentler skin color. None is fitted to lab scans.
         """
 
     static let modelsNote = """
-        Built with DINOv3. Subject, Background, Sky and Remove use models made by others, under their own licences; Argent shows those licences before they download.
+        Built with DINOv3. Subject, Background, Sky and Remove use models made by others, under their own licenses; Argent shows those licenses before they download.
         """
 
     static let supportNote = "Argent is free and open source. If it has earned a place in your work, a donation helps keep it developed."
@@ -38,7 +38,7 @@ enum About {
         Link(title: "Source code", note: "github.com/CyR1en/Argent", url: repository),
         Link(title: "Release notes", note: "What changed in each version", url: repository.appending(path: "releases")),
         Link(title: "Report a problem", note: "Open an issue on GitHub", url: repository.appending(path: "issues")),
-        Link(title: "Acknowledgements", note: "Licences and third-party notices", url: repository.appending(path: "blob/main/NOTICE")),
+        Link(title: "Acknowledgments", note: "Licenses and third-party notices", url: repository.appending(path: "blob/main/NOTICE")),
     ]
 
     static func versionText(info: [String: Any]? = Bundle.main.infoDictionary) -> String {
@@ -166,7 +166,7 @@ struct SettingsAbout: View {
                 .overlay { shape.strokeBorder(Graphite.border, lineWidth: 1) }
                 .shadow(color: Graphite.shadow.opacity(0.4), radius: 8, y: 4)
                 .accessibilityElement()
-                .accessibilityLabel("A black-and-white print of snowy mountains, with a strip of orange colour negative across it")
+                .accessibilityLabel("A black-and-white print of snowy mountains, with a strip of orange color negative across it")
                 .accessibilityAddTraits(.isImage)
         }
     }

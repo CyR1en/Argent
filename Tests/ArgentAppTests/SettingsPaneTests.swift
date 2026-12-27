@@ -231,7 +231,7 @@ import Testing
     }
 
     @Test func aboutLinksToTheProjectAndCarriesItsPhotograph() throws {
-        #expect(About.links.map(\.title) == ["Source code", "Release notes", "Report a problem", "Acknowledgements"])
+        #expect(About.links.map(\.title) == ["Source code", "Release notes", "Report a problem", "Acknowledgments"])
         for link in About.links {
             #expect(link.url.scheme == "https" && link.url.host() == "github.com", "\(link.title)")
             #expect(link.url.path().hasPrefix("/CyR1en/Argent"), "\(link.title)")

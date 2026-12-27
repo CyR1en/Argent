@@ -31,7 +31,7 @@ private struct RollDockLine: View {
                 }
             }
             .disabled(model.roll == nil)
-            .help("The roll's Rated at: \(ratedAtDescription). Every frame without its own develops at it.")
+            .help("The roll’s Rated at: \(ratedAtDescription). Every frame without its own develops at it.")
 
             if showsBalance, !model.rollUsesOnlyMonochrome {
                 RollDockField(title: "Lab balance", value: model.controls.labBalance.title,
@@ -41,7 +41,7 @@ private struct RollDockLine: View {
                     }
                 }
                 .disabled(model.roll == nil)
-                .help("The roll's Lab balance. Every frame without its own prints with it.")
+                .help("The roll’s Lab balance. Every frame without its own prints with it.")
             }
 
             if showsGrain {

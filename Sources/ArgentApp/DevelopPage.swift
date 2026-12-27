@@ -120,7 +120,7 @@ struct DevelopPanel: View {
             HStack(alignment: .top, spacing: Graphite.Metric.s) {
                 StatusLabel(symbol: Self.symbol(status), text: status.map(statusTitle) ?? "Original RAW files are preserved",
                             isBusy: isDeveloping, emphasis: status != nil)
-                    .help(status == nil ? "Raw files are never changed; each frame's recipe is saved beside its raw." : "")
+                    .help(status == nil ? "Raw files are never changed; each frame’s recipe is saved beside its raw." : "")
                 if case .stopped = status { closeIssues } else if case .failed = status { closeIssues }
             }
             switch status {
@@ -257,7 +257,7 @@ struct DevelopFolderField: View {
                 Button("Choose…") { chooseFolder() }
                     .buttonStyle(.graphite(.secondary, size: .small))
                     .fixedSize()
-                    .help("Choose another folder for this roll's developed files")
+                    .help("Choose another folder for this roll’s developed files")
             }
             if let trashed = choice.trashedName {
                 Text(verbatim: "The last folder, “\(trashed)”, is in the Trash. New files go here instead.")

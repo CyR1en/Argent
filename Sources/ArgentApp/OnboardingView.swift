@@ -226,7 +226,7 @@ struct OnboardingView: View {
                         .foregroundStyle(Graphite.secondaryText)
                 }
                 Spacer(minLength: 0)
-                Button("Stop Download") { download.cancel() }
+                Button("Stop download") { download.cancel() }
                     .buttonStyle(.graphite(.secondary, size: .small))
             }
             switch step {
@@ -348,7 +348,7 @@ struct OnboardingView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Label("Downloads in the background while you use Argent. Monitor or manage models anytime in Settings › Mask models.",
+            Label("Downloads in the background while you use Argent. Monitor or manage models anytime in Settings › Models.",
                   systemImage: "arrow.down.circle")
                 .font(Graphite.Typeface.small)
                 .foregroundStyle(Graphite.secondaryText)
@@ -360,7 +360,7 @@ struct OnboardingView: View {
         let all = MaskModelsDownload.texts
         return VStack(alignment: .leading, spacing: 10) {
             if all.isEmpty {
-                Text("This build of Argent does not carry the licence texts. They come with the models.")
+                Text("This build of Argent does not carry the license texts. They come with the models.")
                     .font(Graphite.Typeface.body)
                     .foregroundStyle(Graphite.secondaryText)
             } else {
@@ -424,7 +424,7 @@ struct OnboardingView: View {
                 Button("Back") { onboarding.goBack() }
                     .buttonStyle(.graphite(.secondary))
                     .fixedSize()
-                Button(onboarding.showsMaskModelLicences ? "Summary" : "Read the licences") {
+                Button(onboarding.showsMaskModelLicences ? "Summary" : "Read the licenses") {
                     onboarding.showsMaskModelLicences.toggle()
                 }
                 .buttonStyle(.graphite(.secondary))
@@ -449,12 +449,12 @@ struct OnboardingView: View {
         let download = model.maskModels
         let installState = model.maskModelsInstallState
         if download.isRunning {
-            Button("Continue in Background") { onboarding.complete() }
+            Button("Continue in background") { onboarding.complete() }
                 .buttonStyle(.graphite(.primary))
                 .keyboardShortcut(.defaultAction)
                 .fixedSize()
         } else if !installState.canDownload || download.phase == .done {
-            Button("Start Using Argent") { onboarding.complete() }
+            Button("Start using Argent") { onboarding.complete() }
                 .buttonStyle(.graphite(.primary))
                 .keyboardShortcut(.defaultAction)
                 .fixedSize()
@@ -465,14 +465,14 @@ struct OnboardingView: View {
                     .fixedSize()
                     .help("Finish setup without downloading. You can download mask models anytime in Settings.")
                 Button(download.phase == .idle
-                       ? "Agree and Download (\(download.sizeWords))"
+                       ? "Agree and download (\(download.sizeWords))"
                        : "Try Again") {
                     model.downloadMaskModelsAndFinishOnboarding()
                 }
                 .buttonStyle(.graphite(.primary))
                 .keyboardShortcut(.defaultAction)
                 .fixedSize()
-                .help("Agree to the model licences, start downloading in the background, and open Argent")
+                .help("Agree to the model licenses, start downloading in the background, and open Argent")
             }
         }
     }

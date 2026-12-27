@@ -166,7 +166,7 @@ public struct RemoveModelPack: ModelPack {
         var isLicencesDirectory: ObjCBool = false
         let stagedLicences = unpacked.appendingPathComponent(Self.licencesFolder)
         guard manager.fileExists(atPath: stagedLicences.path, isDirectory: &isLicencesDirectory), isLicencesDirectory.boolValue else {
-            throw Failure.notThePinnedModel("the licence texts (\(Self.licencesFolder)) are missing")
+            throw Failure.notThePinnedModel("the license texts (\(Self.licencesFolder)) are missing")
         }
         try Task.checkCancellation()
 

@@ -63,8 +63,8 @@ struct StockChooserButton: View {
     static func help(stockCount: Int, isFrame: Bool = false, isOwn: Bool = false, roll: String? = nil) -> String {
         let keys = min(stockCount, 9)
         let line = !isFrame ? "The film stock for the whole roll: every frame without its own develops through it."
-            : isOwn ? "This frame's own film stock." + (roll.map { " The roll's is \($0)." } ?? "")
-            : "This frame's film stock, the same as the roll's. Choosing another gives the frame its own."
+            : isOwn ? "This frame’s own film stock." + (roll.map { " The roll’s is \($0)." } ?? "")
+            : "This frame’s film stock, the same as the roll’s. Choosing another gives the frame its own."
         switch keys {
         case 0: return line
         case 1: return line + " Key 1."

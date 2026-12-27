@@ -365,7 +365,7 @@ extension LensAdjustmentsTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
             let lens = LensAdjustmentsView.lensLines(loaded)
-            #expect(lens.name == "FE 50mm F2.5 G" && lens.takenAt == "50 mm · f/5.6")
+            #expect(lens.name == "FE 50mm F2.5 G" && lens.takenAt == "50 mm · ƒ/5.6")
             #expect(LensAdjustmentsView.distortionLine(loaded, settings: model.lensSettings(for: frame)) == "Distortion, from the file")
             let amount = try #require(AdjustmentSliderControl.sliders(in: .lens, under: root).first)
             #expect(amount.isEnabled && amount.doubleValue == 100)

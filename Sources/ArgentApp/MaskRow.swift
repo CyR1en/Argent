@@ -14,8 +14,8 @@ enum MaskBalanceControl: CaseIterable, Hashable {
 
     var help: String {
         switch self {
-        case .warmth: "Print the mask's part of the frame warmer or cooler, as Lab balance does the whole frame."
-        case .magenta: "Print the mask's part of the frame toward magenta or green, as Lab balance does the whole frame."
+        case .warmth: "Print the mask’s part of the frame warmer or cooler, as Lab balance does the whole frame."
+        case .magenta: "Print the mask’s part of the frame toward magenta or green, as Lab balance does the whole frame."
         }
     }
 

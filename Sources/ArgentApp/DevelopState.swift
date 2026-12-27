@@ -97,7 +97,7 @@ enum DevelopPrimary: Equatable {
             if let output = report.capturedOutput {
                 return "Continue with \(DevelopStatusText.outputSummary(output, stock: nil)) in \(DevelopStatusText.folder(report.destination)). Command-D."
             }
-            return "Go on with the stopped develop's \(DevelopStatusText.frames(report.total - report.developed)); frames already developed with these settings are skipped."
+            return "Go on with the stopped develop’s \(DevelopStatusText.frames(report.total - report.developed)); frames already developed with these settings are skipped."
         case .developAgain(let failed):
             return "Develop the frames shown again: those already developed with these settings are skipped, so the \(failed == 1 ? "frame" : "\(failed) frames") that failed develop again. Command-D."
         case .reveal: return "Show the developed files in Finder. Shift-Command-R."
@@ -174,7 +174,7 @@ enum DevelopStatusText {
         case .failed(let report):
             if let shared = report.sharedReason { return shared }
             if report.failures.count == 1, let reason = report.failures.first?.reason { return reason }
-            return "Each frame's reason is in Details"
+            return "Each frame’s reason is in Details"
         default: return nil
         }
     }

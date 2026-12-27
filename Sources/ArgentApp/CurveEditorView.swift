@@ -482,7 +482,7 @@ private struct CurveShapePicker: View, Equatable {
         .onHover { over in
             if over { hovered = preset } else if hovered == preset { hovered = nil }
         }
-        .help("\(preset.title): replace this channel's point and region curve with this shape. Other channels and Light adjustments stay as they are.")
+        .help("\(preset.title): replace this channel’s point and region curve with this shape. Other channels and Light adjustments stay as they are.")
         .accessibilityLabel("\(preset.title), \(channel.title.lowercased()) curve shape")
         .accessibilityAddTraits(isChosen ? .isSelected : [])
     }

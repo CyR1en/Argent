@@ -113,8 +113,8 @@ extension RollModel {
         let files = frames.compactMap { developedFile(for: $0) }
         guard !files.isEmpty else {
             NSSound.beep()
-            announce(frames.count == 1 ? "\(frames[0].name)'s developed file is no longer where it was written"
-                     : "The frames' developed files are no longer where they were written")
+            announce(frames.count == 1 ? "\(frames[0].name)’s developed file is no longer where it was written"
+                     : "The frames’ developed files are no longer where they were written")
             return
         }
         FinderReveal.show(files)

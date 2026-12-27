@@ -84,7 +84,7 @@ extension RollModel {
         if card.rawCount == nil { return Self.mayNotReadText(card.name) }
         if isDeveloping { return "Import the card when the develop is done" }
         if importSession != .idle { return "Import the card when this import is done" }
-        return "Read the card's frames, then choose the ones to import. Shift-Command-I."
+        return "Read the card’s frames, then choose the ones to import. Shift-Command-I."
     }
 
     /// A card the app could list opens as a roll; one it could not opens the panel at the card,

@@ -331,9 +331,9 @@ struct RatedAtControl: View {
     }
 
     private func help(value: String, own: Bool, roll: String) -> String {
-        guard frame != nil else { return "The roll's Rated at: \(value). Every frame without its own develops at it." }
-        return own ? "This frame's own Rated at: \(value). The roll's is \(roll)."
-            : "This frame's Rated at: \(value), the same as the roll's. Choosing another gives the frame its own."
+        guard frame != nil else { return "The roll’s Rated at: \(value). Every frame without its own develops at it." }
+        return own ? "This frame’s own Rated at: \(value). The roll’s is \(roll)."
+            : "This frame’s Rated at: \(value), the same as the roll’s. Choosing another gives the frame its own."
     }
 
     @ViewBuilder private func items(_ box: Float) -> some View {
@@ -389,9 +389,9 @@ struct LabBalanceControl: View {
     }
 
     private func help(value: String, own: Bool) -> String {
-        guard frame != nil else { return "The roll's Lab balance: \(value). Every frame without its own prints with it." }
-        return own ? "This frame's own Lab balance: \(value). The roll's is \(model.controls.labBalance.title)."
-            : "This frame's Lab balance: \(value), the same as the roll's. Choosing another gives the frame its own."
+        guard frame != nil else { return "The roll’s Lab balance: \(value). Every frame without its own prints with it." }
+        return own ? "This frame’s own Lab balance: \(value). The roll’s is \(model.controls.labBalance.title)."
+            : "This frame’s Lab balance: \(value), the same as the roll’s. Choosing another gives the frame its own."
     }
 
     @ViewBuilder private var items: some View {
@@ -445,9 +445,9 @@ struct GrainControl: View {
     }
 
     private func help(value: String, own: Bool) -> String {
-        guard frame != nil else { return "The roll's Grain: \(value), as on the Develop page. Every frame without its own develops with it." }
-        return own ? "This frame's own Grain: \(value). The roll's is \(model.output.grain.title)."
-            : "This frame's Grain: \(value), the same as the roll's. Choosing another gives the frame its own."
+        guard frame != nil else { return "The roll’s Grain: \(value), as on the Develop page. Every frame without its own develops with it." }
+        return own ? "This frame’s own Grain: \(value). The roll’s is \(model.output.grain.title)."
+            : "This frame’s Grain: \(value), the same as the roll’s. Choosing another gives the frame its own."
     }
 
     @ViewBuilder private var items: some View {
@@ -547,10 +547,10 @@ struct HalationControl: View {
     }
 
     private func help(roll: Int, own: Bool) -> String {
-        let scale = "The glow around bright lights: 100 is the stock's own, 0 none and 200 twice as much."
-        guard frame != nil else { return "The roll's Halation. \(scale) Every frame without its own develops with it." }
-        return own ? "This frame's own Halation. \(scale) The roll's is \(roll)."
-            : "This frame's Halation, the same as the roll's. \(scale) Changing it gives the frame its own."
+        let scale = "The glow around bright lights: 100 is the stock’s own, 0 none and 200 twice as much."
+        guard frame != nil else { return "The roll’s Halation. \(scale) Every frame without its own develops with it." }
+        return own ? "This frame’s own Halation. \(scale) The roll’s is \(roll)."
+            : "This frame’s Halation, the same as the roll’s. \(scale) Changing it gives the frame its own."
     }
 }
 
@@ -1073,6 +1073,6 @@ struct SameAsRollButton: View {
         Button("Same as roll") { model.clearOverrides(for: frame) }
             .buttonStyle(.graphite(.quiet, size: .small))
             .disabled(model.frameControls(frame).isEmpty)
-            .help("Make this frame follow the roll's stock, Rated at, Lab balance, Grain and Halation")
+            .help("Make this frame follow the roll’s stock, Rated at, Lab balance, Grain and Halation")
     }
 }

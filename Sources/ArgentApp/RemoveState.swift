@@ -57,7 +57,7 @@ struct RemovalRowState: Identifiable, Equatable, Sendable {
 
         var text: String {
             switch self {
-            case .preparing(let fraction?): "Preparing Remove… \(Int((fraction * 100).rounded())) %"
+            case .preparing(let fraction?): "Preparing Remove… \(Int((fraction * 100).rounded()))%"
             case .preparing(nil): "Preparing Remove…"
             case .loading: "Loading the model…"
             case .waitingForDevelop: "Waiting for the develop…"
@@ -78,8 +78,8 @@ struct RemovalRowState: Identifiable, Equatable, Sendable {
             case .missing: "This removal’s pixels are not in the library or beside the RAW. Delete it, or put its .argentpatches pack back."
             case .redrewFace: "This removal drew new pixels inside a face. Look at it at full size before you develop."
             case .olderDecode: "The frame is decoded differently now than when this was made. Try Again makes it again."
-            case .soft: "The model works at a small size, so a large removal is soft at 100 %."
-            case .healed: "What is round this is smooth, so it was filled from that and no model ran. Try Again asks the model."
+            case .soft: "The model works at a small size, so a large removal is soft at 100%."
+            case .healed: "What is around this is smooth, so it was filled from that and no model ran. Try Again asks the model."
             default: nil
             }
         }

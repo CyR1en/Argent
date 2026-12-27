@@ -629,16 +629,16 @@ public struct Stock: Sendable {
     public var afterLine: String? {
         guard let modelledFilm else { return nil }
         if let modelledPrint {
-            return "After \(modelledFilm) on \(modelledPrint): Argent's projection model, based on published data."
+            return "After \(modelledFilm) on \(modelledPrint): Argent’s projection model, based on published data."
         }
         let basis: String
         switch status {
         case "datasheet": basis = ", built from its published datasheet"
         case "fitted": basis = ", built from its published datasheet and fitted to lab scans"
-        case "approximation": return "After \(modelledFilm): Argent's approximation, using proxy data and not fitted to scans."
+        case "approximation": return "After \(modelledFilm): Argent’s approximation, using proxy data and not fitted to scans."
         default: basis = ""
         }
-        return "After \(modelledFilm): Argent's model of the film\(basis)."
+        return "After \(modelledFilm): Argent’s model of the film\(basis)."
     }
 
     private struct UncheckedBox<T>: @unchecked Sendable {

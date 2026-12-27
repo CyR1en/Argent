@@ -685,7 +685,7 @@ struct ImportPanel: View {
                 .truncationMode(.middle)
                 .padding(.top, 7)
                 .help(folder.path)
-                .accessibilityLabel("The roll's folder, \(DevelopStatusText.abbreviated(folder))")
+                .accessibilityLabel("The roll’s folder, \(DevelopStatusText.abbreviated(folder))")
             if let line = Self.joiningRollLine(at: folder, in: model.library) {
                 note(line)
             }
@@ -793,12 +793,12 @@ struct ImportPanel: View {
             }
             label("Same moment").padding(.top, 12)
             segmented("Same moment", SameMomentChoice.allCases, selected: SameMomentChoice(settings.cull), title: \.title,
-                      help: "How alike a burst's frame must be to the frame imported to be left out: Wide leaves more out, Narrow fewer") {
+                      help: "How alike a burst’s frame must be to the frame imported to be left out: Wide leaves more out, Narrow fewer") {
                 model.importSettings.cull.sameMomentWithin = $0.within
             }
             switchRow("Keep brackets whole",
                       isOn: Binding(get: { settings.cull.keepsBracketsWhole }, set: { model.importSettings.cull.keepsBracketsWhole = $0 }),
-                      help: settings.cull.keepsBracketsWhole ? "Judge a bracket's frames one by one, as any other frames"
+                      help: settings.cull.keepsBracketsWhole ? "Judge a bracket’s frames one by one, as any other frames"
                           : "Import every frame of a bracket together")
                 .padding(.top, 16)
             note("A bracket’s frames are imported together, ready to merge.")

@@ -11,7 +11,7 @@ enum RemoveCopy {
     static let sizeHelp = "The brush’s width, as a share of the picture’s longer side. ] and [ change it."
 
     static let modelTitle = "Remove needs its model"
-    static func modelNote(size: String) -> String { "A \(size) download, free for non-commercial use." }
+    static func modelNote(size: String) -> String { "A \(size) download, free for non\u{2011}commercial use." }
     static let modelDownloadHelp = "Read the model’s terms, then download it in the background"
     static let modelFailed = "The model’s download failed"
     static let modelInstalled = "Remove’s model is installed"

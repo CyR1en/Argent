@@ -129,7 +129,7 @@ private struct ClipboardNoticeView: View {
             if offer?.separates != nil {
                 Button("Separate") { model.separateFromNotice() }
                     .buttonStyle(.graphite(.quiet, size: .small))
-                    .help("Make the merged frame's RAW files frames of their own again")
+                    .help("Make the merged frame’s RAW files frames of their own again")
             }
             ForEach(notice.actions, id: \.self) { action in
                 switch action {

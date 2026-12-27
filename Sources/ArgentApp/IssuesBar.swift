@@ -15,7 +15,7 @@ private struct DevelopAgainButton: View {
         .disabled(resumes ? !model.canResumeDevelop(report) : !model.menus.canDevelop)
         .help(report.isUnfinishedAgentDevelop ? DevelopPrimary.resume(report).help(filtered: false)
               : report.wasStopped
-                ? "Develop the stopped develop's frames not started and any that failed; frames already developed with these settings are skipped."
+                ? "Develop the stopped develop’s frames not started and any that failed; frames already developed with these settings are skipped."
                 : "Develop the frames shown; those already developed with these settings are skipped, so the ones that failed develop again. Command-D.")
     }
 }

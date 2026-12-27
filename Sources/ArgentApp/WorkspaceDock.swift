@@ -165,7 +165,7 @@ struct WorkspaceDock: View {
                 }
                 .buttonStyle(.graphite(.quiet, size: .small))
                 .fixedSize()
-                .help("Make this frame follow the roll's stock" + (model.stockName.map { ", " + $0 } ?? ""))
+                .help("Make this frame follow the roll’s stock" + (model.stockName.map { ", " + $0 } ?? ""))
             } else if !compact {
                 Text(model.stockPreview?.source == .keyboard ? "Return to apply · Esc to cancel" : "Hover to preview · Click to apply")
                     .font(Graphite.Typeface.caption)

@@ -84,7 +84,7 @@ struct StockBuilderPanel: View {
                 OutputMenu(title: "Base", selection: Binding(get: { session.recipe.base }, set: { session.changeBase($0) }),
                            options: baseOptions, name: baseName,
                            help: session.isBaked ? "A stock baked from a frame keeps that frame’s film."
-                               : "The film this stock starts from: its curves and colour, and its own grain and halation.")
+                               : "The film this stock starts from: its curves and color, and its own grain and halation.")
                     .disabled(session.isBaked)
             }
             StockBuilderBoxSpeed(session: session)
@@ -159,7 +159,7 @@ struct StockBuilderPanel: View {
                            toggle: { session.isSplitToneShown.toggle() }) {
                 VStack(spacing: 10) {
                     GraphiteSegmented(role: .tabs, selection: $session.splitZone, segments: StockBuilderControl.Zone.allCases.map { zone in
-                        .init(value: zone, title: zone.title, help: "Colour the \(zone.rawValue).")
+                        .init(value: zone, title: zone.title, help: "Color the \(zone.rawValue).")
                     }, fillsWidth: true)
                     rows([.splitHue(session.splitZone), .splitStrength(session.splitZone)])
                 }
@@ -201,9 +201,9 @@ struct StockBuilderPanel: View {
 
     private var halation: some View {
         VStack(alignment: .leading, spacing: 10) {
-            InspectorSectionHeader(title: "Glow round highlights") {
+            InspectorSectionHeader(title: "Glow around highlights") {
                 InspectorSwitch(title: "Halation", isOn: session.recipe.halation.enabled,
-                                help: "Light spreading round the brightest parts of the frame, as it does in film without an anti-halation layer.") {
+                                help: "Light spreading around the brightest parts of the frame, as it does in film without an anti-halation layer.") {
                     session.recipe.halation.enabled.toggle()
                 }
             }
@@ -355,7 +355,7 @@ private struct StockBuilderIdentity: View {
         }
         .buttonStyle(MaskPressStyle())
         .onHover { isOverCanister = $0 }
-        .help("The canister’s colour, which marks the stock on your shelf. Click to change it.")
+        .help("The canister’s color, which marks the stock on your shelf. Click to change it.")
         .accessibilityLabel("Canister color")
         .popover(isPresented: $showsColors, arrowEdge: .leading) { swatches }
     }

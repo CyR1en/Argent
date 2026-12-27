@@ -98,7 +98,7 @@ struct PresetLibrarySheet: View {
                     if let selected, model.applyPresetToRoll(selected) != nil { dismiss() }
                 }
                 .disabled(!canApply || model.roll?.frames.isEmpty != false)
-                Button(frames.count > 1 ? "Apply to Selected Frames" : "Apply to Frame") {
+                Button(frames.count > 1 ? "Apply to selected frames" : "Apply to frame") {
                     if let selected, model.applyPreset(selected, to: frames, batch: frames.count > 1) != nil { dismiss() }
                 }
                 .keyboardShortcut(.defaultAction)

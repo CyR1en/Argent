@@ -78,7 +78,7 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
             failure = nil
         } catch {
             process = nil
-            failure = "The model's process did not start: \(error.localizedDescription)"
+            failure = "The model’s process did not start: \(error.localizedDescription)"
         }
     }
 
@@ -262,7 +262,7 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
     }
 
     private func departure() -> String? {
-        lock.withLock { process?.isRunning == true } ? nil : "The model's process stopped"
+        lock.withLock { process?.isRunning == true } ? nil : "The model’s process stopped"
     }
 
     private static func place(_ data: Data, at url: URL) throws {
@@ -289,7 +289,7 @@ public final class FolderEngine: RemovalEngine, @unchecked Sendable {
         guard let pixels = cellCount(job.width, job.height), let samples = cellCount(pixels, 3),
               let image = RemovalFolder.bytes(of: folder.appendingPathComponent(RemovalFolder.rawOutputFile), count: samples),
               let attention = RemovalFolder.bytes(of: folder.appendingPathComponent(RemovalFolder.rawAttentionFile), count: pixels) else {
-            throw RemovalRunFailure.failed("The engine's pictures are not of the job's size")
+            throw RemovalRunFailure.failed("The engine’s pictures are not of the job’s size")
         }
         guard let engine = engineFile() else { throw RemovalRunFailure.failed("The engine does not say which it is") }
         return try RemovalOutput(width: job.width, height: job.height, image: image, attention: attention,

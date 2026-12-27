@@ -719,7 +719,7 @@ final class RollModel {
         }
         savedRollLook = look
         pendingRollLook = nil
-        if message?.hasPrefix("Could not save the roll's look: ") == true { message = nil }
+        if message?.hasPrefix("Could not save the roll’s look: ") == true { message = nil }
     }
 
     private func applyRollLook(_ look: RollLook) {
@@ -733,7 +733,7 @@ final class RollModel {
         guard let id = missingRollStockID else { return nil }
         let name = missingRollStockName ?? id
         let fallback = currentStock?.displayName ?? "Neutral"
-        return "This roll's stock, \(name), is not installed; previewing with \(fallback). Choose another stock or reinstall \(name)."
+        return "This roll’s stock, \(name), is not installed; previewing with \(fallback). Choose another stock or reinstall \(name)."
     }
 
     var missingStockReasons: [String] {
@@ -797,7 +797,7 @@ final class RollModel {
         }
         if let id = missingRollStockID {
             let name = missingRollStockName ?? id
-            return "\(frame.name): the roll's stock, \(name), is not installed; choose another stock for the roll or reinstall \(name)"
+            return "\(frame.name): the roll’s stock, \(name), is not installed; choose another stock for the roll or reinstall \(name)"
         }
         return nil
     }

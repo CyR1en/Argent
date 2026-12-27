@@ -375,7 +375,7 @@ extension RollModel {
         case .brackets:
             if dialog.openRow != nil { return nil }
             if !dialog.isPlanned { return "The brackets are still being lined up" }
-            return dialog.tickedRows.isEmpty ? "Tick the brackets to merge" : nil
+            return dialog.tickedRows.isEmpty ? "Select the brackets to merge" : nil
         case .frames, .edit:
             guard let row = dialog.shownRow else { return "No merge is open" }
             if let refusal = row.refusal { return refusal }

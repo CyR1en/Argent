@@ -5,7 +5,7 @@ extension AgentCatalogue {
 
     static let viewRoll = ToolDescriptor(
         "view_roll", stage: .two,
-        description: "See the open roll in capture order, including frames hidden by the sheet filter unless only is shown. Returns one JPEG and a tile-to-frame map with linear sRGB luminance, clipping and channel means measured before labelling. Tiles without film are marked. When pending is positive, repeat the same call to fill the page. Pages default to \(rollViewDefaultPageSize) frames, up to \(rollViewMaximumPageSize). Pass next_cursor as cursor with the same only for the next page.",
+        description: "See the open roll in capture order, including frames hidden by the sheet filter unless only is shown. Returns one JPEG and a tile-to-frame map with linear sRGB luminance, clipping and channel means measured before labeling. Tiles without film are marked. When pending is positive, repeat the same call to fill the page. Pages default to \(rollViewDefaultPageSize) frames, up to \(rollViewMaximumPageSize). Pass next_cursor as cursor with the same only for the next page.",
         readOnly: true,
         inputSchema: .object([
             "page_size": ToolField(ToolSchema([

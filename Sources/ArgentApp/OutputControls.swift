@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor enum OutputPicker {
     static func format(_ output: Binding<OutputSettings>) -> some View {
         OutputMenu(title: "Format", selection: output.format, options: OutputSettings.Format.allCases, name: \.title,
-                   help: "The developed files' format: JPEG and HEIC at the quality chosen, or uncompressed 16-bit TIFF")
+                   help: "The developed files’ format: JPEG and HEIC at the quality chosen, or uncompressed 16-bit TIFF")
     }
 
     static func space(_ output: Binding<OutputSettings>) -> some View {
@@ -24,7 +24,7 @@ import SwiftUI
             .accessibilityLabel("Grain")
     }
 
-    static let grainHelp = "Natural develops the stock's film grain into the files; Off leaves it out"
+    static let grainHelp = "Natural develops the stock’s film grain into the files; Off leaves it out"
 }
 
 extension OutputSettings.Size {
@@ -239,7 +239,7 @@ struct QualityControl: View {
         }
         .font(Graphite.Typeface.number)
         .foregroundStyle(Graphite.text)
-        .help(output.format.hasQuality ? "Higher keeps more detail in larger files; 92 is Argent's default. Type a number from 0 to 100."
+        .help(output.format.hasQuality ? "Higher keeps more detail in larger files; 92 is Argent’s default. Type a number from 0 to 100."
                                        : "TIFF is uncompressed and has no quality")
     }
 }

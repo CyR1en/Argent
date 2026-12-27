@@ -338,7 +338,7 @@ import Testing
     @Test func theNumbersRowsAreTheMasksGroupsAfterItsSeven() throws {
         let placed = MaskHandleModel.placed(.radial, extent: MaskPoint(x: 1, y: 2.0 / 3))
         let spec = MaskShapeField.centerX.spec(default: placed, order: 11)
-        #expect(spec.group == .mask && spec.order == 11 && spec.title == "Centre X")
+        #expect(spec.group == .mask && spec.order == 11 && spec.title == "Center X")
         #expect(spec.defaultValue == 50 && spec.range == -100...200)
         #expect(MaskShapeField.feather.spec(default: placed, order: 10).range == 0...100 && MaskShapeField.feather.spec(default: placed, order: 10).defaultValue == 50)
         #expect(MaskShapeField.angle.spec(default: placed, order: 12).range == -180...180 && MaskShapeField.angle.spec(default: placed, order: 12).unit == "°")

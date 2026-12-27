@@ -340,7 +340,7 @@ struct ModelPackSheet<Pack: ModelPack>: View {
         let all = words.texts()
         return VStack(alignment: .leading, spacing: 10) {
             if all.isEmpty {
-                Text("This build of Argent does not carry the licence texts. They come with the models.")
+                Text("This build of Argent does not carry the license texts. They come with the models.")
                     .font(Graphite.Typeface.body)
                     .foregroundStyle(Graphite.secondaryText)
             } else {
@@ -407,7 +407,7 @@ struct ModelPackSheet<Pack: ModelPack>: View {
     }
 
     private var licencesButton: some View {
-        Button(download.showsTexts ? "Summary" : "Read the licences") { download.showsTexts.toggle() }
+        Button(download.showsTexts ? "Summary" : "Read the licenses") { download.showsTexts.toggle() }
             .buttonStyle(.graphite(.secondary))
             .fixedSize()
     }
@@ -420,7 +420,7 @@ struct ModelPackSheet<Pack: ModelPack>: View {
                 .keyboardShortcut(.cancelAction)
                 .fixedSize()
                 .help("The download goes on")
-            Button("Stop Download") { download.cancel() }
+            Button("Stop download") { download.cancel() }
                 .buttonStyle(.graphite(.secondary))
                 .fixedSize()
         case .done:
@@ -457,7 +457,7 @@ struct ModelPackSheet<Pack: ModelPack>: View {
                     .buttonStyle(.graphite(.secondary))
                     .keyboardShortcut(.cancelAction)
                     .fixedSize()
-                Button(download.phase == .idle ? "Agree and Download (\(download.sizeWords))" : "Try Again") { download.start() }
+                Button(download.phase == .idle ? "Agree and download (\(download.sizeWords))" : "Try Again") { download.start() }
                     .buttonStyle(.graphite(.primary))
                     .keyboardShortcut(agreesOnReturn ? .defaultAction : nil)
                     .fixedSize()

@@ -166,7 +166,7 @@ private struct NoShownFrames: View {
             Text(filter == .flagged ? "Frames flagged with F show here." : "Every frame of the roll is flagged.")
                 .font(Graphite.Typeface.body)
                 .foregroundStyle(Graphite.secondaryText)
-            Button("Show All Frames") { model.showFrames(.all) }
+            Button("Show all frames") { model.showFrames(.all) }
                 .buttonStyle(.graphite(.secondary))
                 .disabled(!model.canChangeFilter)
                 .help("Show every frame of the roll. Control-Command-0.")
@@ -199,7 +199,7 @@ private struct NoFramesLeft: View {
             Text("Every frame of \(roll.name) has been moved out of it.")
                 .font(Graphite.Typeface.body)
                 .foregroundStyle(Graphite.secondaryText)
-            Button("Show Rolls") { model.showWorkspacePage(.rolls) }
+            Button("Show rolls") { model.showWorkspacePage(.rolls) }
                 .buttonStyle(.graphite(.secondary))
                 .padding(.top, Graphite.Metric.m)
         }
