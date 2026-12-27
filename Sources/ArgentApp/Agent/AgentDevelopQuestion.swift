@@ -282,9 +282,7 @@ extension RollModel {
     }
 
     var canPresentAgentDevelop: Bool {
-        guard !isLocalSheetShown, !isImporting, !isImportSourceShown, importTask == nil, frameMove == nil,
-              !hasDevelopGesture else { return false }
-        if case .reviewing = importSession { return false }
+        guard !isLocalSheetShown, !isImportActive, frameMove == nil, !hasDevelopGesture else { return false }
         if ProcessInfo.isRunningTests { return true }
         return NSApp.modalWindow == nil && !NSApp.windows.contains { window in
             window.attachedSheet != nil || (window is NSSavePanel && window.isVisible)
