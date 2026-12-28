@@ -282,7 +282,8 @@ struct GraphiteColors {
 
     private static let modeKey = "appearanceMode", themeKey = "appearanceTheme", versionsKey = "appearanceDarkVersions",
                        backdropKey = "appearanceOpenRollBackdrop"
-    private static let transparencyKey = "appearanceShellTransparency", saturationKey = "appearanceShellTintSaturation"
+    private static let transparencyKey = "appearanceShellTransparency", saturationKey = "appearanceShellTintSaturation",
+                       grainKey = "appearanceShellGrain"
     private static let inactiveTransparencyKey = "appearanceShellKeepsTransparencyWhenInactive"
     private static let rollsLayoutKey = "rollsLayout",
                        filmEdgesKey = "rollsShowFilmEdges", sourcesKey = "rollsShowSources"
@@ -290,7 +291,7 @@ struct GraphiteColors {
                        ambientBlendKey = "appearanceAmbientSurroundBlend",
                        ambientIntensityKey = "appearanceAmbientSurroundIntensity",
                        ambientShadowKey = "appearanceAmbientSurroundShadow"
-    static let transparencyRange = 0.0...1.0, tintSaturationRange = 0.0...2.0
+    static let transparencyRange = 0.0...1.0, tintSaturationRange = 0.0...2.0, shellGrainRange = 0.0...1.0
     static let ambientSurroundIntensityRange = 0.0...1.0
     static let defaultAmbientSurroundIntensity = 0.68
     private static let defaultShowsAmbientSurround = true
@@ -299,6 +300,7 @@ struct GraphiteColors {
     private static let defaultShellTransparency = 0.82
     private static let defaultKeepsTransparencyWhenInactive = true
     private static let defaultShellTintSaturation = 1.0
+    private static let defaultShellGrain = 0.0
 
     private(set) var mode: ThemeMode
     private(set) var themeID: String
@@ -344,6 +346,9 @@ struct GraphiteColors {
     var shellTintSaturation: Double {
         didSet { defaults.set(shellTintSaturation, forKey: Self.saturationKey) }
     }
+    var shellGrain: Double {
+        didSet { defaults.set(shellGrain, forKey: Self.grainKey) }
+    }
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var systemObservation: NSKeyValueObservation?
@@ -382,6 +387,7 @@ struct GraphiteColors {
                                          fallback: Self.defaultAmbientSurroundIntensity)
         shellTransparency = saved(Self.transparencyKey, in: Self.transparencyRange, fallback: Self.defaultShellTransparency)
         shellTintSaturation = saved(Self.saturationKey, in: Self.tintSaturationRange, fallback: Self.defaultShellTintSaturation)
+        shellGrain = saved(Self.grainKey, in: Self.shellGrainRange, fallback: Self.defaultShellGrain)
     }
 
     static func palette(theme: AppTheme, darkVersionID: String?, mode: ThemeMode, systemIsDark: Bool) -> ThemePalette {
@@ -414,6 +420,7 @@ struct GraphiteColors {
 
     var shellIsAtDefaults: Bool {
         shellTransparency == Self.defaultShellTransparency && shellTintSaturation == Self.defaultShellTintSaturation
+            && shellGrain == Self.defaultShellGrain
             && keepsTransparencyWhenInactive == Self.defaultKeepsTransparencyWhenInactive
     }
 
@@ -421,6 +428,7 @@ struct GraphiteColors {
         shellTransparency = Self.defaultShellTransparency
         keepsTransparencyWhenInactive = Self.defaultKeepsTransparencyWhenInactive
         shellTintSaturation = Self.defaultShellTintSaturation
+        shellGrain = Self.defaultShellGrain
     }
 
     var frameSurroundIsAtDefaults: Bool {
