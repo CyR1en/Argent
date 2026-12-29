@@ -147,7 +147,7 @@ struct CropTileStyle: ButtonStyle {
                 .onHover { isHovered = $0 }
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: chosen)
-                .pressSpring(configuration.isPressed, depth: 0.96)
+                .pressSpring(configuration.isPressed, scale: 0.96)
                 .focusEffectDisabled()
         }
     }

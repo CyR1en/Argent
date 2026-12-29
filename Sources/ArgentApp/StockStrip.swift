@@ -395,7 +395,7 @@ private struct StockSample: View {
 
 private struct StockSampleStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.pressSpring(configuration.isPressed, depth: 0.98)
+        configuration.label.pressSpring(configuration.isPressed, scale: 0.98)
     }
 }
 

@@ -430,6 +430,6 @@ private struct QuickLookPillButtonStyle: ButtonStyle {
             .shadow(color: Color.black.opacity(isHovered ? 0.42 : 0.30), radius: isHovered ? 5 : 3, y: 1.5)
             .contentShape(shape)
             .focusEffectDisabled()
-            .pressSpring(configuration.isPressed, depth: 0.92)
+            .pressSpring(configuration.isPressed, scale: 0.92)
     }
 }

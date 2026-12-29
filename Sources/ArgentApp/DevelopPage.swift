@@ -438,7 +438,7 @@ private struct PanelActionButton: View {
             .onHover { isHovered = $0 }
             .animation(Graphite.Motion.quick, value: isHovered)
             .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isPrimary)
-            .pressSpring(configuration.isPressed, depth: 0.97)
+            .pressSpring(configuration.isPressed, scale: 0.97)
             .focusEffectDisabled()
     }
 }

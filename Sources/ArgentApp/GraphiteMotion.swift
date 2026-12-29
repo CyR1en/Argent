@@ -83,19 +83,19 @@ struct Drop<ID: Equatable, Content: View>: View {
 }
 
 extension View {
-    func pressSpring(_ isPressed: Bool, depth: CGFloat = 0.95) -> some View {
-        modifier(PressSpring(isPressed: isPressed, depth: depth))
+    func pressSpring(_ isPressed: Bool, scale: CGFloat = 0.95) -> some View {
+        modifier(PressSpring(isPressed: isPressed, scale: scale))
     }
 }
 
 private struct PressSpring: ViewModifier {
     let isPressed: Bool
-    let depth: CGFloat
+    let scale: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
-            .scaleEffect(isPressed && !reduceMotion ? depth : 1)
+            .scaleEffect(isPressed && !reduceMotion ? scale : 1)
             .animation(reduceMotion ? nil : (isPressed ? Graphite.Motion.press : Graphite.Motion.release), value: isPressed)
     }
 }
@@ -208,8 +208,8 @@ extension View {
         modifier(HoverGlideMember(radius: radius, isPressed: isPressed, isJoined: isJoined, inset: inset))
     }
 
-    func hoverGlide(axis: Axis = .horizontal, ink: Double = 0.07, depth: CGFloat = 0.92) -> some View {
-        modifier(HoverGlideSurface(axis: axis, ink: ink, depth: depth))
+    func hoverGlide(axis: Axis = .horizontal, ink: Double = 0.07, pressScale: CGFloat = 0.92) -> some View {
+        modifier(HoverGlideSurface(axis: axis, ink: ink, pressScale: pressScale))
     }
 }
 
@@ -255,13 +255,13 @@ private struct HoverGlideMember: ViewModifier {
 private struct HoverGlideSurface: ViewModifier {
     let axis: Axis
     let ink: Double
-    let depth: CGFloat
+    let pressScale: CGFloat
     @State private var glide = HoverGlide()
 
     func body(content: Content) -> some View {
         content
             .environment(\.hoverGlide, glide)
-            .background(alignment: .topLeading) { HoverGlideHighlight(glide: glide, axis: axis, ink: ink, depth: depth) }
+            .background(alignment: .topLeading) { HoverGlideHighlight(glide: glide, axis: axis, ink: ink, pressScale: pressScale) }
             .coordinateSpace(.named(glide.space))
     }
 }
@@ -270,7 +270,7 @@ private struct HoverGlideHighlight: View {
     let glide: HoverGlide
     let axis: Axis
     let ink: Double
-    let depth: CGFloat
+    let pressScale: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -281,7 +281,7 @@ private struct HoverGlideHighlight: View {
                 RoundedRectangle(cornerRadius: place.radius, style: .continuous)
                     .fill(Graphite.ink(ink))
                     .frame(width: along ? max(0, span.length) : frame.width, height: along ? frame.height : max(0, span.length))
-                    .scaleEffect(isPressed ? depth : 1)
+                    .scaleEffect(isPressed ? pressScale : 1)
                     .animation(reduceMotion ? nil : (isPressed ? Graphite.Motion.press : Graphite.Motion.release), value: isPressed)
                     .offset(x: along ? span.start : frame.minX, y: along ? frame.minY : span.start)
             }
@@ -319,24 +319,6 @@ extension AnyTransition {
 
     static var lands: AnyTransition {
         .asymmetric(insertion: .scale(scale: 0.4).combined(with: .opacity), removal: .scale(scale: 0.6).combined(with: .opacity))
-    }
-}
-
-private struct Bud: ViewModifier {
-    let progress: CGFloat
-    let reach: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(x: 0.3 + 0.7 * progress, y: 0.82 + 0.18 * progress, anchor: .leading)
-            .offset(x: -reach * (1 - progress))
-            .opacity(Double(min(1, progress * 1.6)))
-    }
-}
-
-extension AnyTransition {
-    static func buds(reach: CGFloat) -> AnyTransition {
-        .modifier(active: Bud(progress: 0, reach: reach), identity: Bud(progress: 1, reach: reach))
     }
 }
 

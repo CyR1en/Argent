@@ -157,7 +157,7 @@ private struct SizeSquareStyle: ButtonStyle {
                 .onHover { isHovered = $0 }
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
                 .focusEffectDisabled()
-                .pressSpring(configuration.isPressed, depth: 0.86)
+                .pressSpring(configuration.isPressed, scale: 0.86)
         }
     }
 }
@@ -169,37 +169,45 @@ private struct StepSlider: View {
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.clearsHeldKnobs) private var clearsHeldKnobs
     @State private var isHovered = false
     @State private var held: CGFloat?
-    @State private var lean: CGFloat = 0
-    @State private var upright: Task<Void, Never>?
 
     private let trackWidth: CGFloat = 106
     private let knob: CGFloat = 13
-    private static let lens: CGFloat = 23
-    private static let mostLean: CGFloat = 0.26
-    private static let leanSpeed: CGFloat = 900
+    private static let lens = HeldMotion.Size(resting: CGSize(width: 13, height: 13), held: CGSize(width: 24, height: 18))
 
     var body: some View {
         let span = trackWidth - knob
         let rest = count > 1 ? CGFloat(step) / CGFloat(count - 1) : 0
         let fraction = held ?? rest
-        let grown: CGFloat = reduceMotion ? 1 : held != nil ? Self.lens / knob : isHovered ? 1.22 : 1
         ZStack(alignment: .leading) {
             Capsule()
                 .fill(model.onSheet(Graphite.ink(1)).opacity(contrast == .increased ? 0.55 : 0.36))
                 .frame(height: 3)
-            Circle()
-                .fill(Color.white.opacity(isHovered ? 0.12 : 0))
-                .frame(width: knob, height: knob)
-                .glassEffect(Graphite.primaryGlass(), in: Circle())
-                .scaleEffect(x: grown * (1 + lean), y: grown * (1 - lean / 2))
-                .animation(reduceMotion ? nil : (held != nil ? Graphite.Motion.grab : isHovered ? Graphite.Motion.swell
-                                                 : Graphite.Motion.spring(0.44, 0.7)), value: grown)
-                .animation(reduceMotion ? nil : Graphite.Motion.swell, value: lean)
-                .offset(x: span * fraction)
-                .animation(reduceMotion ? nil
-                           : held != nil ? Graphite.Motion.follow : Graphite.Motion.spring(0.36, 0.62), value: fraction)
+            HeldDrop(x: span * fraction, level: held != nil ? 1 : isHovered ? HeldMotion.hovered : 0, size: Self.lens) { shape, motion in
+                let clear = clearsHeldKnobs ? motion.clarity : 0
+                ZStack {
+                    Color.clear
+                        .glassEffect(clear > 0 ? .clear : .identity, in: Capsule())
+                        .overlay {
+                            if !Graphite.isDark, clear > 0 {
+                                Capsule().strokeBorder(Graphite.ink(AdjustmentSliderControl.edgeInk * clear), lineWidth: 0.5)
+                            }
+                        }
+                    Capsule()
+                        .fill(Color.white.opacity(isHovered ? 0.12 : 0))
+                        .glassEffect(Graphite.primaryGlass(), in: Capsule())
+                        .opacity(1 - clear)
+                }
+                .frame(width: shape.width, height: shape.height)
+                .offset(x: shape.midX)
+            }
+            .frame(width: knob, height: knob)
+            .offset(x: span * fraction)
+            .animation(reduceMotion || held != nil ? nil : Graphite.Motion.spring(0.36, 0.62), value: fraction)
+            // SwiftUI gives the spring the speed of the last drag, though the hand has held still since.
+            .transaction { $0.tracksVelocity = false }
         }
         .frame(width: trackWidth, height: 22)
         .contentShape(Rectangle())
@@ -209,30 +217,12 @@ private struct StepSlider: View {
                 .onChanged { value in
                     guard count > 1, span > 0 else { return }
                     let position = min(max(0, (value.location.x - knob / 2) / span), 1)
-                    if !reduceMotion {
-                        held = position
-                        lean(with: value.velocity.width)
-                    }
+                    held = reduceMotion ? nil : position
                     let target = Int((position * CGFloat(count - 1)).rounded())
                     if target != step { change(target) }
                 }
-                .onEnded { _ in
-                    held = nil
-                    upright?.cancel()
-                    lean = 0
-                }
+                .onEnded { _ in held = nil }
         )
-        .onDisappear { upright?.cancel() }
-    }
-
-    private func lean(with speed: CGFloat) {
-        let wanted = min(Self.mostLean, abs(speed) / Self.leanSpeed)
-        if abs(wanted - lean) > 0.02 { lean = wanted }
-        upright?.cancel()
-        upright = Task {
-            try? await Task.sleep(for: .milliseconds(90))
-            if !Task.isCancelled { lean = 0 }
-        }
     }
 }
 

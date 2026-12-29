@@ -105,17 +105,12 @@ struct SplitDivider: View {
     var sides = Sides()
     @Environment(RollModel.self) private var model
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
     @State private var isDragging = false
     @State private var isHovered = false
-    @State private var lean: CGFloat = 0
-    @State private var upright: Task<Void, Never>?
 
     static let reach: CGFloat = 10
-    private static let handle: CGFloat = 26
-    private static let mostLean: CGFloat = 0.24
-    private static let leanSpeed: CGFloat = 1400
+    private static let handle = HeldMotion.Size(resting: CGSize(width: 26, height: 26), held: CGSize(width: 36, height: 36))
 
     var body: some View {
         let x = geometry.dividerX(at: position ?? stood)
@@ -128,12 +123,9 @@ struct SplitDivider: View {
                 .frame(width: 1, height: picture.height)
                 .shadow(color: .black.opacity(0.35), radius: 1)
                 .position(x: x, y: picture.midY)
-            handleView
+            handleView(at: x)
                 .scaleEffect(min(1, max(0, reveal) / 0.6))
                 .position(x: x, y: handleY)
-                .transaction(value: x) { transaction in
-                    if isDragging, !reduceMotion { transaction.animation = Graphite.Motion.follow }
-                }
         }
         .frame(width: geometry.area.width, height: geometry.area.height)
         .allowsHitTesting(false)
@@ -162,28 +154,26 @@ struct SplitDivider: View {
                 .onKeyPress(.leftArrow) { move(by: -1); return .handled }
                 .onKeyPress(.rightArrow) { move(by: 1); return .handled }
         }
-        .onDisappear { upright?.cancel() }
     }
 
-    private var handleView: some View {
-        let moves = !reduceMotion
-        let grown: CGFloat = !moves ? 1 : isDragging ? 1.36 : isHovered || focused ? 1.18 : 1
-        return HStack(spacing: isDragging && moves ? 5.8 : 1) {
-            Image(systemName: "chevron.left")
-            Image(systemName: "chevron.right")
+    private func handleView(at x: CGFloat) -> some View {
+        HeldDrop(x: x, level: isDragging ? 1 : isHovered || focused ? 0.5 : 0, size: Self.handle) { shape, motion in
+            HStack(spacing: 1 + 6 * motion.hold) {
+                Image(systemName: "chevron.left")
+                Image(systemName: "chevron.right")
+            }
+            .font(.system(size: 8 + 2.5 * motion.hold, weight: .semibold))
+            .foregroundStyle(focused ? Graphite.selection : Graphite.text)
+            .fixedSize()
+            .offset(x: -shape.midX)
+            .frame(width: shape.width, height: shape.height)
+            .glassEffect(Glass.regular.interactive(), in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.24), lineWidth: 1)
+            }
+            .shadow(color: Graphite.shadow, radius: 4 + 3 * motion.hold, y: 1 + motion.hold)
+            .offset(x: shape.midX)
         }
-        .font(.system(size: 8, weight: .semibold))
-        .foregroundStyle(focused ? Graphite.selection : Graphite.text)
-        .frame(width: Self.handle, height: Self.handle)
-        .glassEffect(Glass.regular.interactive(), in: Circle())
-        .overlay {
-            Circle().strokeBorder(contrast == .increased ? Graphite.strongBorder : Graphite.ink(0.24), lineWidth: 1)
-        }
-        .shadow(color: Graphite.shadow, radius: isDragging && moves ? 7 : 4, y: isDragging && moves ? 2 : 1)
-        .scaleEffect(x: grown * (1 + lean), y: grown * (1 - lean / 2))
-        .animation(moves ? (isDragging ? Graphite.Motion.grab : isHovered || focused ? Graphite.Motion.swell : Graphite.Motion.release) : nil,
-                   value: grown)
-        .animation(moves ? Graphite.Motion.swell : nil, value: lean)
         .accessibilityHidden(true)
     }
 
@@ -192,13 +182,10 @@ struct SplitDivider: View {
             .onChanged { value in
                 isDragging = true
                 stand(at: geometry.position(atX: value.location.x))
-                lean(with: value.velocity.width)
             }
             .onEnded { value in
                 isDragging = false
                 stand(at: geometry.position(atX: value.location.x))
-                upright?.cancel()
-                lean = 0
             }
     }
 
@@ -206,17 +193,6 @@ struct SplitDivider: View {
 
     private func stand(at position: CGFloat) {
         if let standing { standing.wrappedValue = position } else { model.splitPosition = position }
-    }
-
-    private func lean(with speed: CGFloat) {
-        guard !reduceMotion else { return }
-        let wanted = min(Self.mostLean, abs(speed) / Self.leanSpeed)
-        if abs(wanted - lean) > 0.02 { lean = wanted }
-        upright?.cancel()
-        upright = Task {
-            try? await Task.sleep(for: .milliseconds(90))
-            if !Task.isCancelled { lean = 0 }
-        }
     }
 
     private func move(by steps: Int) {

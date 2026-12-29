@@ -191,6 +191,7 @@ struct AdjustmentSlider: NSViewRepresentable {
     var limits: ClosedRange<Float>? = nil
     var onWriteQueued: ((@escaping () -> Void) -> Void)? = nil
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.clearsHeldKnobs) private var clearsHeldKnobs
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -235,6 +236,7 @@ struct AdjustmentSlider: NSViewRepresentable {
         if slider.showsRuler != showsRuler { slider.showsRuler = showsRuler; redraw = true }
         if slider.showsEVScale != showsEVScale { slider.showsEVScale = showsEVScale; redraw = true }
         slider.limits = limits
+        slider.showsLens = clearsHeldKnobs && isEnabled
         slider.onEditingChanged = onEditingChanged
         slider.onTrackingEnded = { [weak coordinator = context.coordinator] in coordinator?.writePending() }
         slider.onReset = onReset
@@ -257,6 +259,7 @@ struct AdjustmentSlider: NSViewRepresentable {
 
     static func dismantleNSView(_ slider: AdjustmentSliderControl, coordinator: Coordinator) {
         slider.endGlide()
+        slider.dropLens()
         slider.endClipping()
         slider.onClipping = nil
         slider.onTrackingEnded = nil
@@ -328,12 +331,13 @@ final class AdjustmentSliderControl: NSSlider {
         didSet {
             minValue = Double(spec.range.lowerBound)
             maxValue = Double(spec.range.upperBound)
-            if spec.isStraighten != oldValue.isStraighten { invalidateIntrinsicContentSize() }
+            if spec.isStraighten != oldValue.isStraighten { invalidateIntrinsicContentSize(); dropLens() }
+            lens?.recenter()
         }
     }
     var drawnPalette: ThemePalette?
     var showsRuler = false
-    var showsEVScale = false
+    var showsEVScale = false { didSet { dropLens() } }
     var limits: ClosedRange<Float>?
     var onEditingChanged: ((Bool) -> Void)?
     var onTrackingEnded: (() -> Void)?
@@ -406,6 +410,40 @@ final class AdjustmentSliderControl: NSSlider {
         }
     }
 
+    var showsLens = false { didSet { if !showsLens { dropLens() } } }
+    private(set) var lens: SliderLens?
+
+    var knob: NSRect { (cell as? AdjustmentSliderCell)?.knobRect(flipped: isFlipped) ?? .zero }
+
+    override var doubleValue: Double {
+        didSet { lens?.follow() }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        lens?.recenter()
+    }
+
+    static let edgeInk: CGFloat = 0.26
+    private static let knobLens = HeldMotion.Size(resting: CGSize(width: 11, height: 11), held: CGSize(width: 24, height: 18))
+    private static let needleLens = HeldMotion.Size(resting: CGSize(width: 8, height: 18), held: CGSize(width: 26, height: 22))
+
+    private func holdLens() {
+        guard showsLens, !spec.isStraighten else { return }
+        let lens = lens ?? SliderLens(on: self, size: showsEVScale ? Self.needleLens : Self.knobLens, hasScale: showsEVScale)
+        self.lens = lens
+        lens.hold(true)
+    }
+
+    func drawScaleOnLens() { (cell as? AdjustmentSliderCell)?.drawEVScaleOnLens() }
+
+    func dropLens() {
+        guard let lens else { return }
+        lens.end()
+        self.lens = nil
+        needsDisplay = true
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         if let partner = isPartners(event) { return partner.menu(for: event) }
         guard !isInteracting, let entries = menuEntries?(), !entries.isEmpty else { return nil }
@@ -442,7 +480,9 @@ final class AdjustmentSliderControl: NSSlider {
         isInteracting = true
         isTrackingPointer = true
         onEditingChanged?(true)
+        holdLens()
         defer {
+            lens?.hold(false)
             isTrackingPointer = false
             onTrackingEnded?()
             endClipping(); onEditingChanged?(false); isInteracting = false
@@ -552,6 +592,7 @@ final class AdjustmentSliderControl: NSSlider {
             endSwipe()
             endClipping()
             endGlide()
+            dropLens()
         }
     }
 
@@ -725,7 +766,7 @@ private final class AdjustmentSliderCell: NSSliderCell {
             return
         }
         if control?.showsEVScale == true {
-            drawEVScale(in: track, alpha: alpha)
+            drawEVScale(in: track, alpha: alpha, except: control?.lens?.frame)
             return
         }
         if spec.trackPartner != nil { return }
@@ -795,16 +836,33 @@ private final class AdjustmentSliderCell: NSSliderCell {
         }
     }
 
-    private func drawEVScale(in track: NSRect, alpha: CGFloat) {
+    func drawEVScaleOnLens() {
+        guard let flipped = controlView?.isFlipped else { return }
+        drawEVScale(in: barRect(flipped: flipped), alpha: isEnabled ? 1 : 0.4)
+        drawMarker(at: knobRect(flipped: flipped))
+    }
+
+    private func drawEVScale(in track: NSRect, alpha: CGFloat, except lens: NSRect? = nil) {
         let divisions = 30
         let marker = knobRect(flipped: controlView?.isFlipped ?? false).midX
         for division in 0...divisions {
             let x = track.minX + CGFloat(division) / CGFloat(divisions) * track.width
             guard abs(x - marker) > Self.markerReach else { continue }
+            if let lens, x > lens.minX, x < lens.maxX { continue }
             let wholeStop = division.isMultiple(of: 3)
             let height: CGFloat = wholeStop ? 13 : 5
             Graphite.inkNSColor((wholeStop ? 0.66 : 0.3) * alpha).setFill()
             NSRect(x: x - 0.5, y: track.midY - height / 2, width: 1, height: height).fill()
+        }
+    }
+
+    private func drawMarker(at knobRect: NSRect) {
+        let height = Self.markerHeight
+        NSColor(Graphite.text).withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
+        let mark = NSRect(x: knobRect.midX - 1, y: knobRect.midY - height / 2, width: 2, height: height)
+        NSBezierPath(roundedRect: mark, xRadius: 1, yRadius: 1).fill()
+        for y in [mark.minY, mark.maxY - 2] {
+            NSBezierPath(roundedRect: NSRect(x: knobRect.midX - 4, y: y, width: 8, height: 2), xRadius: 1, yRadius: 1).fill()
         }
     }
 
@@ -831,22 +889,29 @@ private final class AdjustmentSliderCell: NSSliderCell {
             let needle = NSRect(x: knobRect.midX - 1, y: knobRect.midY - Self.dialNeedle / 2, width: 2, height: Self.dialNeedle)
             NSBezierPath(roundedRect: needle, xRadius: 1, yRadius: 1).fill()
         } else if let control = controlView as? AdjustmentSliderControl, control.showsEVScale {
-            let height = Self.markerHeight
-            NSColor(Graphite.text).withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
-            let mark = NSRect(x: knobRect.midX - 1, y: knobRect.midY - height / 2, width: 2, height: height)
-            NSBezierPath(roundedRect: mark, xRadius: 1, yRadius: 1).fill()
-            for y in [mark.minY, mark.maxY - 2] {
-                NSBezierPath(roundedRect: NSRect(x: knobRect.midX - 4, y: y, width: 8, height: 2), xRadius: 1, yRadius: 1).fill()
-            }
+            if control.lens == nil { drawMarker(at: knobRect) }
+        } else if let hold = (controlView as? AdjustmentSliderControl)?.lens?.motion.hold, let context = NSGraphicsContext.current?.cgContext {
+            guard hold < 1 else { return }
+            let grown = knobRect.width * 0.4 * hold
+            context.saveGState()
+            context.setAlpha(min(1, 1 - hold))
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            drawRoundKnob(knobRect.insetBy(dx: -grown, dy: -grown))
+            context.endTransparencyLayer()
+            context.restoreGState()
         } else {
-            super.drawKnob(knobRect)
-            guard !Graphite.isDark else { return }
-            // White on a light panel, which can be white too.
-            Graphite.inkNSColor(isEnabled ? 0.26 : 0.14).setStroke()
-            let edge = NSBezierPath(ovalIn: knobRect.insetBy(dx: 0.25, dy: 0.25))
-            edge.lineWidth = 0.5
-            edge.stroke()
+            drawRoundKnob(knobRect)
         }
+    }
+
+    private func drawRoundKnob(_ rect: NSRect) {
+        super.drawKnob(rect)
+        guard !Graphite.isDark else { return }
+        // White on a light panel, which can be white too.
+        Graphite.inkNSColor(isEnabled ? AdjustmentSliderControl.edgeInk : 0.14).setStroke()
+        let edge = NSBezierPath(ovalIn: rect.insetBy(dx: 0.25, dy: 0.25))
+        edge.lineWidth = 0.5
+        edge.stroke()
     }
 }
 

@@ -87,7 +87,10 @@ import SwiftUI
 
         /// The gap around everything that stands on the window's shell: the workspace, the panel beside it and the rail.
         static let workspaceInset: CGFloat = 6
-        static let workspaceRadius: CGFloat = 16
+        /// As macOS 27 rounds this window's corners.
+        static let windowRadius: CGFloat = 16
+        /// Around the same center as the window's corner, so that the gap is as wide at the bend as at the sides.
+        static let workspaceRadius: CGFloat = windowRadius - workspaceInset
         static let edge: CGFloat = 18
 
         static let actionHeight: CGFloat = 32
@@ -132,7 +135,6 @@ import SwiftUI
         static let press = spring(0.2, 0.85)
         static let release = spring(0.42, 0.5)
         static let swell = spring(0.3, 0.78)
-        static let grab = spring(0.25, 0.64)
         static let follow = spring(0.12, 0.92)
         static let lead = spring(0.3, 0.84)
         static let trail = spring(0.46, 0.9)
@@ -285,7 +287,7 @@ private struct GraphiteButton: View {
             .onContinuousHover { spot.follow($0) }
             .animation(Graphite.Motion.quick, value: isHovered)
             .animation(reduceMotion ? nil : Graphite.Motion.ease(pressed ? 0.07 : 0.35), value: pressed)
-            .pressSpring(pressed)
+            .pressSpring(pressed && glass == .identity)
             .joinsHoverGlide(radius: radius, isPressed: pressed, isJoined: glides)
             .focusEffectDisabled()
     }

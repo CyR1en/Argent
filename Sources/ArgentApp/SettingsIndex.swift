@@ -151,7 +151,7 @@ struct SettingsIndex: View {
             }
         }
         .animation(reduceMotion ? nil : Graphite.Motion.surface, value: selection)
-        .hoverGlide(axis: .vertical, ink: Self.hoverInk, depth: 0.97)
+        .hoverGlide(axis: .vertical, ink: Self.hoverInk, pressScale: 0.97)
         .focusable()
         .focused($hasKeyboard)
         .focusEffectDisabled()
