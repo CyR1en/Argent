@@ -3,6 +3,8 @@ import SwiftUI
 
 struct AgentTitleButton: View {
     let compact: Bool
+    /// Only measured. Another copy is the one shown, and answers the menu's command.
+    var isTried = false
 
     @Environment(AgentState.self) private var state: AgentState?
     @Environment(RollModel.self) private var model
@@ -37,7 +39,7 @@ struct AgentTitleButton: View {
             .accessibilityLabel("Agent activity")
             .accessibilityValue(status)
             .disabled(model.isSheetShown)
-            .focusedSceneValue(\.agentActivityShown, $isShown)
+            .background { if !isTried { Color.clear.focusedSceneValue(\.agentActivityShown, $isShown) } }
             .popover(isPresented: $isShown, arrowEdge: .bottom) {
                 AgentsPopover { isShown = false }
                     .environment(state)

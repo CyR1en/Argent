@@ -161,7 +161,7 @@ struct InspectorButtonStyle: ButtonStyle {
                 .opacity(isEnabled ? 1 : 0.42)
                 .onHover { isHovered = $0 }
                 .animation(reduceMotion ? nil : Graphite.Motion.quick, value: isHovered)
-                .pressSpring(pressed, depth: 0.965)
+                .pressSpring(pressed, scale: 0.965)
         }
     }
 }

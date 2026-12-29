@@ -28,6 +28,7 @@ struct ImportTopBar: View {
     @Environment(RollModel.self) private var model
     @Environment(AgentState.self) private var agents: AgentState?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var glass
 
     private enum Phase: Equatable { case none, reading, reviewing, copying, failed }
 
@@ -44,7 +45,7 @@ struct ImportTopBar: View {
     var body: some View {
         let session = model.importSession
         let phase = Self.phase(session)
-        GlassEffectContainer(spacing: Graphite.Metric.xs) {
+        GlassEffectContainer(spacing: Graphite.Metric.m) {
             TitleStripLayout {
                 Wordmark()
                 ContextTitle(title: session.card?.name ?? "",
@@ -57,15 +58,19 @@ struct ImportTopBar: View {
                     }
                     if phase != .none {
                         dismissal(session)
+                            .glassEffectID("dismissal", in: glass)
                     }
                     if phase == .reading || phase == .reviewing {
                         importButton(session)
+                            .glassEffectID("import", in: glass)
+                            .glassEffectTransition(.matchedGeometry)
+                            .transition(.opacity)
                     }
                 }
                 .fixedSize()
             }
-            .animation(reduceMotion ? nil : Graphite.Motion.bud, value: phase)
         }
+        .animation(reduceMotion ? nil : Graphite.Motion.bud, value: phase)
     }
 
     private func dismissal(_ session: ImportSession) -> some View {
@@ -101,7 +106,6 @@ struct ImportTopBar: View {
         .disabled(review.map { !$0.canCopy(organization: organization, in: parent) } ?? true)
         .help(review.map { Self.importHelp($0, destination: destination, organization: organization) }
               ?? "Import starts once the frames are read")
-        .transition(.buds(reach: Graphite.Metric.m + 6))
     }
 
     static func subtitle(_ session: ImportSession, organization: ImportOrganization = .oneRoll,

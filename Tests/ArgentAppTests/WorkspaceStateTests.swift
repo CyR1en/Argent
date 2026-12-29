@@ -74,6 +74,38 @@ import Testing
         }
     }
 
+    @Test func openingAFrameKeepsTheTitleStripsButtonsWhateverThereIsRoomFor() async throws {
+        try await Self.withRoll { model in
+            model.selection = try #require(model.roll?.frames.first?.id)
+            _ = NSApplication.shared
+            @MainActor func pickers(in view: NSView) -> [NSSegmentedControl] {
+                (view as? NSSegmentedControl).map { [$0] } ?? view.subviews.flatMap(pickers)
+            }
+            var besideThePicker: [CGFloat] = []
+            for width in [CGFloat(1440), 1000] {
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: Graphite.Metric.titleStripHeight),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                defer { window.close() }
+                let host = NSHostingView(rootView: WorkspaceTopBar().environment(model).environment(\._accessibilityReduceMotion, true))
+                window.contentView = host
+                @MainActor func picker() throws -> NSSegmentedControl {
+                    host.layoutSubtreeIfNeeded()
+                    let found = pickers(in: host)
+                    #expect(found.count == 1, "the forms tried on are only measured")
+                    return try #require(found.first)
+                }
+                let onRoll = try picker()
+                model.openFrame()
+                #expect(try picker() === onRoll)
+                besideThePicker.append(width - onRoll.convert(onRoll.bounds, to: nil).maxX)
+                model.closeFrame()
+                #expect(try picker() === onRoll)
+            }
+            #expect(besideThePicker[1] < besideThePicker[0] - 40, "symbols alone where the titles don't fit: \(besideThePicker)")
+        }
+    }
+
     @Test func withoutARollTheWorkspaceIsRollsUntilSettingsIsAskedFor() {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("argent-workspace-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -118,23 +118,33 @@ struct TitleStripLayout: Layout {
 struct WorkspaceTopBar: View {
     typealias Context = (title: String, subtitle: String, shortSubtitle: String?, detail: String, badge: String?)
 
+    /// What there is room for, the most first.
+    private enum Form { case detailed, full, compact }
+
     @Environment(RollModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AgentState.self) private var agents: AgentState?
+    @Namespace private var glass
 
     @State private var showsReady = false
+    @State private var form: Form?
 
     var body: some View {
         let context = Self.context(model, showsReady: showsReady)
         GlassEffectContainer(spacing: Graphite.Metric.xs) {
-            ViewThatFits(in: .horizontal) {
-                if let frame = model.shownFrame {
-                    strip(context, compact: false, exposure: RollHeading.exposure(frame))
-                }
-                strip(context, compact: false)
-                strip(context, compact: true)
-            }
+            strip(context, form ?? .full)
         }
+        // Tried on out of sight. Shown by `ViewThatFits`, each form has buttons of its own, and going from one to another
+        // puts all the glass out and forms it again.
+        .background {
+            ViewThatFits(in: .horizontal) {
+                if model.isFrameOpen { fitting(context, .detailed) }
+                fitting(context, .full)
+                fitting(context, .compact)
+            }
+            .hidden()
+        }
+        .animation(reduceMotion ? nil : Graphite.Motion.reshape, value: model.isFrameOpen)
         .task(id: model.isBalanced) {
             showsReady = model.isBalanced
             guard showsReady else { return }
@@ -143,32 +153,45 @@ struct WorkspaceTopBar: View {
         }
     }
 
-    private func strip(_ context: Context, compact: Bool, exposure: [String] = []) -> some View {
-        TitleStripLayout {
+    private func fitting(_ context: Context, _ form: Form) -> some View {
+        strip(context, form, isTried: true).onAppear {
+            withAnimation(reduceMotion || self.form == nil ? nil : Graphite.Motion.reshape) { self.form = form }
+        }
+    }
+
+    private func strip(_ context: Context, _ form: Form, isTried: Bool = false) -> some View {
+        let compact = form == .compact
+        let exposure = form == .detailed ? model.shownFrame.map(RollHeading.exposure) ?? [] : []
+        return TitleStripLayout {
             Wordmark()
             ContextTitle(title: context.title, subtitle: ([context.subtitle] + exposure).joined(separator: " · "),
                          shortSubtitle: context.shortSubtitle,
                          detail: context.detail, badge: context.badge)
+                // The words change with the frame and again with the form. Still fading from the first, one title would swing aside.
+                .id(form)
+                .transition(.identity)
             if model.workspacePage == .roll {
                 HStack(spacing: Graphite.Metric.xs) {
                     if AgentTitleButton.isVisible(in: agents) {
-                        AgentTitleButton(compact: compact)
+                        AgentTitleButton(compact: compact, isTried: isTried)
                     }
                     WorkspaceViewPicker()
                     if model.isFrameOpen {
                         CompareTitleButton(compact: compact)
+                            .glassEffectID(isTried ? nil : "compare", in: glass)
+                            .glassEffectTransition(.matchedGeometry)
                             .transition(reduceMotion ? .identity : .opacity)
                     }
                     AdjustTitleButton(compact: compact)
+                        .glassEffectID(isTried ? nil : "adjust", in: glass)
                     DevelopTitleButton()
                 }
                 .fixedSize()
             } else if AgentTitleButton.isVisible(in: agents) {
-                AgentTitleButton(compact: compact)
+                AgentTitleButton(compact: compact, isTried: isTried)
                     .fixedSize()
             }
         }
-        .animation(reduceMotion ? nil : Graphite.Motion.reshape, value: model.isFrameOpen)
     }
 
     static func context(_ model: RollModel, showsReady: Bool = false) -> Context {
@@ -234,18 +257,31 @@ enum DevelopTarget: Equatable {
     }
 }
 
-private struct DevelopTitleButton: View {
+struct DevelopTitleButton: View {
     @Environment(RollModel.self) private var model
 
     var body: some View {
         let target = DevelopTarget(model)
         Button { target.open(model) } label: {
-            Label(target.title, systemImage: target == .progress ? "progress.indicator" : "square.and.arrow.up")
-                .labelStyle(GraphiteActionLabelStyle())
+            ZStack {
+                // As wide on the roll as with a frame open, so that opening one leaves Adjust where it was pressed.
+                label(.frame).hidden()
+                label(.roll(model.flagFilter)).hidden()
+                label(target)
+            }
         }
         .buttonStyle(.graphite(.primary))
         .disabled(!target.isEnabled(model))
         .help(target == .progress ? "Show the current develop." : "Review output settings before developing. Command-D opens the full Develop page.")
+    }
+
+    private func label(_ target: DevelopTarget) -> some View {
+        Label {
+            Text(verbatim: target.title).contentTransition(.numericText())
+        } icon: {
+            Image(systemName: target == .progress ? "progress.indicator" : "square.and.arrow.up")
+        }
+        .labelStyle(GraphiteActionLabelStyle())
     }
 }
 
@@ -317,5 +353,7 @@ struct GraphiteActionLabelStyle: LabelStyle {
             configuration.icon.font(.system(size: 14, weight: .light))
             if !iconOnly { configuration.title }
         }
+        // As its button widens or narrows, the title shows no further than the glass has come.
+        .clipShape(Rectangle().inset(by: -8))
     }
 }

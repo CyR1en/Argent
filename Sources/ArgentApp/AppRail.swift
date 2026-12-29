@@ -21,6 +21,7 @@ struct AppRail: View {
     @State private var hoverLeftAt: CFTimeInterval = 0
 
     private static let tipLinger: CFTimeInterval = 0.18
+    fileprivate static let pressScale: CGFloat = 1.08
 
     var body: some View {
         let page = model.workspacePage
@@ -30,7 +31,7 @@ struct AppRail: View {
         let isRailDisabled = !isEnabled || model.onboarding.isPresented || model.activeStockBuilder != nil
         let isRollRoomDisabled = !hasRoll || page == .importReview
 
-        GlassEffectContainer(spacing: 14) {
+        GlassEffectContainer(spacing: Graphite.Metric.railGap) {
             VStack(spacing: 0) {
                 if showsBackPod {
                     RailBackPod(
@@ -40,9 +41,9 @@ struct AppRail: View {
                     )
                     .reportRailFrame(.back, in: appRailSpace) { railFrames[.back] = $0 }
                     .glassEffectID("back", in: glassNamespace)
-                    .glassEffectTransition(.materialize)
+                    .glassEffectTransition(.matchedGeometry)
                     .padding(.bottom, Graphite.Metric.railGap)
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.72).combined(with: .opacity).combined(with: .offset(y: 12)))
+                    .transition(.opacity)
                     .onDisappear { clearHoverIfMatching(.back) }
                 }
 
@@ -62,9 +63,10 @@ struct AppRail: View {
                 .padding(.top, Graphite.Metric.railGap)
             }
             .animation(reduceMotion ? nil : Graphite.Motion.surface, value: hasRoll)
-            .animation(reduceMotion ? nil : Graphite.Motion.swell, value: showsBackPod)
             .animation(reduceMotion ? nil : Graphite.Motion.quick, value: here)
         }
+        // Outside the container: glass that joins it or leaves it does so at once under an animation set inside.
+        .animation(reduceMotion ? nil : Graphite.Motion.bud, value: showsBackPod)
         .disabled(isRailDisabled)
         .onChange(of: isRailDisabled) { _, disabled in
             if disabled {
@@ -106,7 +108,7 @@ struct AppRail: View {
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.78).combined(with: .opacity))
             }
         }
-        .hoverGlide(axis: .vertical, ink: 0.08, depth: 0.9)
+        .hoverGlide(axis: .vertical, ink: 0.08, pressScale: Self.pressScale)
         .coordinateSpace(.named(railCapsuleSpace))
         .environment(\.isOnGlass, true)
         .background {
@@ -183,7 +185,7 @@ struct AppRail: View {
         return Drop(id: place, span: Span(start: frame.minY, end: frame.maxY)) { span in
             RailCapsuleLens()
                 .frame(width: frame.width * (1 - 0.14 * span.stretch(from: frame.height)), height: max(0, span.length))
-                .scaleEffect(isPressed ? 0.9 : 1)
+                .scaleEffect(isPressed ? Self.pressScale : 1)
                 .animation(reduceMotion ? nil : (isPressed ? Graphite.Motion.press : Graphite.Motion.release), value: isPressed)
                 .frame(width: frame.width)
                 .offset(x: frame.minX, y: span.start)
@@ -594,7 +596,7 @@ private struct RailCapsuleItemStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .pressSpring(configuration.isPressed, depth: 0.88)
+                .pressSpring(configuration.isPressed, scale: AppRail.pressScale)
                 .joinsHoverGlide(radius: Graphite.Metric.railSlot / 2, isPressed: configuration.isPressed, isJoined: style.isJoined)
                 .focusEffectDisabled()
                 .onChange(of: configuration.isPressed) { _, isDown in style.pressed(isDown) }
@@ -621,6 +623,7 @@ private struct RailCircularPodStyle: ButtonStyle {
 
         var body: some View {
             let pressed = configuration.isPressed
+            let glass = style.showsGlass && !style.reduceTransparency ? Graphite.controlGlass(isEnabled: isEnabled) : .identity
             configuration.label
                 .background {
                     if style.showsGlass {
@@ -642,8 +645,9 @@ private struct RailCircularPodStyle: ButtonStyle {
                         PointerLight(spot: style.spot, shape: Circle(), isPressed: pressed, reach: 46, bloom: 30)
                     }
                 }
-                .glassEffect(style.showsGlass && !style.reduceTransparency ? Graphite.controlGlass(isEnabled: isEnabled) : .identity, in: Circle())
-                .pressSpring(pressed, depth: 0.88)
+                // Inside the glass effect, though it is `.identity`: in a container, what is scaled outside one only moves.
+                .pressSpring(pressed && glass == .identity, scale: 0.88)
+                .glassEffect(glass, in: Circle())
                 .focusEffectDisabled()
                 .onChange(of: pressed) { _, isDown in style.onPress(isDown) }
         }

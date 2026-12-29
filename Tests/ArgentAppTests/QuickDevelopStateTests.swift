@@ -57,6 +57,26 @@ import Testing
         }
     }
 
+    @Test(arguments: FlagFilter.allCases)
+    func openingAFrameLeavesTheButtonsBesideDevelopWhereTheyWere(filter: FlagFilter) async throws {
+        try await Self.withModel { model, frames, _ in
+            @MainActor func width() -> CGFloat {
+                let host = NSHostingView(rootView: DevelopTitleButton().environment(model))
+                host.layoutSubtreeIfNeeded()
+                return host.fittingSize.width
+            }
+            model.setFlag(true, for: frames[1])
+            model.showFrames(filter)
+            model.select(filter == .unflagged ? frames[2] : frames[1])
+            #expect(DevelopTarget(model) == .roll(filter))
+            let onRoll = width()
+            model.openFrame()
+            #expect(DevelopTarget(model) == .frame)
+            #expect(onRoll > 0 && width() == onRoll)
+            model.closeFrame()
+        }
+    }
+
     @Test func aMenusDevelopAsksOnTheRollAndDevelopsAtOnceOnTheDevelopPage() async throws {
         try await Self.withModel { model, frames, fixture in
             let jobs = FlagStateTests.capture(model), destination = try #require(model.developDestination)
@@ -160,8 +180,13 @@ import Testing
             #expect(model.quickDevelop == QuickDevelop(frames: [frames[1].url, frames[2].url], output: before, folder: model.developFolder))
             model.quickDevelop?.output = chosen
             model.quickDevelop?.folder.base = elsewhere
-            await FlagStateTests.develop(model) { model.confirmQuickDevelop() }
-            #expect(model.output == chosen && RollModel.savedOutput() == chosen)
+            // Read in the turn that saves it. Other suites put the same default back as their tests end.
+            var saved: OutputSettings?
+            await FlagStateTests.develop(model) {
+                model.confirmQuickDevelop()
+                saved = RollModel.savedOutput()
+            }
+            #expect(model.output == chosen && saved == chosen)
             #expect(model.developDestination == elsewhere)
             #expect(jobs.last == [frames[1].url, frames[2].url] && model.lastDevelop?.destination == elsewhere)
             #expect(jobs.runs.last?.allSatisfy { $0.recipe.render.settings.grain == chosen.grain.amount } == true)

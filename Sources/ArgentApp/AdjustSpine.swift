@@ -39,7 +39,7 @@ struct AdjustSpine: View {
         }
         .animation(reduceMotion ? nil : Graphite.Motion.surface, value: here)
         .padding(.top, Self.lensInset)
-        .hoverGlide(axis: .vertical, ink: 0.055, depth: 0.9)
+        .hoverGlide(axis: .vertical, ink: 0.055, pressScale: 0.9)
         .frame(width: Graphite.Metric.adjustSpine)
         .frame(maxHeight: .infinity)
         .background(Color.black.opacity(Graphite.isDark ? 0.15 : 0.05))
