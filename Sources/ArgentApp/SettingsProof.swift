@@ -35,7 +35,9 @@ struct DevelopProof: View {
             .padding(.bottom, Graphite.Metric.workspaceInset)
         }
         .background {
-            AppearanceSettings.shared.shellStyle(for: palette, reduceTransparency: reduceTransparency).overlay
+            let settings = AppearanceSettings.shared
+            settings.shellStyle(for: palette, reduceTransparency: reduceTransparency).overlay
+                .overlay { ShellGrain(strength: settings.shellGrain, isDark: palette.isDark) }
                 .background(colors.proofBackdrop)
         }
         .foregroundStyle(colors.text)

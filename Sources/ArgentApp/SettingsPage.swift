@@ -294,10 +294,12 @@ struct SettingsPercentField: View {
 private struct WindowShellCard: View {
     @Bindable var settings: AppearanceSettings
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.settingsIsCompact) private var isCompact
 
     var body: some View {
         let shell = settings.shellStyle(reduceTransparency: reduceTransparency)
+        let allowsGrain = contrast != .increased
         let labelWidth: CGFloat = isCompact ? 236 : 262
         VStack(spacing: 0) {
             SettingsRow(title: "Transparency",
@@ -313,6 +315,13 @@ private struct WindowShellCard: View {
                 SettingsPercentField(title: "Tint saturation", value: $settings.shellTintSaturation,
                                      range: AppearanceSettings.tintSaturationRange)
                     .disabled(shell.saturationControl != .available)
+            }
+            SectionDivider()
+            SettingsRow(title: "Grain",
+                        note: allowsGrain ? "How much fine grain shows on the shell" : "Increase Contrast hides the grain",
+                        labelWidth: labelWidth) {
+                SettingsPercentField(title: "Shell grain", value: $settings.shellGrain, range: AppearanceSettings.shellGrainRange)
+                    .disabled(!allowsGrain)
             }
             SectionDivider()
             SettingsRow(title: "Keep transparency when inactive", note: "Keep the desktop frost visible when another window has focus") {

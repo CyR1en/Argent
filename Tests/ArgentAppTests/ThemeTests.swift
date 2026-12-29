@@ -300,16 +300,19 @@ import Testing
         #expect(settings.shellIsAtDefaults)
         #expect(settings.shellTransparency == 0.82)
         #expect(settings.shellTintSaturation == 1)
+        #expect(settings.shellGrain == 0)
         #expect(settings.keepsTransparencyWhenInactive)
         settings.shellTransparency = 0
         #expect(!settings.shellIsAtDefaults)
         settings.shellTintSaturation = 1.75
+        settings.shellGrain = 0.4
         settings.keepsTransparencyWhenInactive = false
         settings.selectTheme("tokyo-night")
 
         let next = AppearanceSettings(defaults: defaults)
         #expect(next.shellTransparency == 0)
         #expect(next.shellTintSaturation == 1.75)
+        #expect(next.shellGrain == 0.4)
         #expect(!next.keepsTransparencyWhenInactive)
         #expect(next.themeID == "tokyo-night")
         next.shellTransparency = 0.82
@@ -323,6 +326,7 @@ import Testing
         #expect(reset.shellIsAtDefaults)
         #expect(reset.shellTransparency == 0.82)
         #expect(reset.shellTintSaturation == 1)
+        #expect(reset.shellGrain == 0)
         #expect(reset.keepsTransparencyWhenInactive)
         #expect(reset.ambientSurroundIntensity == 0.42)
         #expect(reset.themeID == "tokyo-night")
@@ -333,6 +337,7 @@ import Testing
         let changes: [(String, (AppearanceSettings) -> Void)] = [
             ("transparency", { $0.shellTransparency = 0 }),
             ("tint saturation", { $0.shellTintSaturation = 1.75 }),
+            ("grain", { $0.shellGrain = 0.4 }),
             ("transparency when inactive", { $0.keepsTransparencyWhenInactive = false }),
         ]
         for (name, change) in changes {
@@ -342,6 +347,16 @@ import Testing
             settings.resetShell()
         }
         #expect(settings.shellIsAtDefaults)
+    }
+
+    /// The light a ground gives off with the strongest grain on it, on average: the specks are too small to be seen apart.
+    /// With an `ink`, the light of text there. Ink that is not opaque lets some of the grain through.
+    private static func grainedLuminance(_ ground: UInt32, isDark: Bool, ink: UInt32 = 0, opacity: Double = 0) -> Double {
+        (0...255).reduce(0) { sum, random in
+            let speck = UInt32(ShellGrain.level(UInt8(random), isDark: isDark)) * 0x010101
+            let grained = over(speck, ShellGrain.strongest, ground)
+            return sum + ThemePalette.luminance(over(ink, opacity, grained)) / 256
+        }
     }
 
     @Test func shellTextReadsOverTheFrostAcrossThemesAndSliderRanges() {
@@ -356,10 +371,14 @@ import Testing
                                                  saturation: saturation, reduceTransparency: false)
                     for backdrop in backdrops {
                         let ground = Self.over(shell.tint, shell.opacity, backdrop)
+                        let grained = Self.grainedLuminance(ground, isDark: palette.isDark)
                         for ink in inks {
                             let rgb = UInt32((ink.red * 255).rounded()) << 16 | UInt32((ink.green * 255).rounded()) << 8
                                 | UInt32((ink.blue * 255).rounded())
-                            #expect(Self.contrast(Self.over(rgb, Double(ink.opacity), ground), ground) >= 4.5, "\(name) shell")
+                            let text = Self.over(rgb, Double(ink.opacity), ground)
+                            #expect(Self.contrast(text, ground) >= 4.5, "\(name) shell")
+                            let light = Self.grainedLuminance(ground, isDark: palette.isDark, ink: rgb, opacity: Double(ink.opacity))
+                            #expect((max(light, grained) + 0.05) / (min(light, grained) + 0.05) >= 4.5, "\(name) shell with grain")
                         }
                     }
                 }
@@ -411,13 +430,15 @@ import Testing
         for value: Any in [true, false, "0.5", -0.1, 3.0, Double.nan] as [Any] {
             defaults.set(value, forKey: "appearanceShellTransparency")
             defaults.set(value, forKey: "appearanceShellTintSaturation")
+            defaults.set(value, forKey: "appearanceShellGrain")
             let settings = AppearanceSettings(defaults: defaults)
-            #expect(settings.shellTransparency == 0.82 && settings.shellTintSaturation == 1)
+            #expect(settings.shellTransparency == 0.82 && settings.shellTintSaturation == 1 && settings.shellGrain == 0)
         }
         defaults.set(0.998, forKey: "appearanceShellTransparency")
         defaults.set(0, forKey: "appearanceShellTintSaturation")
+        defaults.set(0.402, forKey: "appearanceShellGrain")
         let settings = AppearanceSettings(defaults: defaults)
-        #expect(settings.shellTransparency == 1 && settings.shellTintSaturation == 0)
+        #expect(settings.shellTransparency == 1 && settings.shellTintSaturation == 0 && settings.shellGrain == 0.4)
     }
 
     @Test func whatIsNoLongerKnownFallsBackRatherThanFailing() {

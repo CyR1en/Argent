@@ -9,6 +9,7 @@ struct WindowShellBackground: View {
 
     var body: some View {
         settings.shellStyle(reduceTransparency: reduceTransparency).overlay
+            .overlay { ShellGrain(strength: settings.shellGrain, isDark: settings.palette.isDark) }
             .background {
                 WindowChrome(space: space, keepsTransparencyWhenInactive: settings.keepsTransparencyWhenInactive && !reduceTransparency)
             }
