@@ -350,10 +350,12 @@ import Testing
     }
 
     /// The light a ground gives off with the strongest grain on it, on average: the specks are too small to be seen apart.
-    private static func grainedLuminance(_ ground: UInt32, isDark: Bool) -> Double {
+    /// With an `ink`, the light of text there. Ink that is not opaque lets some of the grain through.
+    private static func grainedLuminance(_ ground: UInt32, isDark: Bool, ink: UInt32 = 0, opacity: Double = 0) -> Double {
         (0...255).reduce(0) { sum, random in
             let speck = UInt32(ShellGrain.level(UInt8(random), isDark: isDark)) * 0x010101
-            return sum + ThemePalette.luminance(over(speck, ShellGrain.strongest, ground)) / 256
+            let grained = over(speck, ShellGrain.strongest, ground)
+            return sum + ThemePalette.luminance(over(ink, opacity, grained)) / 256
         }
     }
 
@@ -375,7 +377,7 @@ import Testing
                                 | UInt32((ink.blue * 255).rounded())
                             let text = Self.over(rgb, Double(ink.opacity), ground)
                             #expect(Self.contrast(text, ground) >= 4.5, "\(name) shell")
-                            let light = ThemePalette.luminance(text)
+                            let light = Self.grainedLuminance(ground, isDark: palette.isDark, ink: rgb, opacity: Double(ink.opacity))
                             #expect((max(light, grained) + 0.05) / (min(light, grained) + 0.05) >= 4.5, "\(name) shell with grain")
                         }
                     }

@@ -14,7 +14,7 @@ import Testing
             return (levels.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(levels.count)).squareRoot()
         }
 
-        /// How alike a pixel and the one `x` across and `y` down from it are: 0 for no more than chance, 1 for the same.
+        /// How alike a pixel and the one `x` across and `y` down from it are: 0 for no more than chance, about 1 for the same.
         func likeness(x: Int, y: Int) -> Double {
             let mean = mean
             var sum = 0.0
@@ -24,6 +24,13 @@ import Testing
                 }
             }
             return sum / Double((side - y) * (side - x)) / (deviation * deviation)
+        }
+
+        /// Whether every pixel is the same as the one `x` across and `y` down from it.
+        func repeats(x: Int, y: Int) -> Bool {
+            (0..<(side - y)).allSatisfy { row in
+                (0..<(side - x)).allSatisfy { levels[row * side + $0] == levels[(row + y) * side + $0 + x] }
+            }
         }
     }
 
@@ -54,7 +61,7 @@ import Testing
 
     @Test func theTileRepeatsWithoutASeamOrAScale() throws {
         let picture = try Self.draw(Self.ground(isDark: true).overlay { ShellGrain(strength: 1, isDark: true) }, points: 300)
-        #expect(picture.likeness(x: 512, y: 0) > 0.99 && picture.likeness(x: 0, y: 512) > 0.99)
+        #expect(picture.repeats(x: 512, y: 0) && picture.repeats(x: 0, y: 512))
         #expect(abs(picture.likeness(x: 256, y: 0)) < 0.05)
     }
 
